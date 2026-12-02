@@ -24,15 +24,8 @@ The first line, always first, before the runner sends anything:
      "guards_ok": bool, "stand_in": ["<fact>", ...],
      "after_tool_wait_ms": n, "floors": {"<row id>": n, ...}}
 
-A guards-only endpoint (`--guards-only`, a session nobody attends) sends only
-
-    {"op": "hello", "leg": 6, "mod_sock": "<absolute path>", "endpoint_version": "…",
-     "pid": <endpoint pid>, "guards": [<entry>, ...], "guards_ok": bool,
-     "stand_in": ["<fact>", ...]}
-
-and then no other line; it answers `/ask/guard`, takes `/report` (a `session` report's id
-rides on the calls it judges, and nothing else changes) and `/hook-times`, and refuses
-every other path.
+A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
+table never holds question mode.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
@@ -281,7 +274,9 @@ open (`block`), null lets it end. The endpoint answers within `stop_handler.wait
 `/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
-input's); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
+input's), and `late: true` when the runner makes it after its SessionStart passed (its
+context goes nowhere, so the endpoint keeps a reporting child's duty line for the next
+prompt's answer); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
 origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
 can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
 hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint

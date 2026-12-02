@@ -2,6 +2,29 @@
 
 ## 0.1.5 (unreleased)
 
+- Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
+  so its trust screen does not hold the session or write a saved trust choice; an
+  explicit no-trust choice is refused for that target. Grok's startup probe found only
+  its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
+  session of its own launches a child preset, its invocation minted and turns' report
+  duty stamped with the target `caller`, and reads its checked report with
+  `wait_report(request_id, timeout_s=...)` (`passed`, `nothing-found`, `failed`,
+  `child-gone` or `pending`) through turns' kept end. A child that reports to its caller
+  runs only this way; a fork, or a child that reports to a parent, is refused with no
+  parent. Its `[defaults.child.NAME]` turns it on for no launch and changes only the
+  keys `launch_child` launches it with.
+- A child preset's `headless` target is built: a session child runs in the first place
+  of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
+  run and headless elsewhere. A headless child is ended through its process tree.
+- The launcher ends a process tree with the core's `moxi.proc.end_tree`; its own copy is
+  gone.
+- Interface 4's headless resume and end are removed: `continue_headless`, `run_log`,
+  `end_headless`, `Ended` and `NotHeadless`, and the `headless` module. A caller reads a
+  headless child's answer through `launch_child` and `wait_report` instead. Interface 4
+  keeps a request's `stamps` (still kept in the launch's values), `turn_result_path`,
+  `child_env` and `settable_rows`. `moxi launcher queue remove --end` ends a headless
+  run's tree with `queue.end_tree`.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

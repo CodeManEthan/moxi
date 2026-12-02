@@ -1409,6 +1409,48 @@ def test_identity_of_no_pid_is_none():
     assert proc.identity(-5) is None
 
 
+def _tree(tmp_path: Path) -> tuple[subprocess.Popen, int]:
+    """A child in a session of its own that starts a grandchild and writes its pid."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = textwrap.dedent(f"""
+        import subprocess, sys, time
+        g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        open({str(pid_file)!r}, "w").write(str(g.pid))
+        time.sleep(60)
+    """)
+    options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+               if sys.platform == "win32" else {"start_new_session": True})
+    child = subprocess.Popen([PY, "-c", script], **options)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not (pid_file.exists() and pid_file.read_text()):
+        assert time.monotonic() < deadline, "the grandchild never started"
+        time.sleep(0.05)
+    return child, int(pid_file.read_text())
+
+
+def test_end_tree_ends_a_process_and_its_grandchild(tmp_path):
+    child, grandchild = _tree(tmp_path)
+    below = proc.identity(grandchild)
+    proc.end_tree(proc.identity(child.pid), grace_s=1.0, reap=False)
+    child.wait(timeout=PROC_WAIT_S)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while below is not None and proc.alive(below):
+        assert time.monotonic() < deadline, "the grandchild still runs"
+        time.sleep(0.05)
+
+
+def test_end_tree_leaves_a_pid_whose_start_time_no_longer_matches(tmp_path):
+    child, grandchild = _tree(tmp_path)
+    try:
+        ident = proc.identity(child.pid)
+        proc.end_tree(proc.ProcId(ident.pid, ident.started - 1000))
+        time.sleep(0.2)
+        assert child.poll() is None and proc.identity(grandchild) is not None
+    finally:
+        proc.end_tree(proc.identity(child.pid), reap=False)
+        child.wait(timeout=PROC_WAIT_S)
+
+
 def test_procid_is_frozen():
     ident = proc.ProcId(1, 2.0)
     with pytest.raises(AttributeError):

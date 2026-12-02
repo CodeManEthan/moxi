@@ -208,8 +208,8 @@ def test_discovery_ends_a_live_child_whose_parent_endpoint_crashed(
     monkeypatch.setattr(live, "alive", lambda row: row.request_id == "child")
     monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
     ended = []
-    monkeypatch.setattr(firing, "end_child",
-                        lambda row: ended.append(row.request_id) or "exited")
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row: ended.append(row.request_id))
     rig.plan(slots={})
     assert discover(conn) == []
     assert ended == ["child"] and parent.request_id == "parent" and child.child_of == \

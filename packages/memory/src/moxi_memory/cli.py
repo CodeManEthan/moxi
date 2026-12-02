@@ -183,7 +183,8 @@ def _search(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
-            "hits": [{"harness": h.harness, "session_id": h.session_id,
+            "hits": [{"harness": h.harness, "held_in": h.held_in,
+                      "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -206,7 +207,10 @@ def _search(args, out, prog: str) -> int:
         if n > 1 and not hit.every_word and result.hits[n - 2].every_word:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
-        print(f"{n}. {hit.harness}  {hit.session_id}  {show(hit.time)}  "
+        harness_label = (f"{hit.harness} {hit.held_in}"
+                         if hit.held_in in ("cowork", "uploaded")
+                         else hit.harness)
+        print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
         print(f"   {hit.snippet}", file=out)
     if first is not None:
@@ -436,7 +440,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--scratch", action="store_true",
                    help="search sessions launched as scratch too")
     p.add_argument("--forks", action="store_true",
-                   help="search sessions launched as forks of another session too")
+                   help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
     p.add_argument("--json", action="store_true", help="print one JSON object")

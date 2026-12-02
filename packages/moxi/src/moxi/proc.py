@@ -19,7 +19,8 @@
   lifeline) calls to stop when its parent goes, and `lifeline_kind` tells such a child
   which lifeline it holds, without reading stdin.
 - `identity` and `alive` name a process by its pid and start time, so a pid the system
-  has given to another process since never matches.
+  has given to another process since never matches. `end_tree` ends the process such an
+  identity names and every descendant, TERM first, then KILL.
 - `process_env` reads another process's environment as it was started, where the system
   lets one: Linux and macOS. `cmdline` reads its command line, on Windows too.
 - `status` says how a detached child this process started ended.
@@ -161,7 +162,7 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
                 out, err = _end_run(proc, job, tag, first_signal=first_signal,
                                     grace_s=grace_s)
             else:
-                out, err = _end_tree(proc, job, first_signal=first_signal,
+                out, err = _end_timed_out(proc, job, first_signal=first_signal,
                                      grace_s=grace_s)
             raise subprocess.TimeoutExpired(proc.args, timeout_s, output=out,
                                             stderr=err) from None
@@ -274,7 +275,7 @@ def _output_file(output: str | os.PathLike) -> int:
                    0o600)
 
 
-def _end_tree(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
+def _end_timed_out(proc: subprocess.Popen, job, *, first_signal: str = "SIGTERM",
               grace_s: float | None = None) -> tuple:
     """Kill a timed-out child's whole tree and collect what it wrote.
 
@@ -895,21 +896,13 @@ def _end_watchdog(watchdog: subprocess.Popen) -> None:
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
-    """SIGKILL a child and its descendants, the child first so it starts no more, and
-    reap the child."""
-    import psutil
-
-    try:
-        below = psutil.Process(proc.pid).children(recursive=True)
-    except psutil.Error:
-        below = []
+    """End a child and its descendants at once with `end_tree` (no grace), the child
+    first so it starts no more, and reap the child."""
+    root = identity(proc.pid)
+    if root is not None:
+        end_tree(root, grace_s=0, reap=False)
     if proc.poll() is None:
         proc.kill()
-    for process in below:
-        try:
-            process.kill()  # psutil checks the pid still names the process it found
-        except psutil.Error:
-            pass
     proc.wait()
 
 
@@ -1198,6 +1191,62 @@ def alive(proc: ProcId) -> bool:
                 and found.status() != psutil.STATUS_ZOMBIE)
     except psutil.Error:
         return False
+
+
+def end_tree(root: ProcId, *, grace_s: float | None = None, reap: bool = True) -> None:
+    """End the process `root` names and every descendant, on every system: TERM first,
+    then KILL to whatever is left after `grace_s` seconds (`KILL_GRACE` when None).
+    Nothing is signalled when `root`'s pid no longer names that process, so a pid given
+    to another process since is never touched.
+
+    On Linux and macOS a root that leads its own process group (a detached or headless
+    start) has its group signalled too, for a member that left the tree; on Windows
+    each descendant found from the pid is ended, the root first so it starts no more.
+    With `reap` false, a root that is this process's child is left for its caller to
+    read; else it is reaped, so it leaves no zombie that reads alive."""
+    import time
+
+    import psutil
+
+    if not alive(root):
+        return
+    grace_s = KILL_GRACE if grace_s is None else grace_s
+    try:
+        top = psutil.Process(root.pid)
+        below = top.children(recursive=True)
+    except psutil.Error:
+        top, below = None, []
+    members = ([top] if top is not None else []) + below
+    if not _WINDOWS:
+        _signal_group(root.pid, _sig("SIGTERM"))
+    for item in members:
+        _quiet(item.terminate)
+    deadline = time.monotonic() + grace_s
+
+    def left() -> bool:
+        return alive(root) or any(_quiet(item.is_running) for item in below)
+
+    while time.monotonic() < deadline and left():
+        time.sleep(0.05)
+    if not _WINDOWS and left():
+        _signal_group(root.pid, _sig("SIGKILL"))
+    for item in ([top] if top is not None and alive(root) else []) + below:
+        _quiet(item.kill)
+    if reap and not _WINDOWS:
+        try:
+            os.waitpid(root.pid, os.WNOHANG)
+        except (ChildProcessError, OSError):
+            pass
+
+
+def _quiet(call):
+    """`call()`, or None when the process it reads has gone."""
+    import psutil
+
+    try:
+        return call()
+    except psutil.Error:
+        return None
 
 
 # -- environment and command line ---------------------------------------------------------
@@ -1608,5 +1657,5 @@ def _pairs(entries) -> dict[str, str]:
 
 
 __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "tie", "Handle",
-           "exec_env", "lifeline", "lifeline_kind", "identity", "alive", "process_env", "cmdline",
-           "status", "parent"]
+           "exec_env", "lifeline", "lifeline_kind", "identity", "alive", "end_tree", "process_env",
+           "cmdline", "status", "parent"]
