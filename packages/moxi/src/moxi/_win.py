@@ -25,7 +25,6 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `is_below_normal()` says whether this process runs below the normal priority class.
 - `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
   and `close_handle(handle)` open, wait on, end and close one process's handle.
-- `resume_process(pid)` lets a process started with `CREATE_SUSPENDED` run.
 
 The module-level imports are the standard library only, and so is everything `Job` and
 `is_below_normal` reach: a copy of this file is loaded by path where no `moxi` package
@@ -78,9 +77,6 @@ _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _IDLE_PRIORITY_CLASS = 0x00000040
 #: Job accounting counts time in units of 100 ns.
 _TICKS_PER_S = 10_000_000
-_RESUME_FAILED = 0xFFFFFFFF
-#: The process-creation flag that starts a process with its main thread suspended.
-CREATE_SUSPENDED = _CREATE_SUSPENDED
 
 _api = None
 
@@ -685,42 +681,6 @@ def terminate_process(handle: int) -> None:
 def close_handle(handle: int) -> None:
     """Close `handle`."""
     _bind().CloseHandle(handle)
-
-
-def resume_process(pid: int) -> None:
-    """Let a process started with `CREATE_SUSPENDED` run: resume each of its threads.
-
-    A process started suspended has one thread, its main thread, until it runs. Raises
-    `OSError` when the system's thread list can't be read, a thread can't be resumed,
-    or the process has no thread.
-    """
-    api = _bind()
-    ctypes = api.ctypes
-    snapshot = api.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
-    if snapshot is None or snapshot == ctypes.c_void_p(-1).value:
-        raise _error("CreateToolhelp32Snapshot")
-    resumed = 0
-    try:
-        entry = api.THREADENTRY32()
-        entry.dwSize = ctypes.sizeof(entry)
-        more = api.Thread32First(snapshot, ctypes.byref(entry))
-        while more:
-            if entry.th32OwnerProcessID == pid:
-                thread = api.OpenThread(_THREAD_SUSPEND_RESUME, False,  # noqa: FBT003 -- Win32 API arguments are positional
-                                        entry.th32ThreadID)
-                if not thread:
-                    raise _error(f"opening thread {entry.th32ThreadID} of process {pid}")
-                try:
-                    if api.ResumeThread(thread) == _RESUME_FAILED:
-                        raise _error(f"resuming thread {entry.th32ThreadID} of process {pid}")
-                finally:
-                    api.CloseHandle(thread)
-                resumed += 1
-            more = api.Thread32Next(snapshot, ctypes.byref(entry))
-    finally:
-        api.CloseHandle(snapshot)
-    if not resumed:
-        raise OSError(f"process {pid} has no thread to resume")
 
 
 # -- Job Objects --------------------------------------------------------------------------

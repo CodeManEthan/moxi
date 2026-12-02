@@ -603,13 +603,19 @@ class _FakeWindowsChild:
 
 
 def _fake_windows(monkeypatch, *, resume_fails=False):
+    """Windows' `Job` and Win32 calls faked, keeping `Job.start` as it is."""
     from moxi import _win
 
     events = []
+    job_start = _win.Job.start
 
     class FakeJob:
         def __init__(self, *, kill_on_close=False, breakaway=False):
             events.append(("job", kill_on_close))
+
+        def start(self, args, **options):
+            events.append(("job start", args))
+            return job_start(self, args, **options)
 
         def assign(self, pid):
             events.append(("assign", pid))
@@ -617,20 +623,20 @@ def _fake_windows(monkeypatch, *, resume_fails=False):
         def close(self):
             events.append(("close job",))
 
-    def resume_process(pid):
+    def resume(pid):
         events.append(("resume", pid))
         if resume_fails:
             raise PermissionError("resuming refused")
 
     monkeypatch.setattr(proc, "_WINDOWS", True)
     monkeypatch.setattr(_win, "Job", FakeJob)
-    monkeypatch.setattr(_win, "resume_process", resume_process)
-    monkeypatch.setattr(proc.subprocess, "Popen",
+    monkeypatch.setattr(_win, "_resume", resume)
+    monkeypatch.setattr(subprocess, "Popen",
                         lambda args, **options: _FakeWindowsChild(events, args, **options))
     return events, FakeJob
 
 
-def test_tie_on_windows_starts_the_child_suspended_and_lets_it_run_once_in_its_job(
+def test_tie_on_windows_starts_the_child_through_its_job_and_lets_it_run_once_in_it(
         monkeypatch):
     from moxi import _win
 
@@ -639,7 +645,8 @@ def test_tie_on_windows_starts_the_child_suspended_and_lets_it_run_once_in_its_j
     child = proc.tie(["server", "--port", "0"], creationflags=group, cwd="somewhere")
     assert events == [
         ("job", True),
-        ("start", ["server", "--port", "0"], group | _win.CREATE_SUSPENDED),
+        ("job start", ["server", "--port", "0"]),
+        ("start", ["server", "--port", "0"], group | _win._CREATE_SUSPENDED),
         ("assign", 4242),
         ("resume", 4242),
     ]

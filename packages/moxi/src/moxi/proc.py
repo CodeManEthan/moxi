@@ -449,29 +449,21 @@ def tie(args, /, **options) -> subprocess.Popen:
     watchdog as `watchdog`. A watchdog that fails to start has the child and its
     descendants killed and `OSError` raised.
 
-    Windows: the child is started suspended (`CREATE_SUSPENDED` is added to the
-    caller's `creationflags`), put in a kill-on-close Job Object and only then let
-    run, so it and every process it starts are in the job from its first instruction,
-    a launcher's real program included. The lifeline is the `Job`: `close()` or this
-    process's death ends the job's processes. When the child can't be put in the job
-    or let run, it is ended and the error raised.
+    Windows: the child is started by `Job.start` of a kill-on-close Job Object:
+    suspended (`CREATE_SUSPENDED` is added to the caller's `creationflags`), put in the
+    job and only then let run, so it and every process it starts are in the job from
+    its first instruction, a launcher's real program included. The lifeline is the
+    `Job`: `close()` or this process's death ends the job's processes. When the child
+    can't be put in the job or let run, it is ended, the job closed and the error
+    raised.
     """
     if _WINDOWS:
         from . import _win
 
-        flags = options.pop("creationflags", 0) | _win.CREATE_SUSPENDED
         job = _win.Job(kill_on_close=True)
         try:
-            proc = subprocess.Popen(args, creationflags=flags, **options)
+            proc = job.start(args, **options)
         except BaseException:
-            job.close()
-            raise
-        try:
-            job.assign(proc.pid)
-            _win.resume_process(proc.pid)
-        except BaseException:
-            proc.kill()
-            proc.wait()
             job.close()
             raise
         proc.lifeline = job
