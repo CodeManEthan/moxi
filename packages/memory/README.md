@@ -661,8 +661,18 @@ subconscious's tool list (read and search, `moxi memory search`, `moxi sessions 
 and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
 cap (120 seconds, past which the launcher ends the headless session). Change any of them
 for chat recall alone in `[defaults.child.chat-recall]` of the launcher's presets, its
-model included (`model = "..."`). `moxi launcher presets show child.chat-recall` shows the
-preset as resolved.
+model included; the keys you leave out keep the shipped values:
+
+```toml
+[defaults.child.chat-recall]
+model = "haiku"
+hold_cap_s = 60
+```
+
+Since chat recall reports to the tool that launched it, that table turns it on for no
+other launch. Don't name it in a seat's or project's nested tables or with `--child`:
+the launcher refuses that launch (`child-no-caller`). `moxi launcher presets show
+child.chat-recall` shows the shipped preset as resolved.
 
 **When the launcher refuses.** A launcher without interface 5 is `skipped: no-launcher`.
 A launch the launcher refuses or ends at once (the preset's harness has no headless

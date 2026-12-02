@@ -190,6 +190,28 @@ def test_chat_recall_reports_to_its_caller_only():
     assert caught.value.code == "child-no-caller"
 
 
+def test_defaults_change_chat_recall_and_leave_every_other_launch_alone(monkeypatch,
+                                                                          tmp_path):
+    caller = pytest.importorskip("moxi_launcher.caller")
+    presets = pytest.importorskip("moxi_launcher.presets")
+    entry = SimpleNamespace(module="memory", name="memory", target="moxi_memory:presets.toml")
+    monkeypatch.setattr(children, "_module_entries",
+                        lambda given: list(given) if given is not None else [entry])
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[defaults.child.chat-recall]\nmodel = "haiku"\nhold_cap_s = 60\n',
+                    encoding="utf-8")
+    child, _harness = caller.resolve("chat-recall", parent_row=None,
+                                     available=lambda module: True)
+    settings = child.settings
+    assert settings["rows"]["model"] == "haiku" and settings["hold_cap_s"] == 60
+    assert settings["rows"]["run_limit_calls"] == 8 and settings["report"]["to"] == "caller"
+    plain = presets.resolve(presets.Request(cwd=str(tmp_path)), presets=presets.read(),
+                            available=lambda module: True)
+    assert plain.children == ()
+    assert [p.code for p in presets.check(available=lambda module: True) if p.code] == []
+
+
 def test_memory_declares_the_preset_and_the_session_kind():
     pyproject = tomllib.loads(
         (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))

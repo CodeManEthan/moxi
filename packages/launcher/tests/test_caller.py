@@ -93,6 +93,17 @@ def test_a_fresh_caller_child_launches_headless_with_its_duty_and_context():
     assert (duty["tries"], duty["nothing_found"]) == (2, "NOTHING")
 
 
+def test_defaults_change_a_callers_child_and_turn_it_on_for_no_launch():
+    write(RECALL + '\n[defaults.child.recall]\nmodel = "haiku"\nhold_cap_s = 30\n')
+    got, launched = launch()
+    [request] = launched.requests
+    assert request.typed["model"] == "haiku" and request.wall_clock_s == 30
+    assert got.end is None
+    plain = presets.resolve(presets.Request(cwd="/work"), presets=presets.read(),
+                            available=every)
+    assert plain.children == ()
+
+
 def test_a_caller_childs_row_reads_kind_child_with_no_parent(tmp_path):
     with contextlib.closing(store.connect()) as conn:
         row = store.insert(conn, request_id="r1", by="memory", harness="claude",

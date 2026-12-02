@@ -358,6 +358,48 @@ def test_defaults_turn_a_child_on_for_every_launch(slots_run):
     assert got.children[0].settings["hold_cap_s"] == 60
 
 
+#: A child only a caller launches, changed in `[defaults]`.
+CALLERS = """
+[child.recall]
+start = "fresh"
+context = "prompt"
+target = ["headless"]
+brief = "Find it."
+lifetime = "until-report"
+
+[child.recall.report]
+to = "caller"
+
+[defaults.child.recall]
+model = "haiku"
+
+[seat.plain]
+harness = "claude"
+identity = "plain"
+"""
+
+
+def test_defaults_turn_on_no_child_that_reports_to_its_caller(slots_run):
+    assert launch(CALLERS, seat="plain").children == ()
+    assert launch(CALLERS).children == ()
+
+
+@pytest.mark.parametrize("text, typed", [
+    (CALLERS, ("recall",)), (CALLERS + "\n[seat.plain.child.recall]\n", ())])
+def test_a_callers_child_a_preset_or_the_command_line_names_is_refused(slots_run, text,
+                                                                         typed):
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(text, seat="plain", children=typed)
+    assert caught.value.code == "child-no-caller"
+
+
+def test_check_reads_a_callers_child_in_defaults_as_its_callers_layer(slots_run):
+    write(CALLERS)
+    assert [p for p in presets.check(available=every) if p.code] == []
+    write(CALLERS.replace('model = "haiku"', 'hold_s = 0'))
+    assert [p.code for p in presets.check(available=every) if p.code] == ["child-key"]
+
+
 def test_the_command_line_turns_one_on_by_name_with_its_saved_settings(slots_run):
     got = launch(seat="plain", children=("other",))
     assert [c.preset for c in got.children] == ["other", "probe"]

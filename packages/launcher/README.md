@@ -529,7 +529,9 @@ A child is on for a launch when its name is in the launch's nested tables:
 `[defaults.child.NAME]` for every launch, or `--child NAME` (repeatable) for one launch
 with its saved settings. `--leave-out child.NAME` takes one out. The layers resolve as
 rows do: the saved preset, then `[defaults.child.NAME]`, then the preset's nested table.
-An empty nested table turns the child on as saved. Installing a module that ships a child
+An empty nested table turns the child on as saved. A child that reports to its caller is
+the exception: `[defaults.child.NAME]` turns it on for no launch and only changes the
+keys `launch_child` launches it with. Installing a module that ships a child
 preset turns nothing on. An attachment cannot set `from`; inheritance belongs to the
 top-level definition. The page and launcher API can save or detach attachments under
 defaults, seats and project presets. Saving a seat or project may change its flat rows and
@@ -776,8 +778,9 @@ set; a declined brief, a refused launch or a failed one is the result at once, w
 `end` `declined` or `launch-failed`. It raises the child's refusal with nothing launched:
 `child-no-parent` for a fork or a child that reports to a parent with no `parent`, and
 `child-key` for a child that reports to a parent or runs as a subagent. A child whose
-`report.to` is `caller` runs only this way: on in a launch's nested tables or with
-`--child` it is refused `child-no-caller`. `wait_report(request_id, timeout_s=...)` reads
+`report.to` is `caller` runs only this way: on in a preset's nested tables or with
+`--child` it is refused `child-no-caller`, and its `[defaults.child.NAME]` turns it on
+for no launch, so that table is where a user changes its keys. `wait_report(request_id, timeout_s=...)` reads
 that child's report through turns (`turns.kept_report`): a `Report` whose `outcome` is
 `passed` with its `text`, `nothing-found`, `failed`, `child-gone` (the launch ended with
 no kept end) or `pending` (still running at the timeout). A kept end read is acked, so

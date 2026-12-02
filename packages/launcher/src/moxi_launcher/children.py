@@ -26,7 +26,10 @@ nested settings: `[defaults.child.NAME]` (every launch), the named preset's
 `--leave-out child.NAME` takes one out. Layers resolve as rows do, each later one
 winning key by key: the saved child preset, `[defaults.child.NAME]`, the preset's
 `child.NAME`. The command line turns a child on by name only. Moxi ships no child turned
-on.
+on. A child that reports to its caller runs only through `launch_child`, so
+`[defaults.child.NAME]` turns it on for no launch: it is the layer `launch_child` reads
+over the saved preset. Named in a preset's nested table or with `--child`, it is refused
+(`child-no-caller`).
 
 **The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general; a child
 preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
@@ -912,6 +915,12 @@ def nested(table: Mapping[str, object] | None) -> dict[str, Mapping[str, object]
             for name, value in held.items()}
 
 
+def reports_to_caller(values: Mapping[str, object]) -> bool:
+    """Whether a child's values send its report to the caller that launched it."""
+    report = values.get("report")
+    return isinstance(report, Mapping) and report.get("to") == "caller"
+
+
 def resolve_on(cat: Catalogue, *, harness: str,
                defaults: Mapping[str, Mapping[str, object]] | None = None,
                preset: Mapping[str, Mapping[str, object]] | None = None,
@@ -924,8 +933,10 @@ def resolve_on(cat: Catalogue, *, harness: str,
     saved preset, `[defaults.child.NAME]`, the preset's `child.NAME`) and checked.
     `defaults` and `preset` are the nested tables (`nested`); `typed` the names `--child`
     turns on; `left_out` the launch's `--leave-out` names, of which `child.NAME` takes one
-    out. `has_parent_name` is None when checking presets without resolving a launch.
-    Raises `ChildRefused`."""
+    out. A child that reports to its caller and is named only in `defaults` is not on:
+    no launch here has a caller, and that table is the layer `launch_child` reads over
+    the saved preset. `has_parent_name` is None when checking presets without resolving a
+    launch. Raises `ChildRefused`."""
     defaults = dict(defaults or {})
     preset = dict(preset or {})
     dropped = {n[len(LEAVE_OUT_PREFIX):] for n in left_out if n.startswith(LEAVE_OUT_PREFIX)}
@@ -938,6 +949,8 @@ def resolve_on(cat: Catalogue, *, harness: str,
     for name in names:
         saved = cat.resolved(name)
         values = merge(merge(saved.values, defaults.get(name, {})), preset.get(name, {}))
+        if name not in preset and name not in typed and reports_to_caller(values):
+            continue
         out.append(check_child(name, values, harness, available=available,
                                conditions=conditions, parent=parent,
                                has_parent_name=has_parent_name,
@@ -986,7 +999,7 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
 __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
            "REPORT_KEYS", "FORK_ROWS", "NO_CHILDREN", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
            "Child", "shipped", "Catalogue", "merge", "check_child", "check_child_keys",
-           "check_child_problems", "needs", "nested", "runs_children",
+           "check_child_problems", "needs", "nested", "reports_to_caller", "runs_children",
            "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
            "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
            "build_brief", "session_name", "codex_hook_bounds", "target_here"]

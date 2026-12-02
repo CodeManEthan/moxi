@@ -8,7 +8,8 @@
   `wait_report(request_id, timeout_s=...)` (`passed`, `nothing-found`, `failed`,
   `child-gone` or `pending`) through turns' kept end. A child that reports to its caller
   runs only this way; a fork, or a child that reports to a parent, is refused with no
-  parent.
+  parent. Its `[defaults.child.NAME]` turns it on for no launch and changes only the
+  keys `launch_child` launches it with.
 - A child preset's `headless` target is built: a session child runs in the first place
   of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
   run and headless elsewhere. A headless child is ended through its process tree.
