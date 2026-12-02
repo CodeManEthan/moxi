@@ -6,9 +6,10 @@ is asked: turns' endpoint reads this module when it starts, and imports each fun
 its own thread at its first ask.
 
 The ready recorder observes `ready`, `gone` and `load` (its answer is ignored). The
-Codex seat listener and the handoff pointer answer `start`, the event whose answers turns
-adds to start context; turns asks them only when the launcher is on its `start.order`, and
-joins their answers in the order below. The child rows (`listen_children`) fire a launch's
+Codex seat listener, the handoff pointer and the line for each child that starts only
+when asked answer `start`, the event whose answers turns adds to start context; turns
+asks them only when the launcher is on its `start.order`, and joins their answers in the
+order below. The child rows (`listen_children`) fire a launch's
 children at its prompts, with the `prompt` row's own bound (`wait_ms`), and end them at a
 child's `turn`, a parent's `invocation` and a parent's `gone`.
 
@@ -46,6 +47,7 @@ LISTENERS = (
     (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
     (("start",), "moxi_launcher.listen_codex:answer"),
     (("start",), "moxi_launcher.listen_handoff:answer"),
+    (("start",), "moxi_launcher.listen_children:start"),
     (("prompt",), "moxi_launcher.listen_children:prompt",
      {"wait_ms": "moxi_launcher.listen_children:wait_ms",
       "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),

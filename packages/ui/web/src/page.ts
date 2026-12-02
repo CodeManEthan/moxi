@@ -65,13 +65,14 @@ const STYLES = css`
   .grid { display: grid; gap: calc(var(--moxi-gap) * 2); grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
           margin-bottom: calc(var(--moxi-gap) * 3); }
   .list { display: grid; gap: var(--moxi-gap); margin-bottom: calc(var(--moxi-gap) * 3); }
-  .card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--moxi-border);
+  .card { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--moxi-border-strong);
           border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised); }
   .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--moxi-gap); }
   .head .grow { flex: 1; }
   .dim { color: var(--moxi-text-dim); }
   .small { font-size: var(--moxi-font-size-sm); }
-  .tag { padding: 0 6px; border-radius: var(--moxi-radius); font-size: var(--moxi-font-size-sm); }
+  .tag { padding: 0 6px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
+         font-size: var(--moxi-font-size-sm); }
   .ok { color: var(--moxi-ok); }
   .off { color: var(--moxi-text-dim); }
   .warn { color: var(--moxi-warn); }
@@ -86,13 +87,15 @@ const STYLES = css`
   button:hover:not(:disabled) { background: var(--moxi-bg-hover); }
   button:disabled { cursor: progress; }
   :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
-  ul.rows { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
-  ul.rows li { display: grid; gap: 2px; padding: 4px 8px; border-left: 3px solid var(--moxi-border); }
+  ul.rows { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+  ul.rows li { display: grid; gap: 2px; padding: 6px 8px; border-left: 3px solid var(--moxi-border); }
+  ul.rows li + li { border-top: 1px solid var(--moxi-border); }
   ul.rows li.ok { border-left-color: var(--moxi-ok); }
   ul.rows li.warn { border-left-color: var(--moxi-warn); }
   ul.rows li.fail { border-left-color: var(--moxi-error); }
   ul.rows li > * { color: var(--moxi-text); }
-  .problem { padding: 8px 12px; border-radius: var(--moxi-radius); background: var(--moxi-error-soft); color: var(--moxi-error); }
+  .problem { padding: 8px 12px; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius);
+             background: var(--moxi-error-soft); color: var(--moxi-error); }
 `;
 
 /** The `Reading…` line a block's card shows until the block placed in `host` first takes
