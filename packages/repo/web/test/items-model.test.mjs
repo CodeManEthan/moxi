@@ -4,7 +4,7 @@ import test from "node:test";
 import { FOLD_PAST, foldedLine, itemsOf, repoItems, runnable, timeWords, verdict } from "../src/items-model.ts";
 import { AT, event, HOME, piece, problem, record, repo, spec, T, TODAY, UTC, value } from "./fixtures.mjs";
 
-const opts = { home: HOME, today: TODAY, clock: UTC };
+const opts = { home: HOME, today: TODAY, times: UTC };
 const one = (row) => {
   const items = repoItems(row, opts);
   assert.equal(items.length, 1, JSON.stringify(items.map((item) => item.title)));
@@ -255,7 +255,7 @@ test("items: needs first, oldest first, no time after a time, a gone repo last",
   const later = repo({ project: "b", records: [record({ piece: "p/x", at: AT("17:00") })] });
   const earlier = repo({ project: "c", records: [record({ piece: "p/y", at: AT("09:00") })] });
   const untimed = repo({ project: "d", problems: [problem({ detail: "no time" })] });
-  const items = itemsOf(value({ repos: [gone, warned, later, untimed, earlier] }), { home: HOME, clock: UTC });
+  const items = itemsOf(value({ repos: [gone, warned, later, untimed, earlier] }), { home: HOME, times: UTC });
   assert.deepEqual(items.map((item) => item.name), ["c", "b", "d", "w", "q"]);
 });
 
@@ -264,7 +264,7 @@ test("items: one that refuses every commit leads the needs, with no time and bef
   const earlier = repo({ project: "c", records: [record({ piece: "p/y", at: AT("09:00") })] });
   const refusing = repo({ project: "lumen-docs", problems: [LEFT] });
   const quiet = repo({ project: "x", problems: [{ ...LEFT, event: "post-commit" }] });
-  const items = itemsOf(value({ repos: [later, quiet, earlier, refusing] }), { home: HOME, clock: UTC });
+  const items = itemsOf(value({ repos: [later, quiet, earlier, refusing] }), { home: HOME, times: UTC });
   assert.deepEqual(items.map((item) => item.name), ["lumen-docs", "c", "b", "x"]);
   assert.equal(items[0].time, null);
 });
@@ -274,7 +274,7 @@ test("the verdict's words", () => {
   const warn = repo({ project: "b", problems: [problem({ state: "warn" })] });
   const twoNeeds = repo({ project: "c", problems: [problem(), problem()] });
   const of = (repos) => {
-    const v = verdict(itemsOf(value({ repos }), { clock: UTC }), repos);
+    const v = verdict(itemsOf(value({ repos }), { times: UTC }), repos);
     return [v.head, v.rest, v.heavy];
   };
   assert.deepEqual(of([need]), ["1 thing needs you", null, true]);
@@ -293,14 +293,14 @@ test("the verdict's words", () => {
 test("past five items the warnings fold to one line", () => {
   const repos = [repo({ project: "a", problems: [problem(), problem(), problem(), problem()] }),
                  repo({ project: "b", problems: [problem({ state: "warn" }), problem({ state: "warn" })] })];
-  const v = verdict(itemsOf(value({ repos }), { clock: UTC }), repos);
+  const v = verdict(itemsOf(value({ repos }), { times: UTC }), repos);
   assert.equal(FOLD_PAST, 5);
   assert.equal(v.shown.length, 4);
   assert.equal(v.folded.length, 2);
   assert.equal(foldedLine(v), "2 warnings");
   const five = [repo({ project: "a", problems: [problem(), problem(), problem(), problem({ state: "warn" }),
                                                 problem({ state: "warn" })] })];
-  const kept = verdict(itemsOf(value({ repos: five }), { clock: UTC }), five);
+  const kept = verdict(itemsOf(value({ repos: five }), { times: UTC }), five);
   assert.equal(kept.shown.length, 5);
   assert.equal(foldedLine(kept), null);
 });

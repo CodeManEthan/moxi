@@ -33,5 +33,6 @@ export function moduleRow(fields = {}) {
 }
 
 export function rows(list, fields = {}) {
-  return { state: "up", detail: null, at: "2026-11-03T10:05:00Z", rows: list, problems: [], ...fields };
+  return { state: "up", detail: null, at: "2026-11-03T10:05:00Z", rows: list, problems: [], in_machine_zone: true,
+           ...fields };
 }

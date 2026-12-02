@@ -20,6 +20,11 @@
   Requires moxi-turns 0.2.12.
 - A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
   (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
+- Every time comms shows follows the core's time zone and clock settings: the CLI's
+  history and wrapper rows, the held and frame lines, the lowering and listener
+  notices, mail status and the teller's words, and the page's times, which now go
+  through ui's shared formatter (moxi-ui 0.2.9 or later). Days on the page are cut
+  in the shown zone. The MCP history rows keep ISO UTC, as ruled.
 
 - Mail status names a session's harness from the core harness table. Its Claude adapter
   now reads `Claude Code`, matching the product's display name.

@@ -19,6 +19,10 @@
   `TimeSettings` and `TimeSpan` types in `client.d.ts`. The forms are the core's, held to
   the core's `time_cases.json` by ui's Node test; a zone the browser doesn't know, or none
   on the root, is shown in the browser's own zone.
+- The reachability band, offline page, Phone settings, Health row and Settings save line
+  use those page time forms. `moxi ui status`, the ui doctor rows, `moxi ui gateway
+  devices` and the gateway's plain-text log use the core forms. Stored audit rows and
+  `--json` output keep their UTC stamps.
 - `GET /m/ui/api/times` gives `{"zone", "clock"}` as the shell resolves them now. When
   Settings saves a core `time.*` key it reads the route and sets the root's two
   attributes, so the tab's times follow at their next drawing.

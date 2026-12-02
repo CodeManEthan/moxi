@@ -25,7 +25,7 @@ import pytest
 from moxi import modules
 from moxi import proc
 
-from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -215,6 +215,45 @@ def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     assert "search" in answer["codex"] and "search" not in answer["claude"]
 
 
+def catalog_children() -> dict[str, dict | None]:
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and said["state"] == "up"
+    return {h["name"]: h["child"] for h in said["harnesses"]}
+
+
+def runs_no_child(harness: str) -> bool:
+    """Whether the child checker refuses a child on `harness` for the harness alone."""
+    problems = children.check_child_problems(
+        "kid", {"route": "subagent"}, harness, available=lambda _: True,
+        conditions=lambda _: True)
+    return any(p.code == "child-needs" and "cannot run on" in p.problem for p in problems)
+
+
+def test_the_catalog_sends_no_child_form_for_a_harness_that_runs_no_children():
+    child = catalog_children()
+    assert child["codex"] is None and runs_no_child("codex")
+    assert child["claude"]["definition_fields"] and not runs_no_child("claude")
+
+
+def test_the_catalog_and_the_child_checker_read_one_list_of_harnesses_without_children(
+        monkeypatch):
+    monkeypatch.setattr(children, "NO_CHILDREN", frozenset({"grok"}))
+    child = catalog_children()
+    assert child["grok"] is None and runs_no_child("grok")
+    assert child["codex"] is not None and not runs_no_child("codex")
+
+
+def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_children():
+    status, said, _ = get("/api/catalog")
+    assert status == 200
+    keys = said["child_keys"]
+    assert [f["name"] for f in keys["definition_fields"]] == list(children.KEYS)
+    assert [f["name"] for f in keys["report_fields"]] == list(children.REPORT_KEYS)
+    claude = catalog_children()["claude"]
+    assert keys["definition_fields"] == claude["definition_fields"]
+    assert keys["report_fields"] == claude["report_fields"]
+
+
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     claude = catalog_answer()["claude"]
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
@@ -260,7 +299,7 @@ def test_a_failed_catalog_read_says_only_the_class(monkeypatch):
     status, said, raw = get("/api/catalog")
     assert status == 200 and said == {
         "state": "error", "detail": pagehandlers.UNEXPECTED.format("RuntimeError"),
-        "harnesses": [], "harness_names": {}}
+        "harnesses": [], "harness_names": {}, "child_keys": None}
     assert b"someone" not in raw
 
 
