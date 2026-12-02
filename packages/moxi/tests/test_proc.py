@@ -688,7 +688,7 @@ def test_handle_waits_and_reports_the_end_of_a_real_child(tmp_path):
     try:
         ident = proc.identity(child.pid)
         with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
-            if sys.platform != "win32":
+            if sys.platform == "darwin" or _has_pidfds():
                 assert handle.fileno() >= 0
             assert not handle.ended()
             assert not handle.wait(0.2)
@@ -734,6 +734,65 @@ def test_handle_refuses_a_wrong_start_time_and_a_missing_pid():
     finally:
         child.kill()
         child.wait()
+
+
+def _has_pidfds() -> bool:
+    import signal
+
+    return (sys.platform.startswith("linux") and hasattr(os, "pidfd_open")
+            and hasattr(signal, "pidfd_send_signal"))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+@pytest.mark.parametrize("missing", ["python", "kernel"])
+def test_handle_without_pidfds_polls_its_process_and_ends_it_by_pid(
+        tmp_path, monkeypatch, missing):
+    import errno
+
+    if missing == "python":
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    else:
+        def no_syscall(pid, flags=0):
+            raise OSError(errno.ENOSYS, "Function not implemented")
+
+        monkeypatch.setattr(os, "pidfd_open", no_syscall, raising=False)
+    stubborn = """
+        import signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("ready", flush=True)
+        time.sleep(60)
+    """
+    child = subprocess.Popen([PY, script(tmp_path, "stubborn.py", stubborn)],
+                             stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline() == b"ready\n"
+        ident = proc.identity(child.pid)
+        with pytest.raises(ProcessLookupError):
+            proc.Handle.open(child.pid, ident.started - 10)
+        # A handle whose start time no longer matches the pid's reads as ended and
+        # sends the pid nothing.
+        stale = proc.Handle(child.pid, ident.started - 10)
+        assert stale.ended()
+        stale.end(grace_s=0.1)
+        assert child.poll() is None
+        stale.close()
+
+        with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
+            with pytest.raises(OSError):
+                handle.fileno()
+            assert not handle.ended()
+            assert not handle.wait(0.2)
+            start = time.monotonic()
+            handle.end(grace_s=0.5)
+            assert time.monotonic() - start >= 0.4
+            assert handle.ended()
+            assert handle.wait(0)
+        assert child.wait(timeout=30) == -9
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        child.stdout.close()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")

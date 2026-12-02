@@ -19,7 +19,8 @@
   a kqueue watching for the exit on macOS, a process handle on Windows), then checks
   the start time it reads against `started` and refuses a process that started at
   another time. `wait(timeout_s)`, `ended()`, `end(grace_s)`, `fileno()` where the
-  system has one, `close()` and a context manager.
+  system has one, `close()` and a context manager. On a Linux Python or kernel without
+  pidfds the handle polls the pid and its start time and has no `fileno()`.
 
 - The write guard lets a run write into its own checkout and that checkout's environment
   wherever the checkout sits: a run started from a checkout under a module's cache, state

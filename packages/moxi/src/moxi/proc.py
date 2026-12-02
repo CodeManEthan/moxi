@@ -61,6 +61,8 @@ EXIT_GRACE = 5.0
 _START_TOLERANCE = 1.0
 #: How long `spawn(..., lifeline="watch")` waits for its watchdog to say it is watching.
 WATCH_START = 10.0
+# How often a `Handle` that holds no system handle reads whether its process is there.
+_HANDLE_POLL = 0.05
 #: The lifeline kinds `spawn` takes.
 LIFELINES = ("stdin", "fd", "watch")
 
@@ -488,8 +490,11 @@ class Handle:
     process's start time with `identity` and raises `ProcessLookupError` when it
     is not `started`, so a pid the system has given to another process since
     never stands in for the process named. Linux holds a pidfd, macOS a kqueue
-    watching the pid for its exit, and Windows a process handle. A handle is a
-    context manager, and `close()` lets go of it.
+    watching the pid for its exit, and Windows a process handle. A Linux Python or
+    kernel without pidfds holds nothing: the handle then polls the pid and its
+    start time, signals by pid after reading the start time again, as on macOS,
+    and has no `fileno()`. A handle is a context manager, and `close()` lets go
+    of it.
     """
 
     def __init__(self, pid: int, started: float, *, fd: int | None = None,
@@ -520,7 +525,7 @@ class Handle:
 
             win_handle = _win.process_handle(pid)
         elif sys.platform.startswith("linux"):
-            fd = os.pidfd_open(pid)
+            fd = _pidfd_open(pid)
         elif sys.platform == "darwin":
             import select
 
@@ -564,6 +569,8 @@ class Handle:
         elif self._kqueue is not None:
             events = self._kqueue.control(None, 1, timeout_s)
             self._ended = bool(events) or not alive(ProcId(self.pid, self.started))
+        elif self._fd is None:
+            self._ended = self._poll(timeout_s)
         else:
             import select
 
@@ -576,6 +583,18 @@ class Handle:
                 poller.unregister(self._fd)
         return self._ended
 
+    def _poll(self, timeout_s: float | None) -> bool:
+        import time
+
+        deadline = None if timeout_s is None else time.monotonic() + timeout_s
+        me = ProcId(self.pid, self.started)
+        while alive(me):
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            left = _HANDLE_POLL if deadline is None else deadline - time.monotonic()
+            time.sleep(max(0.0, min(_HANDLE_POLL, left)))
+        return True
+
     def ended(self) -> bool:
         """Whether the process has ended, without waiting."""
         return self.wait(0)
@@ -583,8 +602,8 @@ class Handle:
     def end(self, grace_s: float = KILL_GRACE) -> None:
         """End the process: SIGTERM, then SIGKILL after `grace_s` on POSIX, and
         `TerminateProcess` on Windows. A process that has ended is left alone.
-        On macOS the start time is read again before each signal, since there
-        the signal goes by pid."""
+        On macOS, and on Linux without pidfds, the start time is read again
+        before each signal, since there the signal goes by pid."""
         self._check_open()
         if self.ended():
             return
@@ -613,26 +632,29 @@ class Handle:
         import signal
 
         try:
-            if self._kqueue is not None:
+            if self._fd is not None:
+                signal.pidfd_send_signal(self._fd, signum)
+            else:
                 found = identity(self.pid)
                 if found is None or abs(found.started - self.started) >= _START_TOLERANCE:
                     self._ended = True
                     return
                 os.kill(self.pid, signum)
-            else:
-                signal.pidfd_send_signal(self._fd, signum)
         except ProcessLookupError:
             self._ended = True
 
     def fileno(self) -> int:
-        """The descriptor of the handle, where the system has one (Linux and
-        macOS). Windows raises `OSError`: its handle is no descriptor."""
+        """The descriptor of the handle, where the system has one (Linux with
+        pidfds, and macOS). Windows, and a Linux handle that polls, raise
+        `OSError`: they hold no descriptor."""
         self._check_open()
         if self._kqueue is not None:
             return self._kqueue.fileno()
         if self._fd is not None:
             return self._fd
-        raise OSError("a Windows process handle has no file descriptor")
+        if self._win_handle is not None:
+            raise OSError("a Windows process handle has no file descriptor")
+        raise OSError("a handle that polls its process has no file descriptor")
 
     def close(self) -> None:
         """Let go of the handle. The process named is not ended."""
@@ -665,6 +687,22 @@ class Handle:
             self.close()
         except Exception:  # noqa: BLE001 - nothing can be done about it at collection
             pass
+
+
+def _pidfd_open(pid: int) -> int | None:
+    """A pidfd on process `pid`, or None when this Python or kernel has none."""
+    import signal
+
+    if not (hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")):
+        return None
+    try:
+        return os.pidfd_open(pid)
+    except OSError as exc:
+        import errno
+
+        if exc.errno == errno.ENOSYS:
+            return None
+        raise
 
 
 def _command(argv: Argv, windows_command: str | None):
