@@ -445,11 +445,12 @@ def test_the_real_workspace_picks_by_the_same_rule():
         "moxi-dev"]
     assert of(".github/workflows/other.yml") == []
     # cache depends on sessions, comms on cache through an extra, the launcher and rounds
-    # on comms, usage and memory on sessions directly, fleet on several of these through
-    # its dev group, and moxi-dev on launcher and memory for its incident fixture.
+    # on comms, usage and memory on sessions directly, machines on comms through an extra,
+    # fleet on several of these through its dev group, and moxi-dev on launcher and memory
+    # for its incident fixture.
     assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == {
-        "sessions", "cache", "comms", "launcher", "usage", "memory", "rounds", "fleet",
-        "moxi-dev"}
+        "sessions", "cache", "comms", "launcher", "usage", "memory", "rounds", "machines",
+        "fleet", "moxi-dev"}
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
     assert of("packages/moxi-dev/src/moxi_dev/check.py") == dirs
     assert of("uv.lock") == dirs
