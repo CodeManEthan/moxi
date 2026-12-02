@@ -1243,6 +1243,23 @@ def test_with_chromium_a_browser_package_runs_its_browser_tests_in_its_suite(bro
     assert "without its browser tests" not in result.line()
 
 
+def test_a_suite_that_runs_browser_tests_takes_at_most_the_browser_workers(browser_repo,
+                                                                          monkeypatch):
+    assert check.BROWSER_WORKERS == 6
+    monkeypatch.setattr(check, "cpu_count", lambda: 16)
+    for workers, probe, want in [("8", Probe(), {"ui": "6", "mod": "6", "plain": "8"}),
+                                 ("8", Probe("no chromium"),
+                                  {"ui": "8", "mod": "8", "plain": "8"}),
+                                 ("4", Probe(), {"ui": "4", "mod": "4", "plain": "4"})]:
+        runs = Runs()
+        result = run_check(browser_repo, runs, full=True, probe=probe,
+                           env={"PATH": "/usr/bin", "MOXI_TEST_WORKERS": workers})
+        assert result.code == 0
+        got = {name: cmd[3:7] for name, cmd in runs.suites()}
+        assert got == {name: ["-n", n, *check.DIST_ARGS] for name, n in want.items()}, \
+            (workers, probe.why)
+
+
 def test_without_chromium_the_browser_tests_are_left_out_with_a_line_saying_why(
         browser_repo, capsys):
     runs, probe = Runs(), Probe("Executable doesn't exist at /x/chrome")

@@ -4,7 +4,8 @@
 
 - `moxi-dev check` runs each package's tests with pytest-xdist's work-stealing
   scheduler (`--dist worksteal`), so a run of slow tests in neighbouring files is spread
-  over every worker. moxi-dev requires pytest-xdist 3.2 or later.
+  over every worker. A package whose browser tests run takes at most 6 workers.
+  moxi-dev requires pytest-xdist 3.2 or later.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
