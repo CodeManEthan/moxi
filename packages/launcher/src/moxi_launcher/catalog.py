@@ -1490,9 +1490,14 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
 
     A row not in `values` is not offered here and is not looked at. First come
     `refuse_scratch_recycle` and `refuse_stop_mark`, so a launch, its preview and
-    `presets check` all refuse those pairs in their own words."""
+    `presets check` all refuse those pairs in their own words. Run limits are checked
+    here too, so a preset and a typed launch reject the same negative or unsupported
+    value."""
     refuse_scratch_recycle(values)
     refuse_stop_mark(values)
+    from . import run_limit
+
+    run_limit.refuse(harness, values)
     avail = _available(available)
     chosen = frozenset(chosen)
     for name, value in values.items():

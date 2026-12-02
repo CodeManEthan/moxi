@@ -104,6 +104,17 @@ resolver here returns its path as it would outside a test. A read is never refus
   no place: a write at an entry `socket_path` returned in this process is judged at the
   long path it stands for. Places and write paths compare resolved, by whole
   components, without case on Windows and macOS.
+- The run's own places are no real place, wherever they sit: the checkout that holds the
+  folder a clean process started in (`moxi._mark`; the nearest folder at or above it
+  with a `.git` entry), and the process's environment (`sys.prefix`) when it is inside
+  that checkout. A real place that holds one of them guards nothing inside it, so a run
+  started from a checkout under a module's cache, state or data folder writes its own
+  bytecode, caches and build files there; every other path in that real place stays
+  guarded. A real place inside the checkout or at its path stays guarded too, except
+  inside the environment when the environment sits in it: with a home kept in git, a
+  venv under a real place in that home is not guarded. A clean process hands its own
+  places down with its real set; a test's process has the ones it was handed. With no
+  `.git` above the start folder a run has no own places.
 - Inside a fenced test the fence's own hook refuses and records: a test kit registers
   its fence (`register_fence`), and while it answers that it is active the core stands
   aside. `MOXI_TEST_REAL_SUPERVISOR=1` lifts the guard for the unit folders only.
@@ -771,8 +782,9 @@ def terminal_record(env: Mapping[str, str] | None = None) -> Path:
 
 #: The real places a process whose environment is the operator's hands down to every
 #: process it starts: a JSON array of objects, each a resolved `path`, the place's `name`,
-#: `why` it is real, its `group` (`moxi`, `harness` or `units`) and, for a Moxi root, its
-#: `kind`. The core sets it; nothing else should.
+#: `why` it is real, its `group` (`moxi`, `harness` or `units`, or `own` for a place of
+#: the run's own that no real place guards) and, for a Moxi root, its `kind`. The core
+#: sets it; nothing else should.
 REAL_PLACES_ENV = "MOXI_REAL_PLACES"
 
 #: The variables pytest sets for a run, each a run signal while it is set.

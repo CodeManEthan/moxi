@@ -176,13 +176,13 @@ def asked(state: states.State, *, name: str = "ROUND") -> Asked | None:
     if (stands.word != versions.NONE and since is not None
             and versions.text_unchanged_since(state, since)):
         return Asked(RECHECK, stands,
-                     f"v{since} was sent back and the design's text was not changed "
+                     f"v{since} was sent back and the design's text was not changed "  # noqa: MX7 -- since is a version
                      "since: a re-check reads what changed", tier=tier, since=since,
                      # Freezing the same text again would only ask this again.
                      instead=(f"change {versions.DESIGN_FILE} to answer what the "
                               "pass found", fold))
     return Asked(RECHECK, stands,
-                 f"the design changed since v{since}, the last version a pass read",
+                 f"the design changed since v{since}, the last version a pass read",  # noqa: MX7 -- since is a version
                  tier=tier, version=current.n, since=since)
 
 
