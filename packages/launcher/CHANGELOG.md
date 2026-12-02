@@ -4,8 +4,9 @@
 
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
-  its next turn, carrying the firing's invocation, and the child's report duty moves to
-  it when that turn starts. A child whose endpoint can't be reached is ended and launched
+  its next turn, carrying the firing's invocation when the child reports to its parent,
+  and the child's report duty moves to it when that turn starts; a child that reports to
+  no one takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched
   anew. `launch_child` refuses one with no parent (`child-no-parent`).
 - `fork.recall_fork` is removed: a launch that carries memory's old recall fork stamp is
   an ordinary launch to park, restore, crash discovery and exit. A caller's child

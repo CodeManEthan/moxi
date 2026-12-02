@@ -754,10 +754,13 @@ def _later_child(turns: Any, job: Job) -> tuple[store.LaunchRow, str] | None:
 def hand_later(turns: Any, job: Job, row: store.LaunchRow, session_id: str,
                brief: str) -> Launched:
     """Hand the brief to the running with-parent child `row` as its next turn, carrying
-    the job's invocation (turns' `deliver` with `invocation`); a fresh child's context
-    goes ahead of it as at its first turn. Raises `LaunchFailed` with turns' reason."""
+    the job's invocation (turns' `deliver` with `invocation`) when the child reports to
+    its parent, so its report duty moves to it; a child that reports to no one owes no
+    report, and takes the brief as a plain turn. A fresh child's context goes ahead of it
+    as at its first turn. Raises `LaunchFailed` with turns' reason."""
     fresh = str(job.child.get("start") or "fork") == "fresh"
     text = first_turn(job, brief) if fresh else brief
+    reports = (job.child.get("report") or {}).get("to") == "parent"
     try:
         session_obj = turns.find(session_id=session_id)
     except Exception as exc:  # noqa: BLE001 -- the hand-in's failure is the firing's end
@@ -766,7 +769,8 @@ def hand_later(turns: Any, job: Job, row: store.LaunchRow, session_id: str,
     if session_obj is None:
         raise LaunchFailed(f"the running {job.name} child's endpoint is gone")
     try:
-        delivery = session_obj.deliver(text, by=BY, invocation=job.invocation)
+        delivery = session_obj.deliver(text, by=BY,
+                                       invocation=job.invocation if reports else None)
     except Exception as exc:  # noqa: BLE001 -- turns' refusal is the firing's end
         raise LaunchFailed(f"the running {job.name} child refused its next brief: "
                            f"{exc}") from exc

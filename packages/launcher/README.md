@@ -605,9 +605,10 @@ An `until-report` child ends when its first turn ends, when its invocation ends,
 when its parent's session ends; every child ends with its parent. A caller's child with
 no parent ends with its first turn under `until-report` too. A `with-parent` child (the
 default lifetime) lives until its parent's session ends: a later firing finds it running
-and hands it the brief through turns as its next turn, carrying the new invocation, so
-the child's report duty moves to that invocation when the turn starts and the earlier one
-runs to its own end. A child whose endpoint can't be reached is ended and launched anew,
+and hands it the brief through turns as its next turn. A child that reports to its
+parent gets it carrying the new invocation, so its report duty moves to that invocation
+when the turn starts and the earlier one runs to its own end; a child that reports to no
+one owes no report and takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched anew,
 and a hand-in turns refuses ends the firing `launch-failed`. A caller's child with no
 parent can't live with one and is refused `child-no-parent`. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits

@@ -362,6 +362,9 @@ class FakeSession:
         self.turns.calls.append(("deliver", text, invocation, by))
         if self.turns.refuse_deliver:
             raise RuntimeError(self.turns.refuse_deliver)
+        if invocation is not None and not self.turns.owes_report:
+            raise ValueError("invocation is a reporting child's later brief, and this "
+                             "session owes no report")
         return SimpleNamespace(id="d-1")
 
     def invocation(self, invocation):
@@ -385,6 +388,9 @@ class FakeTurns:
         self.states: list = []
         self.unreachable: set = set()
         self.refuse_deliver: str | None = None
+        #: Whether the child's endpoint owes a report: turns refuses an invocation on a
+        #: delivery to a session that owes none.
+        self.owes_report = True
 
     def find(self, *, session_id):
         return None if self.gone or session_id in self.unreachable else FakeSession(self)
@@ -515,8 +521,8 @@ def test_a_firing_launches_nothing_beside_an_earlier_child_that_still_runs(
 # -- a child that lives with its parent ---------------------------------------------------
 
 
-def later_job(**over):
-    return job(child=child("sub", lifetime="with-parent", **over))
+def later_job(invocation="inv-9", **over):
+    return job(invocation, child=child("sub", lifetime="with-parent", **over))
 
 
 def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
@@ -528,6 +534,23 @@ def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
     run(turns, later_job(), launch=lambda j, b: pytest.fail("launched beside it"),
         ending=lambda row: pytest.fail("ended it"))
     assert turns.calls == [("deliver", "look", "inv-9", "launcher"),
+                           ("launched", "inv-9", "c1", CHILD_SID)]
+
+
+def test_a_with_parent_child_that_reports_to_no_one_takes_each_later_brief_as_a_turn(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    turns.owes_report = False
+    for invocation in ("inv-8", "inv-9"):
+        run(turns, later_job(invocation=invocation, hold="none", report={"to": "none"}),
+            launch=lambda j, b: pytest.fail("launched beside it"),
+            ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls == [("deliver", "look", None, "launcher"),
+                           ("launched", "inv-8", "c1", CHILD_SID),
+                           ("deliver", "look", None, "launcher"),
                            ("launched", "inv-9", "c1", CHILD_SID)]
 
 
