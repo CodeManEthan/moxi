@@ -1003,6 +1003,109 @@ def test_a_stale_lock_stops_before_the_sync(repo):
             "stamps not run | web not run | sync not run | lint not run") in result.line()
 
 
+def _no_whole_tree_step(monkeypatch):
+    """Make every whole-tree step fail loudly if it runs."""
+    def ran(*args, **kw):
+        raise AssertionError("a whole-tree step ran")
+    for module in (check.tags, check.refs, check.naming, check.ruff_check,
+                   check.pronouns, check.machine_text):
+        monkeypatch.setattr(module, "scan", ran)
+    monkeypatch.setattr(check, "_stamps", ran)
+    monkeypatch.setattr(check, "_web", ran)
+
+
+def _one_rule(package, work, members):
+    return [check.lint.Command("rules", ["lint-imports", "--config", "c"])]
+
+
+PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
+                 "ruff not run | renames not run | release not run | pronouns not run | "
+                 "machine not run | stamps not run | web not run | sync pass | lint pass")
+
+
+def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
+        repo, monkeypatch):
+    commit_file(repo, "packages/sessions/x.py")
+    _no_whole_tree_step(monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, packages=["comms", "sessions"], plan=_one_rule)
+    assert result.code == 0
+    assert result.packages == ["sessions", "comms"]
+    sync, *rest = runs.calls
+    assert sync[0][:3] == ["uv", "sync", "--locked"]
+    assert [(Path(cmd[0]).stem, cwd.name) for cmd, cwd, _ in rest] == [
+        ("lint-imports", "sessions"), ("lint-imports", "comms"),
+        ("python", "sessions"), ("python", "comms")]
+    assert result.lint == [("sessions", True), ("comms", True)]
+    assert PACKAGE_SKIPS in result.line() and LINE.match(result.line())
+
+
+def test_a_package_the_change_does_not_pick_exits_2(repo, monkeypatch, capsys):
+    commit_file(repo, "packages/sessions/x.py")
+    runs = Runs()
+    result = run_check(repo, runs, packages=["sessions", "turns"])
+    assert result.code == 2 and runs.calls == []
+    assert ("moxi-dev check: --package turns: the change does not pick it\n"
+            in capsys.readouterr().err)
+
+
+def test_package_with_full_keeps_the_named_package(repo, monkeypatch):
+    _no_whole_tree_step(monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, full=True, with_dependents=False, packages=["turns"])
+    assert result.code == 0 and result.packages == ["turns"]
+    assert [name for name, _ in runs.suites()] == ["turns"]
+    assert runs.calls[-1][2][testing.TIERS_ENV] == "all"
+
+
+def test_package_with_or_without_the_dependents_keeps_the_named_package(
+        repo, monkeypatch, capsys):
+    commit_file(repo, "packages/sessions/x.py")
+    _no_whole_tree_step(monkeypatch)
+    # Without the dependents cache is not picked. (This runs first: a check leaves its
+    # run folder in the tree, which then picks every package.)
+    result = run_check(repo, Runs(), with_dependents=False, packages=["cache"])
+    assert result.code == 2
+    assert "--package cache: the change does not pick it" in capsys.readouterr().err
+    runs = Runs()
+    result = run_check(repo, runs, packages=["cache"])
+    assert result.code == 0 and result.packages == ["cache"]
+    assert [name for name, _ in runs.suites()] == ["cache"]
+
+
+def test_a_failed_lint_under_package_still_stops_before_the_suites(repo, monkeypatch):
+    commit_file(repo, "packages/sessions/x.py")
+    _no_whole_tree_step(monkeypatch)
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "lint-imports": 1})
+    result = run_check(repo, runs, packages=["sessions"], plan=_one_rule)
+    assert result.code == 1 and runs.suites() == []
+    assert "| lint fail (sessions) |" in result.line()
+
+
+@pytest.mark.parametrize("args", [["--static"], ["--only", "refs"], ["--pick"]])
+def test_package_takes_no_mode_that_runs_no_package_step(repo, monkeypatch, capsys, args):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--package", "turns", *args])
+    assert stop.value.code == 2
+    assert ("--package cannot be combined with --static, --only or --pick"
+            in capsys.readouterr().err)
+    assert runs.calls == []
+
+
+def test_main_passes_every_package_to_the_check(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(check, "check", lambda root, **kw: seen.append(kw) or check.Result())
+    monkeypatch.chdir(repo)
+    check.main(["--with-dependents", "--base", "main", "--package", "turns",
+                "--package", "comms", "--finding", "L1"])
+    check.main(["--full", "--package", "turns"])
+    check.main([])
+    assert [kw["packages"] for kw in seen] == [["turns", "comms"], ["turns"], []]
+
+
 def test_a_failed_sync_runs_no_suite(repo):
     runs = Runs({lambda cmd, cwd: cmd[:2] == ["uv", "sync"]: 1})
     result = run_check(repo, runs, full=True)

@@ -2,6 +2,16 @@
 
 ## 0.1.2 (unreleased)
 
+- `moxi-dev check --package NAME` (repeatable) keeps only the named packages of the
+  pick and runs only their package steps: the sync, their import rules, their tests and
+  the durations. The lock, the static steps, the stamps and the web compare read `not
+  run`. A name the change doesn't pick exits 2. It is refused with `--static`, `--only`
+  and `--pick`.
+- `queue.yml`'s scoped job is split into `scoped-tree` (the lock check and
+  `moxi-dev check --static`) and a matrix job, `scoped (<package>)`, per picked package,
+  the slowest suites first. repo and statusline join the browser matrices of `ci.yml`
+  and `queue.yml`. The browser jobs set short apt timeouts, retry an apt failure over a
+  12-minute window, and skip the fallback fonts' apt step when DejaVu Sans is there.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
