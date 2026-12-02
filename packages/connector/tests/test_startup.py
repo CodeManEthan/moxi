@@ -322,7 +322,6 @@ def test_instruction_failures_name_only_the_safe_target_reason_and_format_repair
     assert "UTF-8 text with LF line endings and no BOM" in bad_format.text
 
 
-
 def test_a_missing_global_file_leaves_the_specific_layer_and_says_so(monkeypatch):
     specific = _snapshot("specific body\n", 2)
     monkeypatch.setattr(startup.settings, "instructions_enabled", lambda: True)

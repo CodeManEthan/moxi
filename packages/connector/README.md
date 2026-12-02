@@ -157,8 +157,11 @@ directory. A nonempty value must resolve to an absolute path. The active files a
 
 Either file may be missing. Each file that exists must be a nonempty, regular UTF-8
 file with LF line endings, no byte order mark, and at most 64,000 Unicode characters.
-The two bodies together may contain at most 128,000 characters. Reads are stable snapshots and never truncate: a file changed
-during its read is refused. Each active file has its own full SHA-256 version.
+The two bodies together may contain at most 128,000 characters. Reads are stable
+snapshots and never truncate: a file changed during its read is refused. Each active
+file has its own full SHA-256 version. A configured directory, or its `identifiers`
+folder, that exists as a file is not a missing file: the read refuses with `open-failed`
+on every platform.
 
 Before delivery, both instruction bodies must pass the credentials, broad-secret and
 personal-data scans unchanged, then pass the connector's final scrub unchanged. A scan
