@@ -788,9 +788,7 @@ class _Tick:
             return
         from moxi import proc
 
-        from . import headless
-
-        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
+        proc.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
 
     def _start(self, job: queue_store.Job, item: rotation.Entry, *,
                request_id: str | None = None, fork: queue_store.Base | None = None,
@@ -1934,9 +1932,7 @@ def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: s
 
 
 def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
-    from . import api
-
-    return str(api.run_log(request_id or "", env))
+    return str(targets.run_log(request_id or "", env))
 
 
 def _words(exc: BaseException) -> str:

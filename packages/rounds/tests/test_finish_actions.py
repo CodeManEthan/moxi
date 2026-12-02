@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import builds, checking, commissioning, finishing, log, opening, verdicts
 from moxi_rounds import state as states
@@ -387,7 +388,7 @@ def test_a_command_that_started_with_no_result_is_refused_naming_when(
         finishing.finish(ROUND, "B1", by="coder")
 
     (unmet,) = refused.value.unmet
-    assert "deploy" in unmet.reason and started["at"] in unmet.reason
+    assert "deploy" in unmet.reason and moxi_times.moment(started["at"]) in unmet.reason
     assert log.read_round(path) == before
     assert not (tmp_path / "said.txt").exists()
 

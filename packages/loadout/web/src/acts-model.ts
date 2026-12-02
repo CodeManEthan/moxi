@@ -33,6 +33,12 @@ export function replaceAct(id: string, scope: ActScope, job: string): PageAct {
            argv: ["install", `--replace=${id}`, ...scopeFlags(scope)] };
 }
 
+/** `copy-back <id>` in one section, with the job id the page minted for the press: the
+ * edit in that harness's copy copied into the folder. */
+export function copyBackAct(id: string, section: Section, job: string): PageAct {
+  return { path: "api/copy-back", body: { id, ...section, job }, argv: ["copy-back", id, ...flagsOf(section)] };
+}
+
 /** The act a problem's fix sends; a Replace takes the press's job id. */
 export function problemAct(act: ProblemAct, job: string): PageAct {
   if (act.verb === "install") return installAct(act.scope);

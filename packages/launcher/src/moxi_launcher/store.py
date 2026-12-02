@@ -575,14 +575,15 @@ class LaunchRow:
     def kind(self) -> str:
         """The launch's kind, the first of `KINDS` that holds: `fork` for a launch that
         forked another session (`fork_of` set), since it copies that session's whole
-        transcript; `child` for a fresh child launch (`child_of` set and no `fork_of`);
+        transcript; `child` for a fresh child launch (`child_of` set, or the `child` name
+        alone for a child a caller launched with no parent, and no `fork_of`);
         `scratch` when it works in a scratch folder, whatever its preset;
         `seat` for a seat preset; `project` when it names a project, by a project preset
         or a project key; else `one-off`. Scratch comes before the presets so that a seat
         launched in a scratch folder, as a test tool does, reads as scratch."""
         if self.fork_of:
             return "fork"
-        if self.child_of:
+        if self.child_of or self.child:
             return "child"
         if self.values.get("scratch"):
             return "scratch"

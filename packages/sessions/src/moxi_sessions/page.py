@@ -483,6 +483,7 @@ _ROW = {
     "harness": _TEXT,
     "session": _TEXT,
     "path": _PATH,
+    "held_in": _TEXT,
     "changed": _MAYBE_FLOAT,
     "size": _MAYBE_INT,
     "subagents": _MAYBE_INT,
