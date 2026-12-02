@@ -41,6 +41,11 @@ every setting before it writes anything:
 - the run limit and `--keep-open` are not built yet (`not-yet`). A slot run stays open
   until someone ends it or its wall-clock bound does.
 
+`--no-reuse` stores `reuse = false` in the job's settings: a queue setting like `after`,
+not a launch row, so the job resolves the same rows as without it. Its runs launch fresh:
+it never forks a fork base (`moxi_launcher.forkbase`), never holds for one and never
+counts toward building one. `--again` copies it.
+
 A command job takes `--command -- ARGV`, a non-empty list of non-empty words. It takes
 none of an agent launch's brief, harness, model, effort, add-dir, target, preset, budget
 or declaration rows. Its work defaults to `command`, its folder defaults to where `add`
@@ -50,7 +55,8 @@ runs, and its harness store column is `command`.
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
 `--again JOB` copies an ended job's brief and settings, its harness list in its order
 included, and lays the flags given over them (a `--harness` given replaces the whole
-list); its `after` bindings, declaration and walk rank are not copied.
+list); its `after` bindings, declaration, walk rank and fork-base build (a base
+job's `base`) are not copied.
 
 `move_first` gives waiting, held or continuing jobs ranks that put them ahead of the
 other jobs in their walk group, in the order named. With `clear`, it removes their ranks
@@ -77,6 +83,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
+from moxi import proc
 
 from . import catalog, queue_store, rotation, store
 
@@ -90,13 +97,14 @@ COMMAND_TAKES_NO = {
     "effort": "--effort", "add_dir": "--add-dir", "target": "--target",
     "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
     "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
-    "keep_open": "--keep-open", "declaration": "--declaration",
+    "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
 }
 #: The settings not built yet, by their flag.
 NOT_YET = {"run_limit_s": "--run-limit-s",
            "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
-#: Settings an `--again` copy leaves behind: they belong to the job they were given to.
-NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from")
+#: Settings an `--again` copy leaves behind: they belong to the job they were given to
+#: (`base` to the fork-base build a base job ran for).
+NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from", "base")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The names Windows keeps for devices: no file or folder may be one of them, with or
 #: without an extension, in any case.
@@ -150,6 +158,9 @@ class Asked:
     wall_clock_s: int | None = None
     again: str | None = None
     declaration: str | None = None
+    #: False for `--no-reuse`: the job never forks a fork base, holds for one or counts
+    #: toward building one. None leaves it on (or as `--again` copies it).
+    reuse: bool | None = None
     command: bool = False
     argv: Sequence[str] = ()
     caller_cwd: str | None = None
@@ -243,6 +254,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if asked.declaration is not None:
             _declaration_ok(asked.declaration, preset, here, env)
             settings["declaration"] = asked.declaration
+        if asked.reuse is False:
+            settings["reuse"] = False
         if base is not None:
             settings["again_of"] = base.job_id
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
@@ -945,12 +958,31 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
         except catalog.Refused as exc:
             return f"not exited: {exc.problem}"
         return str(result.data.get("outcome", "asked"))
-    ended = api.end_headless(request_id, env=env)
-    return ended.outcome + (f": {ended.error}" if ended.error else "")
+    return end_tree(row)
 
 
-__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+#: How long a headless run's tree has between TERM and KILL, in seconds.
+KILL_GRACE_S = 2.0
+
+
+def end_tree(row: store.LaunchRow) -> str:
+    """End a headless launch's whole process tree with the core's tree ender, and say
+    how: `ended`, `gone` (no process of it runs, or its pid now names another process,
+    which is left alone) or `failed: <why>`. Never raises."""
+    if row.pid is None or row.pid_started is None:
+        return "gone"
+    root = proc.ProcId(int(row.pid), float(row.pid_started))
+    if not proc.alive(root):
+        return "gone"
+    try:
+        proc.end_tree(root, grace_s=KILL_GRACE_S)
+    except Exception as exc:  # noqa: BLE001 - an end that failed is said, not raised
+        return f"failed: {exc}"
+    return "ended" if not proc.alive(root) else "failed: it still runs"
+
+
+__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
-           "add", "bound_words", "check_row", "command_line", "end_run", "harness_column", "harness_list",
+           "add", "bound_words", "check_row", "command_line", "end_run", "end_tree", "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]
