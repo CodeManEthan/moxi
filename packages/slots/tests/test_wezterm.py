@@ -59,8 +59,8 @@ def test_backend_selection_picks_wezterm_on_windows_and_tmux_elsewhere(monkeypat
         assert backend.current().name == "tmux"
 
 
-def test_reserved_socket_enforces_socket_max_with_no_fallback(tmp_path):
-    short_sock = tmp_path / "wezterm.sock"
+def test_reserved_socket_enforces_socket_max_with_no_fallback(fence):
+    short_sock = fence.short / "wezterm.sock"
     assert len(str(short_sock).encode("utf-8")) < paths.SOCKET_MAX
     assert wezterm.reserved_socket(short_sock) == str(short_sock)
 
@@ -383,8 +383,8 @@ def test_setup_wezterm_happy_path_and_refusals(fence, monkeypatch, capsys):
                             argv, 0, _help_output().encode(), b""))
     assert slots_setup.setup() == 0
     out = capsys.readouterr().out
-    assert str(exe) in out
-    assert settings.current()["wezterm"] == str(exe)
+    assert os.path.normcase(str(exe)) in os.path.normcase(out)
+    assert os.path.normcase(settings.current()["wezterm"]) == os.path.normcase(str(exe))
     assert places.wezterm_server_conf().is_file()
     assert places.wezterm_gui_conf().is_file()
 

@@ -154,6 +154,7 @@ class SlotWatch:
     current_token: str | None = None
     child_proc: ProcRef | None = None
     moved_tokens: list[str] = field(default_factory=list)
+    untrusted_tokens: list[str] = field(default_factory=list)
     worker_event: asyncio.Event = field(default_factory=asyncio.Event)
     ended_event: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -165,6 +166,15 @@ class SlotWatch:
             self.moved_tokens.append(token)
             if len(self.moved_tokens) > MOVED_TOKENS_MAX:
                 del self.moved_tokens[:-MOVED_TOKENS_MAX]
+
+    def has_untrusted(self, token: str) -> bool:
+        return token in self.untrusted_tokens
+
+    def mark_untrusted(self, token: str) -> None:
+        if token not in self.untrusted_tokens:
+            self.untrusted_tokens.append(token)
+            if len(self.untrusted_tokens) > MOVED_TOKENS_MAX:
+                del self.untrusted_tokens[:-MOVED_TOKENS_MAX]
 
 
 class WatcherState:
@@ -211,6 +221,16 @@ class WatcherState:
             "mux_alive": self.mux_alive(),
         }
 
+    async def _write_untrusted_only(self, slot: int, token: str) -> None:
+        watch = self.slot_watch(slot)
+        if watch.has_untrusted(token):
+            return
+        watch.mark_untrusted(token)
+        try:
+            await asyncio.to_thread(self._write_untrusted_fn, slot, token)
+        except Exception as exc:  # noqa: BLE001 -- write failure logged for doctor
+            self._log_failure_fn(slot, token, "write", f"{type(exc).__name__}: {exc}")
+
     async def _settle_end(self, slot: int, token: str, *, write_untrusted: bool) -> bool:
         """Handle a run end for `(slot, token)` at most once.
 
@@ -220,15 +240,14 @@ class WatcherState:
         """
         watch = self.slot_watch(slot)
         if watch.has_moved(token):
+            if write_untrusted:
+                await self._write_untrusted_only(slot, token)
             return False
         watch.mark_moved(token)
         watch.ended_event.set()
 
         if write_untrusted:
-            try:
-                await asyncio.to_thread(self._write_untrusted_fn, slot, token)
-            except Exception as exc:  # noqa: BLE001 -- write failure never blocks move
-                self._log_failure_fn(slot, token, "write", f"{type(exc).__name__}: {exc}")
+            await self._write_untrusted_only(slot, token)
 
         try:
             ok, err = await asyncio.to_thread(self._move_home_fn, slot, token)
@@ -240,7 +259,7 @@ class WatcherState:
 
     def _schedule_end(self, slot: int, token: str, *, write_untrusted: bool) -> None:
         watch = self.slot_watch(slot)
-        if watch.has_moved(token):
+        if watch.has_moved(token) and (not write_untrusted or watch.has_untrusted(token)):
             return
         task = asyncio.create_task(
             self._settle_end(slot, token, write_untrusted=write_untrusted),
@@ -250,15 +269,25 @@ class WatcherState:
         task.add_done_callback(self._pending_tasks.discard)
 
     async def check_processes(self) -> None:
-        """One pass checking whether any tracked child or worker has exited."""
+        """One pass checking whether any tracked worker or child has exited.
+
+        Checks the worker before the child so a worker death whose Job Object also
+        ended its child still records the watcher's untrusted `RunEnd`.
+        """
         for watch in list(self._slots.values()):
             token = watch.current_token
-            if not token or watch.has_moved(token):
+            if not token:
+                continue
+            worker_dead = (watch.worker_proc is not None
+                           and not self._alive_fn(watch.worker_proc))
+            if worker_dead:
+                if not watch.has_moved(token) or not watch.has_untrusted(token):
+                    self._schedule_end(watch.slot, token, write_untrusted=True)
+                continue
+            if watch.has_moved(token):
                 continue
             if watch.child_proc is not None and not self._alive_fn(watch.child_proc):
                 self._schedule_end(watch.slot, token, write_untrusted=False)
-            elif watch.worker_proc is not None and not self._alive_fn(watch.worker_proc):
-                self._schedule_end(watch.slot, token, write_untrusted=True)
 
     async def wait_pending(self) -> None:
         if self._pending_tasks:

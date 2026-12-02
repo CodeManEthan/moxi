@@ -403,6 +403,15 @@ def _region_rows(text: str, width: int) -> list[str]:
     return below
 
 
+_last_mismatch_ns = 0
+
+
+def _mismatch_ns() -> int:
+    global _last_mismatch_ns
+    _last_mismatch_ns = max(_last_mismatch_ns + 1, time.time_ns())
+    return _last_mismatch_ns
+
+
 def save_mismatch(screen: Screen, why: str, frame: Frame, ansi: str) -> Path:
     """Save the region of a mismatched screen, plain and with escape sequences, as one
     file in the `mismatches` store; keep the last `KEEP`. Returns the file's path."""
@@ -411,7 +420,7 @@ def save_mismatch(screen: Screen, why: str, frame: Frame, ansi: str) -> Path:
               "screen": screen.name, "why": why, "width": frame.width,
               "plain": _region_rows(frame.text, frame.width),
               "ansi": _region_rows(ansi, frame.width)}
-    path = mismatches_dir / f"{time.time_ns():020d}-{screen.name.lower()}.json"
+    path = mismatches_dir / f"{_mismatch_ns():020d}-{screen.name.lower()}.json"
     files.atomic_write(path, json.dumps(record, indent=1, ensure_ascii=False) + "\n")
     prune(mismatches_dir)
     return path

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -183,6 +184,7 @@ def test_rows_a_crashed_reading_would_not_ask_about_read_no_journal(monkeypatch)
     assert reads == [1]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="journalctl is Linux systemd only")
 def test_the_journal_read_takes_list_boots_json(monkeypatch, fence):
     tool = fence.short / "bin" / "journalctl"
     tool.parent.mkdir(parents=True)
@@ -207,7 +209,10 @@ def test_a_journal_that_fails_is_unknown(monkeypatch, fence):
 
 def test_the_boot_id_is_this_machines():
     real = _real_boot_id()
-    assert real is None or len(real.replace("-", "")) == 32
+    if sys.platform == "win32":
+        assert real is None or real.isdigit()
+    else:
+        assert real is None or len(real.replace("-", "")) == 32
 
 
 def _fake_sysctl(monkeypatch, *, out=MAC_BOOT + "\n", code=0, raises=None):

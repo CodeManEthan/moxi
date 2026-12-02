@@ -104,28 +104,28 @@ def test_resolve_command_joins_relative_path_to_launch_cwd_and_searches_path_onl
     worker_dir.mkdir()
     path_dir.mkdir()
 
-    rel_tool = launch_dir / "sub" / "mytool"
+    rel_tool = launch_dir / "sub" / "mytool.cmd"
     rel_tool.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     rel_tool.chmod(0o755)
 
     # A bare executable sitting ONLY in launch_cwd or worker_cwd must NOT be found.
-    cwd_only = launch_dir / "bareonly"
+    cwd_only = launch_dir / "bareonly.cmd"
     cwd_only.write_text("#!/bin/sh\n", encoding="utf-8")
     cwd_only.chmod(0o755)
-    worker_only = worker_dir / "bareonly"
+    worker_only = worker_dir / "bareonly.cmd"
     worker_only.write_text("#!/bin/sh\n", encoding="utf-8")
     worker_only.chmod(0o755)
 
-    path_tool = path_dir / "onpath"
+    path_tool = path_dir / "onpath.cmd"
     path_tool.write_text("#!/bin/sh\n", encoding="utf-8")
     path_tool.chmod(0o755)
 
     monkeypatch.chdir(worker_dir)
     launch_env = {"PATH": str(path_dir)}
 
-    assert worker.resolve_command("sub/mytool", str(launch_dir), launch_env) == str(rel_tool)
-    assert worker.resolve_command("bareonly", str(launch_dir), launch_env) is None
-    assert worker.resolve_command("onpath", str(launch_dir), launch_env) == str(path_tool)
+    assert worker.resolve_command("sub/mytool.cmd", str(launch_dir), launch_env) == str(rel_tool)
+    assert worker.resolve_command("bareonly.cmd", str(launch_dir), launch_env) is None
+    assert worker.resolve_command("onpath.cmd", str(launch_dir), launch_env) == str(path_tool)
 
 
 # -- return-home rule in watcher (all 7 points & retry/timeout behavior) -----------------
@@ -170,9 +170,14 @@ def test_watcher_return_home_once_only_settling_and_decoupled_writes(fence):
         assert ans1["moved"] is True and ans2["moved"] is False
         assert moves == [(1, "tok-1"), (1, "tok-2")]
 
-        # 4. Worker death (killed or closed tab) -> untrusted RunEnd write AND one home move.
+        # 4. Worker death (killed or closed tab, even when its Job also ended its child) ->
+        #    untrusted RunEnd write AND one home move.
+        alive[203] = True
         await state.handle(None, "register_run", {"slot": 1, "token": "tok-3"})
+        await state.handle(None, "register_child",
+                           {"slot": 1, "token": "tok-3", "pid": 203, "started": 3.0})
         alive[101] = False
+        alive[203] = False
         await state.check_processes()
         await state.wait_pending()
         assert moves == [(1, "tok-1"), (1, "tok-2"), (1, "tok-3")]

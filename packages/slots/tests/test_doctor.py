@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 
 import pytest
@@ -24,6 +25,9 @@ def linux(monkeypatch):
     monkeypatch.setattr(support, "system", lambda *a: support.LINUX)
 
 
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX tmux/socket test")
+
+
 def by_name(rows) -> dict[str, Row]:
     return {row.name: row for row in rows}
 
@@ -36,6 +40,7 @@ def test_an_unsupported_os_shows_one_off_row(monkeypatch):
     assert "in-terminal and headless" in rows[0].detail
 
 
+@POSIX
 def test_the_rows_on_a_system_slots_runs_on(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     monkeypatch.setattr(units, "backend", lambda: None)
@@ -44,6 +49,7 @@ def test_the_rows_on_a_system_slots_runs_on(fake_tmux, monkeypatch):
                      "trampoline", "mismatches", "registry", "holds", "hooks"]
 
 
+@POSIX
 def test_the_tmux_row(fake_tmux, fence):
     row = doctor.tmux_row()
     assert row.state == "fail" and "not recorded" in row.detail
@@ -95,6 +101,7 @@ def test_the_server_mode_row(monkeypatch):
     assert "dies with the WSL VM" in row.detail and "systemd=true" in row.fix
 
 
+@POSIX
 @pytest.mark.parametrize("value, state", [("no", "warn"), ("yes", "ok")])
 def test_the_linger_row_on_systemd(fence, monkeypatch, value, state):
     monkeypatch.setattr(units, "backend", lambda: "systemd")
@@ -113,6 +120,7 @@ def test_no_linger_row_without_systemd(monkeypatch):
     assert doctor.linger_row() is None
 
 
+@POSIX
 def test_the_options_row_reads_the_live_values(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     calls = []
@@ -132,6 +140,7 @@ def test_the_options_row_reads_the_live_values(fake_tmux, monkeypatch):
     assert doctor.options_row().state == "ok"
 
 
+@POSIX
 def test_the_socket_row_fails_on_an_open_runtime_dir():
     runtime = places.runtime_dir(create=True)
     assert doctor.socket_row().state == "ok"
@@ -140,6 +149,7 @@ def test_the_socket_row_fails_on_an_open_runtime_dir():
     assert row.state == "fail" and "0755" in row.detail and row.fix.startswith("chmod 700")
 
 
+@POSIX
 def test_the_launch_files_row_removes_stale_ones():
     launch_dir = places.launch_dir()
     launch_dir.mkdir(parents=True, mode=0o700)
@@ -172,6 +182,7 @@ def test_the_mismatches_row_counts():
     assert doctor.mismatches_row().detail.startswith("1 saved")
 
 
+@POSIX
 def test_further_checks_run_after_the_fixed_rows(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     monkeypatch.setattr(units, "backend", lambda: None)
@@ -181,12 +192,14 @@ def test_further_checks_run_after_the_fixed_rows(fake_tmux, monkeypatch):
 
 # -- health ------------------------------------------------------------------------------
 
+@POSIX
 def test_health_fails_with_no_answer(monkeypatch):
     monkeypatch.setattr(tmux, "ping", lambda timeout: None)
     row = health.check()
     assert row.state == "fail" and "no tmux server answered" in row.detail
 
 
+@POSIX
 def test_health_compares_the_supervisors_pid(monkeypatch):
     monkeypatch.setattr(tmux, "ping", lambda timeout: 100)
     monkeypatch.setattr(server, "supervised", lambda: True)
@@ -199,6 +212,7 @@ def test_health_compares_the_supervisors_pid(monkeypatch):
     assert row.state == "fail" and "another tmux server" in row.detail
 
 
+@POSIX
 def test_health_without_a_supervisor_compares_the_recorded_pid(monkeypatch):
     monkeypatch.setattr(tmux, "ping", lambda timeout: 100)
     monkeypatch.setattr(server, "supervised", lambda: False)

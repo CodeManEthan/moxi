@@ -58,7 +58,7 @@ def resolve_command(argv0: str, cwd: str, env: Mapping[str, str]) -> str | None:
         return None
     if _has_dir_part(argv0):
         candidate = argv0 if settings._is_abs_path(argv0) else os.path.join(cwd, argv0)
-        return paths.which(candidate, env)
+        return paths.which(os.path.normpath(candidate), env)
     return paths.which(argv0, env)
 
 

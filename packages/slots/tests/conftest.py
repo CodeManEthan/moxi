@@ -33,6 +33,8 @@ def home(fence, monkeypatch) -> Path:
     root = fence.short / "moxi"
     root.mkdir()
     monkeypatch.setenv("MOXI_HOME", str(root))
+    if sys.platform == "win32":
+        monkeypatch.setenv("MOXI_SLOTS_RUNTIME_DIR", str(fence.short / "rt"))
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setenv("TMUX_TMPDIR", str(fence.short))

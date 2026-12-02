@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
@@ -27,6 +28,10 @@ def config_text() -> str | None:
     return path.read_text() if path.exists() else None
 
 
+POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX tmux/symlink test")
+
+
+@POSIX
 def test_a_bare_name_is_recorded_as_found_on_path_not_its_link_target(
         fake_tmux, fence, monkeypatch, capsys):
     real = fake_tmux(where="Cellar/tmux/3.4/bin")
@@ -49,6 +54,7 @@ def test_tmux_absent_refuses_naming_the_install_and_writes_nothing(fence, monkey
     assert config_text() is None
 
 
+@POSIX
 def test_tmux_below_the_floor_refuses_with_the_version_found(fake_tmux, monkeypatch,
                                                              capsys):
     old = fake_tmux("tmux 3.1c")
@@ -59,6 +65,7 @@ def test_tmux_below_the_floor_refuses_with_the_version_found(fake_tmux, monkeypa
     assert config_text() is None
 
 
+@POSIX
 def test_an_absolute_path_the_user_set_is_kept(fake_tmux, monkeypatch):
     mine = fake_tmux(where="mine")
     other = fake_tmux(where="other")
@@ -73,6 +80,7 @@ def test_a_user_path_that_is_gone_refuses(fence):
     assert slots_setup.setup() == 3
 
 
+@POSIX
 def test_a_path_setup_wrote_is_looked_up_again(fake_tmux, fence, monkeypatch):
     old = fake_tmux(where="old")
     record("tmux", str(old), by=SETUP_BY)

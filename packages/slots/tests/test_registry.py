@@ -29,7 +29,8 @@ def test_a_registry_reads_back_as_written():
                            Last(200.0, "agent", {"session": "s1"})),
                     12: Row(150.0)})
     registry.write(reg)
-    assert oct(os.stat(places.registry()).st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct(os.stat(places.registry()).st_mode & 0o777) == "0o600"
     back = registry.read()
     assert back.rows == reg.rows
     assert back.by_name("review") == 3 and back.by_name("other") is None
