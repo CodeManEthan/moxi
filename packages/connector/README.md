@@ -303,6 +303,15 @@ A `Provider` holds:
   `last-handoff` kind. The connector never substitutes another identifier or calls the
   unkeyed form for it. Interface 4 also exports the shared identifier validator and JSON
   schema used by providers and tools.
+- `filekit`, interface 5: the one copy of the path rules, the safe read, the walk and the
+  word search a provider that lets the chat read files uses (notes' and projects' file
+  tools). It is standard library only and imports nothing of secrets: a provider passes
+  it secrets' `chat_redact` and `is_secret_path` unchanged (`filekit.Secrets`), and any
+  failure of either becomes `RedactionOff`. A provider names a root (`open_root`), with
+  the blocked test that applies below it, and the other roots that block wherever they
+  hold a path (`Rules`); every path is resolved strictly and judged on its spelling below
+  every root that holds it, decided by identity. A provider that reads files loads
+  interface 5.
 
 If a tool declares an output schema, its structured value carries everything a model
 needs and its text repeats that value. The provider declares only the success schema and

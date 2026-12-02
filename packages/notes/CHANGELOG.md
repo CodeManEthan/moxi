@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- notes' tools in the chat apps judge paths with the connector's file kit, provider
+  interface 5, which the `connector` extra's connector 0.1.2 brings. On Linux and macOS
+  nothing a chat sees changes. On Windows `list_notes`, `read_note` and `search_notes`
+  now refuse a path Windows reads as another file or a stream (`note.md.`,
+  `note.md:hidden`, a device name such as `NUL.txt`), and `search_notes` no longer walks
+  into a junction.
+
 - Shown times follow the core's time settings (`time.zone`, `time.clock`) through
   `moxi.times`: `moxi notes inbox list` shows when each one-off changed (`--json` keeps
   the UTC stamp), and `handoff`'s refusal after a full hour names when the next can be
