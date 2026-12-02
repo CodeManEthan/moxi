@@ -22,6 +22,9 @@
   runs only this way; a fork, or a child that reports to a parent, is refused with no
   parent. Its `[defaults.child.NAME]` turns it on for no launch and changes only the
   keys `launch_child` launches it with.
+- Interface 5 adds `alive(session_id)`: whether a session still runs, True or False for
+  the launch that holds the id (the newest that resumed it), read from the launch log and
+  the process table, and None when no launch holds it.
 - A child preset's `headless` target is built: a session child runs in the first place
   of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
   run and headless elsewhere. A headless child that claimed its turns endpoint gets

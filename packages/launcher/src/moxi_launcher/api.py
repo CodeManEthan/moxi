@@ -20,6 +20,7 @@
     launch_child(name, parent=None, text=None) -> LaunchResult  # interface 5: a caller's
                                             # child, its invocation minted
     wait_report(request_id, timeout_s) -> Report    # interface 5: that child's report
+    alive(session_id) -> bool | None        # interface 5: whether a session still runs
 
 A request is a `LaunchRequest` (presets and flags, resolved here) or a `ReplayRequest`
 (a stored launch made again: a relaunch, a resume or a fork, its values the stored
@@ -1547,6 +1548,22 @@ def running(*, live_only: bool = True, limit: int = 200,
     return tuple(found)
 
 
+def alive(session_id: str, *, timeout_s: float = 1.0) -> bool | None:
+    """Interface 5: whether the session `session_id` still runs: the launch that holds the
+    id (`store.resolve`, the newest that resumed it) is looked at in the process table as
+    `running` looks (`live.alive`). None when no launch holds the id, or there is no launch
+    log.
+
+    Reads the launch log and the process table and nothing else. Raises `Busy` when the
+    log is held past `timeout_s` seconds, and `moxi.store.StoreTooNew` when a newer
+    launcher wrote it."""
+    with store.reading(timeout=timeout_s) as conn:
+        if conn is None:
+            return None
+        row = store.resolve(conn, session_id)
+    return None if row is None else live.alive(row)
+
+
 def _result(composition: Composition, request_id: str, session_id: str | None,
             started: targets.Started, warnings: tuple[str, ...],
             base: str | None = None) -> LaunchResult:
@@ -1577,7 +1594,7 @@ __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_E
            "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
            "LaunchResult", "NoDirectory", "NotACallerChild", "Refusal", "Report", "ReplayRequest", "Replayed", "Running",
            "Reuse", "ReuseMismatch", "ReuseRefused", "ScratchRecycle", "ScratchRoot",
-           "check", "child_env", "exit_code", "exit_session", "fork",
+           "alive", "check", "child_env", "exit_code", "exit_session", "fork",
            "launch", "launch_child", "launch_env", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
            "release_hold", "reuse_mismatch", "running", "settable_rows", "slots_here",
            "session_roots", "turn_result_path", "wait_report"]

@@ -795,6 +795,12 @@ that child's report through turns (`turns.kept_report`): a `Report` whose `outco
 no kept end) or `pending` (still running at the timeout). A kept end read is acked, so
 it is read once. A launch `launch_child` didn't make is refused `not-a-caller-child`.
 
+Interface 5 also answers whether a session still runs: `alive(session_id)` is True or
+False for the launch that holds the id (the newest that resumed it), read from the launch
+log and the process table as `running()` reads them, and None when no launch holds the
+id or there is no launch log. It asks no other module and writes nothing but an older
+log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
+
 ## Handoffs
 
 A handoff is a short file a session writes for the next session of its seat. Its key is
