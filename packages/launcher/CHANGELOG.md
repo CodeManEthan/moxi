@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
+  so its trust screen does not hold the session or write a saved trust choice; an
+  explicit no-trust choice is refused for that target. Grok's startup probe found only
+  its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.
@@ -87,6 +91,12 @@
   (`tool-list-unmapped`) is refused at check, as is a limit typed beside the rows it
   composes; both forms on Codex are refused `not-yet`. A child that owes a report always
   has `command:moxi turns report` in its list. Library: `moxi_launcher.tool_limit`.
+- Run limits: a child preset's `run_limit_s` and `run_limit_calls` rows bound each turn's
+  elapsed seconds and admitted tool calls. Zero means no limit of that kind. A Claude
+  Code launch stamps either nonzero limit for turns' run-limit guard; a reporting child
+  can still run its listed report command after the bound. The rows need turns, and a
+  nonzero value on another harness is refused `not-yet`. Library:
+  `moxi_launcher.run_limit`.
 - Child presets: a `[child.NAME]` table in `presets.toml` saves a session another
   session launches, and a module can ship them in the `moxi.launcher.presets` entry point
   group. A seat, project or `[defaults]` turns one on with a nested

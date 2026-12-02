@@ -1195,6 +1195,7 @@ def test_on_the_small_install_mail_reads_not_read_yet_with_no_session_cache_or_l
     for line in ("session", "cache"):
         expect(opened.locator(f'[data-line="{line}"]')).to_have_count(0)
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)
+    expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
     opened.locator('[data-action="details"]').click()
     expect(opened.locator('[data-line="address"]').last).to_contain_text("planner")
     expect(opened.locator('[data-action="sessions"], [data-action="cache"]')).to_have_count(0)
