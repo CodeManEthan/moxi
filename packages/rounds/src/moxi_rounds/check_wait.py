@@ -240,15 +240,23 @@ class Alert:
     def _retry(self, now: float) -> None:
         if self.retry_at is None or now < self.retry_at or self.comms in (None, LOAD):
             return
+        # The next try is set before this one: a retry that writes nothing to the key
+        # (another caller's try in flight, or the key already posted) waits its turn.
+        self.retry_at = now + RETRY_S
         try:
-            for told in self.comms.retry_told(MODULE, prefix=self.key):
-                if told.key == self.key:
-                    self._said(told, ", ".join(told.reached) or "its recipient")
+            told = next((one for one in self.comms.retry_told(MODULE, prefix=self.key)
+                         if one.key == self.key), None)
+            if told is None:
+                # Nothing was written to the key: read what became of it.
+                # A send still trying is tried again in turn without a new line.
+                told = next(iter(self.comms.told_records(MODULE, key=self.key)), None)
+                if told is None or told.state == "trying":
+                    return
+            self._said(told, ", ".join(told.reached) or "its recipient")
         except UnfencedTest:
             raise
         except Exception as exc:  # noqa: BLE001  (a retry that fails is tried again)
             self.say(f"the check-line alert could not be tried again: {exc}")
-            self.retry_at = now + RETRY_S
 
     def _said(self, told, to: str) -> None:
         """Say what became of the alert's send, and when to try it again."""

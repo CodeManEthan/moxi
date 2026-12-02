@@ -32,13 +32,15 @@ class Clock:
 
 class Comms:
     """A fake comms API: `tell` records each call and answers `state` (`sent` by
-    default); `retry_told` answers `retried` once."""
+    default); `retry_told` answers `retried` once; `told_records` answers `records`."""
 
     def __init__(self, state: str = "sent"):
         self.state = state
         self.tells: list[dict] = []
         self.retries: list[tuple] = []
         self.retried: tuple = ()
+        self.records: tuple = ()
+        self.reads: list = []
 
     def tell(self, module, name, key, to, text, **options):
         self.tells.append({"module": module, "name": name, "key": key, "to": to,
@@ -50,6 +52,10 @@ class Comms:
         self.retries.append((module, prefix))
         out, self.retried = self.retried, ()
         return out
+
+    def told_records(self, module, *, key=None, prefix=None):
+        self.reads.append((module, key))
+        return self.records
 
 
 def lock() -> Path:
@@ -240,6 +246,40 @@ def test_a_send_comms_could_not_take_is_tried_again_while_the_wait_goes_on(fence
     clock.at += 10 * check_wait.RETRY_S
     one(ticket)
     assert len(comms.retries) == 1 and len(comms.tells) == 1
+
+
+def test_a_retry_that_writes_nothing_waits_its_turn(fenced):
+    ticket = check_line.take(lock(), fields())
+    comms, clock, said = Comms("trying"), Clock(), []
+    one = alert(comms, clock, said)
+    waited(one, ticket, clock)
+    key = comms.tells[0]["key"]
+    comms.records = (SimpleNamespace(key=key, state="trying", why="", reached=()),)
+    clock.at += check_wait.RETRY_S
+    lines = len(said)
+    for _ in range(int(check_wait.RETRY_S * 2)):
+        one(ticket)
+        clock.at += 0.5
+    assert comms.retries == [("rounds", key)] and comms.reads == [("rounds", key)]
+    assert len(said) == lines
+    one(ticket)
+    assert len(comms.retries) == 2
+
+
+def test_a_send_another_caller_posted_is_said_once(fenced):
+    ticket = check_line.take(lock(), fields())
+    comms, clock, said = Comms("trying"), Clock(), []
+    one = alert(comms, clock, said)
+    waited(one, ticket, clock)
+    key = comms.tells[0]["key"]
+    comms.records = (SimpleNamespace(key=key, state="sent", why="", reached=("x-lead",)),)
+    clock.at += check_wait.RETRY_S
+    one(ticket)
+    assert said[-1] == "told x-lead"
+    lines = len(said)
+    clock.at += 10 * check_wait.RETRY_S
+    one(ticket)
+    assert len(comms.retries) == 1 and len(said) == lines
 
 
 def test_an_alert_that_raises_never_ends_the_wait(fenced):
