@@ -588,7 +588,7 @@ def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are
     # The top line names the place the line sends the phone to.
     expect(page.locator("#moxi-pages-button")).to_have_text(re.compile(r"^Home\s*▾$"))
 
-def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_hidden(
+def test_on_the_phone_tab_from_the_bands_last_name_goes_into_the_page_where_settings_is_hidden(
         gw, phones):
     shell, bridge = gw
     page = pair_page(phones(bridge), shell)
@@ -606,12 +606,12 @@ def test_on_the_phone_tab_from_the_bands_last_name_closes_it_where_settings_is_h
     page.keyboard.press("Shift+Tab")
     expect(button).to_be_focused()
     expect(band).to_be_visible()
-    # From the last name the band closes and Tab goes on into the page: Home's first row.
+    # From the last name Tab goes on into the page, Home's first row, and the band stays.
     names.last.focus()
     page.keyboard.press("Tab")
-    expect(band).to_be_hidden()
-    expect(button).to_have_attribute("aria-expanded", "false")
     expect(health).to_be_focused()
+    expect(band).to_be_visible()
+    expect(button).to_have_attribute("aria-expanded", "true")
 
 
 def test_code_holding_a_real_session_gets_a_404_on_every_act_path(gw, phones):

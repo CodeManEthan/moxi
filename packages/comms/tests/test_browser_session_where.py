@@ -139,8 +139,8 @@ def test_on_the_small_install_sessions_says_where_each_agent_works(
         re.compile(rf"atlas-api · {STARTED} · claude"))
     link = opened.locator('[data-line="session"] a[data-action="sessions"]')
     expect(link).to_have_attribute("href", f"/m/sessions/claude/{planner.session_id}")
-    # Let the opened row finish placing its send box before another row replaces it.
-    expect(opened.locator('[data-part="box"]')).to_have_count(1)
+    # The dry-run line fixes the opened row's height before the next row's button is clicked.
+    expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
 
     agent(root, R).locator('[data-action="message"]').click()
     opened = root.locator('[data-part="opened"][data-to="reviewer"]')

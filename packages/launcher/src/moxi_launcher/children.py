@@ -123,8 +123,6 @@ KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "lifetime": KeySpec(_ENUM, "with-parent", ("until-report", "with-parent"),
                         doc="How long the child session may live."),
     "requires": KeySpec(_LIST, [], doc="Modules this child needs.", items="module"),
-    "run_limit_s": KeySpec(_INT, 0, low=0, doc="Maximum run time in seconds."),
-    "run_limit_calls": KeySpec(_INT, 0, low=0, doc="Maximum number of child runs."),
 })
 REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
     "to": KeySpec(_ENUM, "none", ("parent", "caller", "none"),
@@ -141,9 +139,12 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
                                      doc="Deliver a report when nothing is found.",
                                      group="Report"),
 })
-#: The catalog rows a fork takes though their `fork` class is not `own`: the tool-limit
-#: rows, which compose over the copied permission rows.
-FORK_ROWS = frozenset({"tool_limit", "tool_limit_list"})
+#: The catalog rows a fork takes though their `fork` class is not `own`: the tool and
+#: run limits, which the child may make narrower than the copied parent rows.
+FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
+                       "run_limit_calls"})
+#: The catalog rows a subagent route can enforce on its fork request.
+_SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
 #: the page's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
@@ -584,7 +585,7 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                "no fork request for one", _hint_leave_out(name))
     if not reads_refused("route", "start") and settings["route"] == "subagent" \
             and rows:
-        runnable = set(FORK_ROWS)
+        runnable = set(_SUBAGENT_ROWS)
         if settings["start"] == "fresh":
             runnable.add("model")
         unsupported = sorted(set(rows) - runnable)
@@ -599,8 +600,6 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
             and any(t == "headless" for t in settings["target"][:1]):
         refuse("not-yet", "target headless is not built yet",
                "put slot first in target, " + _hint_leave_out(name))
-    if settings["run_limit_s"] or settings["run_limit_calls"]:
-        refuse("not-yet", "run limits are not built yet", _hint_leave_out(name))
     if not reads_refused("hold", "report.to") \
             and settings["hold"] == "until-report" and to == "none":
         refuse("child-key", "a hold until the report needs a report",
@@ -635,6 +634,10 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
             _check_tools(name, harness, settings)
         except ChildRefused as exc:
             problems.append(exc)
+    try:
+        _check_run_limit(name, harness, settings)
+    except ChildRefused as exc:
+        problems.append(exc)
     return problems
 
 
@@ -708,6 +711,16 @@ def _check_tools(name: str, harness: str, settings: Mapping[str, object]) -> Non
                            f"{exc.row}: {exc.problem}", exc.hint) from exc
 
 
+def _check_run_limit(name: str, harness: str, settings: Mapping[str, object]) -> None:
+    from . import run_limit
+
+    try:
+        run_limit.refuse(harness, settings.get("rows") or {})
+    except Refused as exc:
+        raise ChildRefused(getattr(exc, "code", "child-key"), name,
+                           f"{exc.row}: {exc.problem}", exc.hint) from exc
+
+
 def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
     """The modules a child's settings need, each with why: derived from its keys, then
     its own `requires`."""
@@ -723,6 +736,9 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
         out.append(("turns", "turns holds the prompt"))
     if (settings.get("rows") or {}).get("tool_limit") in ("read-only", "listed"):
         out.append(("turns", "turns' guard enforces its tool limit"))
+    if any((settings.get("rows") or {}).get(name) for name in
+           ("run_limit_s", "run_limit_calls")):
+        out.append(("turns", "turns' guard enforces its run limit"))
     if settings.get("route") == "subagent":
         out.append(("turns", "turns' runner runs it as a subagent"))
     if settings.get("route") != "subagent" \

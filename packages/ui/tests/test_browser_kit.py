@@ -266,8 +266,8 @@ def test_the_list_keys_walk_read_find_and_close(ui_contexts):
     expect(frame).not_to_have_attribute("open", "")
 
 
-def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
-    # At a phone's width the band is the layer over the page its button opens.
+def test_with_the_band_opened_at_a_phones_width_the_keys_and_escape_are_the_pages(ui_contexts):
+    # At a phone's width the band starts hidden and its button opens it.
     page = _kit(ui_contexts, "light", {"width": 700, "height": 800}, "kit/item/kestrel")
     frame = _frame(page)
     expect(frame).to_have_attribute("open", "")
@@ -275,16 +275,12 @@ def test_with_the_band_of_pages_open_escape_closes_the_band_alone(ui_contexts):
     expect(band).to_be_hidden()
     button.click()
     expect(band).to_be_visible()
-    # The list behind the band takes no key.
+    page.locator("body").click(position={"x": 5, "y": 5})
     page.keyboard.press("j")
-    expect(page).to_have_url(re.compile(r"/kit/item/kestrel$"))
-    page.keyboard.press("Escape")
-    expect(band).to_be_hidden()
-    expect(button).to_be_focused()
-    expect(frame).to_have_attribute("open", "")
-    # With the band closed, the next Escape is the pane's.
+    expect(page).not_to_have_url(re.compile(r"/kit/item/kestrel$"))
     page.keyboard.press("Escape")
     expect(frame).not_to_have_attribute("open", "")
+    expect(band).to_be_visible()
 
 
 def test_with_the_band_shown_under_the_top_line_the_keys_and_escape_are_the_pages(ui_contexts):

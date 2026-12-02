@@ -63,7 +63,7 @@ def test_a_band_opened_before_the_piece_arrives_stays_open_as_the_box_takes_the_
         else:
             held.append(route)
 
-    # At a phone's width the band is the layer its button opens. Everything of the
+    # At a phone's width the band starts hidden and its button opens it. Everything of the
     # launcher's waits, the piece's script and its reads, until the band is open.
     ui_page.set_viewport_size({"width": 700, "height": 800})
     ui_page.route("**/m/launcher/**", hold)

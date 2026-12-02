@@ -1,6 +1,6 @@
 """The shell document in a browser: sign-in, the modules view, the top line, the band of
-pages under it and over the page at a phone's width, the person's hide kept across a
-reload, panels, the contract check, a cookie with no key, the page policy, and the layout
+pages under it, shown wider than a phone and hidden at a phone's width until opened, the
+person's hide kept across a reload, panels, the contract check, a cookie with no key, the page policy, and the layout
 at 900 and 360 px.
 
 Each test opens a fresh context on the module's one test shell, which serves `ui` and the
@@ -25,7 +25,7 @@ def _modules(page):
     return page.locator("#moxi-panel > moxi-ui-page")
 
 
-# A width at which the band is the layer over the page, which its button opens.
+# A width at which the band starts hidden on every page, and its button opens it.
 NARROW = {"width": 700, "height": 800}
 
 
@@ -324,7 +324,7 @@ def test_at_a_phones_width_the_band_starts_hidden_and_wider_again_it_is_back(ui_
     ui_page.set_viewport_size(NARROW)
     expect(band).to_be_hidden()
     expect(button).to_have_attribute("aria-expanded", "false")
-    # Opened and closed there, the layer leaves the choice stored wider untouched.
+    # Opened and closed there, the band leaves the choice stored wider untouched.
     button.click()
     expect(band).to_be_visible()
     button.click()
@@ -334,81 +334,53 @@ def test_at_a_phones_width_the_band_starts_hidden_and_wider_again_it_is_back(ui_
     expect(band).to_be_visible()
 
 
-def test_tab_walks_the_open_band_in_the_order_it_is_seen(ui_page):
+def test_tab_walks_the_band_opened_at_a_phones_width_in_the_documents_order(ui_page):
     ui_page.set_viewport_size(NARROW)
     button, band = _button(ui_page), _band(ui_page)
-    # The band under the top line becomes the closed layer once the page sees the width.
+    # The band starts hidden once the page sees the width.
     expect(band).to_be_hidden()
     settings = ui_page.locator("#moxi-settings")
     names = band.locator("a")
     button.focus()
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    # From the button to the band's first name, and from its last to Settings.
+    # The band comes after the top line: from the button to Settings, then its first name.
+    ui_page.keyboard.press("Tab")
+    expect(settings).to_be_focused()
     ui_page.keyboard.press("Tab")
     expect(names.first).to_be_focused()
+    # From its last name Tab goes on into the page, and the band stays open.
     names.last.focus()
     ui_page.keyboard.press("Tab")
-    expect(settings).to_be_focused()
+    assert ui_page.evaluate(_IN_PANEL)
     expect(band).to_be_visible()
+    expect(button).to_have_attribute("aria-expanded", "true")
     # Shift+Tab walks back the same way.
-    ui_page.keyboard.press("Shift+Tab")
-    expect(names.last).to_be_focused()
     names.first.focus()
     ui_page.keyboard.press("Shift+Tab")
-    expect(button).to_be_focused()
-    expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
-    expect(names.first).to_be_focused()
-    settings.focus()
-    ui_page.keyboard.press("Shift+Tab")
-    expect(names.last).to_be_focused()
-    # From Settings the band closes and Tab goes on into the page, past the hidden names.
-    settings.focus()
-    ui_page.keyboard.press("Tab")
-    expect(band).to_be_hidden()
-    expect(button).to_have_attribute("aria-expanded", "false")
-    assert ui_page.evaluate(_IN_PANEL)
-    # With the band closed, Tab and Shift+Tab are the browser's own.
-    button.focus()
-    ui_page.keyboard.press("Tab")
     expect(settings).to_be_focused()
     ui_page.keyboard.press("Shift+Tab")
     expect(button).to_be_focused()
-    expect(band).to_be_hidden()
+    expect(band).to_be_visible()
 
 
-def test_the_band_closes_on_escape_on_a_click_outside_and_when_the_focus_leaves(ui_page):
+def test_at_a_phones_width_the_opened_band_stays_on_escape_a_click_and_a_focus_outside(ui_page):
     ui_page.set_viewport_size(NARROW)
     button, band = _button(ui_page), _band(ui_page)
-    expect(band).to_be_hidden()
-    # A spot on the page below the open band, which at this width is a name per line.
-    button.click()
-    below = band.bounding_box()["y"] + band.bounding_box()["height"] + 20
-    button.click()
     expect(band).to_be_hidden()
     button.focus()
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    ui_page.keyboard.press("Tab")
-    expect(band.locator("a").first).to_be_focused()
+    # A spot on the page below the open band, which at this width is a name per line.
+    below = band.bounding_box()["y"] + band.bounding_box()["height"] + 20
+    band.locator("a").first.focus()
     ui_page.keyboard.press("Escape")
-    expect(band).to_be_hidden()
-    expect(button).to_be_focused()
-    expect(button).to_have_attribute("aria-expanded", "false")
-    # The button closes what it opened.
-    button.click()
-    expect(band).to_be_visible()
-    button.click()
-    expect(band).to_be_hidden()
-    # A click on the page under the band.
-    button.click()
     expect(band).to_be_visible()
     ui_page.mouse.click(5, below)
-    expect(band).to_be_hidden()
-    # A focus the page moves by itself leaves the band open, and a person's Tab on into the
-    # page closes it: the panel is made focusable, with a button at its end, to take the
-    # focus, since what the page holds depends on the modules installed here.
+    expect(band).to_be_visible()
+    # A person's Tab on into the page leaves it open: the panel is made focusable, with a
+    # button at its end, to take the focus, since what the page holds depends on the
+    # modules installed here.
     panel = ui_page.locator("#moxi-panel")
     panel.evaluate("""(node) => {
       node.tabIndex = -1;
@@ -416,28 +388,23 @@ def test_the_band_closes_on_escape_on_a_click_outside_and_when_the_focus_leaves(
       next.textContent = "Next";
       node.append(next);
     }""")
-    button.click()
-    expect(band).to_be_visible()
     panel.focus()
-    expect(panel).to_be_focused()
-    expect(band).to_be_visible()
     ui_page.keyboard.press("Tab")
-    expect(band).to_be_hidden()
     assert ui_page.evaluate(_IN_PANEL)
-    # A person's press on the page closes it as the press moves the focus, before any click.
-    button.click()
     expect(band).to_be_visible()
-    ui_page.mouse.move(5, below)
-    ui_page.mouse.down()
+    expect(button).to_have_attribute("aria-expanded", "true")
+    # The button closes what it opened.
+    button.click()
     expect(band).to_be_hidden()
-    ui_page.mouse.up()
-    # A name picked from the keyboard.
+    # A name picked from the keyboard moves to its page, where the band starts hidden and
+    # the button that opened it takes the focus.
     button.focus()
     ui_page.keyboard.press("Enter")
     band.locator("a[data-module=fixture]").focus()
     ui_page.keyboard.press("Enter")
     expect(ui_page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
     expect(band).to_be_hidden()
+    expect(button).to_be_focused()
 
 
 def test_the_top_line_names_the_page_on_every_route(ui_shell, ui_page):
@@ -657,23 +624,25 @@ def test_with_three_pages_the_band_is_one_row_under_the_top_line_with_its_groups
     assert fixture["left"] - home["right"] == pytest.approx(44, abs=0.5)
     assert last["left"] - fixture["right"] == pytest.approx(20, abs=0.5)
     expect(band.locator("[data-group]")).to_have_count(2)
-    # The band lies under the top line, which stays in sight, and the page starts under
-    # the band.
+    # The band takes room under the top line, which stays in sight, and the page starts
+    # under it, so none of the page is under it.
     top = page.locator(".moxi-top").bounding_box()
-    box = band.bounding_box()
-    assert box["y"] == pytest.approx(top["y"] + top["height"], abs=0.5)
-    assert panel.bounding_box()["y"] == pytest.approx(box["y"] + box["height"], abs=0.5)
+    shown = band.bounding_box()
+    assert shown["y"] == pytest.approx(top["y"] + top["height"], abs=0.5)
+    assert panel.bounding_box()["y"] == pytest.approx(shown["y"] + shown["height"], abs=0.5)
     expect(page.locator(".moxi-brand")).to_be_visible()
     expect(page.locator("#moxi-settings")).to_be_visible()
     page.locator(".moxi-brand").click(trial=True)
-    # At a phone's width it is a layer over the page from the top edge, and nothing below
-    # moves as it opens.
+    # At a phone's width it starts hidden; opened, it takes room under the top line there
+    # too, and the page moves down by its height.
     page.set_viewport_size({"width": 700, "height": 800})
     expect(band).to_be_hidden()
     closed = panel.bounding_box()["y"]
     _button(page).click()
     expect(band).to_be_visible()
-    assert band.bounding_box()["y"] == 0
-    assert panel.bounding_box()["y"] == closed
+    top = page.locator(".moxi-top").bounding_box()
+    opened = band.bounding_box()
+    assert opened["y"] == pytest.approx(top["y"] + top["height"], abs=0.5)
+    assert panel.bounding_box()["y"] == pytest.approx(closed + opened["height"], abs=0.5)
     page.locator(".moxi-brand").click(trial=True)
 

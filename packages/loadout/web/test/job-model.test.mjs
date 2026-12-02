@@ -73,6 +73,13 @@ test("an act on one item that did its work reads done, naming what else still ne
   assert.equal(jobLine(elsewhere, view).ended, "done, but the agent code-reviewer still needs you");
   // An Install names no item: refused as before.
   assert.equal(jobLine(job({ exit: 3 }, { rows: [edited] }), view).ended, "refused");
+  // A copy-back names its item as Turn off does.
+  const back = job({ argv: ["copy-back", "skill:tidy-notes@codex", "--user"], exit: 3 },
+                   { rows: [plain({ harness: "codex", state: "stale" }), edited] });
+  assert.equal(jobLine(back, view).ended, "refused");
+  const backOk = job({ argv: ["copy-back", "skill:tidy-notes@codex", "--user"], exit: 0 },
+                     { rows: [plain({ harness: "codex", state: "stale" })] });
+  assert.equal(jobLine(backOk, view).line, "moxi loadout copy-back skill:tidy-notes@codex --user: done");
   // A usage refusal is no run's.
   assert.equal(jobLine(job({ argv: ["disable", "skill:tidy-notes@codex"], exit: 2 }), view).ended, "refused");
 });

@@ -185,9 +185,10 @@
 // is not headless. A missing or non-boolean `isInteractive` counts as interactive, with one
 // log line naming what it carried. A headless run spawns its endpoint with `--guards-only`
 // after the command, reads the record, and judges tool calls and permission asks by the
-// table as an interactive session does (the guards, below); every other hook returns at
-// once, and it reports nothing but the session line, writes no mod.sock path and takes
-// no ready.
+// table as an interactive session does (the guards, below); it reports the session line
+// and, when `MOXI_TURNS_RUN_LIMIT` is stamped, main-loop `turn.start` and `turn.complete`
+// bounds, returns at once from every other hook, writes no mod.sock path and takes no
+// ready.
 // A main classic.SessionStart that runs before the decision holds for it, at most 1 s. The
 // hold ends in one step: decided (the decision came first) or ran out (the bound came
 // first, and that step records the SessionStart's source, session id and transcript path
@@ -275,6 +276,11 @@
 // tool call is refused with the tool-list refusal while no table has come, while the
 // table holds no `turns.tool-list` entry, and while the line's `stand_in` names
 // `tool_list`, before every other rule: the list fails closed.
+// The run-limit stand-in: in a session whose launch stamped `MOXI_TURNS_RUN_LIMIT` (read
+// once beside `MOXI_TURNS_TOOLS`), every tool call other than a reporting child's listed
+// single-quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
+// table has come, while the table holds no `turns.run-limit` entry, and while the line's
+// `stand_in` names `run_limit`: the run limit fails closed.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
 // by the same rules, with the same reasons, the calls of each fact the line's `stand_in`
 // names (`removal`, `no_nested_agents`, `ask_step`: a guard that is on didn't load), before
@@ -417,7 +423,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.9'
+const MOD_VERSION = '0.3.10'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -472,6 +478,16 @@ export const NO_TABLE_NESTED_DENY = "turns' guard table, or its no-nested-agents
 export const NO_TOOL_LIST_DENY = "turns' tool-list guard didn't load, so this session's tool list can't be checked; nothing ran"
 /** The tool-list guard's table id. */
 const TOOL_LIST_ID = 'turns.tool-list'
+/** The run-limit stand-in's refusal: a copy of the Python `run_limit.NO_GUARD`, which a
+ *  Python test holds equal. */
+export const NO_RUN_LIMIT_DENY = "turns' run-limit guard didn't load, so this session's run limit can't be checked; nothing ran"
+/** The run-limit guard's table id. */
+const RUN_LIMIT_ID = 'turns.run-limit'
+/** The tool-list entry that admits a reporting child's report command. */
+const REPORT_COMMAND = 'command:moxi turns report'
+/** A reporting child's safe single-quoted `moxi turns report` shell command. */
+const REPORT_COMMAND_RE = /^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+'[^']*'[ \t]*$/
+const TOOL_KINDS = new Set(['read', 'search', 'edit'])
 export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
 /** The argument a headless session's endpoint is spawned with, after its command. */
 export const GUARDS_ONLY = '--guards-only'
@@ -616,6 +632,9 @@ let standIn: LastTable = NONE_ON
 /** Whether the last table's line named the tool-list stand-in (`stand_in` holds
  *  `tool_list`). */
 let toolListStandIn = false
+/** Whether the last table's line named the run-limit stand-in (`stand_in` holds
+ *  `run_limit`). */
+let runLimitStandIn = false
 /** The prompts waiting for a main turn, in the order seen. */
 let waiting: Seen[] = []
 /** The prompts of the main turn now running (or of the last one, until the next starts). */
@@ -1944,6 +1963,7 @@ function takeTable($: Dollar, v: unknown, m: Json): void {
   guardsOk = m.guards_ok !== false
   standIn = parseStandIn(m.stand_in)
   toolListStandIn = Array.isArray(m.stand_in) && m.stand_in.includes('tool_list')
+  runLimitStandIn = Array.isArray(m.stand_in) && m.stand_in.includes('run_limit')
   if (!guardsOk) log($, "the endpoint's table was made while turns' config didn't read; the three guards refuse by the record until a table made from a config that reads comes")
   const named = standInNames(standIn)
   if (named.length > 0) log($, `the endpoint names stand-ins for ${named.join(', ')}: a guard that is on didn't load`)
@@ -2006,19 +2026,65 @@ export function coverAskDeny(e: Json, facts: LastTable): string | null {
 /** Whether this session's launch stamped a tool list (`MOXI_TURNS_TOOLS`), read once at
  *  the first session.start; a blank value counts as unset. */
 let toolsStamped = false
+/** Whether `MOXI_TURNS_TOOLS` is a valid tool list naming `command:moxi turns report`. */
+let reportCommandListed = false
+/** Whether this session's launch stamped a run limit (`MOXI_TURNS_RUN_LIMIT`), read once
+ *  at the first session.start. A stamped headless session reports its turn bounds to the
+ *  guards-only endpoint so the guard can count from the turn's start, and a stamped
+ *  session fails closed until its table holds `turns.run-limit`. */
+let runLimitStamped = false
 
 /** Whether `value`, the stamp's read, stamps a tool list: text that is not blank. */
 export function toolListStamped(value: unknown): boolean {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+function validToolEntry(entry: unknown): entry is string {
+  if (typeof entry !== 'string') return false
+  if (TOOL_KINDS.has(entry)) return true
+  return entry.startsWith('command:') && entry.slice(8).trim() !== ''
+}
+
+/** Whether `value` is a valid `MOXI_TURNS_TOOLS` stamp listing `command:moxi turns report`. */
+export function toolsListReport(value: unknown): boolean {
+  if (!toolListStamped(value)) return false
+  try {
+    const data = JSON.parse(value as string) as unknown
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) return false
+    const d = data as Json
+    if (!Array.isArray(d.list) || !d.list.every(validToolEntry)) return false
+    if (d.dir !== undefined && d.dir !== null && typeof d.dir !== 'string') return false
+    return d.list.includes(REPORT_COMMAND)
+  } catch {
+    return false
+  }
+}
+
+/** Whether a call is a reporting child's safe single-quoted `moxi turns report` command. */
+export function isReportCommand(tool: unknown, input: Json): boolean {
+  if (tool !== 'Bash') return false
+  if (input.run_in_background || (input.timeout !== undefined && input.timeout !== null)) return false
+  return typeof input.command === 'string' && REPORT_COMMAND_RE.test(input.command)
+}
+
 /** Read the tool-list stamp. A read that throws counts as unset and is logged: the
  *  endpoint's own reading of the stamp still names the stand-in. Never throws. */
-async function readToolsStamp($: Dollar): Promise<boolean> {
+async function readToolsStamp($: Dollar): Promise<{ stamped: boolean; reportListed: boolean }> {
   try {
-    return toolListStamped(await $.env.get('MOXI_TURNS_TOOLS'))
+    const raw = await $.env.get('MOXI_TURNS_TOOLS')
+    return { stamped: toolListStamped(raw), reportListed: toolsListReport(raw) }
   } catch (err) {
     log($, `the tool-list stamp could not be read: ${String(err)}`)
+    return { stamped: false, reportListed: false }
+  }
+}
+
+/** Read the run-limit stamp. A read that throws counts as unset and is logged. */
+async function readRunLimitStamp($: Dollar): Promise<boolean> {
+  try {
+    return toolListStamped(await $.env.get('MOXI_TURNS_RUN_LIMIT'))
+  } catch (err) {
+    log($, `the run-limit stamp could not be read: ${String(err)}`)
     return false
   }
 }
@@ -2032,12 +2098,33 @@ export function toolListDeny(stamped: boolean, seen: boolean, table: readonly Gu
   return null
 }
 
-/** What refuses a call before its table decides, now: the tool-list stand-in, then the
- *  pre-table rule while no table made from a config that reads is held, else the
- *  stand-ins the last line named. */
+/** The run-limit stand-in: in a session stamped with a run limit (or while a line names
+ *  `run_limit`), every call other than a reporting child's listed safe `moxi turns report`
+ *  command is refused while no table has come, while the table holds no run-limit entry,
+ *  and while the line names its stand-in (`runLimitStandIn`). The refusal, or null. */
+export function runLimitDeny(
+  stamped: boolean,
+  seen: boolean,
+  table: readonly Guard[],
+  named: boolean,
+  tool: unknown = undefined,
+  input: Json = {},
+  reportListed: boolean = false,
+): string | null {
+  if (!stamped && !named) return null
+  if (reportListed && isReportCommand(tool, input)) return null
+  if (!seen || named || !table.some(g => g.id === RUN_LIMIT_ID)) return NO_RUN_LIMIT_DENY
+  return null
+}
+
+/** What refuses a call before its table decides, now: the tool-list stand-in, the
+ *  run-limit stand-in, then the pre-table rule while no table made from a config that
+ *  reads is held, else the stand-ins the last line named. */
 function earlyDenyNow(tool: unknown, agentId: unknown, input: Json): string | null {
   const listed = toolListDeny(toolsStamped, tableSeen, guards, toolListStandIn)
   if (listed !== null) return listed
+  const limited = runLimitDeny(runLimitStamped, tableSeen, guards, runLimitStandIn, tool, input, reportCommandListed)
+  if (limited !== null) return limited
   if (!tableGood()) return noTableDeny(tool, agentId, input, false, headless, lastTable)
   return coverDeny(tool, agentId, input, standIn)
 }
@@ -2358,7 +2445,11 @@ export const register: Register = on => {
       const first = headless === undefined
       const took = first ? takeDecision($, (e as Json).isInteractive) : null
       // Read once, beside the endpoint's spawn; a call before it ends counts as no record.
-      const reading = first ? Promise.all([readLastTable($).then(t => { lastTable = t }), readToolsStamp($).then(t => { toolsStamped = t })]) : undefined
+      const reading = first ? Promise.all([
+        readLastTable($).then(t => { lastTable = t }),
+        readToolsStamp($).then(t => { toolsStamped = t.stamped; reportCommandListed = t.reportListed }),
+        readRunLimitStamp($).then(t => { runLimitStamped = t }),
+      ]) : undefined
       // Spawned before `next`, so the endpoint's start overlaps the session's.
       await spawn($)
       await reading
@@ -2414,8 +2505,12 @@ export const register: Register = on => {
       // Only the main loop opens a turn: a subagent's or teammate's start (`agentId`)
       // leaves the open turn and its prompts as they are.
       if (e.agentId === undefined && headless !== true) openList(e.text)
-      if (e.agentId !== undefined || headless === true || ended) return behind(hook, performance.now(), await next(e))
+      if (e.agentId !== undefined || ended || (headless === true && !runLimitStamped)) return behind(hook, performance.now(), await next(e))
       turnOpen = e.turnId
+      if (headless === true) {
+        await reportAndWait($, 'turn.start', { turn_id: e.turnId })
+        return behind(hook, performance.now(), await next(e))
+      }
       steers = []
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
@@ -2439,8 +2534,12 @@ export const register: Register = on => {
         if (gate !== undefined) return behind(hook, performance.now(), await checkedForkTurn(gate, () => next(e)))
         return behind(hook, performance.now(), await next(e))
       }
-      if (headless === true || ended) return behind(hook, performance.now(), await next(e))
+      if (ended || (headless === true && !runLimitStamped)) return behind(hook, performance.now(), await next(e))
       turnOpen = null
+      if (headless === true) {
+        await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer })
+        return behind(hook, performance.now(), await next(e))
+      }
       const mine = steers
       steers = []
       for (const delivery of await heldSteers($, mine)) {

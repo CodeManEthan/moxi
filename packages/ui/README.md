@@ -98,12 +98,15 @@ on the phone.
 ## The band of pages
 
 The band lists every page by name under the top line, the day's pages first and the
-setup pages after. Wider than a phone (above 720 px) it is shown until you hide it: the
-current page's name in the top line hides it and shows it again, the browser keeps that
-choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape or a click on the
-page leaves it as it is. At a phone's width it starts hidden and is a layer over the page:
-the page's name opens it, and a pick, Escape, a click outside it or the focus leaving
-closes it; that open and close is not kept. The window form has no band.
+setup pages after. While it is shown it takes room there and the page moves down under
+it, so none of the page is under it. Wider than a phone (above 720 px) it is shown until
+you hide it: the current page's name in the top line hides it and shows it again, the
+browser keeps that choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape
+or a click on the page leaves it as it is. At a phone's width it starts hidden on every
+page: the page's name opens it and a pick hides it again, and that open and close is not
+kept. Escape, a click on the page and a focus moving away leave it as it is at every
+width, the list keys stay with the page, and Tab walks it in the document's order, after
+the top line. The window form has no band.
 
 ## A module's page in the band
 
@@ -181,9 +184,9 @@ keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, E
 - `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
   the page's handler; a key with no handler is not taken. The keys are quiet while a field
   is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
-  the sheet alone), while the shell's band of pages is open over the page at a phone's
-  width (Escape closes the band alone) and while a popover is open (Escape sends the
-  popover's `moxi-popover-close` alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
+  the sheet alone) and while a popover is open (Escape sends the popover's
+  `moxi-popover-close` alone; one that is `hidden` is not open). The shell's band of
+  pages, shown or hidden, takes none of them. Call `keys.stop()` when the page leaves. On
   the phone and in the window form no key is taken.
 - `popOut(module, route)` opens the route in its own window in the shell's window form,
   at `/w/<module>/<route>`: the page alone, under one line naming the page and the item
@@ -611,13 +614,23 @@ is declared, and the runner's rules.
 beside it. Its `ui_*` fixtures start a real shell over the installed modules
 (`ui_shell`), open signed-in browser contexts (`ui_page`), and run the contract check
 (`ui_component_check`) and the 360 px width check (`ui_width_check`) on a module's own
-components. The browser fixtures need the `testing` extra and a browser:
+components, and the clipped-text check (`ui_clip_check`) on its page. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a
 test opens something of that module; a test that reads Home opens `/m/ui/` itself.
+
+The clipped-text check reads the page at 1280, 1440, 1920 and 390 px, each with the
+shell's band of pages hidden, shown, hidden again and shown again, and fails on each text
+or control the layout cuts off: part or all of it outside a box that clips it (a box
+that scrolls sideways included, since what is past its shown edge is out of sight),
+past the page's edge, or under a layer placed `absolute` that paints over it. It tells a
+deliberate overlay apart by what it is, never by what it covers: a layer placed `fixed`,
+a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
+role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
+less passes (`ellipsis_share`).
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with

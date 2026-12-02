@@ -1,8 +1,8 @@
 // The shell document's own script, run by client.js in the one document: the top line,
-// the band of pages and the panel for the URL. Wider than a phone the band lies under
-// the top line, shown until the person hides it with the top line's page name, and the
-// browser keeps that choice; at a phone's width it is a layer over the page that the name
-// opens and a pick closes. For `/m/<module>/<route>` it places
+// the band of pages and the panel for the URL. The band lies under the top line and moves
+// the page down. Wider than a phone it is shown until the person hides it with the top
+// line's page name, and the browser keeps that choice; at a phone's width it starts hidden
+// on every page, the name opens it and a pick hides it again. For `/m/<module>/<route>` it places
 // `<moxi-<module>-page route="<route>">`. Moving between panels is `history.pushState`;
 // the push stream and the top line stay. Everything is built with DOM calls and text
 // nodes, never HTML strings. On the phone it hides Settings, which only the desk
@@ -56,29 +56,20 @@ export function where(pathname: string): { module: string; route: string; window
   return whereIn(pathname);
 }
 
-let bandShown = false;
-
 /** The `localStorage` item that holds the person's choice for the band wider than a
  * phone: `hidden` once they hide it with the page-name button, `shown` once they show it
  * again. With nothing stored the band is shown. */
 export const BAND_STORAGE = "moxi-ui-band";
 
-/** The widths at which the band is a layer over the page, opened by the page-name button,
- * and starts hidden; shell.css lays it out one name per line there. */
+/** The widths at which the band starts hidden on every page, opened by the page-name
+ * button, and keeps no choice; shell.css lays it out one name per line there. */
 export const NARROW_BAND = "(max-width: 720px)";
 
-/** Whether the band lies under the top line for a choice `stored` in `BAND_STORAGE`, at a
- * phone's width or wider (`narrow`), in the window form or not: wider than a phone and
- * outside the window form, shown unless the person hid it. */
+/** Whether the band is shown for a choice `stored` in `BAND_STORAGE`, at a phone's width
+ * or wider (`narrow`), in the window form or not: wider than a phone and outside the
+ * window form, shown unless the person hid it. */
 export function bandStartsShown(stored: string | null, narrow: boolean, windowed: boolean): boolean {
   return !narrow && !windowed && stored !== "hidden";
-}
-
-/** Whether the shell's band of pages is open over the page, at a phone's width, which
- * then takes no list key: Escape closes the band alone. The band lying under the top line,
- * wider than a phone, leaves the keys to the page. */
-export function isBandOpen(): boolean {
-  return bandShown;
 }
 
 let windowItem: string | null = null;
@@ -192,33 +183,6 @@ export function panelSignature(at: { module: string; route: string } | null, mod
                          item?.page?.contract ?? "", item?.page?.title ?? "", item?.refused ?? ""]);
 }
 
-/** Where the focus is when Tab is pressed with the band open: the page-name button,
- * `Settings`, the band's name at that index, or elsewhere (null). */
-export type TabFrom = "button" | "settings" | number | null;
-
-/** What the shell does with that Tab: focus the band's first or last name, the button or
- * `Settings`; close the band and leave the Tab to the browser; or nothing (null). */
-export type TabMove = "first" | "last" | "button" | "settings" | "close" | null;
-
-/**
- * Keeps Tab with the open band in the order it is seen, the band's `names` names between
- * the page-name button and `Settings` (`back` for Shift+Tab). From the band's last name
- * Tab goes to `Settings`, or with `Settings` hidden closes the band; from `Settings` it
- * closes the band. Either close lets the browser's Tab go on into the page past the
- * hidden names.
- */
-export function bandTab(from: TabFrom, names: number, back: boolean, settingsShown: boolean): TabMove {
-  if (names === 0) return null;
-  if (back) {
-    if (from === "settings") return "last";
-    return from === 0 ? "button" : null;
-  }
-  if (from === "button") return "first";
-  if (from === "settings") return "close";
-  if (from === names - 1) return settingsShown ? "settings" : "close";
-  return null;
-}
-
 /** What a panel load came to: the element placed, or the error panel to show; null when
  * another load began meanwhile. */
 export type PanelLoad = { placed: Element } | { error: Named } | null;
@@ -246,7 +210,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLE
 
 export function boot(deps: ShellDeps): void {
   const root = document.getElementById("moxi-shell") as HTMLElement;
-  const top = root.querySelector(".moxi-top") as HTMLElement;
   const band = root.querySelector("#moxi-pages") as HTMLElement;
   const button = root.querySelector("#moxi-pages-button") as HTMLButtonElement;
   const settings = root.querySelector("#moxi-settings") as HTMLAnchorElement;
@@ -370,8 +333,8 @@ export function boot(deps: ShellDeps): void {
     settings.hidden = !settingsShown(deps.gateway, at) || at?.windowed === true;
   };
 
-  // Wider than a phone the band lies under the top line and stays as the person left it;
-  // at a phone's width it is the layer over the page.
+  // Wider than a phone the band stays as the person left it; at a phone's width it starts
+  // hidden on every page.
   const narrow = matchMedia(NARROW_BAND);
   let chosen: string | null = null;
   try {
@@ -379,19 +342,13 @@ export function boot(deps: ShellDeps): void {
   } catch {
     // A browser that keeps nothing shows the band; a hide holds until the next load.
   }
-  const docked = (): boolean => !narrow.matches && !inWindowForm();
+  const keepsChoice = (): boolean => !narrow.matches && !inWindowForm();
   const isOpen = (): boolean => !band.hidden;
-  /** Whether the band is open as the layer over the page, in the form it was last drawn
-   * in: after the width crosses `NARROW_BAND` the band keeps that form until `settle`
-   * runs on the change, so Escape, a click and Tab treat it as `isBandOpen` does. */
-  const isOver = (): boolean => isOpen() && !band.hasAttribute("data-docked");
   const setOpen = (open: boolean): void => {
     band.hidden = !open;
-    band.toggleAttribute("data-docked", docked());
-    bandShown = open && !docked();
     button.setAttribute("aria-expanded", String(open));
   };
-  /** The band as the width and the person's choice leave it, with the layer closed. */
+  /** The band as the width and the person's choice leave it. */
   const settle = (): void => setOpen(bandStartsShown(chosen, narrow.matches, inWindowForm()));
   narrow.addEventListener("change", settle);
 
@@ -409,24 +366,21 @@ export function boot(deps: ShellDeps): void {
     if (link === null || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     const picked = band.contains(link);
-    const over = isOver();
-    if (over) setOpen(false);
     gate.move(() => {
       if (link.pathname !== location.pathname) history.pushState(null, "", link.pathname);
       go();
-      // A pick from the layer hides the name that held the focus; the button that opened
-      // the band takes it. Under the top line the band is drawn again, and the picked
-      // page's new name takes it.
+      // The band is drawn again, so the picked name is gone: the picked page's new name
+      // takes the focus, or, where the move hid the band, the button that opened it.
       if (!picked) return;
-      const current = over || band.hidden ? null : band.querySelector<HTMLAnchorElement>("a[aria-current=page]");
+      const current = band.hidden ? null : band.querySelector<HTMLAnchorElement>("a[aria-current=page]");
       (current ?? button).focus();
     });
   });
-  // The person's show or hide wider than a phone is kept for the next load; the layer's
-  // open and close at a phone's width is not.
+  // The person's show or hide wider than a phone is kept for the next load; an open or a
+  // close at a phone's width is not.
   button.addEventListener("click", () => {
     const open = !isOpen();
-    if (docked()) {
+    if (keepsChoice()) {
       chosen = open ? "shown" : "hidden";
       try {
         localStorage.setItem(BAND_STORAGE, chosen);
@@ -456,55 +410,6 @@ export function boot(deps: ShellDeps): void {
       }
       location.assign(pagePathOf(location.pathname));
     });
-  });
-  // The band open as the layer closes on Escape, which hands the focus back to its button,
-  // and on a click or a focus that lands outside the top line and the band. Tab walks it in
-  // the order it is seen (`bandTab`). The band under the top line takes none of these.
-  //
-  // A focus closes it only when a person's key or press moved it: the browser moves the
-  // focus for a Tab or a press in the same task as the keydown or the press, and `byPerson`
-  // holds from that input to the first focus after it or the next task, whichever comes
-  // first. A focus a page moves by itself, such as Home's launch box taking the caret as it
-  // arrives, leaves the band the person opened open.
-  let byPerson = false;
-  const input = (event: Event): void => {
-    if (!event.isTrusted || byPerson) return;
-    byPerson = true;
-    setTimeout(() => { byPerson = false; });
-  };
-  for (const kind of ["keydown", "pointerdown", "mousedown"]) document.addEventListener(kind, input, true);
-  const outside = (event: Event): void => {
-    const target = event.target as Node | null;
-    if (isOver() && target !== null && !top.contains(target) && !band.contains(target)) setOpen(false);
-  };
-  document.addEventListener("click", outside);
-  document.addEventListener("focusin", (event) => {
-    if (!byPerson) return;
-    byPerson = false;
-    outside(event);
-  });
-  document.addEventListener("keydown", (event) => {
-    if (!isOver()) return;
-    if (event.key === "Escape") {
-      // The band is the top-most thing open: this Escape closes it and nothing under it.
-      event.preventDefault();
-      setOpen(false);
-      button.focus();
-      return;
-    }
-    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
-    const names = [...band.querySelectorAll<HTMLAnchorElement>("a")];
-    const on = document.activeElement;
-    const at = names.indexOf(on as HTMLAnchorElement);
-    const from: TabFrom = on === button ? "button" : on === settings ? "settings" : at >= 0 ? at : null;
-    const move = bandTab(from, names.length, event.shiftKey, !settings.hidden);
-    if (move === null) return;
-    if (move === "close") {
-      setOpen(false);
-      return;
-    }
-    event.preventDefault();
-    ({ first: names[0], last: names[names.length - 1], button, settings })[move].focus();
   });
   const redraw = (): void => { void renderPanel(); };
   addEventListener("popstate", () => gate.onPopstate(go));
