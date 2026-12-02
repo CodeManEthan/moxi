@@ -83,11 +83,14 @@ def claimed(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def slots_here(monkeypatch):
-    """Slots run here, whatever this machine has."""
+    """Slots are installed and run here, whatever this machine has: a child's place asks
+    both (`firing.place`)."""
     from moxi_launcher import catalog
 
     monkeypatch.setattr(catalog, "CONDITIONS",
                         {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    installed = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name == "slots" or installed(name))
 
 
 @pytest.fixture
