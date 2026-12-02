@@ -7,6 +7,11 @@
   name a person knows the harness by, from `moxi.harnesses.display_name`, and the
   harness itself for a name no harness has (`command`, `any`). Each route's declared
   shape names the field, so the phone's gateway passes it on `/api/running`.
+- Home's Sessions list leads each session with its harness mark and shows its model before
+  where it runs, at the desk and on the phone. A session is named by its comms identity,
+  else its launch name without its leading date and time, else its folder and start time;
+  the row's tooltip holds the launch's full name and request id. The closed row names an
+  uncovered session the same way.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

@@ -18,6 +18,7 @@ import sys
 import uuid
 
 import pytest
+from moxi import harnesses
 from moxi_dev.testing import wait_for
 from playwright.sync_api import expect
 
@@ -138,11 +139,14 @@ def test_the_phone_alone_shows_the_row_open_with_the_count_by_its_label_and_wher
         re.compile(f"^goes cold at {HOUR}, est\\.$"), timeout=PASS_MS)
     expect(row.locator(".lead.strong")).to_have_text("waiting on 1 subagent")
     expect(row.locator(".name")).to_have_text("planner")
-    expect(row.locator(".rest")).to_have_text("slot 3 · page")
+    expect(row.locator(".rest")).to_have_text("opus · slot 3 · page")
+    # Each session is led by its harness's mark, named as the gateway sends the harness.
+    shown = harnesses.display_name("claude", env=shell.env)
+    expect(_entry(page).get_by_role("img", name=f"{shown} · opus")).to_have_count(2)
     other = _session(page, kept)
     expect(other.locator(".fact")).to_have_text("kept warm", timeout=PASS_MS)
     expect(other.locator(".strong")).to_have_count(0)
-    expect(other.locator(".rest")).to_have_text("slot 3 · page")
+    expect(other.locator(".rest")).to_have_text("opus · slot 3 · page")
     # The loud one comes first.
     rows = _entry(page).locator("moxi-ui-row")
     assert rows.evaluate_all("rows => rows.map((row) => row.dataset.request)") == [loud, kept]
@@ -177,6 +181,7 @@ def test_the_running_route_answers_the_phone_without_the_message_and_the_stream_
     (entry,) = [entry for entry in data["sessions"] if entry["request_id"] == request_id]
     assert entry["activity"]["text"] is None and entry["activity"]["by"] == "agent"
     assert entry["activity"]["at"] and entry["name"] == "planner"
+    assert entry["harness_name"] == harnesses.display_name("claude", env=shell.env)
     assert entry["where"] == {"target": "slot", "slot": "3", "project_key": None,
                               "folder": "page"}
     assert entry["cache"]["state"] == "warm" and entry["started_at"]

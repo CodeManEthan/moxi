@@ -1873,16 +1873,21 @@ runs today, and one click runs it again where the button places a launch.
 
 **The Sessions row on Home.** Under the box, the row `Sessions` says how many launched
 sessions are running (`3 running`), and shows nothing when none is. Click it to open the
-list in place: at most four sessions, each with its name, where it runs (the slot,
+list in place: at most four sessions, each led by ui's harness mark (`<moxi-ui-harness>`,
+named `<harness_name> · <model>`), with its name, its model and where it runs (the slot,
 `terminal` or `headless`, then the project or the folder's name), its cache when that is
 known, and on the second line the time and first line of the latest thing said in it,
-or when it was launched. A session that waits on agents, subagents or open holds while
+or when it was launched. A session's name is its comms identity; else its launch name
+without the date and time a name template puts first (`20261201-1614-hd-draft` shows as
+`hd-draft`); else, when that leaves nothing or the launch has no name of its own, its
+folder and the time it started (`moxi · 04:13 PM`). Pointing at the row shows the launch's
+full name and its request id. A session that waits on agents, subagents or open holds while
 its cache is warm, with nothing set to keep it warm, comes first and says in heavy type when its cache
 goes cold and what it waits on; the row then names it while closed and rises above the
 rows that need nothing. `Open` goes to the session's transcript on the sessions page, and
 `All sessions (N)` to that page's list; without sessions installed both go to the
-launcher's page. On the phone the list is always open and shows each session's name,
-where it runs and its cache, with no time, no message and no `Open`. The row reads
+launcher's page. On the phone the list is always open and shows each session's mark,
+name, model, where it runs and its cache, with no time, no message and no `Open`. The row reads
 `GET /api/running` and follows the stream's topic `running`; that route is the one the
 phone's gateway reaches, and it sends no path: a launch's folder goes by its name alone.
 Each entry also carries `model` and `effort`, the values the launch was made with as the
