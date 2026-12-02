@@ -2129,6 +2129,27 @@ def add_declaration(conn: sqlite3.Connection, *, name: str, by: str, owner: str,
     return row
 
 
+def use_declaration(conn: sqlite3.Connection, declaration_id: str, request_id: str, *,
+                    at: str | None = None) -> bool:
+    """Mark a declaration used by launch `request_id`, one made on another machine, which
+    writes no row here; say whether this marked it (False when it is unknown or a launch
+    already used it)."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = ?, used_at = ? "
+                            "WHERE declaration_id = ? AND request_id IS NULL",
+                            (request_id, at or now(), declaration_id)).rowcount == 1
+
+
+def release_declaration(conn: sqlite3.Connection, declaration_id: str,
+                        request_id: str) -> bool:
+    """Mark a declaration that launch `request_id` used unused again, for a launch on
+    another machine that made nothing there; say whether it did."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = NULL, used_at = NULL "
+                            "WHERE declaration_id = ? AND request_id = ?",
+                            (declaration_id, request_id)).rowcount == 1
+
+
 def get_declaration(conn: sqlite3.Connection, declaration_id: str) -> Declaration | None:
     """One declaration, or None."""
     return _declaration(conn.execute(f"{_SELECT_DECLARATION} WHERE declaration_id = ?",

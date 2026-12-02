@@ -21,7 +21,8 @@ the request, writes an acknowledgement and one answer, and exits:
 - **The verbs**: `run` launches through `api.launch` with a `Remote` mark, no caller folder
   and the request's id, after each path the words give is checked against this system
   (`path_fault`); `show` and `signins` run their own code paths with the words parsed as
-  the CLI parses them typed here, their output captured (`signins` with the search
+  the CLI parses them typed here, their output captured (a launch `show` doesn't find is
+  refused with a hint naming `log --machine` and this machine) (`signins` with the search
   folders, as a read asked from another machine); `log` gives this machine's rows
   (`listing.rows`).
 - **The answer**: one ASCII JSON line, `{"v": 1, "exit_code": n, "out": [lines], "err":
@@ -189,7 +190,7 @@ def run_result(result) -> dict:
 
 
 def _show(request: Mapping, out: list[str], err: list[str]) -> tuple[int, dict | None]:
-    from . import cli
+    from . import api, cli, target
 
     code, args = _parsed(["show", *request.get("words", [])], err)
     if args is None:
@@ -197,6 +198,10 @@ def _show(request: Mapping, out: list[str], err: list[str]) -> tuple[int, dict |
     with _captured(out, err):
         try:
             code = cli.VERBS["show"](args, "moxi launcher")
+        except target.NotLaunched as exc:
+            here = api.here_name()
+            code = cli._refuse("moxi launcher", "show", target.NotLaunched(
+                exc.problem, f"moxi launcher log --machine {here} lists {here}'s launches"))
         except cli._errors() as exc:
             code = cli._refuse("moxi launcher", "show", exc)
     return code, None

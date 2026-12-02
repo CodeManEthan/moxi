@@ -42,7 +42,8 @@ launched.
     moxi launcher keep-warm --session ID [--dry-run] [--json]
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
-    moxi launcher show [SESSION_ID|REQUEST_ID] [--machine NAME] [--json]
+    moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
+    moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
     moxi launcher serve
     moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
@@ -1709,7 +1710,7 @@ def _act_parsers(verbs) -> None:
     state.add_argument("--json", action="store_true", help="print one JSON object")
     state.add_argument("--machine", metavar="NAME",
                        help="show a session launched on the recorded machine NAME, asked "
-                            "over ssh")
+                            "over ssh; give its session id or request id")
 
 
 def _signins_parser(verbs) -> None:
@@ -1908,6 +1909,10 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
             parser.error("log takes --machine NAME or --all-machines, not both")
         if args.table != "launches":
             parser.error("--machine and --all-machines go with no --table")
+    if args.verb == "show" and args.machine is not None and args.session_id is None:
+        parser.error(f"show --machine {args.machine} takes the session id or request id "
+                     f"of a launch there; moxi launcher log --machine {args.machine} lists "
+                     "them")
     args.rest = rest
     return args
 

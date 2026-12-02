@@ -1294,6 +1294,11 @@ follow it: moxi launcher log --machine win-b
   Windows; `/srv/work` or `~/work` elsewhere), else it is refused `remote-path`. Quote a
   `~` you mean for that machine (`--cwd '~/work'`): your shell expands an unquoted one to
   this machine's home folder, and a `--cwd` or `--add-dir` under it gets a warning.
+- **A declaration** (`--declaration ID`) is made and checked on this machine, where you
+  ran `moxi launcher declare`, and is not sent: it is refused here as an unknown or used
+  one would be, and marked used by the launch's request id. The name it is for is not
+  checked, since the launch takes its name there. A launch refused there, or never taken
+  there, leaves it unused.
 - **Targets there**: `--target headless` (with a brief) on every system, and `--target
   slot` where slots runs there (Linux, macOS, WSL2). The terminal target is refused
   (`remote-terminal`): it needs a terminal over ssh, which this doesn't open. A launch
@@ -1311,7 +1316,8 @@ follow it: moxi launcher log --machine win-b
   ids, this machine's host name and the name your record gives that machine, which
   its lines call it by.
 
-`show`, `log` and `signins` take `--machine NAME` too and read that machine's. The acts on
+`show`, `log` and `signins` take `--machine NAME` too and read that machine's (`show` with
+the launch's session id or request id there, which `log --machine NAME` lists). The acts on
 a launched session there (`exit-session`, `relaunch`, `resume`, `fork`, `park`,
 `keep-warm`) run there over ssh meanwhile: `ssh <host> moxi launcher ...`. A queued job, a
 preset or `[defaults]` naming a machine, and the page's machine choice are not there yet.
@@ -1342,7 +1348,9 @@ secret is read), and a headless launch from another machine starts in your deskt
 there, as a one-off launchd job (the core's `moxi.units`). With no one logged in at that
 Mac's desktop it is refused `no-desktop-there`: log in at the desktop, or give ssh sessions
 there a sign-in of their own (`claude setup-token` at the desktop, and
-`CLAUDE_CODE_OAUTH_TOKEN` in the environment ssh sessions get).
+`CLAUDE_CODE_OAUTH_TOKEN` in the environment ssh sessions get). The launcher can't see
+whether the login keychain is locked: a launch made while it is starts in the desktop
+session and fails in the harness, which `moxi launcher log --machine NAME` shows.
 
 **Search folders.** An ssh session's `PATH` is often shorter than a desktop's (npm's folder
 on Windows, `~/.local/bin` on macOS). A launch or a sign-in read asked from another machine

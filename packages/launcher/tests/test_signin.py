@@ -111,6 +111,14 @@ def test_search_dirs_expand_their_variables_and_home(monkeypatch):
     assert targets.expand("~/.local/bin", {"HOME": "/home/you"}) == "/home/you/.local/bin"
 
 
+def test_a_bad_search_table_is_refused_in_plain_words():
+    from moxi_launcher import catalog
+
+    with pytest.raises(ValueError) as raised:
+        catalog._search({"linux": ["~/bin", " "]}, ValueError)
+    assert str(raised.value) == "[catalog.search] linux is not a list of folders"
+
+
 @posix
 def test_a_command_in_a_search_dir_is_found_after_path(tmp_path):
     search_dir = tmp_path / "far-bin"
@@ -233,6 +241,52 @@ def test_a_runs_state_reads_running_ended_gone_and_none(bin_dir, tmp_path, monke
 
     assert listing.run_state(store.connect(), replace(found, request_id="none",
                                                       state="failed"))[0] == "-"
+
+
+@posix
+def test_a_runs_state_reads_a_live_waiter_and_the_run_queues_spawning_grace(
+        bin_dir, tmp_path, monkeypatch):
+    from moxi_launcher import tick, waiter
+
+    work = tmp_path / "w"
+    work.mkdir()
+    api.launch(LaunchRequest(typed={"harness": "codex", "target": "headless",
+                                    "brief": "b", "cwd": str(work)}, request_id="rs2"))
+    monkeypatch.setattr(listing.live, "alive", lambda r: False)
+    me = proc.identity(os.getpid())
+    conn = store.connect()
+    try:
+        store.add_values(conn, "rs2", **{waiter.WAITER: {"pid": os.getpid(),
+                                                         "started": me.started}})
+        assert listing.run_state(conn, store.get(conn, "rs2")) == ("running", None)
+        store.add_values(conn, "rs2", **{waiter.WAITER: None})
+        conn.execute("UPDATE launches SET state = 'spawning', pid = NULL, "
+                     "pid_started = NULL, updated_at = ? WHERE request_id = 'rs2'",
+                     (store.now(),))
+        conn.commit()
+        spawning = store.get(conn, "rs2")
+        assert listing.run_state(conn, spawning) == ("-", None)
+        monkeypatch.setattr(tick, "SPAWN_GRACE_S", 0.0)
+        assert listing.run_state(conn, spawning) == ("gone", None)
+    finally:
+        conn.close()
+
+
+@posix
+def test_a_launch_whose_sign_in_cant_be_told_goes_ahead_with_its_warning(
+        bin_dir, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_SIGNIN", "out")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    work = tmp_path / "w"
+    work.mkdir()
+    with api.called("box-z"):
+        result = api.launch(remote_request(work, "ru1"))
+    assert result.state == "started", result.line
+    assert result.signin["state"] == signin.UNKNOWN
+    assert ("can't tell whether codex is signed in on box-z: signs in through its "
+            "environment (OPENAI_API_KEY), which its status command doesn't judge; a "
+            "launch that isn't fails in the harness, and moxi launcher log --machine "
+            "box-z shows it") in result.warnings
 
 
 def test_merge_keeps_a_launch_once_under_its_recorded_name():

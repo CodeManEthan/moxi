@@ -12,9 +12,10 @@ not here (`no-ssh-client`).
 
 **The words** (`run_words`): every word typed but `--machine NAME` and `--request-id ID`,
 in order, parsed against no catalog here. `--brief-file FILE` is read here and its text
-sent as the brief, a bare `--brief` left in its place; a `--cwd` or `--add-dir` value under
-this machine's home folder gets one warning; a typed `--target terminal` is refused
-(`remote-terminal`, exit 2).
+sent as the brief, a bare `--brief` left in its place; `--declaration ID` is taken out,
+since a declaration is made and checked on this machine (`api.launch_on`); a `--cwd` or
+`--add-dir` value under this machine's home folder gets one warning; a typed `--target
+terminal` is refused (`remote-terminal`, exit 2).
 
 **The exchange** (`exchange`): the request goes on the session's stdin as UTF-8 and stdin
 closes; standard output is read line by line, each line with its end stripped, and a line
@@ -241,11 +242,13 @@ def reachable(api, found):
 @dataclass(frozen=True)
 class Words:
     """A launch's words as they go there, the brief read here (None when the words carry
-    none of a file), and the warning lines to print."""
+    none of a file), the warning lines to print, and the declaration the words gave
+    (None when they gave none)."""
 
     words: tuple[str, ...]
     brief: str | None = None
     warnings: tuple[str, ...] = ()
+    declaration: str | None = None
 
 
 def run_words(words: Sequence[str], name: str, *, home: str | None = None) -> Words:
@@ -254,7 +257,7 @@ def run_words(words: Sequence[str], name: str, *, home: str | None = None) -> Wo
     can't be read."""
     home = home if home is not None else os.path.expanduser("~")
     out: list[str] = []
-    brief = None
+    brief = declaration = None
     warnings: list[str] = []
     end = words.index("--") if "--" in words else len(words)
     at = 0
@@ -268,6 +271,10 @@ def run_words(words: Sequence[str], name: str, *, home: str | None = None) -> Wo
             out.append("--brief")
             at += step
             continue
+        if flag == "--declaration" and value:
+            declaration = value
+            at += step
+            continue
         if flag == "--target" and value == "terminal":
             raise TerminalTyped(name)
         if flag in ("--cwd", "--add-dir") and value is not None and _under(value, home):
@@ -275,7 +282,7 @@ def run_words(words: Sequence[str], name: str, *, home: str | None = None) -> Wo
                             f"meant {name}'s home, quote the ~ (--cwd '~/work')")
         out.append(word)
         at += 1
-    return Words((*out, *words[end:]), brief, tuple(warnings))
+    return Words((*out, *words[end:]), brief, tuple(warnings), declaration)
 
 
 def _brief_file(path: str) -> str:

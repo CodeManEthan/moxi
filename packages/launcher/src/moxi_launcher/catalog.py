@@ -1178,7 +1178,7 @@ def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:
         raise bad(f"[catalog.search] takes only {', '.join(SYSTEMS)}")
     for system, search_dirs in raw.items():
         if not _str_list(search_dirs) or not all(f.strip() for f in search_dirs):
-            raise bad(f"[catalog.search] {system} is not a list of search_dirs")
+            raise bad(f"[catalog.search] {system} is not a list of folders")
     return MappingProxyType({system: tuple(search_dirs) for system, search_dirs in raw.items()})
 
 

@@ -1792,18 +1792,34 @@ def launch_on(machine: str, words: Sequence[str], *, brief: str | None = None,
               request_id: str | None = None) -> LaunchedOn:
     """Launch on the recorded machine `machine` with `words` as typed there (`remote`):
     `brief`, when given, is sent as the brief's text, else a `--brief-file` the words name
-    is read here; `request_id` resends a launch under its first id. Raises the refusals of
-    `remote` before and around the session; the far launcher's own come back in
-    `err`."""
+    is read here; `request_id` resends a launch under its first id. A `--declaration` the
+    words give is checked here and marked used by the launch's request id before the
+    session, and marked unused again when the far side made nothing (a refusal, or no
+    answer before it took the request); it is not sent. Raises the declaration's
+    refusals and those of `remote` before and around the session; the far launcher's own
+    come back in `err`."""
     from . import remote
 
     found = remote.machine(machine)
     prepared = remote.run_words(words, found.name)
-    answer = remote.exchange(found, "run", prepared.words,
-                             brief=brief if brief is not None else prepared.brief,
-                             request_id=request_id)
+    declaration, marked = prepared.declaration, False
+    if declaration is not None:
+        request_id = request_id or uuid.uuid4().hex
+        marked = _use_declaration(declaration, request_id)
+    try:
+        answer = remote.exchange(found, "run", prepared.words,
+                                 brief=brief if brief is not None else prepared.brief,
+                                 request_id=request_id)
+    except remote.AnswerLost:
+        raise
+    except catalog.Refused:
+        if marked:
+            _release_declaration(declaration, request_id)
+        raise
     warned = tuple(f"warning: {line}" for line in prepared.warnings)
     result = answer.result if isinstance(answer.result, Mapping) else None
+    if marked and result is None:
+        _release_declaration(declaration, request_id)
     if answer.exit_code != exits.OK or result is None:
         return LaunchedOn(found.name, answer.request_id, answer.exit_code,
                           answer.out, warned + answer.err, result)
@@ -1818,6 +1834,41 @@ def launch_on(machine: str, words: Sequence[str], *, brief: str | None = None,
     return LaunchedOn(found.name, answer.request_id, answer.exit_code,
                       (line, f"follow it: moxi launcher log --machine {found.name}"),
                       warned + answer.err, result)
+
+
+def _use_declaration(declaration: str, request_id: str) -> bool:
+    """Check `declaration` here for a launch on another machine under `request_id`, and
+    mark it used by that launch: True when this marked it, False when that launch had it
+    already (a resend). Raises `DeclarationUnknown`, or `DeclarationUsed` when another
+    launch used it. The name it is for is not checked: the launch's name is resolved
+    there."""
+    try:
+        conn = store.connect(create=False)
+    except core_store.StoreError as exc:
+        if isinstance(exc, core_store.StoreTooNew):
+            raise
+        raise DeclarationUnknown(declaration) from exc
+    try:
+        found = store.get_declaration(conn, declaration)
+        if found is None:
+            raise DeclarationUnknown(declaration)
+        if found.request_id == request_id:
+            return False
+        if found.request_id is None and store.use_declaration(conn, declaration, request_id):
+            return True
+        now = store.get_declaration(conn, declaration) or found
+        raise DeclarationUsed(declaration, now.request_id)
+    finally:
+        conn.close()
+
+
+def _release_declaration(declaration: str, request_id: str) -> None:
+    """Mark `declaration` unused again: the launch under `request_id` made nothing there."""
+    conn = store.connect(create=False)
+    try:
+        store.release_declaration(conn, declaration, request_id)
+    finally:
+        conn.close()
 
 
 def machine_launches(*, limit: int | None = None, before: str | None = None,

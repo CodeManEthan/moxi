@@ -1,13 +1,12 @@
 """The launches of this machine as one list of every machine's reads them: each row's run
 read where the run is, and the rows' lines.
 
-**A run's state** (`run_state`) is read from its launch row in the order the run queue's
-`tick.end_of` reads a run's end: its `ended` event (`ended`, with its status); the row's
-pid alive with its recorded start time (`live.alive`), or the waiter it records still
-alive and left to write the end (`running`); a row still `spawning` with no pid within
-`SPAWN_GRACE_S` of its last write, or a `failed` row, which has no process (`-`); else
-`gone`, the process gone with no end written. No session id is needed, so a launch that
-has none yet reads the same.
+**A run's state** (`run_state`) is the run queue's own reading of a run's end,
+`tick.end_of`, put in the list's words: its `ended` event is `ended`, with its status; a
+run that has not ended is `running` when its process or its waiter lives and `-` while a
+row is still `spawning` with no pid within the run queue's grace; a run read as lost is
+`gone`, the process gone with no end written, or `-` for a `failed` row, which has no
+process. No session id is needed, so a launch that has none yet reads the same.
 
 `rows(limit=, before=)` gives this machine's launches newest first as `log --machine` and
 `log --all-machines` print them: one mapping per launch, with no environment or argv.
@@ -18,16 +17,11 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
 
-from moxi import proc
 from moxi import store as core_store
 
-from . import live, store, waiter
+from . import live, store, tick
 
-#: How long a row may stay `spawning` with no pid before its run reads `gone`, in
-#: seconds: the run queue's grace for the same row.
-SPAWN_GRACE_S = 120.0
 RUNNING, ENDED, GONE, NONE = "running", "ended", "gone", "-"
 #: The fields of one row, as `--json` prints them.
 FIELDS = ("machine", "created_at", "request_id", "session_id", "harness", "target",
@@ -37,37 +31,16 @@ FIELDS = ("machine", "created_at", "request_id", "session_id", "harness", "targe
 def run_state(conn: sqlite3.Connection, row: store.LaunchRow) -> tuple[str, int | None]:
     """The run of launch `row` (see the module's text): `running`, `ended`, `gone` or
     `-`, and the exit status an `ended` run's event holds (None otherwise)."""
-    event = waiter.ended_event(conn, row.request_id)
-    if event is not None:
-        status = event.detail.get("status")
-        return ENDED, status if isinstance(status, int) and not isinstance(status, bool) \
-            else None
-    if row.state == "failed":
-        return NONE, None
-    if live.alive(row) or _waiter_alive(row):
-        return RUNNING, None
-    if row.state == "spawning" and not row.pid and _younger_than(row, SPAWN_GRACE_S):
-        return NONE, None
-    if waiter.ended_event(conn, row.request_id) is not None:
-        return run_state(conn, row)
-    return GONE, None
-
-
-def _waiter_alive(row: store.LaunchRow) -> bool:
-    mine = waiter.waiter_of(row)
-    if not mine or not mine.get("pid"):
-        return False
-    started = mine.get("started")
-    return (proc.alive(proc.ProcId(int(mine["pid"]), float(started))) if started
-            else proc.identity(int(mine["pid"])) is not None)
-
-
-def _younger_than(row: store.LaunchRow, seconds: float) -> bool:
-    try:
-        written = store.parse_time(row.updated_at)
-    except (TypeError, ValueError):
-        return False
-    return (datetime.now(timezone.utc) - written).total_seconds() < seconds
+    end = tick.end_of(conn, row)
+    if end is None:
+        pending = row.state == "spawning" and not row.pid and not (
+            live.alive(row) or tick.waiter_alive(row))
+        return (NONE if pending else RUNNING), None
+    if end.get("lost"):
+        return (NONE if row.state == "failed" else GONE), None
+    status = end.get("status")
+    return ENDED, status if isinstance(status, int) and not isinstance(status, bool) \
+        else None
 
 
 def rows(*, limit: int | None = None, before: str | None = None,
@@ -121,5 +94,5 @@ def line(item: Mapping) -> str:
             f"{state}  {run}  {item.get('cwd')}")
 
 
-__all__ = ["ENDED", "FIELDS", "GONE", "NONE", "RUNNING", "SPAWN_GRACE_S", "line", "merge",
-           "rows", "run_state"]
+__all__ = ["ENDED", "FIELDS", "GONE", "NONE", "RUNNING", "line", "merge", "rows",
+           "run_state"]
