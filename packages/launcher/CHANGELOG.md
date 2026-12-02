@@ -2,6 +2,21 @@
 
 ## 0.1.5 (unreleased)
 
+- The Launcher page is gone: the launcher declares no `page` component, so the band has no
+  Launcher entry. Its parts live on Home: launching in the box, its Options and preset
+  sheet; the launch log in Home's Launches list; past sessions through `Resume` there (and
+  on the Sessions page with sessions); running sessions on Home's Sessions row and the
+  modules view's `sessions` block. The page server, every route, and every other
+  component stay.
+- Without sessions installed, Home's Sessions row's `Open` and the Seat palette's `Open`
+  go to the launch's row in Home's Launches list, opened (`#launch-<request id>`), read by
+  its id when it is older than the list's first page. `All sessions` goes to turns' Live
+  sessions, or with turns not installed either to Home's Launches list, at the new address
+  `#launches`; on the phone it is then left out.
+- The `sessions` block's heading is plain text, and with nothing running it says to start
+  a session from Home's box or with `moxi launcher run`.
+- The person-only refusal for Antigravity names Home's box where it named the page.
+
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.
