@@ -100,7 +100,7 @@ moxi-memory-ingest = "moxi_memory.ingest:main"
 moxi-memory-subconscious = "moxi_memory.recall_child:main"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+dev = ["pytest", "moxi-dev", "packaging"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

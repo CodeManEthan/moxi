@@ -1243,6 +1243,7 @@ secrets = [
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -1265,6 +1266,7 @@ provides-extras = ["comms", "launcher", "notes", "connector", "repo", "secrets"]
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
