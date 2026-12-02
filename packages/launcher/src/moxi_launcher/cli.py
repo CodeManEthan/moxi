@@ -46,7 +46,8 @@ launched.
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
-                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--json]
+                      [--wall-clock-s N] [--again JOB] [--declaration ID] [--no-reuse]
+                      [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -1115,7 +1116,7 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
-            caller_cwd=os.getcwd())
+            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd())
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1615,6 +1616,9 @@ def _queue_parsers(verbs) -> None:
                      "settings, then lay the flags given over them")
     add.add_argument("--declaration", metavar="ID",
                      help="the mark moxi launcher declare gave; its first run uses it")
+    add.add_argument("--no-reuse", action="store_true",
+                     help="launch every run fresh: never fork a fork base, hold for one or "
+                          "count toward building one")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")

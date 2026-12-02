@@ -1402,6 +1402,7 @@ settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+| `--no-reuse` | off | launch every run fresh: the job never forks a fork base, holds for one or counts toward building one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 
 ### Command jobs
 
@@ -1505,6 +1506,89 @@ tries again. The launch row records `stable_prefix = true` when the flag is pres
 `false` when it is absent. Without the flag, the run still starts fresh, with no flag,
 but it cannot serve as or reuse a queue base, fork, or chain.
 
+### Fork bases
+
+A fork base is a Claude session that has done the reading every job of one kind of work
+in one repository shares. Jobs of that work fork it instead of starting fresh, so each
+reads the shared part from the prompt cache. It is off unless a rotation entry has a
+`fork_base` table, and Moxi ships none:
+
+    [[rotation.claude.fork_base]]
+    work = "check"
+    repo = "/home/you/work/site"
+    ref = "refs/heads/main"
+    brief_file = "/home/you/briefs/check-base.md"
+    inputs = ["/home/you/work/site/AGENTS.md", "/home/you/briefs/check-rule.md"]
+    max_age_s = 3300
+    min_jobs = 6
+    builds_per_day = 8
+
+Only an in-rotation Claude entry with the `headless` target takes a table
+(`fork-base-entry`), with one table per repository and work (`fork-base-twice`). `work`
+must be one the entry accepts; `repo` a readable folder, the base's own place; `brief_file`
+and each input readable files; `ref` a ref that names a commit in `repo`
+(`fork-base-ref`); `max_age_s` a positive number of seconds; `min_jobs` 2 to 20 (default
+6); `builds_per_day` 1 to 96 (default 8). The brief holds only the reading and setup
+common to every job of that work; the queue appends the inputs to read and the ask to
+write `state: done`.
+
+A job uses a base only of its own entry, work and repository: sibling worktrees share one,
+matched by their Git common directory (by file identity where the system gives one, else
+by real path, without case on Windows and macOS). When the walk gives a job such an entry,
+the job:
+
+- starts fresh with `--no-reuse`, while the installed Claude Code lacks
+  `--exclude-dynamic-system-prompt-sections`, while usage interface 8 or turns is
+  missing (a fork needs its context warning), in another repository, or when a row it
+  would launch differs from the base's (its own `--model`, `--effort`, `--add-dir`,
+  preset and the like; brief, folder, hand-off, posture, warning, budget and name are the
+  job's own and may differ);
+- forks an eligible base: the run is the job's own request, with its own request id,
+  bound, hand-off file, warning and settle, and records `fork_of` and its own
+  `session_id`. A fork the launcher refuses (`reuse-mismatch`,
+  `headless-fork-claude-only`) launches the same run fresh;
+- holds `base-building <job>` while a base job builds, never stall-told;
+- starts fresh when the build budget is spent or the generation is latched (below), or
+  in the 60 seconds after a failed build (300 after a second failure in a row);
+- otherwise, when at least `min_jobs` jobs wait that could use the base (reuse on, no
+  unmet `--after`, the same work, repository and rows, and the table's entry as the first
+  entry their harness order and the rotation reach that accepts their work, whatever its
+  room), makes a base job and holds for it; with fewer, it starts fresh.
+
+A job that starts fresh under a table records why on its run as `fresh_because`. A
+continuation forks the base again, with the prior hand-off; it never resumes the session
+it ran in.
+
+The base job is an ordinary queue job: `work` the table's, folder `repo`, the base brief,
+actor `queue`, and no preset, model, effort, folders, budget, declaration or bound of its
+own, so it resolves as a job of that work with no settings of its own. It walks only its
+own entry and passes room, lane backoff, `max_running` and the folder gate (a job in
+`repo` itself makes it wait `folder-busy`; point `repo` at a worktree of its own to
+avoid that). It tells the jobs holding for it. It never continues: a run that would
+continue fails `base-not-done`. Its build is ready when it ends `done` and the base is
+eligible; any other end fails the build, and the jobs held for it start fresh.
+
+A base is eligible while its session resolves, it ended less than `max_age_s` ago, the
+ref still names the commit it read, its brief and inputs are unchanged (SHA-256 over the
+brief and each input's path and bytes), its resolved rows are unchanged, and, where cache
+is installed, cache reads its session `warm` under the base launch's own Claude config
+directory. With cache absent the age decides; no cache lifetime is assumed. A changed
+commit, inputs or rows starts a new generation; age or a cold reading is expiry.
+
+Every build, for any cause (`first`, `expiry`, `generation`, `retry`), spends one of
+the table's `builds_per_day` in any 24 hours; a spent budget sends matching jobs fresh,
+told once per window with the builds by cause and when the oldest leaves it. Three failed
+builds of one generation in a row latch it: its jobs start fresh, told once, until its
+commit, inputs or rows change. A success resets the count, and expiry is no failure.
+
+What the default of 6 rests on: one measured sibling-worktree fork, on Claude Code
+2.1.333 with no Moxi appended system file, read 13,127 of its parent's 17,457 prompt
+tokens (75.196%) from cache and wrote 7,875. Scaled by a model to a 100k-token base, a
+fork writes about 125.1k cache tokens against about 180k for a fresh check, and a base
+build about 100k; with fewer than six forks per base the modeled writes miss 80% of a
+fresh check's. Another account's or Claude Code version's cache reads may justify
+another value in the allowed range.
+
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
 another git failure ends the job `pre-merge-failed`, told, without launching. A merge
@@ -1557,12 +1641,14 @@ without waiting, so a slow tick never runs twice, then:
    a row the job sets is passed over (`row-refused <entry>: <row>`); an entry is `full`
    at its `max_running`, or has `no-room` by usage's answer. The job launches on the first
    entry with a place and room, its request id stored on the job before the launch, its
-   declaration on its first run only;
+   declaration on its first run only. Where that entry has a fork-base table for the
+   job's work, the job forks the base, holds `base-building <job>`, or starts fresh, as
+   "Fork bases" says; a base job made there is walked at the job's place;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
    an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or
-   `no-entry-accepts`. A job held by hand, behind its `after` chain or by a busy folder
-   is not told a stall.
+   `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
+   by a fork base's build is not told a stall.
 
 Turning the switch off launches nothing more; a run already going runs to its end.
 `queue.on_switch_off` (`wrap` or `finish`) is kept for the wrap-up a later version asks

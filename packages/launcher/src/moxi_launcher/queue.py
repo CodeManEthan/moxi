@@ -41,6 +41,11 @@ every setting before it writes anything:
 - the run limit and `--keep-open` are not built yet (`not-yet`). A slot run stays open
   until someone ends it or its wall-clock bound does.
 
+`--no-reuse` stores `reuse = false` in the job's settings: a queue setting like `after`,
+not a launch row, so the job resolves the same rows as without it. Its runs launch fresh:
+it never forks a fork base (`moxi_launcher.forkbase`), never holds for one and never
+counts toward building one. `--again` copies it.
+
 A command job takes `--command -- ARGV`, a non-empty list of non-empty words. It takes
 none of an agent launch's brief, harness, model, effort, add-dir, target, preset, budget
 or declaration rows. Its work defaults to `command`, its folder defaults to where `add`
@@ -90,7 +95,7 @@ COMMAND_TAKES_NO = {
     "effort": "--effort", "add_dir": "--add-dir", "target": "--target",
     "pre_merge": "--pre-merge", "preset": "--preset", "run_limit_s": "--run-limit-s",
     "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
-    "keep_open": "--keep-open", "declaration": "--declaration",
+    "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
 }
 #: The settings not built yet, by their flag.
 NOT_YET = {"run_limit_s": "--run-limit-s",
@@ -150,6 +155,9 @@ class Asked:
     wall_clock_s: int | None = None
     again: str | None = None
     declaration: str | None = None
+    #: False for `--no-reuse`: the job never forks a fork base, holds for one or counts
+    #: toward building one. None leaves it on (or as `--again` copies it).
+    reuse: bool | None = None
     command: bool = False
     argv: Sequence[str] = ()
     caller_cwd: str | None = None
@@ -243,6 +251,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if asked.declaration is not None:
             _declaration_ok(asked.declaration, preset, here, env)
             settings["declaration"] = asked.declaration
+        if asked.reuse is False:
+            settings["reuse"] = False
         if base is not None:
             settings["again_of"] = base.job_id
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)

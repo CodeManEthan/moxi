@@ -729,6 +729,24 @@ def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
     return tuple(dict.fromkeys(mismatches))
 
 
+def compared_rows(request: LaunchRequest, *,
+                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+    """The rows `reuse_mismatch` compares, as `request` resolves fresh: every row of the
+    launcher's and its harness's catalogs but the job-owned and per-launch ones, an absent
+    row as its unset value, and `target` and `stable_prefix` beside them. Two requests
+    with equal answers pass the comparison against each other's launch."""
+    resolved = _resolve(request, env)
+    rows = {**catalog.launcher().rows, **catalog.load(resolved.harness).rows}
+    out: dict[str, object] = {
+        "harness": resolved.harness, "target": resolved.target,
+        STABLE_PREFIX: getattr(request, "stable_prefix", None) is True}
+    for name, row in rows.items():
+        if name in _REUSE_JOB_ROWS or name in _REUSE_OWN_ROWS:
+            continue
+        out[name] = resolved.values.get(name, catalog.unset(row))
+    return out
+
+
 def _reuse_parent(request: Any, resolved: Any,
                   env: Mapping[str, str] | None) -> store.LaunchRow | None:
     reuse = getattr(request, "reuse", None)
