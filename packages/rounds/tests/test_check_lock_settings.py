@@ -150,6 +150,18 @@ def test_lock_limits_keep_the_last_figures_while_the_file_is_bad(write_config):
     assert limits() == check_line.Limits(at_once=3, need_mib=8192)
 
 
+def test_lock_limits_take_the_defaults_while_the_file_is_gone(write_config):
+    path = write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
+    limits = checking.LockLimits(settings.load())
+    assert (limits().at_once, limits().need_mib) == (2, 4096)
+
+    path.unlink()
+    assert limits() == check_line.Limits(at_once=1, need_mib=0)
+
+    rewrite(write_config, "[check_lock]\nat_once = 3\nneed_mib = 2048\nreserve_growth = true\n")
+    assert limits() == check_line.Limits(at_once=3, need_mib=2048, reserve_growth=True)
+
+
 def test_lock_limits_stat_only_while_the_file_is_unchanged(write_config):
     write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
     loads = []
