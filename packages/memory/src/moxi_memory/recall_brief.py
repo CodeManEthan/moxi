@@ -30,7 +30,10 @@ its own heading when there are two), where the child may look further, and how i
 answers (`RECALL`). Under `project-first` the child's own searches run without
 `--project`, and the brief names the project and its notes directory so the child can
 tell the project's hits from the rest. It is called with the firing's facts and returns
-the brief's text, or None when the prompt and the caller's text are both empty. It reads `recall.scope`,
+the brief's text, or None when the prompt and the caller's text are both empty. The
+launcher runs it in a process that carries the firing session's environment, so a
+session's notes directory override (notes' `NOTES_DIR_ENV`, which the launcher's
+`notes_dir` row sets) is its notes directory (`notes_override`). It reads `recall.scope`,
 `recall.prefetch_hits` and `recall.max_points`. The report, and the command that sends
 it, come from turns.
 
@@ -40,6 +43,7 @@ Standard library at import; the search is imported at use.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -327,6 +331,20 @@ def notes_places(cwd: str | None, override: str | None) -> tuple[str | None, str
     return _existing(project_dir), _existing(root)
 
 
+def notes_override(env: Mapping[str, str] | None = None) -> str | None:
+    """The session's notes directory override from `env` (this process's environment
+    when None), when notes is installed and names one."""
+    from . import links
+
+    link = links.notes()
+    if not link.ready:
+        return None
+    name = getattr(link.api, "NOTES_DIR_ENV", None)
+    value = (os.environ if env is None else env).get(name) if isinstance(name, str) \
+        else None
+    return value or None
+
+
 def _existing(path: str | None) -> str | None:
     return path if path and os.path.isdir(path) else None
 
@@ -482,8 +500,8 @@ def recall(facts, *, search=None, places=None) -> str | None:
     scope = str(held["recall.scope"])
     hits = int(held["recall.prefetch_hits"])
     points = int(held["recall.max_points"])
-    found = prefetch(text, session_id=session_id, cwd=cwd, notes_dir=None, scope=scope,
-                     hits=hits, search=search, places=places)
+    found = prefetch(text, session_id=session_id, cwd=cwd, notes_dir=notes_override(),
+                     scope=scope, hits=hits, search=search, places=places)
     scope_args, notes_line, project_line = _where(found)
     if session_id:
         opening = ("You are a recall fork of this session. You have its whole "
@@ -505,5 +523,5 @@ def recall(facts, *, search=None, places=None) -> str | None:
 __all__ = ["COMMON", "MIN_CHARS", "NOTES_SHOWN", "NOTES_SUFFIX", "NOTES_LINE_CHARS",
            "PROJECT", "PROJECT_FIRST", "EVERYWHERE", "PROJECT_PART", "BEYOND_PART",
            "NO_KEYWORD", "NO_HITS", "NO_SEARCH", "NO_PART_HITS", "RECALL",
-           "keywords", "Part", "Prefetch", "path_key", "within", "notes_places",
-           "prefetch", "prefetch_text", "split_recalled", "recall"]
+           "keywords", "Part", "Prefetch", "path_key", "within", "notes_override",
+           "notes_places", "prefetch", "prefetch_text", "split_recalled", "recall"]

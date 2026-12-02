@@ -555,7 +555,8 @@ A child's brief is `brief` (text), `brief_file` (read at launch), or `brief_from
 entry point group, as `<module>.<name> = "package.module:function"`. The builder is
 called with the trigger's facts (the prompt's text, the parent's session id, harness and
 folder, the child's name) and returns the brief's text, or None to launch no child this
-time. It may run for the child's `hold_cap_s` while the child holds the prompt, else 30
+time. It runs in a process that carries the firing session's environment (a caller's
+own, for a child with no parent), so it can read what the launch set there. It may run for the child's `hold_cap_s` while the child holds the prompt, else 30
 seconds; one that raises or runs past that launches nothing and is logged. A `brief_from`
 naming no registered builder is refused at check. A session child is named
 `<name>-<parent's session name>`.

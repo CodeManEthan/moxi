@@ -9,7 +9,9 @@
   start line, the `moxi memory subconscious` commands (and exit code 3) and the
   `moxi-memory-subconscious` script. An agent asks a recall on a topic with
   `moxi launcher child subconscious "TOPIC"`. The old recall log is only read now, so
-  those recalls' forks stay out of search.
+  those recalls' forks stay out of search. The recall brief builder reads the firing
+  session's notes directory override (notes' `MOXI_NOTES_DIR`, set by the launcher's
+  `notes_dir` row) from the environment the launcher runs it in, as the old route did.
 - `subconscious.chat.enabled`, `.running_max` and `.drop_after_s` are renamed
   `recall.chat.*`. `subconscious.trigger`, `.limit_s`, `.max_tools`, `.max_rounds`,
   `.on_demand_per_prompt`, `.fork_commands` and `.chat.model` are retired; a config that
