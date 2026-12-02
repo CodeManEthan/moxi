@@ -38,6 +38,15 @@
   "headless"]`) and has run limits of its own, 60 seconds and 8 tool calls a turn.
 - Default search leaves out sessions of the launch kind `child` (the subconscious, a chat
   recall) as it does forks; `--forks` finds them.
+- Reads sessions at interface 8: delegates path-to-session mapping to `sessions.session_of`,
+  records `held_in` on folder records and indexed rows/tails (schema 3), applies live-root
+  absent/first-read/retest rules to `live` roots only, keeps independent source keys
+  (`<audit log path>#<agent id>`) for subagents read from Cowork `audit.jsonl` logs, gives
+  Cowork sessions no project label, reports `held_in` on `Hit`, `moxi memory search`
+  (`--json` and text output) and `search_memory` hits, shows root kinds in `moxi doctor
+  memory`'s `folders` row, and its `ingest` timer's install question says that sessions
+  that run no hooks, such as Cowork's, are searched only after a walk (the switch,
+  `ingest.timer.enabled`, stays off by default).
 - Every time memory shows a person follows the core's time settings, `time.zone` and
   `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
   doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or
