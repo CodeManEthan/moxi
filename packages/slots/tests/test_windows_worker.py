@@ -70,7 +70,7 @@ def _wait_ipc(endpoint: str, timeout_s: float = 5.0) -> None:
 
 # -- batch rule and command lookup -------------------------------------------------------
 
-@pytest.mark.parametrize("special", list(worker.BATCH_ARGV_SPECIAL))
+@pytest.mark.parametrize("special", sorted(worker.BATCH_ARGV_SPECIAL))
 @pytest.mark.parametrize("ext", [".cmd", ".bat", ".CMD", ".BAT"])
 def test_batch_rule_refuses_every_special_char_on_batch_files(special, ext):
     ok, why = worker.check_batch_argv(rf"C:\tools\run{ext}", ["run", f"a{special}b"])
