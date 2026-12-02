@@ -766,6 +766,41 @@ def test_a_format_raising_an_exception_whose_words_cant_be_made_fails_its_member
         ["its format failed on it"]]
 
 
+@pytest.mark.parametrize("raised_in", ["read", "source"])
+def test_an_os_error_whose_reason_cant_be_read_fails_its_own_part_alone(
+        places, monkeypatch, raised_in):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, Member
+
+    class Reasonless(OSError):
+        @property
+        def strerror(self):
+            raise RuntimeError("no reason")
+
+    def opener():
+        raise Reasonless()
+
+    def read(member):
+        if raised_in == "read":
+            raise Reasonless()
+        yield FileSession("claude", SID, (("main", Member("x", 1, opener)),))
+
+    _hands(monkeypatch, read)
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert not result.ok
+    added = [(s.id, s.outcome) for s in result.sessions if s.outcome == "added"]
+    assert added == [(SID2, "added")]
+    record = uploads.read_record()
+    assert [s["id"] for s in record["sessions"]] == [SID2]
+    if raised_in == "read":
+        assert [m.refused for m in result.members if m.refused] == ["can't be read"]
+    else:
+        assert [(s.id, s.outcome) for s in result.sessions if s.id == SID] == [
+            (SID, "refused")]
+
+
 @pytest.mark.parametrize("picked", ["not-iterable", "unhashable"])
 def test_a_pick_that_isnt_one_picks_nothing_and_the_upload_goes_on(
         places, monkeypatch, picked):

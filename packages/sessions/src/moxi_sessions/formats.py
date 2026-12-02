@@ -203,9 +203,12 @@ def unread(exc: BaseException, what: str = "can't be read") -> str:
     """Why a member can't be read, in words that name no file or path: `what`, then the
     OS's reason for an OS error or that its bytes are damaged for the others of
     `READ_ERRORS`. Any other exception (an encrypted zip member, a packing zipfile
-    lacks) gives `what` alone."""
+    lacks) gives `what` alone, as does an OS error whose reason can't be read."""
     if isinstance(exc, OSError):
-        return f"{what}: {exc.strerror}" if exc.strerror else what
+        try:
+            return f"{what}: {exc.strerror}" if exc.strerror else what
+        except Exception:  # noqa: BLE001 - an installed format's OSError may raise anything
+            return what
     if isinstance(exc, READ_ERRORS):
         return f"{what}: its bytes are damaged"
     return what
