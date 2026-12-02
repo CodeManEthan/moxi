@@ -8033,6 +8033,11 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid'
 rounds	packages/rounds/tests/test_lane_doctor.py	check_line.write_holder(far.lock, {**check_line.me(), "round": "proj-a/x",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/x", "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/y", "stage": "B2", "step": "check",	keep	round	round
+notes	packages/notes/src/moxi_notes/cli.py	p.add_argument("names", nargs="*", metavar="NAME",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/exports.py	__all__ = ["NAME", "FILE", "KEYS", "RESERVED", "Row", "Table", "TABLE", "path", "rows",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/exports.py	if op != "set" and not file.exists():	keep	set	set
+notes	packages/notes/src/moxi_notes/exports.py	if op == "set" and problem:	keep	set	set
+notes	packages/notes/src/moxi_notes/exports.py	if op == "set":	keep	set	set
 comms	packages/comms/src/moxi_comms/client.py	ORDERED = ("activity", "turn_ended", "ready", "look", "relook", "injected")	keep	injected	injected
 comms	packages/comms/src/moxi_comms/sending.py	got = entry.load()(by, state.target, state.session_id, env=ctx.env)	keep	env	env
 comms	packages/comms/tests/test_claude_adapter.py	ep.settle(did, {"kind": "lost", "reason": "the endpoint is stopping"})	keep	handled	handled
@@ -8257,6 +8262,8 @@ sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folder
 sessions	packages/sessions/tests/test_page_list.py	("not yet", "refused")]	keep	refused	refused
 sessions	packages/sessions/tests/test_page_projects.py	listed = read("/api/folders", "project=moxi")["folders"]	keep	folders	folders
 sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/opencode.py	skill_dir = _absolute_dir(metadata.get("directory"))	keep	directory	directory
+sessions	packages/sessions/src/moxi_sessions/opencode.py	skill_dir = _absolute_dir(state.get("directory"))	keep	directory	directory
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round

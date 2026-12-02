@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from moxi import times
+
 from . import queue_file, queue_log, telling
 
 #: How many of the messages that reached no name are listed, newest last.
@@ -31,7 +33,7 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     urgent; with none, an ejected or left member that joined urgent is."""
     said = [f"queue of {queue.repo}"]
     if started is not None:
-        said.append(f"lander: started ({started}), since a member waits and none ran")
+        said.append(f"lander: started ({started}), since a member waits and none ran")  # noqa: MX7 -- started is the service action's words
     else:
         said.append("lander: running" if lander_runs else "lander: none running")
     if queue.paused is not None:
@@ -160,7 +162,7 @@ def landing_line(queue: queue_file.Queue) -> str | None:
 
 def _running(read: dict) -> str:
     """The runs a read event found still running, and since when."""
-    return f"run {', '.join(map(str, read['running']))}, since {read.get('at')}"
+    return f"run {', '.join(map(str, read['running']))}, since {times.moment(read.get('at'))}"
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:
@@ -172,22 +174,22 @@ def spell_line(queue: queue_file.Queue) -> str | None:
     if red is None or red.get("event") != queue_file.RED:
         return None
     unread = _landed_after(queue, red)
-    since = (f"{str(red.get('since') or red.get('head'))[:12]} (last read at "
+    since = (f"{str(red.get('since') or red.get('head'))[:12]} (last read at "  # noqa: MX7 -- since is a commit
              f"{str(red.get('head'))[:12]}, {unread} landing{'' if unread == 1 else 's'} "
              "after it unread)")
     owner = red.get("owner")
     notice = next((one for one in reversed(queue.told)
                    if one.get("about") == "director"
-                   and str(one.get("key", "")).startswith(f"red:{red.get('since')}")), None)
+                   and str(one.get("key", "")).startswith(f"red:{red.get('since')}")), None)  # noqa: MX7 -- since is part of a message key
     if notice is not None and notice.get("director_state") not in (None, "held"):
-        return (f"main red since {since}; {owner or 'no owner'} and {notice.get('to')} "
+        return (f"main red since {since}; {owner or 'no owner'} and {notice.get('to')} "  # noqa: MX7 -- since is commit text
                 "have no running session; the notice waits")
     if notice is not None and notice.get("delivery") == telling.NOBODY:
-        return (f"main red since {since}; {owner or 'no owner'} has no running session "
+        return (f"main red since {since}; {owner or 'no owner'} has no running session "  # noqa: MX7 -- since is commit text
                 "and no director is set")
     if owner:
-        return f"main red since {since}: {owner} owns the fix"
-    return f"main red since {since}: no landing with a lead owns it; the director gives it"
+        return f"main red since {since}: {owner} owns the fix"  # noqa: MX7 -- since is commit text
+    return f"main red since {since}: no landing with a lead owns it; the director gives it"  # noqa: MX7 -- since is commit text
 
 
 def _landed_after(queue: queue_file.Queue, read: dict) -> int:

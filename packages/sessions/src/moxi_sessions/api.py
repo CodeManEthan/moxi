@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 7, the module other Moxi modules import
+"""sessions' interfaces 2 to 8, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -10,7 +10,9 @@ interface 6 is interface 5 plus the archive folders: `corpus`, `find`'s
 `archive_dirs`; interface 7 is interface 6 plus who wrote a message and what it opens
 with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_output`,
 `opens_with_tag`) and the local-path cut (`cut_local`). Every call of interface 6 behaves
-as it did.
+as it did. Interface 8 is interface 7 plus the `SkillLoad` record and
+`SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
+source again.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -19,7 +21,8 @@ The one shape (`moxi_sessions.shape`):
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
   `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
-  from Claude Code's transcript only); `UNKNOWN` and `known`; `to_json`, `from_json` and
+  from Claude Code's transcript only) and `skill_load` (`SkillLoad`, interface 8);
+  `SKILL_LOAD_VERSION` (interface 8); `UNKNOWN` and `known`; `to_json`, `from_json` and
   `document`.
 
 Finding sessions:
@@ -175,8 +178,8 @@ _HOMES: dict[str, str] = {
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",
-                     "Limits", "Malformed", "Other", "KINDS", "to_json", "from_json",
-                     "document"), "shape"),
+                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION",
+                     "KINDS", "to_json", "from_json", "document"), "shape"),
 }
 
 __all__ = [*_HOMES]

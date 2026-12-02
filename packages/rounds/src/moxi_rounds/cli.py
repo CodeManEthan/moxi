@@ -302,6 +302,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from moxi import exit as codes
+from moxi import times
 from moxi.config import ConfigError
 
 from .errors import BadArgument, Refused, RoundsError, UnfencedTest, Unmet
@@ -460,9 +461,9 @@ def _left(opened) -> list[str]:
         found = one.question
         said = [f"from: {found.origin}", f"blocks: {questions.said(found.blocks)}",
                 f"state: {one.state}", f"by: {questions.asker(found.by, found.builder)}",
-                f"at: {found.at}"]
+                f"at: {times.moment(found.at)}"]
         if one.state == questions.PARKED and found.until is not None:
-            said.append(f"until: {found.until}")
+            said.append(f"until: {found.until}")  # noqa: MX7 -- until is a stage
         said.append(f"moved from: {found.moved_from}")
         if found.held is not None:
             said.append(f"held up there: {questions.said(found.held)}")
@@ -1122,7 +1123,7 @@ def _mark_done(args, out) -> int:
 
     done = waits.done(args.target, args.id, record=args.record, by=_actor(args))
     one = done.wait
-    already = (f"   (done already, {one.done_at} by {one.done_by}: nothing was written)"
+    already = (f"   (done already, {times.moment(one.done_at)} by {one.done_by}: nothing was written)"
                if done.found else "")
     print(f"{done.name} {one.key}: {one.state}   record: {one.record}{already}",
           file=out)
@@ -1137,7 +1138,7 @@ def _mark_misfiled(args, out) -> int:
 
     done = waits.misfile(args.target, args.id, record=args.record, by=_actor(args))
     one = done.wait
-    already = (f"   (misfiled already, {one.misfiled_at} by {one.misfiled_by}: nothing "
+    already = (f"   (misfiled already, {times.moment(one.misfiled_at)} by {one.misfiled_by}: nothing "
                "was written)" if done.found else "")
     print(f"{done.name} {one.key}: {one.state}, {waits.AGENTS_WORK}   record: "
           f"{one.misfiled}{already}", file=out)
@@ -1159,7 +1160,7 @@ def _mark_thread(args, out) -> int:
                         brake.CLOSE if args.close else brake.ACCEPT_RISK,
                         record=args.record, by=_actor(args))
     one = done.decision
-    already = (f"   (recorded already, {one.at} by {one.actor}: nothing was written)"
+    already = (f"   (recorded already, {times.moment(one.at)} by {one.actor}: nothing was written)"
                if done.found else "")
     print(f"{done.name} {brake.PREFIX}{one.thread}: {one.decision}   record: "
           f"{one.record}{already}", file=out)
@@ -1197,7 +1198,7 @@ def _mark_brief(args, out) -> int:
     print(f"{done.name} {one.stage} {one.piece}{within}: sized   brief: {one.brief}   "
           f"sha256: {one.sha256[:12]}", file=out)
     if done.found:
-        print(f"sized already, {one.at} by {one.actor}: nothing was written", file=out)
+        print(f"sized already, {times.moment(one.at)} by {one.actor}: nothing was written", file=out)
     _warn_of(done.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1651,19 +1652,19 @@ def _merge_target(args, out) -> int:
                           "merge-target in the build's worktree")
     _actor(args)
     done = merging.merge_target(name, stage)
-    at = f"{done.target} at {(done.merged_commit or done.head)[:12]}"
+    at = f"{done.target} at {(done.merged_commit or done.head)[:12]}"  # noqa: MX7 -- at names a target and commit
     if done.outcome == merging.ALREADY:
-        print(f"the branch already holds {at}; nothing to merge", file=out)
+        print(f"the branch already holds {at}; nothing to merge", file=out)  # noqa: MX7 -- at names a target and commit
     elif done.outcome == merging.MERGED:
-        print(f"merged {at}: {str(done.commit)[:12]}", file=out)
+        print(f"merged {at}: {str(done.commit)[:12]}", file=out)  # noqa: MX7 -- at names a target and commit
     elif done.outcome == merging.REBUILT:
-        print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",
+        print(f"merged {at}, rebuilding the generated files: {str(done.commit)[:12]}",  # noqa: MX7 -- at names a target and commit
               file=out)
         print(f"rebuilt: {', '.join(done.rebuilt) or 'nothing changed'}", file=out)
         if done.no_line is not None:
             print(f"no Commit-Check line: {done.no_line}", file=out)
     elif done.outcome == merging.CONFLICT:
-        print(f"merging {at} conflicts on sources; the merge is left under way in "
+        print(f"merging {at} conflicts on sources; the merge is left under way in "  # noqa: MX7 -- at names a target and commit
               f"{done.worktree}", file=out)
         print(f"unmerged sources: {', '.join(done.sources)}", file=out)
         print(f"unmerged generated files: {', '.join(done.generated_paths) or 'none'}", file=out)
@@ -1681,7 +1682,7 @@ def _merge_target(args, out) -> int:
     else:
         if done.output:
             print(done.output, file=out)
-        print(f"merging {at} stopped with nothing unmerged and was aborted: "
+        print(f"merging {at} stopped with nothing unmerged and was aborted: "  # noqa: MX7 -- at names a target and commit
               f"{done.failure}", file=out)
     if done.target_moved:
         print(f"{done.target} has moved on to {done.head[:12]} since that merge began; "
@@ -1752,7 +1753,7 @@ def _finish(args, out) -> int:
             why = ("its repeat is set" if one.again == finishing.REPEAT
                    else "--again asked for it")
             # Said before it runs, since what it prints follows.
-            print(f"{one.id}: started at {one.started_at} and has no result; run "
+            print(f"{one.id}: started at {times.moment(one.started_at)} and has no result; run "
                   f"again, as {why}", file=out, flush=True)
 
     try:

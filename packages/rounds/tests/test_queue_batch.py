@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 from test_finish import ignored_file_in, kept_write_locked
 
 from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
@@ -1035,9 +1036,9 @@ def test_the_queue_says_a_run_is_still_running():
     said = queue_view.lines(queue_file.fold("proj-a", [batch, read, head_read]),
                             lander_runs=True)
     assert (f"batch mmm-1 on {main[:12]}: 1 member(s), CI still running: run 101, since "
-            "2026-11-23T10:00:00Z") in said
+            f"{moxi_times.moment('2026-11-23T10:00:00Z')}") in said
     assert (f"main's full run at {head[:12]}: still running: run 202, 203, since "
-            "2026-11-23T10:05:00Z") in said
+            f"{moxi_times.moment('2026-11-23T10:05:00Z')}") in said
     # an old read event with no running field reads as before; a head read since is not
     old = {key: value for key, value in read.items() if key != "running"}
     green = {"event": queue_file.GREEN, "head": head, "run": ["202"]}
