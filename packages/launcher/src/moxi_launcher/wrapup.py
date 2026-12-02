@@ -3,28 +3,30 @@
     ask(conn, request_id, why, lock=...)   # one wrap-up steer per run, through turns
     watch(conn, request_id, lock=..., slot=False)   # the waiter's watch, or None
 
-**The wrap-up steer.** A queued run is asked to wrap up at most once: when its rotation
-entry's rule answers `wrap` (the tick's step 8), or when the queue's switch is turned off
-and `queue.on_switch_off` is `wrap`. The steer goes into the turn now running through
-turns (`Session.steer`): stop at a consistent point, commit what is done, write the
-hand-off to the run's own file, and end the turn. It lands at the next tool boundary;
-nothing is interrupted or ended. A run turns can't reach (a plain harness, a headless
-Codex run where turns' Codex host can't start, a session turns doesn't find) gets no
-steer and runs until it ends or reaches its wall-clock bound. Each ask writes a `wrap`
-event on the job, with why it was asked and what came of it, and the run records it
-(`wrap`): a run whose steer went in (`wrap_asked`) and that then writes `state: left`
-continues with its hand-off and is not counted as a hand-off nobody asked for. The ask is
-claimed on the run before the steer, under the queue's lock, so a run is never steered
-twice: an ask that can't take the lock steers nothing and can be made again, and a claim
-whose outcome can't be written stands as asked.
+**The wrap-up steer.** A queued run other than a fork-base build is asked to wrap up at
+most once: when its rotation entry's rule answers `wrap` (the tick's step 8), or when the
+queue's switch is turned off and `queue.on_switch_off` is `wrap`. A base build finishes
+its short run without a steer, so a `state: left` response cannot fail the build and join
+the failure streak. The steer goes into the turn now running through turns
+(`Session.steer`): stop at a consistent point, commit what is done, write the hand-off to
+the run's own file, and end the turn. It lands at the next tool boundary; nothing is
+interrupted or ended. A run turns can't reach (a plain harness, a headless Codex run
+where turns' Codex host can't start, a session turns doesn't find) gets no steer and runs
+until it ends or reaches its wall-clock bound. Each ask writes a `wrap` event on the job,
+with why it was asked and what came of it, and the run records it (`wrap`): a run whose
+steer went in (`wrap_asked`) and that then writes `state: left` continues with its
+hand-off and is not counted as a hand-off nobody asked for. The ask is claimed on the run
+before the steer, under the queue's lock, so a run is never steered twice: an ask that
+can't take the lock steers nothing and can be made again, and a claim whose outcome can't
+be written stands as asked.
 
 **The waiter's watch** (`watch`), for a launch a queued job made:
 
 - the switch: every `SWITCH_POLL_S` it reads `queue.enabled`; at the first read of false
   it asks the run to wrap up once when `queue.on_switch_off` is `wrap` (the default), and
-  asks nothing when it is `finish`, so the run goes on to its end. It then watches the
-  switch no more, unless the queue's lock kept the ask from being made: then it asks
-  again at the next read.
+  asks nothing for a fork-base build or when it is `finish`, so the run goes on to its
+  end. It then watches the switch no more, unless the queue's lock kept the ask from
+  being made: then it asks again at the next read.
 - a slot run's first turn: unless the job set `--keep-open`, once the first turn was sent
   and has ended (turns reads a turn started and none open), it exits the session with the
   launcher's `exit-session`, which reads the session quiet first; a held exit is tried
@@ -263,6 +265,11 @@ class Watch:
         if _switch_on(found):
             return
         if _on_switch_off(found) == "wrap":
+            job = _running_job(self.conn, self.request_id)
+            if job is not None and job.settings.get("base"):
+                self.switch_due = None
+                self._say("switch off: the base run finishes")
+                return
             said = ask(self.conn, self.request_id, SWITCH_OFF, lock=self.lock,
                        turns=self.turns)
             if said != LOCK_BUSY:

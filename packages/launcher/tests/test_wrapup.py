@@ -129,6 +129,17 @@ def events(job: queue_store.Job, kind: str) -> list:
         conn.close()
 
 
+def mark_as_base(job: queue_store.Job) -> queue_store.Job:
+    """Give `job` the setting a fork-base build carries."""
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, settings={
+            **job.settings, "base": {"entry": "a1", "id": 1}})
+    finally:
+        conn.close()
+    return find(job.job_id)
+
+
 # -- at a wrap mark ------------------------------------------------------------------------
 
 
@@ -175,6 +186,18 @@ def test_an_entry_with_no_wrap_marks_asks_nothing(tmp_path, monkeypatch):
             'percent = 90 }]\n', usage=usage)
     tick.tick(room_api=usage, teller=None, launch=Launcher())
     assert turns.steers == [] and "wrap" not in find("j").runs[-1]
+
+
+def test_a_fork_base_job_is_not_asked_at_its_entrys_wrap_mark(tmp_path, monkeypatch):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    job = mark_as_base(running(tmp_path, usage=usage))
+    usage.wrap = True
+    done = tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert turns.steers == []
+    assert "wrap" not in find(job.job_id).runs[-1]
+    assert "wrapped" not in done.data
 
 
 def test_a_hand_off_the_queue_asked_for_continues_and_is_never_a_loop(tmp_path,
@@ -250,6 +273,21 @@ def test_the_switch_off_asks_once_or_lets_the_run_finish(tmp_path, monkeypatch, 
         if steered:
             assert wrapup.SWITCH_OFF in turns.steers[0][0]
             assert find("j").runs[-1]["wrap"]["why"] == wrapup.SWITCH_OFF
+    finally:
+        conn.close()
+
+
+def test_the_switch_off_does_not_ask_a_fork_base_job_to_wrap_up(tmp_path, monkeypatch):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    job = mark_as_base(running(tmp_path, rule=""))
+    found = {"queue.enabled": False, "queue.on_switch_off": "wrap"}
+    conn, watch, _ = a_watch(job, found=found, turns=turns)
+    try:
+        watch(store.get(conn, job.request_id))
+        assert turns.steers == []
+        assert "wrap" not in find(job.job_id).runs[-1]
+        assert watch.switch_due is None
     finally:
         conn.close()
 

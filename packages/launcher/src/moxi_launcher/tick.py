@@ -48,15 +48,16 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    (`person-only`, `harness-not-in-rotation`, `no-entry-accepts`). A job held by hand,
    behind its `after` chain, by a busy folder or by a fork base's build is not told a
    stall;
-8. asks each running job to wrap up, once per run, when its entry's rule answers `wrap`
-   (a wrap mark over): one steer through turns (`wrapup.ask`), which a run turns can't
-   reach doesn't get.
+8. asks each running job except a fork-base build to wrap up, once per run, when its
+   entry's rule answers `wrap` (a wrap mark over): one steer through turns
+   (`wrapup.ask`), which a run turns can't reach doesn't get.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
 While the run lives it watches the switch (`wrapup.watch`): at the switch-off it asks the
-run to wrap up, or lets it finish, as `queue.on_switch_off` says; a slot run's waiter
-exits the session once its first turn has ended, unless the job set `--keep-open`.
+run to wrap up, or lets it finish, as `queue.on_switch_off` says. A fork-base build is
+never asked and finishes its short run. A slot run's waiter exits the session once its
+first turn has ended, unless the job set `--keep-open`.
 Each run has its own hand-off file, `queue/<job id>/<run n>.md` beside the launch log,
 named on its launch as `handoff_to`. A run reads only a hand-off written by that run: the
 tick removes the run's file before it launches (on a job's first run, the job's whole
@@ -565,13 +566,14 @@ class _Tick:
         self._stalls(stalled)
 
     def _wrap_ups(self) -> None:
-        """Ask each running job, once per run, to wrap up when its entry's rule answers
-        `wrap` this tick (`wrapup.ask`)."""
+        """Ask each running non-base job, once per run, to wrap up when its entry's rule
+        answers `wrap` this tick (`wrapup.ask`)."""
         from . import wrapup
 
         for job in queue_store.jobs(self.conn, ("running",)):
             run = job.last_run or {}
-            if job.is_command or not job.entry or run.get(wrapup.EVENT):
+            if job.is_command or job.settings.get("base") or not job.entry \
+                    or run.get(wrapup.EVENT):
                 continue
             item = next((e for e in self.entries if e.name == job.entry), None)
             if item is None or not (item.limit or {}).get("wrap_marks") \

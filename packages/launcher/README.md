@@ -1639,9 +1639,10 @@ job gains or loses moves the base with it; once that job is not walked (started,
 ended) the base walks at its own place. It walks only its own entry and passes room, lane
 backoff, `max_running` and the folder gate (a job in `repo` itself makes it wait
 `folder-busy`; point `repo` at a worktree of its own to avoid that). It tells the jobs
-holding for it. It never continues: a run that would continue fails `base-not-done`. Its
-build is ready when it ends `done` and the base is eligible; any other end fails the
-build, and the jobs held for it start fresh.
+holding for it. Wrap marks and a switch-off never ask it to wrap up; it finishes its
+short run without a wrap steer. It never continues: a run that would continue fails
+`base-not-done`. Its build is ready when it ends `done` and the base is eligible; any
+other end fails the build, and the jobs held for it start fresh.
 
 A base is eligible while its session resolves, it ended less than `max_age_s` ago, the
 ref still names the commit it read, its brief and inputs are unchanged (SHA-256 over the
@@ -1725,12 +1726,13 @@ without waiting, so a slow tick never runs twice, then:
    `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
    by a fork base's build is not told a stall.
 
-**Wrap-up.** A running job is asked to wrap up once per run: when its rotation entry's
-rule has `wrap_marks` and usage answers `wrap` (the tick asks after it picks), and when
-the switch is turned off with `queue.on_switch_off = "wrap"` (the default; each run's
-waiter reads the switch every 30 seconds). The ask is one steer through turns into the
-turn now running: stop at a consistent point, commit what is done, write the hand-off to
-the run's file, and end the turn. Nothing is interrupted or ended. A run turns can't reach
+**Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
+when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks
+after it picks), and when the switch is turned off with `queue.on_switch_off = "wrap"`
+(the default; each run's waiter reads the switch every 30 seconds). The ask is one steer
+through turns into the turn now running: stop at a consistent point, commit what is done,
+write the hand-off to the run's file, and end the turn. Nothing is interrupted or ended.
+A run turns can't reach
 (a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
 and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
 why and what came of it. A run asked that writes `state: left` continues with its
