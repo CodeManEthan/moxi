@@ -22,7 +22,9 @@
 - `moxi._win.Job` takes `memory_mib`: past it the whole job ends with `MEMORY_EXIT`,
   even a process that caught the failed allocation. A cap's job is named
   `Local\moxi-cap-<kind>-<pid>` (`cap_job_name`), so `cap_job_limit()` finds it from a
-  descendant even past a launcher's own job.
+  descendant even past a launcher's own job. The root's environment carries
+  `MOXI_CAP_JOB`, the name of a cell holding the root's pid (`Job.name_root`), so a
+  process whose parent has ended finds the cap's job too.
 - The core's settings gain `memory_cap.required`, `memory_cap.tests`,
   `memory_cap.static_max_mib`, `memory_cap.dev_scopes`, `memory_cap.checks` and
   `memory_cap.tests_max_mib`, read by `cap_policy()`, all false or 0 as shipped, so no cap

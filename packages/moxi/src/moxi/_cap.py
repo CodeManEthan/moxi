@@ -46,6 +46,9 @@ BACKENDS = ("scope", "job", "watch")
 #: `moxi-job-`, `moxi-session-`, `moxi-pane-` or anything else is a job scope. A cap
 #: whose name would read as the other kind gets its kind first (`cap_plan`).
 RUN_NAMES = ("check", "dev", "run", "static", "test")
+#: The variable every process under a Windows cap's job carries: the name of the cell
+#: that holds the pid its job is named for (`moxi._win.cap_root_name`).
+CAP_JOB_ENV = "MOXI_CAP_JOB"
 #: The variable a watched run carries:
 #: `<watcher pid>:<watcher start>:<root pid>:<root start>:<max_mib>`.
 CAP_WATCH_ENV = "MOXI_CAP_WATCH"
@@ -427,7 +430,9 @@ def capped_here(env: Mapping[str, str] | None = None, *,
 
     Only what ends a process counts: on Linux a `memory.max` other than `max` on this
     process's cgroup or an ancestor (a `memory.high` alone throttles and ends nothing);
-    on Windows a job or process memory limit on the job this process is in; anywhere, a
+    on Windows a job or process memory limit on the job this process is in (a cap's job
+    found through `MOXI_CAP_JOB` or named for this process or an ancestor reads as the
+    cap's kind); anywhere, a
     `MOXI_CAP_WATCH` marker whose watcher lives with its start time and whose root is
     this process or an ancestor with its start time. The watch, a run's own, is nearest.
     A cgroup's kind is read from its unit's name (`RUN_NAMES`); any other is a job scope.
@@ -435,7 +440,7 @@ def capped_here(env: Mapping[str, str] | None = None, *,
     system = system or _system(env)
     found = _cgroup_caps(system) if system.platform.startswith("linux") else None
     if system.platform == "win32":
-        found = _job_cap()
+        found = _job_cap(system.env)
     watch = _watch_cap(system.env, above=found)
     return watch or found
 
@@ -485,7 +490,7 @@ def _mib(path: Path) -> int | None:
     return None if value is None else value // MIB
 
 
-def _job_cap() -> HeldCap | None:
+def _job_cap(env: Mapping[str, str]) -> HeldCap | None:
     from . import _win
     from .proc import _windows_parents
 
@@ -495,7 +500,7 @@ def _job_cap() -> HeldCap | None:
         pid = parents[pid]
         ancestors.append(pid)
     try:
-        found = _win.cap_job_limit(ancestors)
+        found = _win.cap_job_limit(ancestors, env.get(CAP_JOB_ENV))
     except OSError:
         return None
     if found is None:
@@ -631,6 +636,7 @@ def _group_row(policy: Policy, system: System):
     return Row("moxi", "memory cap tests group", "ok", detail)
 
 
-__all__ = ["BACKENDS", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GROUPS", "HeldCap",
-           "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy", "capped_argv",
-           "capped_here", "doctor_rows", "find_host", "set_group_figure", "slice_name"]
+__all__ = ["BACKENDS", "CAP_JOB_ENV", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GROUPS",
+           "HeldCap", "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy",
+           "capped_argv", "capped_here", "doctor_rows", "find_host", "set_group_figure",
+           "slice_name"]

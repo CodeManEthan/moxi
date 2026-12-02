@@ -199,6 +199,7 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
     child_env = _lifeline_env(env, None)
     if tag is not None:
         _set_var(child_env, RUN_TAG_ENV, tag)
+    root_name = _cap_root_name(plan, child_env)
     out_fd = None if output is None else _output_file(output)
     try:
         proc = subprocess.Popen(
@@ -219,7 +220,7 @@ def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output
             from . import _win
 
             if plan is not None and plan.backend == "job":
-                job = _cap_job(plan, proc.pid)
+                job = _cap_job(plan, proc.pid, root_name)
             else:
                 job = _win.Job(kill_on_close=end_leftovers)
             job.assign(proc.pid)
@@ -366,17 +367,37 @@ def _spawn_capped(argv: Argv, cap, *, lifeline, env, cwd, stdout, stderr, detach
                         f"{'' if code is None else f', exit {code}'}): {said}")
 
 
-def _cap_job(plan, pid: int):
+def _cap_root_name(plan, env: dict[str, str]) -> str | None:
+    """For a Windows cap, a new name for the cell its job's root pid goes in, set in
+    `env`, the root's environment, as `MOXI_CAP_JOB`; None for any other start."""
+    if not _WINDOWS or plan is None or plan.backend != "job":
+        return None
+    from . import _cap, _win
+
+    root_name = _win.cap_root_name()
+    _set_var(env, _cap.CAP_JOB_ENV, root_name)
+    return root_name
+
+
+def _cap_job(plan, pid: int, root_name: str | None):
     """The kill-on-close job a Windows cap puts process `pid` in, limited to the cap's
     `max_mib` when it has one, named by `moxi._win.cap_job_name` so `capped_here` in a
-    descendant finds it; unnamed when the name is taken."""
+    descendant finds it, with `pid` in the cell `root_name` (`_cap_root_name`) so one
+    whose parent has ended finds it too; unnamed when the name is taken."""
     from . import _win
 
     try:
-        return _win.Job(kill_on_close=True, memory_mib=plan.cap.max_mib,
-                        name=_win.cap_job_name(plan.cap.kind, pid))
+        job = _win.Job(kill_on_close=True, memory_mib=plan.cap.max_mib,
+                       name=_win.cap_job_name(plan.cap.kind, pid))
     except FileExistsError:
         return _win.Job(kill_on_close=True, memory_mib=plan.cap.max_mib)
+    if root_name is not None:
+        try:
+            job.name_root(root_name, pid)
+        except BaseException:
+            job.close()
+            raise
+    return job
 
 
 # Jobs this process holds for the detached children `spawn` started under a Windows cap,
@@ -388,14 +409,14 @@ def _spawn_in_job(argv: Argv, plan, *, lifeline, env, cwd, stdout, stderr, detac
                   output, windows_command) -> subprocess.Popen | int:
     """`spawn` under a Windows job cap: the child is put in a kill-on-close job, limited
     when the cap has a MemoryMax, that this process holds."""
-    from . import _win
-
+    env = dict(os.environ if env is None else env)
+    root_name = _cap_root_name(plan, env)
     child = _spawn(argv, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
                    detached=detached, output=output, windows_command=windows_command)
     pid = child if isinstance(child, int) else child.pid
     job = None
     try:
-        job = _cap_job(plan, pid)
+        job = _cap_job(plan, pid, root_name)
         job.assign(pid)
     except BaseException:
         if job is not None:

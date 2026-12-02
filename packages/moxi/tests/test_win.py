@@ -348,26 +348,44 @@ def test_a_capped_runs_job_reads_its_limit_inside():
 
 
 class _JobApi:
-    """The Win32 calls `cap_job_limit` makes, faked: the caller is in every job, and
-    `named` maps the job names that open to their handles."""
+    """The Win32 calls `cap_job_limit` makes, faked: the caller is in every job but those
+    `outside` holds, `named` maps the job names that open to their handles, and `cells`
+    the cell names that open to the pid each holds."""
 
     ctypes = ctypes
 
     class w:  # noqa: N801 -- stands in for ctypes.wintypes
         BOOL = ctypes.c_int
 
-    def __init__(self, named: dict[str, int]):
+    def __init__(self, named: dict[str, int], cells: dict[str, int] | None = None,
+                 outside: tuple[int, ...] = ()):
         self.named = named
+        self.cells = {name: ctypes.c_uint32(pid) for name, pid in (cells or {}).items()}
+        self.outside = outside
+        self.cell_handles: dict[int, str] = {}
 
     def GetCurrentProcess(self):  # noqa: N802 -- the Win32 name
         return -1
 
     def IsProcessInJob(self, process, handle, out):  # noqa: N802 -- the Win32 name
-        out._obj.value = 1
+        out._obj.value = 0 if handle in self.outside else 1
         return 1
 
     def OpenJobObjectW(self, access, inherit, name):  # noqa: N802 -- the Win32 name
         return self.named.get(name, 0)
+
+    def OpenFileMappingW(self, access, inherit, name):  # noqa: N802 -- the Win32 name
+        if name not in self.cells:
+            return 0
+        handle = 1000 + len(self.cell_handles)
+        self.cell_handles[handle] = name
+        return handle
+
+    def MapViewOfFile(self, cell, access, high, low, size):  # noqa: N802 -- the Win32 name
+        return ctypes.addressof(self.cells[self.cell_handles[cell]])
+
+    def UnmapViewOfFile(self, view):  # noqa: N802 -- the Win32 name
+        return 1
 
     def CloseHandle(self, handle):  # noqa: N802 -- the Win32 name
         return 1
@@ -414,6 +432,43 @@ def test_a_job_with_a_limit_of_its_own_inside_a_cap_job_is_the_nearer(monkeypatc
     assert _win.cap_job_limit([4242]) == ("", 64 << 20)
 
 
+def test_a_process_whose_parent_has_ended_reads_its_runs_job_through_the_cell(monkeypatch):
+    # The root, 4242, started 99, which started this process and ended, so the walk of
+    # parents stops at 99; the root's cell, named in the environment, holds 4242.
+    from moxi import _cap
+
+    run_job, cell = 15, "Local\\moxi-cap-root-1-ab"
+    api = _JobApi({_win.cap_job_name("run", 4242): run_job}, cells={cell: 4242})
+    monkeypatch.setattr(_win, "_bind", lambda: api)
+    limits = {None: 128 << 20, run_job: 128 << 20}
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: limits.get(handle))
+    monkeypatch.setattr(proc, "_windows_parents", lambda: {os.getpid(): 99})
+    system = _cap.System(env={_cap.CAP_JOB_ENV: cell}, platform="win32")
+    held = _cap.capped_here(system=system)
+    assert (held.backend, held.kind, held.max_mib) == ("job", "run", 128)
+
+
+def test_a_cell_whose_job_does_not_hold_the_process_is_passed_over(monkeypatch):
+    # The cell names a root whose job this process left; the walk still finds the
+    # ancestor's job, and with neither, the own job answers.
+    root_job, ancestor_job, cell = 16, 17, "Local\\moxi-cap-root-1-cd"
+    api = _JobApi({_win.cap_job_name("run", 4242): root_job,
+                   _win.cap_job_name("job", 77): ancestor_job},
+                  cells={cell: 4242}, outside=(root_job,))
+    monkeypatch.setattr(_win, "_bind", lambda: api)
+    limits = {None: 256 << 20, root_job: 128 << 20, ancestor_job: 256 << 20}
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: limits.get(handle))
+    assert _win.cap_job_limit([77], cell) == ("job", 256 << 20)
+    assert _win.cap_job_limit([], cell) == ("", 256 << 20)
+    assert _win.cap_job_limit([77], "Local\\moxi-cap-root-no-such") == ("job", 256 << 20)
+
+
+def test_a_cap_roots_cell_name_is_new_each_time():
+    first, second = _win.cap_root_name(), _win.cap_root_name()
+    assert first.startswith(f"Local\\moxi-cap-root-{os.getpid()}-")
+    assert first != second
+
+
 #: Prints what `capped_here` reads here, then the same from a child this process starts
 #: with no launcher between.
 READ_KIND = """\
@@ -442,6 +497,46 @@ def test_a_capped_run_started_without_a_launcher_reads_its_kind_inside():
     done = proc.run([sys._base_executable, "-c", code], timeout_s=60, cap=job_plan(),
                     env=env)
     assert done.stdout.decode().split() == ["job", "run", "128"], done.stderr.decode()
+
+
+#: The root prints what `capped_here` reads in it, starts a child that starts a grandchild
+#: and ends, and waits for the grandchild's `done` file; the grandchild waits for its
+#: parent to end, then prints its own read. Each runs with no launcher between.
+ORPHAN = """\
+import os, subprocess, sys, time
+from pathlib import Path
+from moxi import proc
+
+def read():
+    held = proc.capped_here()
+    return f"{held.backend} {held.kind} {held.max_mib}"
+
+step, done = sys.argv[1], Path(sys.argv[2])
+if step == "root":
+    print(read(), flush=True)
+    subprocess.run([sys.executable, __file__, "child", str(done)], check=True)
+    deadline = time.monotonic() + 30
+    while not done.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+elif step == "child":
+    subprocess.Popen([sys.executable, __file__, "grandchild", str(done), str(os.getpid())])
+else:
+    parent = int(sys.argv[3])
+    while proc.identity(parent) is not None:
+        time.sleep(0.05)
+    print(read(), flush=True)
+    done.touch()
+"""
+
+
+@WINDOWS
+def test_a_grandchild_whose_parent_has_ended_reads_its_runs_kind_inside(tmp_path):
+    script = tmp_path / "orphan.py"
+    script.write_text(ORPHAN)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = proc.run([sys._base_executable, str(script), "root", str(tmp_path / "done")],
+                    timeout_s=60, cap=job_plan(), env=env)
+    assert done.stdout.decode().split() == ["job", "run", "128"] * 2, done.stderr.decode()
 
 
 def test_a_cap_jobs_name_carries_its_kind_and_pid():
