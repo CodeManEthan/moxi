@@ -146,7 +146,8 @@ def absolute(path: str, *, system: str | None = None) -> bool:
 
 def _parts(path: str, system: str) -> tuple[str, list[str]]:
     """`path`'s anchor (`/`, `C:\\`, `\\\\server\\share\\`, or empty) and its names, after
-    text-only normalization."""
+    text-only normalization. On Linux and macOS any run of leading `/`, `//` included, is
+    the one root `/`; on Windows `//server/share` stays a UNC anchor."""
     if system == "windows":
         normal = ntpath.normpath(path.replace("/", "\\")) if path else path
         drive, rest = ntpath.splitdrive(normal)
@@ -155,16 +156,17 @@ def _parts(path: str, system: str) -> tuple[str, list[str]]:
         return anchor, [name for name in rest.split("\\") if name]
     normal = posixpath.normpath(path) if path else path
     rest = normal.lstrip("/")
-    return normal[:len(normal) - len(rest)], [name for name in rest.split("/") if name]
+    return ("/" if rest != normal else ""), [name for name in rest.split("/") if name]
 
 
 def archive_below(path: str, archive_dir: str, *,
                   system: str | None = None) -> tuple[str, ...] | None:
     """The names of `path` below `archive_dir`, `()` for the folder itself, or None when it
     isn't at or below it, by text alone (rule 1). Both are normalized by their text
-    (`x/./y`, `x//y`, a trailing separator and `x/..` folded), never resolved; on Windows
-    and macOS the comparison folds case, on Linux it is exact. A caller passes each path
-    as configured, `~` already expanded. The names keep `path`'s own spelling."""
+    (`x/./y`, `x//y`, a trailing separator and `x/..` folded, and on Linux and macOS a
+    leading `//` read as `/`), never resolved; on Windows and macOS the comparison folds
+    case, on Linux it is exact. A caller passes each path as configured, `~` already
+    expanded. The names keep `path`'s own spelling."""
     system = _system(system)
     path_anchor, path_names = _parts(str(path), system)
     dir_anchor, dir_names = _parts(str(archive_dir), system)

@@ -15,8 +15,8 @@
   and macOS; on Windows a drive path (`E:\old`) or a UNC path (`\\nas\old`), never a
   rooted path with no drive, a drive-relative path or a device path. `archive_below` and
   `archive_related` compare a path with an archive by text alone, folding case on Windows
-  and macOS. `held_tests()` holds the test for a test's block. sessions' archive folders
-  use it.
+  and macOS; on Linux and macOS a leading `//` reads as `/`. `held_tests()` holds the test
+  for a test's block. sessions' archive folders use it.
 
 ## 0.1.13 (unreleased)
 
