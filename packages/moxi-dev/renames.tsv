@@ -1633,7 +1633,7 @@ launcher	packages/launcher/tests/launcher_fake_slots.py	calls	name	directory	slo
 launcher	packages/launcher/tests/launcher_fake_slots.py	make_slot	kwonly	launchable	launchable
 launcher	packages/launcher/tests/launcher_fake_slots.py	name="CLAUDE_TRUST_FOLDER",	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 launcher	packages/launcher/tests/launcher_fake_slots.py	record	name	out	fh
-launcher	packages/launcher/tests/launcher_fake_slots.py	"name-taken", "job-running", "unsupported", "changed")	keep	changed	changed
+launcher	packages/launcher/tests/launcher_fake_slots.py	"name-taken", "job-running", "unsupported", "changed", "batch-argv")	keep	changed	changed
 launcher	packages/launcher/tests/launcher_fake_slots.py	raise Refused("changed", f"slot {slot}'s last launch is "	keep	changed	changed
 launcher	packages/launcher/tests/launcher_fake_slots.py	live hold (open-ended, or `until` not passed), `changed` when `expect` is not the slot's	keep	changed	changed
 launcher	packages/launcher/tests/launcher_fake_turns.py	#: The launcher's seam (`moxi_launcher.first.TURNS_SEAM`), named here so this module	use	moxi_launcher.first.TURNS_SEAM	moxi_launcher.first.TURNS_ENV
@@ -6384,6 +6384,10 @@ slots	packages/slots/src/moxi_slots/setup.py	and changes[-1].get("op") == "set"	
 slots	packages/slots/src/moxi_slots/slots.py	attach_env	name	environ	env
 slots	packages/slots/src/moxi_slots/slots.py	inside_this_server	name	environ	env
 slots	packages/slots/src/moxi_slots/tmux.py	client_env	name	environ	env
+slots	packages/slots/src/moxi_slots/watcher.py	loop.add_signal_handler(sig, stop.set)	keep	set	set
+slots	packages/slots/src/moxi_slots/watcher.py	watch.ended_event.set()	keep	set	set
+slots	packages/slots/src/moxi_slots/watcher.py	watch.worker_event.set()	keep	set	set
+slots	packages/slots/src/moxi_slots/wezterm.py	and changes[-1].get("op") == "set")	keep	set	set
 slots	packages/slots/tests/screen_program.py	main	name	log	fh
 slots	packages/slots/tests/test_answer.py	assert record["screen"] == "CLAUDE_TRUST_FOLDER" and record["width"] == 20	use	CLAUDE_TRUST_FOLDER	CLAUDE_TRUST_DIR
 slots	packages/slots/tests/test_doctor.py	-	name	test_the_socket_row_fails_on_an_open_runtime_directory	test_the_socket_row_fails_on_an_open_runtime_dir
