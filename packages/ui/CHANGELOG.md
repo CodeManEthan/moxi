@@ -19,6 +19,11 @@
   line clamp that hides a quarter of its text or less, and a deliberate overlay (a
   dropdown, popover, dialog, sheet or toast), pass.
 
+- The kit's surfaces and tabs draw their edges: cards, the pages band, page-server boxes
+  and the desktop reading pane use `--moxi-border-strong`; rows, list dividers, tags,
+  badges, switches, toasts, inline Markdown code and Settings' pick selects and grid
+  tables draw 1 px `--moxi-border` edges; and each tab is edged top, left and right with
+  the selected tab open onto its view.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.

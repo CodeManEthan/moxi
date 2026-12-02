@@ -163,8 +163,9 @@ headless launch needs a brief. It runs under a waiter: a small detached launcher
 that starts the harness as its child, records the harness's pid on the launch's row (so
 the row's pid is the harness's), keeps its own pid in the row's values as `waiter`, and
 writes the run's end to the launch log as an `ended` event (the exit status, or the
-signal on Linux and macOS, and the time). Ending the run (`end_headless`) ends the
-harness's tree, not the waiter, which then writes the end. `--max-budget-usd N` is
+signal on Linux and macOS, and the time). Ending the run (`moxi launcher queue remove
+--end`, or a child's end) ends the harness's tree with the core's tree ender
+(`moxi.proc.end_tree`), not the waiter, which then writes the end. `--max-budget-usd N` is
 Claude's own dollar stop, offered in its headless mode only. With a comms identity it
 runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
@@ -532,7 +533,9 @@ A child is on for a launch when its name is in the launch's nested tables:
 `[defaults.child.NAME]` for every launch, or `--child NAME` (repeatable) for one launch
 with its saved settings. `--leave-out child.NAME` takes one out. The layers resolve as
 rows do: the saved preset, then `[defaults.child.NAME]`, then the preset's nested table.
-An empty nested table turns the child on as saved. Installing a module that ships a child
+An empty nested table turns the child on as saved. A child that reports to its caller is
+the exception: `[defaults.child.NAME]` turns it on for no launch and only changes the
+keys `launch_child` launches it with. Installing a module that ships a child
 preset turns nothing on. An attachment cannot set `from`; inheritance belongs to the
 top-level definition. The page and launcher API can save or detach attachments under
 defaults, seats and project presets. Saving a seat or project may change its flat rows and
@@ -543,10 +546,11 @@ nothing written: an unknown name (`unknown-child`), a key no child takes or a va
 the wrong type or range (`child-key`), a row a fork copies from its parent set on a fork
 (`child-fork-row`: a fork copies those rows so it reads the parent's prompt cache), a
 module or condition the child needs and the machine lacks (`child-needs`: a report to
-the parent needs comms and turns, a slot target needs slots running here, a `brief_from`
+the parent needs comms and turns, a `target` list none of whose places can run here
+(a slot where slots don't run, with no `headless` after it), a `brief_from`
 its module, and the modules in its own `requires`), a report to a parent the launch
 doesn't have (`child-no-parent`) or to a caller it doesn't have (`child-no-caller`), and
-a value this version can't run yet (`not-yet`). Each refusal names the child and hints
+a value this version can't run yet (`not-yet`; every value runs now). Each refusal names the child and hints
 `--leave-out child.NAME`. A child the launch leaves off is never checked. The launch row
 records each child on, with every key resolved, under `children` in its values.
 
@@ -555,7 +559,8 @@ A child's brief is `brief` (text), `brief_file` (read at launch), or `brief_from
 entry point group, as `<module>.<name> = "package.module:function"`. The builder is
 called with the trigger's facts (the prompt's text, the parent's session id, harness and
 folder, the child's name) and returns the brief's text, or None to launch no child this
-time. It may run for the child's `hold_cap_s` while the child holds the prompt, else 30
+time. It runs in a process that carries the firing session's environment (a caller's
+own, for a child with no parent), so it can read what the launch set there. It may run for the child's `hold_cap_s` while the child holds the prompt, else 30
 seconds; one that raises or runs past that launches nothing and is logged. A `brief_from`
 naming no registered builder is refused at check. A session child is named
 `<name>-<parent's session name>`.
@@ -573,8 +578,10 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-A child starts as its `start` says: `fork`, a fork of its parent's session into a slot,
-named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
+A session child runs in the first place of its `target` list that can run here: `slot`
+where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
+watch where slots run and headless elsewhere. A child starts as its `start` says: `fork`,
+a fork of its parent's session into that place, named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
 row's kind reads `child`) on the harness its preset names or its parent's. Only a fresh
 child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
 (its parent's last `context_turns` turns, each prompt and answer, then the firing
@@ -582,30 +589,51 @@ prompt), which goes ahead of its brief under `Context from the session that star
 you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
 in its parent's session through turns' fork request, named for the child, a fresh
 subagent when it starts fresh; where the harness offers no fork request it is refused
-at check. An agent may fire one of its session's children itself with
-`moxi launcher child NAME`.
+at check. A subagent ends with its round, so it sets `lifetime = "until-report"`: a
+subagent child left at `with-parent`, the default, is refused `not-yet`. An agent may fire one of its session's children itself with
+`moxi launcher child NAME [TEXT]`, TEXT reaching its brief as the prompt. A child with
+`trigger = "none"` starts only that way, so the session's start context names each one,
+a line apiece, with the command that starts it.
 
 On the session route, a fork child runs from its parent's session and a fresh child runs
-as a separate child launch. Both run in a slot in this release, and neither takes the
-parent's children. A child that reports to its parent is first granted
+as a separate child launch. Neither takes the parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
 unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
-reason, and a grant already made is revoked. A plain fork takes none of the parent's
-children either. Child presets are refused on Codex. A subagent child's tool limit
-is enforced on the subagent by turns' tool-list guard, keyed by the fork's agent id;
-a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
+reason, and a grant already made is revoked. A fork made by hand (`moxi launcher fork`)
+keeps the children its session's launch turned on; a child's fork takes none, so a child
+never fires children. Child presets
+are refused on Codex. A subagent child's tool limit is enforced on the subagent by turns'
+tool-list guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
 refused when it sets another catalog row, which a subagent has no launch of its own
 to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
-when its parent's session ends; every child ends with its parent. Each end runs `moxi
+when its parent's session ends; every child ends with its parent. A caller's child with
+no parent ends with its first turn under `until-report` too. A `with-parent` child (the
+default lifetime) lives until its parent's session ends: a later firing finds it running
+and hands it the brief through turns as its next turn. A child that reports to its
+parent gets it carrying the new invocation, so its report duty moves to that invocation
+when the turn starts and the earlier one runs to its own end; a child that reports to no
+one owes no report and takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched anew,
+and a hand-in turns refuses ends the firing `launch-failed`. A caller's child with no
+parent can't live with one and is refused `child-no-parent`. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits
 without waiting for an active turn to end, and a child already ended is left as it is. A
-child's launch row records `child_of` (its parent's session id), `child` and `lifetime`;
-park leaves a child's slot alone, restore drops its entry, and crash discovery settles
-its slot, since nothing brings a child back.
+session that holds its exit because its turn still runs gets `child.end_grace_s`
+seconds: the exit is asked again within them, and once they are over the child's
+recorded process tree is ended with the core's `moxi.proc.end_tree`. A headless child
+has no terminal to exit: one that claimed its turns endpoint gets the same grace to end
+on its own before its process tree is ended, and one that never claimed it is ended
+through its process tree at once. A newer firing of the same
+child waits for that end before it launches, and tells the parent `launch-failed` if
+the earlier child still runs. A child whose parent's endpoint crashed is ended the same
+way: crash discovery starts a detached `end-child` for each, and `moxi launcher doctor`
+names the `end-child` to run. A child's launch row records `child_of` (its parent's
+session id), `child` and `lifetime`; a caller's child with no parent records no
+`child_of`. Park leaves any child's slot alone, restore drops its entry, and crash
+discovery settles its slot, since nothing brings a child back.
 
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets list child`
@@ -739,24 +767,13 @@ launcher exit-session` does and returns its verdict; a refusal is raised. It als
 one read, `slots_here()`: whether tmux slots run here, as the launcher reads it for a
 slot launch (slots installed, and its `supported()` says so; false on native Windows).
 
-Interface 4 is for a caller that runs its own headless agents. A `LaunchRequest` takes
-`stamps`, under the same rule as a fork's; the launch's values keep them.
-`continue_headless(session_id, text, request_id=None, by=None, wall_clock_s=None)` resumes a headless
-session with `text` as its prompt: a replay of its stored row, so it keeps that launch's
-values and stamps and reads no preset or `[defaults]`, under a request id of its own,
-which is the resume's idempotency key. `by` names who launches it, as a request's
-`actor` does; left out, it is the caller's identity. `wall_clock_s` records the bound a
-caller enforces on this run. It is refused `not-headless` for a launch that didn't run
-headless, and `live` while the session still runs. `run_log(request_id)` is the path of a
-launch's run log, where a headless launch's output goes. `end_headless(request_id)` ends a
-running headless launch's whole process tree on every system, TERM first and KILL to what
-is left 2 seconds later, and answers `ended`, `gone` (no process of it runs, or its pid now
-names another process, which is left alone) or `failed`. Two reads that start nothing
-come with it: `child_env(request, composition)`, the whole environment the launch's
-harness would get, and `settable_rows(harness)`, every row a request may type or leave
-out, from the shipped catalogs.
+Interface 4 is for a caller that runs its own agents. A `LaunchRequest` takes `stamps`,
+under the same rule as a fork's; the launch's values keep them. Two reads that start
+nothing come with it: `child_env(request, composition)`, the whole environment the
+launch's harness would get, and `settable_rows(harness)`, every row a request may type or
+leave out, from the shipped catalogs.
 
-Interface 5 adds bounded headless conversation reuse. `LaunchRequest.reuse` takes
+Interface 5 adds headless conversation reuse. `LaunchRequest.reuse` takes
 `Reuse(session_id, "fork")` or `Reuse(session_id, "resume")` for Claude Code. The
 launcher resolves the request as a fresh launch, then takes only the named conversation.
 `reuse_mismatch(request, parent_request_id)` lists the non-job rows that differ from the
@@ -766,6 +783,32 @@ must record the same value. `launch_env(row)` reconstructs the environment recor
 launch, and `session_roots(row)` gives that Claude launch's transcript root. Interface 5
 also lets `fork` launch headless with a brief or brief file, hand-off destination, usage
 warning, and wall-clock bound.
+
+Interface 5 also launches a child for a caller with no session of its own, such as
+memory's recall tool answering a chat. `launch_child(name, parent=None, text=None,
+cwd=None)` launches the child preset `name` (with `[defaults.child.NAME]` over it), with
+`parent` the session it is a child of, if any, and `text` its context: a fresh child
+whose `context` is `prompt` gets `text` ahead of its brief, and a brief builder is called
+with it. It mints the child's invocation and stamps turns' report duty with the target
+`caller`, so the child's own endpoint keeps the end of its checked report; a headless
+child is bounded by its `hold_cap_s`. It returns the `LaunchResult` with `invocation`
+set; a declined brief, a refused launch or a failed one is the result at once, with
+`end` `declined` or `launch-failed`. It raises the child's refusal with nothing launched:
+`child-no-parent` for a fork or a child that reports to a parent with no `parent`, and
+`child-key` for a child that reports to a parent or runs as a subagent. A child whose
+`report.to` is `caller` runs only this way: on in a preset's nested tables or with
+`--child` it is refused `child-no-caller`, and its `[defaults.child.NAME]` turns it on
+for no launch, so that table is where a user changes its keys. `wait_report(request_id, timeout_s=...)` reads
+that child's report through turns (`turns.kept_report`): a `Report` whose `outcome` is
+`passed` with its `text`, `nothing-found`, `failed`, `child-gone` (the launch ended with
+no kept end) or `pending` (still running at the timeout). A kept end read is acked, so
+it is read once. A launch `launch_child` didn't make is refused `not-a-caller-child`.
+
+Interface 5 also answers whether a session still runs: `alive(session_id)` is True or
+False for the launch that holds the id (the newest that resumed it), read from the launch
+log and the process table as `running()` reads them, and None when no launch holds the
+id or there is no launch log. It asks no other module and writes nothing but an older
+log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
 
 ## Handoffs
 
@@ -1057,7 +1100,13 @@ of the shipped catalogs carries one, and a row without one fails the catalog che
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 
-So a fork has no comms name, no start posture, no brief and no preset. Its environment is
+So a fork has no start posture, no brief and no preset. A fork made by hand of a session
+with a comms name takes a comms name of its own, the session's name with `-fork-` and the
+first eight letters and digits of the fork's request id (`builder@acme` forks as
+`builder-fork-3f2a1b9c@acme`), checked with comms as any launch's name is, so the children
+it keeps (a subconscious that reports to its parent through comms among them) start as in
+any session. A fork comms' wrapper can't run here (headless, or Codex, where comms has no
+wrapper for it) takes none, with a warning; a child's fork takes none. Its environment is
 built as a resume's is, from what the launch recorded, never from the shell that asks for
 the fork. Its row records `fork_of`, and its launch kind is `fork`; a resume of a fork is
 still one. A fork is pointed to no handoff at its start. It is refused when no launch holds
@@ -1086,9 +1135,8 @@ subagents, a draft and a read that failed. Each slot gets one line:
   first, if you want it ended before the reboot.
 - The session park itself runs in is recorded `not-exited: the session running park` and
   left for you to exit.
-- A launch an older memory made as a recall's slot fork is listed `a recall's fork,
-  which memory ends; left alone`: it is neither exited nor reserved, and no entry brings
-  it back.
+- A child session is listed `a child session, which the launcher ends; left alone`: it
+  is neither exited nor reserved, and no entry brings it back.
 - A live run the launcher did not launch is `left alone`; a session launched into a
   terminal is listed `not in a slot; left running`; a slot taken by something else since
   park found it is `changed; left alone`; a slot another holder holds is `held by H; left
@@ -1114,9 +1162,8 @@ launch's too. Sessions go one at a time, in slot order, each with one line:
   `comms is offline` when the comms daemon is not up yet. The entry and reservation stay;
   run restore again.
 - A session resumed some other way since is marked restored, and its slot let go.
-- An entry for a launch an older memory made as a recall's slot fork, parked before park
-  left them out, is `dropped` (`a recall's fork, which nothing brings back`): its slot is
-  let go, and it doesn't count against the exit status.
+- An entry for a child session is `dropped` (`a child session, which nothing brings
+  back`): its slot is let go, and it doesn't count against the exit status.
 
 A launch that fails after it was placed takes the reservation again, so the entry stays
 open; if something took the slot in between, the entry is closed and the line names the
@@ -1135,9 +1182,8 @@ still going when its tmux server went down reads `crashed`. Before any launch in
 and at the start of park, restore and unpark, the launcher turns each crashed slot whose
 last launch was its own into a park entry with a reservation, so no fresh launch takes the
 slot and `restore` brings the session back; a resume of the session, or a relaunch
-repair, runs this before it chooses a slot. A crashed slot whose last launch was an
-older memory recall's slot fork is settled
-instead, since nothing brings one back. A launch that names such a slot is refused
+repair, runs this before it chooses a slot. A crashed slot whose last launch was a child
+session is settled instead, since nothing brings one back. A launch that names such a slot is refused
 `held by park-<id>`, with the hint to restore or unpark it. A Codex session quit by hand
 in the two minutes before an unplanned shutdown, and a run whose window was killed by
 hand, read crashed too; unpark them.
@@ -2107,7 +2153,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |
@@ -2116,7 +2162,6 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows | the rows are not offered |
 | ui | the launcher's page, and its state views on other pages | the command line only |
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
-| memory | the `subconscious` row: `--subconscious automatic` or `--subconscious on-demand` (needs turns too) stamps the mode under the variable memory names, `MOXI_MEMORY_SUBCONSCIOUS`, and memory's subconscious runs in that session; if `child.subconscious` is also on, both run. The `subconscious_route` row, `--subconscious-route subagent` (a fork inside the session, its one value; `slot` is retired, pointing to the subconscious child preset, which runs a fork in a slot you can watch once tool limits run on that harness), is stamped beside the mode as `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`; on Codex the row's route runs no recall, so a Codex launch has the row's subconscious off at run time (memory's log and doctor say so); a fork drops both rows. Rows from older launches that memory made as recall slot forks are left alone by park, restore and crash discovery (above). | the rows are not offered |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
@@ -2208,6 +2253,10 @@ Set with `moxi config set launcher <key> <value>`:
 - `runs.keep_days` (30): how long run logs, prompt files and settings run files are kept.
 - `relaunch.wait_s` (900): how long a self relaunch waits for its session to be quiet.
 - `park.wait_s` (300): how long park waits for each session to be quiet.
+- `child.end_grace_s` (15): how long a child session still in its turn gets to end once
+  it is asked to (its invocation or its parent ended, or a newer firing replaces it). Its
+  exit is asked again within the grace (a headless child is left to end on its own); once
+  the grace is over, its recorded process tree is ended. A newer firing launches nothing beside an earlier child that still runs.
 - `relaunch.person_s` (120): how recently a person's use of the pane, or a turn no
   delivery opened, holds an act.
 - `relaunch.dialog_s` (60): how long a relaunch or an exit waits at the exit dialog.
