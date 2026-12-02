@@ -117,6 +117,7 @@ from pathlib import Path
 
 from moxi import files
 
+from . import protocol
 from .harness import CommandRequest, Delivery, Harness
 from .results import Agent, Agents, Ran, StopFacts
 
@@ -137,8 +138,9 @@ REPORT_WAIT_S = 10.0
 OPEN_WAIT_S = 30.0
 #: How long `claude --version` may take, in seconds.
 VERSION_WAIT_S = 30.0
-#: The settings file the host writes in its endpoint's folder.
-SETTINGS_FILE = "claude-settings.json"
+#: The settings file the host writes in its endpoint's folder, which the endpoint
+#: removes with the folder's other files at its end.
+SETTINGS_FILE = protocol.CLAUDE_SETTINGS
 #: The run's flags the host always passes.
 RUN_FLAGS = ("-p", "--input-format", "stream-json", "--output-format", "stream-json",
              "--verbose", "--replay-user-messages")

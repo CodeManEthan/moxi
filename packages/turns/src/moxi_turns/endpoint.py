@@ -77,6 +77,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import deque
@@ -400,6 +401,9 @@ class Endpoint:
         #: needs no turn of its own ends with (`on_steer_carried`).
         self._last_closed: Turn | None = None
         self._attached = False
+        #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
+        #: directory is gone (not on Windows).
+        self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         self._asks = itertools.count(1)
         self._gone: str | None = None
@@ -456,10 +460,12 @@ class Endpoint:
     # -- life --------------------------------------------------------------------------
 
     def prepare(self) -> "Endpoint":
-        """Attach the adapter and make the endpoint's directory (0700), without opening
-        the address. An adapter that needs the directory before callers may find the
-        endpoint (the Claude half's `mod.sock`) calls this first; `open()` calls it too.
-        Safe to repeat."""
+        """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
+        directory (0700), without opening the address. An adapter that needs the
+        directory before callers may find the endpoint (the Claude half's `mod.sock`)
+        calls this first; `open()` calls it too. Safe to repeat."""
+        from moxi import files
+
         if not self._attached:
             self.harness.attach(self)
             self._attached = True
@@ -468,6 +474,12 @@ class Endpoint:
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
+        if self._life is None and sys.platform != "win32":
+            # Held before the directory exists, so a directory with no hello.json whose
+            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
+            self._life = life
         self.dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         return self
@@ -617,6 +629,7 @@ class Endpoint:
             protocol.remove_lock(self.address)
         with contextlib.suppress(Exception):
             self.harness.close()
+        self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -677,6 +690,19 @@ class Endpoint:
                 (self.dir / name).unlink()
         with contextlib.suppress(OSError):
             self.dir.rmdir()
+
+    def _end_life(self) -> None:
+        """Let `protocol.life_lock` go. Its file goes with it once the directory is
+        gone; a directory left in place keeps it, so a finder's `sweep_unopened` can
+        clear the directory."""
+        life, self._life = self._life, None
+        if life is None:
+            return
+        gone = not os.path.lexists(self.dir)
+        life.close()
+        if gone:
+            with contextlib.suppress(OSError):
+                protocol.life_lock(self.dir).unlink()
 
     # -- the adapter's side ------------------------------------------------------------
 

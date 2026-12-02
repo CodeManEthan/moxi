@@ -55,6 +55,13 @@
     yet: the host exits 1 there with its reason.
   - `turns.claude_host_refusal(argv, env=None)` says why the host would refuse a line
     (exit 2), or None, so a launch about to exec it refuses before anything starts.
+  - At its end the host leaves no endpoint folder, settings file or hook-server lock
+    behind, after a clean exit and after a failed start alike.
+- An endpoint holds `protocol.life_lock`, `RUNTIME/turns/v2/<name>.lock`, from before
+  it makes its folder until it has removed it (not on Windows). A finder clears a folder
+  with no `hello.json` whose lock is free (`protocol.sweep_unopened`): its endpoint
+  ended before it opened. One whose lock is held, or that has no lock file, is still an
+  endpoint starting and stays.
 - A hook's input forwarded once reads the same through `hook_fields` again, so the
   `moxi.ipc` hook server keeps a Stop's `tasks` and `crons`.
 

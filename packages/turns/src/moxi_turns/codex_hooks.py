@@ -889,6 +889,9 @@ class IpcHookServer:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=SERVE_WAIT_S)
+        if self.address is not None and (thread is None or not thread.is_alive()):
+            # The server let its lock go with its socket; its file goes too.
+            protocol.remove_lock(self.address)
         self.times.close()
 
     async def _handle(self, conn, method: str, params) -> dict:

@@ -1182,6 +1182,42 @@ def test_a_closed_lifeline_ends_the_run_and_the_host_exits_0(proc_host):
     assert "its lifeline closed" in host.out.read_text()
 
 
+def _left(runtime: Path) -> list[str]:
+    """What an ended host left under turns' runtime directory: its endpoint's folder,
+    the files in it, and its sockets and locks beside it."""
+    return sorted(str(p.relative_to(runtime)) for p in runtime.rglob("*")
+                  if "claude-" in p.name or p.parent.name.startswith("claude-"))
+
+
+@needs_endpoint
+def test_a_host_that_ended_leaves_no_endpoint_or_lock(proc_host, short_runtime):
+    host = proc_host()
+    session = _session(host)
+    assert session is not None, host.out.read_text()
+    try:
+        delivery = session.deliver("[[sleep 0.1]]")
+        assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
+    finally:
+        session.close()
+    assert _left(short_runtime)
+    host.lifeline.close()
+    assert _exit_code(host) == 0
+    assert _left(short_runtime) == []
+
+
+@needs_endpoint
+def test_a_host_that_failed_to_start_leaves_no_endpoint_or_lock(short_runtime, tmp_path,
+                                                              monkeypatch):
+    fake_claude_stream.install(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
+    monkeypatch.setattr(signal, "signal", lambda *args: None)
+    monkeypatch.setattr(Endpoint, "_serve", lambda self, ready: ready.set_exception(
+        OSError("the endpoint's address can't be served")))
+    assert claude_host.main(["--cwd", str(tmp_path), "--session-id", SID]) == 1
+    assert _left(short_runtime) == []
+
+
 @needs_endpoint
 def test_a_sigkilled_hosts_run_and_its_children_end(proc_host):
     host = proc_host()
