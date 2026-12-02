@@ -337,6 +337,8 @@ def test_at_a_phones_width_the_band_starts_hidden_and_wider_again_it_is_back(ui_
 def test_tab_walks_the_open_band_in_the_order_it_is_seen(ui_page):
     ui_page.set_viewport_size(NARROW)
     button, band = _button(ui_page), _band(ui_page)
+    # The band under the top line becomes the closed layer once the page sees the width.
+    expect(band).to_be_hidden()
     settings = ui_page.locator("#moxi-settings")
     names = band.locator("a")
     button.focus()
@@ -379,6 +381,7 @@ def test_tab_walks_the_open_band_in_the_order_it_is_seen(ui_page):
 def test_the_band_closes_on_escape_on_a_click_outside_and_when_the_focus_leaves(ui_page):
     ui_page.set_viewport_size(NARROW)
     button, band = _button(ui_page), _band(ui_page)
+    expect(band).to_be_hidden()
     # A spot on the page below the open band, which at this width is a name per line.
     button.click()
     below = band.bounding_box()["y"] + band.bounding_box()["height"] + 20

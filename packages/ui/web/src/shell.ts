@@ -381,8 +381,10 @@ export function boot(deps: ShellDeps): void {
   }
   const docked = (): boolean => !narrow.matches && !inWindowForm();
   const isOpen = (): boolean => !band.hidden;
-  /** Whether the band is open as the layer over the page. */
-  const isOver = (): boolean => isOpen() && !docked();
+  /** Whether the band is open as the layer over the page, in the form it was last drawn
+   * in: after the width crosses `NARROW_BAND` the band keeps that form until `settle`
+   * runs on the change, so Escape, a click and Tab treat it as `isBandOpen` does. */
+  const isOver = (): boolean => isOpen() && !band.hasAttribute("data-docked");
   const setOpen = (open: boolean): void => {
     band.hidden = !open;
     band.toggleAttribute("data-docked", docked());
