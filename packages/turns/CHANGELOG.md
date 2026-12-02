@@ -2,6 +2,8 @@
 
 ## 0.2.11 (unreleased)
 
+- Claude's runner is 0.3.10 so installing this release replaces the 0.3.9 cache with
+  the runner that enforces launch run limits.
 - Every time turns shows follows the core time zone and clock settings: the panel's
   since-times, start times, `Last read` and `can't read since`, through ui's shared
   formatter, and `moxi turns reports` and the doctor's `codex limits` row through
@@ -32,7 +34,7 @@
   `late_report`. `Fired` carries both, and wire method `invocation.register`
   (`Session.register_invocation`) registers a firing made outside a prompt.
 - A fork request may carry a tool list (`Session.fork(tools=)`), enforced on the
-  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.9. A lapsed
+  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.10. A lapsed
   round (or a cancel whose stop fails) keeps that list while the fork's agent still
   runs: it drops only when the agent's own round ends. The runner's tool-call catch
   counts a fork's tool-list guard too, so a fork agent's call fails closed there as
@@ -98,6 +100,11 @@
   session until its table holds the guard. A map's column also answers what refuses a
   list there (`Column.problems`), the stamp's value (`Column.stamp`) and `read-only`'s
   list (`Column.read_only`), which the launcher composes from.
+- A launch can bound each Claude Code turn's elapsed seconds and admitted tool calls in
+  `MOXI_TURNS_RUN_LIMIT`: the new `turns.run-limit` guard refuses every later call at
+  either bound with the calls and whole elapsed seconds, then starts both again on the
+  next turn. A reporting child's listed `moxi turns report` command remains available.
+  Library: `RUN_LIMIT_ENV` and `run_limit_stamp(seconds, calls)`.
 - `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
   match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
   harness strictly below a launcher process.

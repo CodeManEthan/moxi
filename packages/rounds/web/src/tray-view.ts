@@ -5,6 +5,7 @@
 
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
+import type { Times } from "/m/ui/client.js";
 
 import { chipOf, goesOnSend, kindWords, overCap, receiptLines, sendNowWords } from "./tray.ts";
 import type { Draft, Reach, ReceiptLine, Tray } from "./tray.ts";
@@ -15,6 +16,8 @@ export interface TrayHost {
   reach: Reach;
   /** The board's day, for the receipts' times. */
   today: string;
+  /** The shared time forms, following the shell's settings. */
+  times: Times;
   /** Whether a send is under way, so no other starts. */
   sending: boolean;
   /** The act whose words are open to edit; null for none. */
@@ -93,7 +96,7 @@ export function sentRow(draft: Draft, host: TrayHost): TemplateResult {
 
 /** A receipt's lines, with what they offer: Send again, and the host's correction. */
 export function receiptView(draft: Draft, host: TrayHost): TemplateResult {
-  const lines = receiptLines(draft, { today: host.today });
+  const lines = receiptLines(draft, { today: host.today, clock: host.times });
   const line = (one: ReceiptLine) => html`<div class="${one.mono ? "mono well" : ""} ${one.tone ? `t-${one.tone}` : ""} ${one.keepsBreaks ? "keeps" : ""}"
     >${one.text}</div>${one.offer === "send-again" ? html`<div class="acts"><button type="button" class="btn"
       ?disabled=${host.sending} @click=${() => host.send([draft])}>Send again</button></div>` : nothing}

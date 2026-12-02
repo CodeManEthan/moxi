@@ -12,8 +12,9 @@ with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_
 `opens_with_tag`) and the local-path cut (`cut_local`); interface 8 is interface 7 plus
 the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
 `ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
-a row's `held_in`, and `find` and `sources` reading a root handed in by its kind. Every
-call of interface 7 behaves as it did.
+a row's `held_in`, `find` and `sources` reading a root handed in by its kind, and the
+`SkillLoad` record and `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to
+decide when to read every source again. Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -22,7 +23,8 @@ The one shape (`moxi_sessions.shape`):
 * The record kinds: `Record`, `Request`, `Message`, `ToolCall`, `ToolResult`, `Marker`
   (with `MARKERS`), `Limits` (with `LimitWindow`), `Malformed` and `Other`, by name in
   `KINDS`, which also holds `hook` (`shape.Hook`: what a hook added or refused, read
-  from Claude Code's transcript only); `UNKNOWN` and `known`; `to_json`, `from_json` and
+  from Claude Code's transcript only) and `skill_load` (`SkillLoad`, interface 8);
+  `SKILL_LOAD_VERSION` (interface 8); `UNKNOWN` and `known`; `to_json`, `from_json` and
   `document`.
 
 Finding sessions:
@@ -185,8 +187,8 @@ _HOMES: dict[str, str] = {
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),
     **dict.fromkeys(("SHAPE", "UNKNOWN", "known", "Record", "Request", "Message",
                      "ToolCall", "ToolResult", "Marker", "MARKERS", "LimitWindow",
-                     "Limits", "Malformed", "Other", "KINDS", "to_json", "from_json",
-                     "document"), "shape"),
+                     "Limits", "Malformed", "Other", "SkillLoad", "SKILL_LOAD_VERSION",
+                     "KINDS", "to_json", "from_json", "document"), "shape"),
 }
 
 __all__ = [*_HOMES]

@@ -15,6 +15,11 @@
   `cowork` doctor row, Cowork root counts in `moxi sessions root`, Cowork marks and
   no-Resume handling on the sessions page, and text-only Cowork coverage in the
   transcript-read guard with per-harness refusal flags.
+- A new `skill_load` record names the skill mechanisms Claude Code, Codex and OpenCode
+  record, with each harness's stable id, folder, outcome, turn and agent. Reads return it
+  only when `kinds` names it. Interface 8 adds `SkillLoad` and
+  `SKILL_LOAD_VERSION`; the version starts at 1 so a caller that stores loads can reread
+  old transcripts when the mapping changes.
 - The page server's new `/api/shells` read gives a Claude Code or Codex session's
   background shells, including those started by its subagents or spawned threads: the
   command, start and end, status, exit code and last 4 KiB of output. It reads each
