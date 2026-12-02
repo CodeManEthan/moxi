@@ -285,6 +285,38 @@ def test_one_table_per_repository_and_work(world):
     assert codes == ["fork-base-twice"]
 
 
+def test_a_table_in_each_repository_serves_its_own_jobs(world):
+    other = world.root / "other"
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "x.md").write_text("x\n")
+    git(other, "add", ".")
+    git(other, "commit", "-q", "-m", "one")
+    world.write(table=world.table(min_jobs=2) + world.table(min_jobs=2, repo=str(other)))
+    found = presets.read()
+    assert rotation.check_entry(rotation.entries(found)[0], found) == []
+    for job_id in "pq":
+        wt = world.root / f"o-{job_id}"
+        git(other, "worktree", "add", "-q", "-b", job_id, str(wt))
+        queue.add(queue.Asked(brief_file=str(world.job_brief), job_id=job_id,
+                              harness="claude", cwd=str(wt), caller_cwd=str(world.root),
+                              work="check"))
+    run()
+    base = base_job()
+    assert base is not None and base.cwd == str(other)
+    [build] = builds()
+    assert build.common_dir == forkbase.common_dir(str(other))
+    assert find("p").reason == f"base-building {base.job_id}"
+    finish(base)
+    run(T0 + timedelta(seconds=60))
+    assert builds()[0].state == "ready"
+    assert find("p").last_run["fork_of"] == builds()[0].session_id
+    # A job of the first repository is decided by the first table, not the second.
+    world.add("a")
+    run(T0 + timedelta(seconds=120))
+    assert find("a").last_run["fresh_because"] == ["1 of min_jobs 2 jobs wait"]
+
+
 def test_fork_base_is_not_set_one_key_at_a_time():
     with pytest.raises(rotation.BadValue):
         rotation.parse_value("fork_base", "[]")

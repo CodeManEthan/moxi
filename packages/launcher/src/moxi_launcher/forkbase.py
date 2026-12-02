@@ -242,7 +242,7 @@ class Bases:
         self.tick = ticking
         self.conn, self.env = ticking.conn, ticking.env
         self.at: datetime = ticking.at
-        self._tables: dict[tuple[str, str], Table | str] = {}
+        self._tables: dict[tuple[str, rotation.ForkBase], Table | str] = {}
         self._views: dict[tuple[int, str], _View | None] = {}
         self._unavailable: str | None | bool = False
 
@@ -256,13 +256,27 @@ class Bases:
     def table_now(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
         """The table's key and generation now, or why it can't be read, said once a tick
         on the tick's lines."""
-        mark = (item.name, table.work)
+        mark = (item.name, table)
         if mark not in self._tables:
             now = self._tables[mark] = self._read_table(item, table)
             if isinstance(now, str):
                 self.tick.lines.append(f"fork base {item.name}/{table.work} in "
                                        f"{table.repo}: {now}; its jobs start fresh")
         return self._tables[mark]
+
+    def table_for(self, item: rotation.Entry, work: str, common: str | None
+                  ) -> Table | str | None:
+        """The table of `item` for `work` whose repository is `common` (a canonical Git
+        common directory) as it reads now; else why a table for `work` can't be read, or
+        None when `item` has none for `work` or none in that repository."""
+        broken = None
+        for table in item.fork_bases_for(work):
+            now = self.table_now(item, table)
+            if isinstance(now, str):
+                broken = broken or now
+            elif common is not None and same_dir(common, now.common):
+                return now
+        return broken
 
     def _read_table(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
         common = common_dir(table.repo)
@@ -386,18 +400,18 @@ class Bases:
     def decide(self, job: queue_store.Job, item: rotation.Entry) -> Decision | None:
         """What `job`, walked to `item`, does about a fork base; None when no table of
         `item` serves its work."""
-        table = item.fork_base_for(job.work) if item.harness == "claude" else None
-        if table is None or job.is_command or job.settings.get("base"):
+        if item.harness != "claude" or not item.fork_bases_for(job.work) \
+                or job.is_command or job.settings.get("base"):
             return None
         if reuse_off(job):
             return Decision("fresh", ("reuse off",))
         if why := self.unavailable():
             return Decision("fresh", (why,))
-        now = self.table_now(item, table)
+        mine = self.view(job, item)
+        now = self.table_for(item, job.work, mine.common if mine is not None else None)
         if isinstance(now, str):
             return Decision("fresh", (now,))
-        mine = self.view(job, item)
-        if mine is None or mine.common is None or not same_dir(mine.common, now.common):
+        if now is None or mine is None:
             return Decision("fresh", ("another repository",))
         if mine.digest != now.rows_digest:
             names = sorted(k for k in set(now.rows) | set(mine.rows)
@@ -511,10 +525,11 @@ class Bases:
             why = "its launch did not record the stable layout"
         else:
             item = next((e for e in self.tick.entries if e.name == base.entry), None)
-            table = item.fork_base_for(base.work) if item is not None else None
-            now = self.table_now(item, table) if table is not None else \
-                "its fork-base table is gone"
-            if isinstance(now, str):
+            now = self.table_for(item, base.work, base.common_dir) \
+                if item is not None else None
+            if now is None:
+                why = "its fork-base table is gone"
+            elif isinstance(now, str):
                 why = now
             else:
                 ready = queue_store.Base(**{**base.as_json(), "state": "ready",

@@ -168,6 +168,10 @@ class Entry:
         """The entry's first fork-base table for `work`, or None."""
         return next((b for b in self.fork_bases if b.work == work), None)
 
+    def fork_bases_for(self, work: str) -> tuple[ForkBase, ...]:
+        """The entry's fork-base tables for `work`, one per repository, in file order."""
+        return tuple(b for b in self.fork_bases if b.work == work)
+
     def as_json(self) -> dict:
         return {"name": self.name, "harness": self.harness, "in_rotation": self.in_rotation,
                 "preset": self.preset, "off_posture": self.off_posture,
