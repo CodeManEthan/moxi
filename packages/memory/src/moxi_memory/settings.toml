@@ -40,66 +40,22 @@ default = false
 doc = "Run a catch-up ingest on a timer, outside agent sessions, as well."
 read = "use"
 
-[subconscious.trigger]
-type = "enum"
-values = ["user", "user-and-comms"]
-default = "user"
-doc = "Which prompts count as new work: in automatic mode each starts a recall, in on-demand mode each resets the agent's count of recalls. user: the user's own prompts. user-and-comms: those and comms deliveries, except one whose every message is a recall, which never starts one; a delivery that also carries other mail counts for that mail."
-read = "use"
-
-[subconscious.limit_s]
-type = "int"
-default = 60
-doc = "How long a recall may run, all its rounds, before its fork is refused further calls and answers from what it has, in seconds, 1 to 3600. Each round is also bounded at this plus 30 seconds from its own send."
-read = "use"
-
-[subconscious.max_tools]
-type = "int"
-default = 8
-doc = "The most tool calls a recall's fork may make, counted over all its rounds."
-read = "use"
-
-[subconscious.max_rounds]
-type = "int"
-default = 4
-doc = "How many rounds a recall's stream may run, each answer delivered; 1 gives one answer."
-read = "use"
-
-[subconscious.on_demand_per_prompt]
-type = "int"
-default = 2
-doc = "In on-demand mode, the most recalls the agent may start between two prompts that subconscious.trigger counts (by default the user's own)."
-read = "use"
-
-[subconscious.fork_commands]
-type = "list"
-items = "str"
-default = ["moxi memory search", "moxi sessions read", "grep", "cat", "head", "tail", "ls", "wc", "cut"]
-doc = "The shell commands a recall fork may run, alone or joined by pipes, each matched word for word at the start of a command. A program added here is yours to vouch for: it must not run another program from its flags or arguments."
-read = "use"
-
-[subconscious.chat.enabled]
+[recall.chat.enabled]
 type = "bool"
 default = false
 doc = "Whether the recall tool starts recalls for a chat in the Claude apps; each recall spends tokens. Off, the tool still hands back what earlier recalls found."
 read = "use"
 
-[subconscious.chat.running_max]
+[recall.chat.running_max]
 type = "int"
 default = 2
 doc = "The most chat recalls of one conversation running at once, 1 to 5; past it a call starts none."
 read = "use"
 
-[subconscious.chat.drop_after_s]
+[recall.chat.drop_after_s]
 type = "int"
 default = 900
 doc = "How long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400."
-read = "use"
-
-[subconscious.chat.model]
-type = "string"
-default = ""
-doc = "Not read: a chat recall runs the launcher's chat-recall child preset, whose model row picks its model."
 read = "use"
 
 [recall.scope]
@@ -132,3 +88,33 @@ retired = "renamed: set recall.max_points instead"
 
 [subconscious.prefetch_hits]
 retired = "renamed: set recall.prefetch_hits instead"
+
+[subconscious.chat.enabled]
+retired = "renamed: set recall.chat.enabled instead"
+
+[subconscious.chat.running_max]
+retired = "renamed: set recall.chat.running_max instead"
+
+[subconscious.chat.drop_after_s]
+retired = "renamed: set recall.chat.drop_after_s instead"
+
+[subconscious.chat.model]
+retired = "removed: a chat recall runs the launcher's chat-recall child preset; set model in the launcher's [defaults.child.chat-recall] instead"
+
+[subconscious.trigger]
+retired = "removed: the subconscious is the launcher's child preset child.subconscious, which starts at each of your own prompts; turn it on with --child subconscious or a [seat.NAME.child.subconscious] table"
+
+[subconscious.limit_s]
+retired = "removed: set run_limit_s on the subconscious's child preset instead"
+
+[subconscious.max_tools]
+retired = "removed: set run_limit_calls on the subconscious's child preset instead"
+
+[subconscious.max_rounds]
+retired = "removed: a recall sends one checked report, so it runs no rounds"
+
+[subconscious.on_demand_per_prompt]
+retired = "removed: with the subconscious's child preset on, an agent asks a recall on a topic with moxi launcher child subconscious TOPIC"
+
+[subconscious.fork_commands]
+retired = "removed: set tool_limit_list on the subconscious's child preset instead"

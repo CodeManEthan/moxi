@@ -50,6 +50,11 @@
   not expand the tilde.
 - The doctor warns when a launcher catalog has no harness-table row with a program or
   tool mark, and the shipped catalogs are checked against the core's built-in rows.
+- The `subconscious` and `subconscious_route` rows are retired: memory's subconscious is
+  its child preset (`--child subconscious`). Setting either row is refused with that
+  hint, and a stored launch with one replays without it. A launch no longer stamps
+  `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
+  is gone, since nothing of the launcher needs memory now.
 
 ## 0.1.4 (unreleased)
 
