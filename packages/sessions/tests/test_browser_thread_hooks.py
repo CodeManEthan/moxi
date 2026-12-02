@@ -13,6 +13,7 @@ comms' `name-of`, launcher's `running` and usage's `session` are answered in the
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 import sys
@@ -57,8 +58,8 @@ def refusal(session_id: str, call_id: str, at: float, text: str, *, agent_id: st
 
 def keep(env: dict[str, str], records: list[dict]) -> None:
     """Appends `records` where turns' page server reads its kept hook results."""
-    from moxi_turns import hookresults
-
+    assert modules.load("turns").ok
+    hookresults = importlib.import_module("moxi_turns.hookresults")
     for one in records:
         path = hookresults.record_path("opencode", one["session_id"], env)
         path.parent.mkdir(parents=True, exist_ok=True)
