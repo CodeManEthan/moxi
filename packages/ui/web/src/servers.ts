@@ -20,7 +20,7 @@ export class ServersBlock extends LitElement {
     p { margin: 0; overflow-wrap: anywhere; }
     .dim { color: var(--moxi-text-dim); }
     ul { display: grid; gap: var(--moxi-gap); margin: 0; padding: 0; list-style: none; }
-    li { display: grid; gap: 2px; min-width: 0; padding: 6px 10px; border: 1px solid var(--moxi-border);
+    li { display: grid; gap: 2px; min-width: 0; padding: 6px 10px; border: 1px solid var(--moxi-border-strong);
          border-left-width: 3px; border-radius: var(--moxi-radius); background: var(--moxi-bg); }
     li.ok { border-left-color: var(--moxi-ok); }
     li.warn { border-left-color: var(--moxi-warn); }

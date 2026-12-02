@@ -2283,11 +2283,15 @@ operator answers from it (see Acting from the page). Top to bottom:
   started are folded under their counts, and the closed rounds under one line at the
   foot.
 
-No text on the board, the strip or the phone is cut. The lines share one grid, its
-columns as wide as their longest entry: a name or branch over 40 characters takes two
-lines inside its line, the stage cell shows the stage id, the whole branch and `+N`, and
-a board wider than the page scrolls sideways with the names held at the left. With names
-of a busy project's length the full flow's board fits a 1280 px window.
+No text on the board, the strip or the phone is cut. The lines share one grid, whose
+name, stage and where-it-is columns share the board's width: each is as wide as its
+longest entry when all fit, and otherwise narrower, its longest entries wrapping inside
+their lines, each part whole: a round's project under its name, a branch under its stage
+id, where it is between its codes. A name or branch over 40 characters takes two lines
+inside its line, and the stage cell shows the stage id, the whole branch and `+N`. With
+rounds of a busy operator's names, branches and codes, the full flow's board fits the
+page at 1280 px and wider; only a board wider than the page even so scrolls sideways,
+with the names held at the left.
 
 Where it is reads as short codes, space apart, each in its weight (bold for the
 operator's, red for what failed); a code's words are its hover title and its accessible

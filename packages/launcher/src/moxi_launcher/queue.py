@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
+from moxi import proc
 
 from . import catalog, queue_store, rotation, store
 
@@ -972,12 +973,31 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
         except catalog.Refused as exc:
             return f"not exited: {exc.problem}"
         return str(result.data.get("outcome", "asked"))
-    ended = api.end_headless(request_id, env=env)
-    return ended.outcome + (f": {ended.error}" if ended.error else "")
+    return end_tree(row)
 
 
-__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+#: How long a headless run's tree has between TERM and KILL, in seconds.
+KILL_GRACE_S = 2.0
+
+
+def end_tree(row: store.LaunchRow) -> str:
+    """End a headless launch's whole process tree with the core's tree ender, and say
+    how: `ended`, `gone` (no process of it runs, or its pid now names another process,
+    which is left alone) or `failed: <why>`. Never raises."""
+    if row.pid is None or row.pid_started is None:
+        return "gone"
+    root = proc.ProcId(int(row.pid), float(row.pid_started))
+    if not proc.alive(root):
+        return "gone"
+    try:
+        proc.end_tree(root, grace_s=KILL_GRACE_S)
+    except Exception as exc:  # noqa: BLE001 - an end that failed is said, not raised
+        return f"failed: {exc}"
+    return "ended" if not proc.alive(root) else "failed: it still runs"
+
+
+__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
-           "add", "bound_words", "check_row", "command_line", "end_run", "harness_column", "harness_list",
+           "add", "bound_words", "check_row", "command_line", "end_run", "end_tree", "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]
