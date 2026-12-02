@@ -2,6 +2,8 @@
 
 ## 0.1.6 (unreleased)
 
+- Reader-facing times in rounds commands, refusals, connector prose and the page follow
+  the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - A plain check that waits locally now keeps polling every eligible lane it heads, so a
   lane that becomes free can take it. Per-lane stored ownership preserves queue order;
   `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary

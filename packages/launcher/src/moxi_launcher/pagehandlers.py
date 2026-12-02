@@ -782,21 +782,40 @@ def _form_harness(request: presets.Request, asked: str | None) -> str:
         return _shipped_harness()
 
 
+def _fixed_values(harness: str, mode: str | None, target: str) -> list[dict[str, Any]]:
+    """The row values `harness`'s `mode` fixes for `target`, spelled as a preset's values
+    are; empty when `mode` is None or fixes none."""
+    if mode is None:
+        return []
+    cat = catalog.load(harness)
+    table = cat.modes.get(mode)
+    if table is None:
+        return []
+    rows = []
+    for name, value in table.target_values.get(target, {}).items():
+        shown, items = _value_of(cat.rows.get(name), value)
+        rows.append({"name": name, "value": shown, "items": items})
+    return rows
+
+
 def modes(harness: str, identity: str | None,
           available: Callable[[str], bool]) -> list[dict[str, Any]]:
     """The command a `harness` launch composes in each place the `target` row names, in
-    the row's order, as the resolver decides it (`presets.mode_of`); null where the
-    resolver refuses such a launch. `identity` counts only with comms installed, since
-    the resolver drops it without."""
+    the row's order, as the resolver decides it (`presets.mode_of`), and the row values
+    that mode fixes for that target; `mode` is null where the resolver refuses such a
+    launch. `identity` counts only with comms installed, since the resolver drops it
+    without."""
     name = identity if identity and available("comms") else None
     out = []
     for where in catalog.launcher()["target"].values or ():
+        target = str(where)
         try:
-            mode: str | None = presets.mode_of(harness, str(where), identity=name,
+            mode: str | None = presets.mode_of(harness, target, identity=name,
                                                available=available)[0]
         except catalog.Refused:
             mode = None
-        out.append({"target": str(where), "mode": mode})
+        out.append({"target": target, "mode": mode,
+                    "fixed": _fixed_values(harness, mode, target)})
     return out
 
 

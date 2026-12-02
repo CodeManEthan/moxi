@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import store
+from moxi import store, times
 
 from . import builds, decisions, folders, log, paths, questions, since, state, versions
 from .errors import NoLog, Unreadable
@@ -231,7 +231,7 @@ class Summary:
         machine, or None."""
         if self.changed_since is None:
             return None
-        return f"log changed outside this machine since {self.changed_since}"
+        return f"log changed outside this machine since {times.moment(self.changed_since)}"
 
 
 @dataclass(frozen=True)

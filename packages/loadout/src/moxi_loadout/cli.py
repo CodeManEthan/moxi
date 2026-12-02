@@ -6,6 +6,7 @@
     moxi loadout add KIND NAME [--user | --project P] [--harness H]... [--json]
     moxi loadout remove KIND NAME [--user | --project P] [--json]
     moxi loadout enable|disable ID [--user | --project P] [--json]
+    moxi loadout copy-back ID [--user | --project P] [--json]
     moxi loadout list [--json]
     moxi loadout take PATH [--user | --project P] [--json]
     moxi loadout move-aside PATH [--json]
@@ -28,7 +29,10 @@ that puts it back. `add` and
 `remove` write a section's list (`add --harness` lists the item for those harnesses only,
 through that section's `disabled`, and `remove` takes the item's ids there out with it),
 `enable` and `disable` its `disabled` ids, then each installs with that item's steps as
-the scope. `list` prints every item with its kind, scope, harnesses and source. `global show` prints, for each harness, the files it reads
+the scope. `copy-back` copies a hand edit in a harness's copy of an item (or a file saved
+over loadout's link) into the item's source in the folder, keeping each of the folder's
+files it writes over (`COPY_BACK`). `list` prints every item with its kind, scope,
+harnesses and source. `global show` prints, for each harness, the files it reads
 through loadout (the shared file, then its part or "no part"), its global file and what
 the next install makes of it (`--diff` as a diff); `global mode MODE` writes the mode
 (off, managed or if-absent) and installs the global file alone; `global remove` sets `off`
@@ -58,7 +62,26 @@ each copy and the command that puts it back (--json: "kept", each with "back"):
   moved aside and loadout's placed there: turn the item off there first,
     moxi loadout disable ID [--user | --project P], then mv COPY TARGET
   moved aside on a removal: mv COPY TARGET
-On Windows the commands are copy and move."""
+On Windows each is one PowerShell line, ending # PowerShell: Copy-Item and
+Move-Item, and ; if ($?) { ... } after the disable."""
+
+#: What `copy-back --help` says after its options.
+COPY_BACK = """\
+Where an item is copied rather than linked, an edit made where the harness reads it
+lands in the harness's copy, and status reads the row blocked. copy-back copies that
+copy into the item's source in the loadout folder, and writes nowhere else. It acts
+only on such a row, for the one harness ID names, and refuses, writing nothing, when
+the row reads otherwise, the copy can't be read, or it holds a link that differs from
+the folder's.
+Each file of the folder it writes over or takes out is kept first under the core's
+displaced/ folder, as <stamp>/folder/<file name>, until you delete it; the run says
+each copy and the command that puts it back (--json: "kept", each with "back"):
+  cp COPY FILE puts the folder's file back as it was; for a file taken out with
+  its folder, mkdir -p FOLDER && comes first. On Windows it is one PowerShell
+  line, ending # PowerShell: New-Item -ItemType Directory -Force -Path FOLDER |
+  Out-Null; first where the folder went too, then Copy-Item.
+Afterwards status reads the row stale, and the next install places the item again,
+moving the harness's copy aside under displaced/ first."""
 
 #: Each verb's function, by name, so a verb can be added beside these.
 VERBS: dict = {}
@@ -121,6 +144,11 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         p.add_argument("ident", metavar="ID", help="<kind>:<name>@<harness>, harness * "
                                                     "for every one")
         scopes(p, many=False)
+    p = verb("copy-back", "copy a hand edit in a harness's copy into the folder")
+    p.epilog = COPY_BACK
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
+    p.add_argument("ident", metavar="ID", help="<kind>:<name>@<harness>, one harness")
+    scopes(p, many=False)
     verb("list", "every item, with its kind, scope, harnesses and source")
     p = verb("take", "copy a stray into the loadout folder, list it and install it")
     p.add_argument("path", metavar="PATH", help="a stray, as status lists it")
@@ -327,6 +355,19 @@ def _disable(args) -> int:
     return _toggle(args, writes.disable, "disabled")
 
 
+def _copy_back(args) -> int:
+    from moxi_loadout import copyback
+
+    said: list[str] = []
+
+    def live(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+        said.append(line)
+
+    outcome = copyback.copy_back(args.ident, _scope(args), say=None if args.json else live)
+    return _emit(outcome, args, said)
+
+
 def _list(args) -> int:
     from moxi_loadout import listing
 
@@ -421,8 +462,8 @@ def _move_aside(args) -> int:
 
 
 VERBS.update({"global": _global, "install": _install, "status": _status, "add": _add, "remove": _remove,
-              "enable": _enable, "disable": _disable, "list": _list, "take": _take,
-              "move-aside": _move_aside})
+              "enable": _enable, "disable": _disable, "copy-back": _copy_back,
+              "list": _list, "take": _take, "move-aside": _move_aside})
 
 
 __all__ = ["VERBS", "EXTRA_VERBS", "main"]

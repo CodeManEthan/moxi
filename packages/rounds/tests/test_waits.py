@@ -404,6 +404,31 @@ def test_a_misfiled_wait_is_listed_apart_as_agents_work_and_never_as_a_job(built
     assert f"misfiled: agents' work   record: {MISFILED_AT}" in misfiled
 
 
+def test_list_waiting_shows_each_waits_time_in_the_settings_zone_and_clock(
+        built, capsys, monkeypatch):
+    from moxi_dev.testing import time_settings
+
+    at = "2026-11-08T19:12:30Z"
+    round_dir, tree = built
+    verdicts.record(ROUND, report(round_dir, tree.rev(), ("W1", PAGE),
+                                  ("W2", "read the page aloud")), by="critic", at=at)
+    ended(round_dir)
+    misfile()
+    real = log.stamp
+    monkeypatch.setattr(log, "stamp", lambda when_s=None: at if when_s is None
+                        else real(when_s))
+    time_settings("Asia/Kolkata", "12-hour")
+
+    assert main(["list", "--waiting"]) == 0
+    out = capsys.readouterr().out
+
+    origin = ("    from: report.md   by: critic   at: 2026-11-09 12:42 AM   "
+              "age: under a minute\n")
+    assert f"  {ROUND} B1.W2: read the page aloud\n{origin}" in out
+    assert f"  {ROUND} B1.W1: {PAGE}\n{origin}" in out
+    assert at not in out
+
+
 def test_show_and_the_note_say_a_misfiled_wait_is_agents_work(built, capsys):
     round_dir, tree = built
     verify(round_dir, tree.rev(), ("W1", PAGE))

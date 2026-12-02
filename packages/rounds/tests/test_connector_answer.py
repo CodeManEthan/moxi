@@ -10,7 +10,7 @@ import pytest
 from moxi import modules
 from test_page_acts import ROUND, PROJECT, kit  # noqa: F401 -- fixture
 
-from moxi import cli
+from moxi import cli, times as moxi_times
 from moxi_rounds import asking, connector, folders, log, opening, pageacts, ruling
 from connector_kit import call
 
@@ -489,7 +489,7 @@ def test_unbound_send_receipts_render_nested_delivery_and_time(kit):  # noqa: F8
     first, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
     repeat, _fields = call(provider, connector.ANSWER_TOOL, {"answers": [entry]})
     assert "delivered when atlas-lead next starts" in first.text
-    assert f"earlier identical call at {NOW}" in repeat.text
+    assert f"earlier identical call at {moxi_times.moment(NOW)}" in repeat.text
 
 
 def test_concurrent_identical_agent_entries_send_once(kit):  # noqa: F811

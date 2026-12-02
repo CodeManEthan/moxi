@@ -40,8 +40,8 @@ from typing import Any
 from moxi import harnesses as harness_table
 
 from .shape import (ADDED, BAD_STRUCTURE, CLAUDE, NOT_OBJECT, REFUSED, UNDECODABLE, UNKNOWN,
-                    Hook, Malformed, Marker, Message, Other, Record, Request, ToolCall,
-                    ToolResult, tool_summary)
+                    VIA_PRELOAD, VIA_SKILL, VIA_TYPED, Hook, Malformed, Marker, Message,
+                    Other, Record, Request, SkillLoad, ToolCall, ToolResult, tool_summary)
 from .writer import opening
 
 #: The `type` of an entry for a line that would not decode. It carries `lineno` and `raw`.
@@ -405,6 +405,13 @@ MARKER_BYTES: dict[str, tuple[bytes, ...]] = {
     "hook": (b'"hook_additional_context"', b'"hook_blocking_error"',
              b'"hook_permission_decision"', b' hook error'),
     "limits": (),                            # Claude transcripts hold no limits readings
+    # A `Skill` call, its result (`commandName`, or a failure), a meta line (a skill's
+    # text, with or without its folder), a typed command and a preload's loading
+    # metadata, and the line a fork subagent's file opens with.
+    "skill_load": (b'"Skill"', b"Base directory for this skill", b"<command-name>",
+                   b"<skill-format>", b"isSkillPreload", b'"commandName"',
+                   b'"is_error":true', b'"isMeta"', b'"sourceToolUseID"',
+                   b"fork-context-ref"),
 }
 
 #: Lines decoded whatever the filter: they set the mapping's state (`promptId`) or can
@@ -439,6 +446,7 @@ KIND_LINE_TYPES: dict[str, frozenset[str]] = {
     "marker": frozenset({"system", "custom-title", "ai-title"}),
     "hook": frozenset({"attachment", "user"}),
     "limits": frozenset(),
+    "skill_load": frozenset({"assistant", "user", "fork-context-ref"}),
 }
 
 _WS = rb'[ \t\r\n]*'
@@ -844,6 +852,7 @@ def _build(pending: tuple, *, final: bool) -> Request:
 def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str | None,
               prompt_id: str | None, *, keep_raw: bool, unterminated: bool,
               content: bool = True, others: bool = True,
+              seen: Any = None,
               ) -> tuple[tuple | None, list[Record], str | None, bool]:
     """`line_records` for a read that may not keep every kind: `content` false when it
     keeps no message, tool call or tool result, `others` false when it keeps no marker and
@@ -853,7 +862,8 @@ def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str |
     what builds it (`_build`), so a forward read builds each request once, from its
     newest line, when it hands it on. `ends` is true for a line that ends a request (a
     `turn_duration`). Records of a kind the read does not keep may be left unmapped; a
-    malformed line's record always comes."""
+    malformed line's record always comes. `seen`, when given, is called with every line
+    that decodes to an object and the turn after it, before the line is mapped."""
     entry, why = decode(raw)
     if why is not None:
         data = raw if isinstance(raw, bytes) else raw.encode("utf-8")
@@ -873,6 +883,8 @@ def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str |
     if isinstance(own_prompt, str) and own_prompt:
         prompt_id = own_prompt
     ends = raw_kind == "system/turn_duration"
+    if seen is not None:
+        seen(entry, prompt_id)
 
     if (kind == "assistant" or kind == "user") and not content:
         # No content kind is kept: a line with a message gives at most its request, and
@@ -938,6 +950,300 @@ def _map_line(raw: bytes | str, position: dict, session_id: Any, agent_id: str |
     return None, [Other(**common, recognised=recognised)], prompt_id, ends
 
 
+# --- skill loads ------------------------------------------------------------------------
+#
+# Claude Code has three skill mechanisms, and each writes its record over more than one
+# line:
+#
+# | mechanism        | lines                                                          |
+# |------------------|----------------------------------------------------------------|
+# | the `Skill` call | an assistant `tool_use` named `Skill`, input `{skill, args?}`; |
+# |                  | a user line answering it, `toolUseResult: {success,            |
+# |                  | commandName}` (or a failure); then a meta line (`isMeta`)      |
+# |                  | whose `sourceToolUseID` is the call's id, holding the skill's  |
+# |                  | text                                                           |
+# | a typed `/NAME`  | a user line holding `<command-name>/NAME</command-name>`, then |
+# |                  | in the same turn a meta line with no `sourceToolUseID` holding |
+# |                  | what the command expands to                                    |
+# | a preload        | a subagent's meta line with no `sourceToolUseID` whose first   |
+# |                  | text is the loading metadata (`<command-name>NAME</command-    |
+# |                  | name>` and `<skill-format>true</skill-format>`), then the      |
+# |                  | skill's text                                                   |
+#
+# A meta line holding a skill with files opens that text with `Base directory for this
+# skill: <folder>`, the folder the load reports.
+#
+# Identity. A `Skill` call is its `tool_use` id. A typed load or a preload is its meta
+# line's lineage id: `sentAsUuid` where the line holds one, else `uuid`, cut to its
+# first 24 characters. Claude Code keeps both on every path that writes a load's lines
+# more than once: a branch (each line spread into a new file, marked `forkedFrom`), a
+# forked resume and a teleport (copied whole, unmarked), a fork made inside a subagent
+# (the context copied whole into the subagent's file), and a row stored again in the
+# same file (a new `uuid` built from the lineage id, or a fresh `uuid` with the old one in
+# `sentAsUuid`). So every writing hands the same id, and a caller that keeps loads
+# counts one per id.
+#
+# A row Claude Code writes only to re-record a call made elsewhere is no load: the call
+# runs where it was made, and the re-record never gets its outcome or its folder. Two
+# such rows are skipped: a `tool_use` on an assistant line between a `fork-context-ref`
+# line and the next user line (a fork subagent's rebuilt spawn line), and a `tool_use`
+# whose id an earlier line of the same file already holds (a fork's rebuilt line after
+# its copied context; a `Skill` call stored again in the same file).
+
+#: The tool Claude Code's model loads a skill with.
+SKILL_TOOL = "Skill"
+#: How a meta line names the folder a skill with files was loaded from.
+BASE_DIR = "Base directory for this skill:"
+#: How many characters of a row's `uuid` make its lineage id.
+LINEAGE_CHARS = 24
+#: The line a fork subagent's file opens with, pointing at its parent's history.
+FORK_REF = "fork-context-ref"
+#: The loading metadata Claude Code writes ahead of a preloaded skill's text.
+SKILL_FORMAT = "<skill-format>true</skill-format>"
+#: A command name in a typed command (with its `/`) or in loading metadata (without).
+_COMMAND_NAME = re.compile(r"<command-name>(/?)([^<]*)</command-name>")
+#: Wrappers of text Claude Code writes for a command that runs here rather than
+#: expanding into the conversation; a meta line opening with one is not a skill's text.
+_LOCAL_OUTPUT = ("<local-command-", "<bash-")
+
+
+def _texts(content: Any) -> list[str]:
+    """A message content's texts, in order: the string, or each text block's text."""
+    if isinstance(content, str):
+        return [content]
+    if not isinstance(content, list):
+        return []
+    return [block["text"] for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+            and isinstance(block.get("text"), str)]
+
+
+def skill_dir(texts: Iterable[str]) -> str | None:
+    """The folder a meta line's `Base directory for this skill:` names, the first text
+    that opens with it; None when none does."""
+    for text in texts:
+        stripped = text.lstrip()
+        if stripped.startswith(BASE_DIR):
+            base_dir = stripped[len(BASE_DIR):].split("\n", 1)[0].strip()
+            return base_dir or None
+    return None
+
+
+def lineage_id(entry: dict) -> str | None:
+    """A row's lineage id: `sentAsUuid` where it holds one, else `uuid`, cut to its
+    first 24 characters. None when it holds neither."""
+    for key in ("sentAsUuid", "uuid"):
+        value = entry.get(key)
+        if isinstance(value, str) and value:
+            return value[:LINEAGE_CHARS]
+    return None
+
+
+def _skill_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.strip().lstrip("/")
+    return name or None
+
+
+class SkillLoads:
+    """The skill loads of one transcript, forward, line by line, and the state a read
+    resumed from a cursor needs (`to_json`, `from_json`).
+
+    `line` takes each decoded line and returns the loads it settles. A typed load or a
+    preload comes at once, `final` true. A `Skill` call is held until its result and its
+    meta line are read (a failed call needs no meta line), and comes then, `final` true;
+    `finish` hands each call still held that has not come yet, `final` false, and a later
+    read that settles it hands it again. A placeholder result (a `tool_result` with no
+    `toolUseResult` and no error, as a fork's directive line answers every call of its
+    rebuilt spawn line) settles nothing.
+
+    State: the `Skill` call ids read so far, the calls held, whether the read is between
+    a `fork-context-ref` line and the next user line, and a typed command waiting for its
+    meta line. While the last two hold, every line must be decoded (`busy`).
+    """
+
+    def __init__(self, *, seen: Iterable[str] = (), held: Mapping[str, dict] | None = None,
+                 fork_span: bool = False, typed: dict | None = None):
+        self.seen: set[str] = set(seen)
+        self.held: dict[str, dict] = {key: dict(value) for key, value in (held or {}).items()}
+        self.fork_span = fork_span
+        self.typed = dict(typed) if typed is not None else None
+
+    @property
+    def busy(self) -> bool:
+        """Whether the next line must be decoded whatever its bytes hold."""
+        return self.fork_span or self.typed is not None
+
+    def to_json(self) -> dict:
+        return {"seen": sorted(self.seen), "held": self.held, "fork_span": self.fork_span,
+                "typed": self.typed}
+
+    @classmethod
+    def from_json(cls, obj: Any) -> SkillLoads | None:
+        """The state back from `to_json`; None when it is missing or not its shape."""
+        if not isinstance(obj, dict):
+            return None
+        seen, held = obj.get("seen"), obj.get("held")
+        typed, fork_span = obj.get("typed"), obj.get("fork_span")
+        if not (isinstance(seen, list) and all(isinstance(x, str) for x in seen)
+                and isinstance(held, dict)
+                and all(isinstance(v, dict) for v in held.values())
+                and isinstance(fork_span, bool)
+                and (typed is None or isinstance(typed, dict))):
+            return None
+        return cls(seen=seen, held=held, fork_span=fork_span, typed=typed)
+
+    # -- the lines
+
+    def line(self, entry: dict, *, position: Mapping[str, Any], session_id: Any,
+             agent_id: str | None, prompt_id: str | None) -> list[SkillLoad]:
+        kind = entry.get("type")
+        if kind == FORK_REF:
+            self.fork_span = True
+            return []
+        message = entry.get("message")
+        if kind == "assistant" and isinstance(message, dict):
+            self.typed = None
+            self._calls(entry, message, position, session_id, agent_id, prompt_id)
+            return []
+        if kind == "user" and isinstance(message, dict):
+            self.fork_span = False
+            if entry.get("isMeta") is True:
+                return self._meta(entry, message, position, session_id, agent_id,
+                                  prompt_id)
+            return self._user(entry, message, prompt_id)
+        return []
+
+    def finish(self) -> list[SkillLoad]:
+        """Each held call not handed on yet, `final` false."""
+        out = []
+        for call_id, held in self.held.items():
+            if not held["handed"]:
+                held["handed"] = True
+                out.append(self._record(call_id, held, final=False))
+        return out
+
+    def _calls(self, entry: dict, message: dict, position: Mapping[str, Any],
+               session_id: Any, agent_id: str | None, prompt_id: str | None) -> None:
+        content = message.get("content")
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if not (isinstance(block, dict) and block.get("type") in TOOL_CALL_BLOCKS
+                    and block.get("name") == SKILL_TOOL):
+                continue
+            call_id = block.get("id")
+            if not isinstance(call_id, str) or not call_id:
+                continue
+            rerecord = self.fork_span or call_id in self.seen
+            self.seen.add(call_id)
+            if rerecord:
+                continue
+            tool_input = block.get("input")
+            name = tool_input.get("skill") if isinstance(tool_input, dict) else None
+            self.held[call_id] = {
+                **self._where(entry, position, session_id, agent_id, prompt_id),
+                "name": _skill_name(name), "dir": None, "ok": None, "meta": False,
+                "handed": False}
+
+    def _user(self, entry: dict, message: dict, prompt_id: str | None) -> list[SkillLoad]:
+        out: list[SkillLoad] = []
+        content = message.get("content")
+        if isinstance(content, list):
+            results = [block for block in content if isinstance(block, dict)
+                       and block.get("type") in TOOL_RESULT_BLOCKS]
+            outcome = entry.get("toolUseResult")
+            for block in results:
+                held = self.held.get(block.get("tool_use_id"))
+                if held is None:
+                    continue
+                if block.get("is_error") is True:
+                    held["ok"] = False
+                elif isinstance(outcome, dict) and len(results) == 1 \
+                        and isinstance(outcome.get("success"), bool):
+                    held["ok"] = outcome["success"]
+                else:
+                    continue                         # a placeholder: settles nothing
+                out.extend(self._settle(block["tool_use_id"]))
+        for text in _texts(content):
+            found = _COMMAND_NAME.search(text)
+            if found is not None and found.group(1) == "/":
+                self.typed = {"name": _skill_name(found.group(2)), "turn": prompt_id}
+                return out
+        self.typed = None
+        return out
+
+    def _meta(self, entry: dict, message: dict, position: Mapping[str, Any],
+              session_id: Any, agent_id: str | None,
+              prompt_id: str | None) -> list[SkillLoad]:
+        texts = _texts(message.get("content"))
+        source = entry.get("sourceToolUseID")
+        if isinstance(source, str) and source:
+            held = self.held.get(source)
+            if held is None or held["meta"]:
+                return []
+            held["meta"] = True
+            held["dir"] = skill_dir(texts)
+            return self._settle(source)
+        first = texts[0] if texts else ""
+        found = _COMMAND_NAME.search(first)
+        if found is not None and found.group(1) == "" and SKILL_FORMAT in first:
+            via, name = VIA_PRELOAD, _skill_name(found.group(2))
+        elif entry.get("isSkillPreload") is True:
+            via, name = VIA_PRELOAD, None
+            if found is not None:
+                name = _skill_name(found.group(2))
+        elif self.typed is not None and self.typed["turn"] == prompt_id \
+                and not first.lstrip().startswith(_LOCAL_OUTPUT):
+            via, name = VIA_TYPED, self.typed["name"]
+            self.typed = None
+        else:
+            return []
+        load_id = lineage_id(entry)
+        if load_id is None:
+            return []
+        where = self._where(entry, position, session_id, agent_id, prompt_id)
+        return [self._record(load_id, {**where, "name": name, "dir": skill_dir(texts),
+                                       "ok": True}, final=True, via=via)]
+
+    def _settle(self, call_id: str) -> list[SkillLoad]:
+        """The held call, if its outcome (and for a success, its meta line) is read."""
+        held = self.held[call_id]
+        if held["ok"] is None or (held["ok"] and not held["meta"]):
+            return []
+        del self.held[call_id]
+        return [self._record(call_id, held, final=True)]
+
+    @staticmethod
+    def _where(entry: dict, position: Mapping[str, Any], session_id: Any,
+               agent_id: str | None, prompt_id: str | None) -> dict:
+        if session_id is None:
+            session_id = entry.get("sessionId")
+            if not isinstance(session_id, str):
+                session_id = entry.get("session_id")
+            if not isinstance(session_id, str):
+                session_id = None
+        if agent_id is None and isinstance(entry.get("agentId"), str):
+            agent_id = entry["agentId"]
+        return {"at": dict(position), "session_id": session_id, "agent_id": agent_id,
+                "turn": prompt_id or None, "time": parse_timestamp(entry.get("timestamp")),
+                "copy": isinstance(entry.get("forkedFrom"), dict),
+                "raw_kind": entry.get("type") if isinstance(entry.get("type"), str) else ""}
+
+    @staticmethod
+    def _record(load_id: str, held: Mapping[str, Any], *, final: bool,
+                via: str = VIA_SKILL) -> SkillLoad:
+        session_id = held["session_id"]
+        return SkillLoad(
+            harness=CLAUDE, session_id=UNKNOWN if session_id is None else session_id,
+            agent_id=held["agent_id"], at=held["at"],
+            time=UNKNOWN if held["time"] is None else held["time"],
+            turn_id=held["turn"] if held["turn"] else UNKNOWN, raw_kind=held["raw_kind"],
+            name=held["name"], dir=held["dir"], via=via, id=load_id, copy=held["copy"],
+            ok=held["ok"], final=final)
+
+
 class Mapper:
     """Lines to records, forward, merging each request's lines into one request record.
 
@@ -976,12 +1282,16 @@ class Mapper:
     again only when another came between, and the turn handed in as `prompt_id` is not
     listed. Fed every line of a file from the start, it names every prompt id the file
     wrote, a prompt that drew no request included, with no decode beyond the turn's.
+
+    Skill loads come only when `kinds` names `skill_load` (`SkillLoads`); `loads` is the
+    state a read resumed from a cursor hands in, and `self.loads` the state to keep.
     """
 
     def __init__(self, *, session_id: str | None = None, agent_id: str | None = None,
                  keep_raw: bool = False, prompt_id: str | None = None,
                  open_key: str | None = None,
-                 kinds: frozenset[str] | set[str] | None = None):
+                 kinds: frozenset[str] | set[str] | None = None,
+                 loads: SkillLoads | None = None):
         self.session_id = session_id
         self.agent_id = agent_id
         self.keep_raw = keep_raw
@@ -991,6 +1301,10 @@ class Mapper:
         self.started: list[str] = []
         self._held: tuple | None = None
         self.kinds = frozenset(kinds) if kinds is not None else None
+        self.loads: SkillLoads | None = None
+        if self.kinds is not None and "skill_load" in self.kinds:
+            self.loads = loads if loads is not None else SkillLoads()
+        self._entry: tuple[dict, str | None] | None = None
         self._content = self.kinds is None or not self.kinds.isdisjoint(CONTENT_KINDS)
         self._others = self.kinds is None or not self.kinds.isdisjoint(
             {"marker", "hook", "other"})
@@ -1031,6 +1345,8 @@ class Mapper:
         """
         if self.kinds is None:
             return False
+        if self.loads is not None and self.loads.busy:
+            return False
         if self._types is not None and len(raw) > HEAD_FIRST:
             kind, prompt, whole = line_head(raw)
             if kind is not _UNSEEN and kind not in self._types:
@@ -1063,10 +1379,18 @@ class Mapper:
              unterminated: bool = False) -> list[Record]:
         """One line, `line` its 1-based number and `offset` the byte offset of its start.
         Returns the records ready to hand on, in order."""
+        position = {"line": line, "offset": offset}
+        self._entry = None
         pending, records, prompt_id, ends = _map_line(
-            raw, {"line": line, "offset": offset}, self.session_id, self.agent_id,
-            self.prompt_id, keep_raw=self.keep_raw, unterminated=unterminated, content=self._content, others=self._others)
+            raw, position, self.session_id, self.agent_id,
+            self.prompt_id, keep_raw=self.keep_raw, unterminated=unterminated, content=self._content, others=self._others,
+            seen=self._seen if self.loads is not None else None)
         self._turn(prompt_id)
+        if self._entry is not None:
+            records = [*records, *self.loads.line(
+                self._entry[0], position=position, session_id=self.session_id,
+                agent_id=self.agent_id, prompt_id=self._entry[1])]
+            self._entry = None
         out: list[Record] = []
         if pending is not None:
             key = pending[4]
@@ -1079,14 +1403,21 @@ class Mapper:
         out.extend(records)
         return out
 
+    def _seen(self, entry: dict, prompt_id: str | None) -> None:
+        self._entry = (entry, prompt_id)
+
     def finish(self) -> list[Record]:
         """The request still held, `final` false, as the read's last record; its key is
-        the next read's `open_key`."""
+        the next read's `open_key`. Then each `Skill` call held that has not come yet,
+        `final` false."""
+        out: list[Record] = []
         held, self._held = self._held, None
-        if held is None:
-            return []
-        self.open_key = held[4]
-        return [_build(held, final=False)]
+        if held is not None:
+            self.open_key = held[4]
+            out.append(_build(held, final=False))
+        if self.loads is not None:
+            out.extend(self.loads.finish())
+        return out
 
 
 def read_records(path: str | Path, *, session_id: str | None = None,

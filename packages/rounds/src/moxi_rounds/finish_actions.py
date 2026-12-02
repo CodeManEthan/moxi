@@ -30,6 +30,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from moxi import times
+
 from . import builds, skips
 from . import settings as own
 from . import state as states
@@ -126,7 +128,7 @@ def blocked(state: states.State, build: builds.Build, tip: str,
                 and run_again(action, last, again=again) is None):
             found.append(Unmet(
                 f"the finish action {action['id']} of {build.stage} started at "
-                f"{last.get('at')} and has no result: it may have done its work, so it "
+                f"{times.moment(last.get('at'))} and has no result: it may have done its work, so it "
                 "is not run again on its own",
                 f"look at what it did; if it did not do its work, or running it twice "
                 f"is harmless: moxi rounds finish {name} {build.stage} --again "

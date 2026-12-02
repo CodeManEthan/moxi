@@ -1,9 +1,10 @@
 # The Muse Code CLI flag catalog. One table per row, keyed by the launcher's name for it;
 # moxi_launcher.catalog documents the fields. Muse is a plain harness: the general
-# composer launches it from this file alone. Modes: interactive (muse, in a terminal,
-# its first turn on the command line) and exec (muse exec --prompt-file, headless, its
-# first turn in a run file). `moxi doctor` checks the rows against the installed
-# muse --help and muse exec --help.
+# composer launches it from this file alone. Modes: interactive (muse, in a terminal or
+# slot, its first turn on the command line) and exec (muse exec --prompt-file, headless,
+# its first turn in a run file). A slot launch trusts its folder for that run, which keeps
+# Muse's workspace-trust screen from holding it. `moxi doctor` checks the rows against
+# the installed muse --help and muse exec --help.
 
 [model]
 type = "string"
@@ -157,7 +158,8 @@ env_remove = ["META_API_KEY"]
 [catalog.modes.interactive]
 words = "muse"
 args = []
-targets = ["terminal"]
+targets = ["terminal", "slot"]
+target_values = { slot = { trust_cwd = true } }
 prompt = "argv"
 
 [catalog.modes.exec]

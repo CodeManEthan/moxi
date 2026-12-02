@@ -310,7 +310,7 @@ def _unmet(reason: str, fix: str) -> Unmet:
 def pointer(act: str, at: str, page: str = PAGE_NAME) -> str:
     """The pointer of one act through the page or door `page`, at the handler's UTC
     second."""
-    return f"page:{page}/{act}@{at}"
+    return f"page:{page}/{act}@{at}"  # noqa: MX7 -- at is part of a record pointer
 
 
 def _facts(event: Mapping, draft: Draft) -> dict:

@@ -116,7 +116,10 @@ launch takes out.
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
 word after `muse`; `moxi launcher run --harness muse --target headless --brief-file
 BRIEF` runs `muse exec` with its first turn in a run file, passed with `--prompt-file`.
-A slot launch is refused (`no-mode`) for now. On Windows, where `muse` is the batch file
+A slot launch passes `--trust-workspace` for that run, so Muse's workspace-trust screen
+does not hold the slot or write a saved trust choice. Terminal and headless launches keep
+the `trust_cwd` row as your choice; a slot launch explicitly given `--no-trust-cwd` is
+refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
@@ -188,7 +191,8 @@ launch passes Claude Code a settings file of its own, `<request id>.settings.jso
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
-trust screen does not show.
+trust screen does not show. A Muse slot launch likewise passes its per-run workspace
+trust flag, so Muse's trust screen does not show and no saved trust choice is written.
 
 Three more Claude Code screens are on the watch with no setting, and the launcher never
 answers them: the first-run theme picker and the welcome screen ("Security notes ... Press

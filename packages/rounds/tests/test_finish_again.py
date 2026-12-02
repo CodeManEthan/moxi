@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import (builds, checking, commissioning, finishing, log, next_step,
                          opening, verdicts)
@@ -149,7 +150,8 @@ def test_a_started_command_whose_repeat_is_set_is_run_again_and_says_so(
     assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
 
     out = capsys.readouterr().out
-    assert (f"deploy: started at {first['at']} and has no result; run again, as its "
+    assert (f"deploy: started at {moxi_times.moment(first['at'])} and has no result; "
+            "run again, as its "
             "repeat is set") in out
     assert runs(said) == 1
     assert actions_of(ready) == [("merge", "ok"), ("deploy", "started"),

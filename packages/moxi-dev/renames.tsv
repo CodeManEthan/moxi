@@ -2031,6 +2031,7 @@ loadout	packages/loadout/src/moxi_loadout/install.py	needs.setdefault(v.folder, 
 loadout	packages/loadout/src/moxi_loadout/install.py	plan, run = _plan(folder, resolver, git_seconds)	use	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/install.py	return {v.folder for v in verdicts.values()}	use	folder	target_dir
 loadout	packages/loadout/src/moxi_loadout/install.py	status	name	folder	loadout_dir
+loadout	packages/loadout/src/moxi_loadout/install.py	loadout's edited where it stands that holds what its source holds now (`stale`, see	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/listing.py	-	name	_FOLDERS	_KIND_DIRS
 loadout	packages/loadout/src/moxi_loadout/listing.py	entries	name	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/listing.py	mine = found.folder / _FOLDERS[kind] / filename	use	folder	loadout_dir
@@ -2082,6 +2083,9 @@ loadout	packages/loadout/src/moxi_loadout/planner.py	mine = plan.folder / _FOLDE
 loadout	packages/loadout/src/moxi_loadout/planner.py	mine = plan.folder / _KIND_DIRS[kind] / filename	use	folder	loadout_dir
 loadout	packages/loadout/src/moxi_loadout/planner.py	project_dir = machine.project_folders.get(harness, {}).get(_KIND_DIRS[kind])	use	project_folders	project_dirs
 loadout	packages/loadout/src/moxi_loadout/planner.py	project_dir = machine.project_folders.get(want.harness, {}).get(_KIND_DIRS[want.kind])	use	project_folders	project_dirs
+loadout	packages/loadout/src/moxi_loadout/planner.py	folder (`moxi_loadout.copyback`), reads `stale`: install moves it aside under	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/planner.py	#: (copy-back copied the edit into the source, or both were edited alike): `stale`,	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/planner.py	return ("stale", f"{step.target} was edited, and holds what its source holds; "	keep	stale	stale
 loadout	packages/loadout/src/moxi_loadout/planner.py	#: The `project_folders` setting as `settings` reads it: per harness, `{skills,	keep	project_folders	project_folders
 loadout	packages/loadout/src/moxi_loadout/planner.py	harnesses=list(rows), project_dirs=dict(machine.project_dirs))	keep	project_dirs	project_dirs
 loadout	packages/loadout/src/moxi_loadout/repo_link.py	"""Register the pieces in the work tree holding `folder` while `on`, or remove them	use	folder	loadout_dir
@@ -2169,6 +2173,8 @@ loadout	packages/loadout/tests/test_adoption.py	test_take_leaves_a_placement_the
 loadout	packages/loadout/tests/test_adoption.py	test_take_lists_every_module_placement_in_one_write	name	folder	loadout_dir
 loadout	packages/loadout/tests/test_adoption.py	test_the_modules_add_refused_adopts_nothing	name	folder	loadout_dir
 loadout	packages/loadout/tests/test_adoption.py	test_the_users_own_skill_wins_its_name_over_a_module_skill	name	folder	loadout_dir
+loadout	packages/loadout/tests/test_browser_acts.py	kit.moxi(world.shell, "config", "set", "moxi", "skills.form", "copy")	keep	set	set
+loadout	packages/loadout/tests/test_browser_acts.py	[copy] = [p for p in kit.displaced(world.home, "SKILL.md") if p.parent.name == "folder"]	keep	folder	folder
 loadout	packages/loadout/tests/test_browser_drift.py	-	name	folder	loadout_dir_fixture
 loadout	packages/loadout/tests/test_browser_drift.py	cwd=shell.env["HOME"], stdin=subprocess.DEVNULL,	keep	HOME	HOME
 loadout	packages/loadout/tests/test_browser_drift.py	found = Path(ui_shell.env["HOME"]) / "my-loadout"	keep	HOME	HOME
@@ -7891,6 +7897,20 @@ moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config
 moxi	packages/moxi/tests/test_config_set.py	assert units.timer_turned_on("demo", "block", "set", "true")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert not units.timer_turned_on("demo", "block", "set", "false")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	assert not units.timer_turned_on("demo", "name", "set", "x")	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/cli.py	p.add_argument("ident", metavar="ID", help="<kind>:<name>@<harness>, one harness")	keep	help	help
+loadout	packages/loadout/src/moxi_loadout/copyback.py	`stale` (`planner.Want.same_as_source`): the next install moves the copy aside under	keep	stale	stale
+loadout	packages/loadout/src/moxi_loadout/copyback.py	KEPT_UNDER = "folder"	keep	folder	folder
+loadout	packages/loadout/src/moxi_loadout/copyback.py	if any(rel == s or rel.startswith(s + "/") for s in skip):	keep	any	any
+loadout	packages/loadout/src/moxi_loadout/displaced.py	under `folder` in place of a harness), the stamp a UTC time like 20261116T093000Z taken once per run, a	keep	folder	folder
+loadout	packages/loadout/tests/test_copyback.py	assert any(f"kept a copy of {source / 'SKILL.md'}" in line for line in out.lines)	keep	any	any
+loadout	packages/loadout/tests/test_copyback.py	assert [(r.harness, r.state) for r in out.rows] == [("claude", "stale")]	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert (row["state"], row["edited"]) == ("stale", False)	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert any(str(Path(moved[0]["copy"])) in line for line in out.lines), out.lines	keep	any	any
+loadout	packages/loadout/tests/test_copyback.py	assert facts("agent", "helper")["state"] == "stale"	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert any(says in line and "nothing was written" in line for line in out.lines), out.lines	keep	any	any
+loadout	packages/loadout/tests/test_copyback.py	root.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+loadout	packages/loadout/tests/test_copyback.py	assert "stale" in printed and "the next install places it again" in printed	keep	stale	stale
+loadout	packages/loadout/tests/test_copyback.py	assert said["exit"] == 0 and [r["state"] for r in said["rows"]] == ["stale"]	keep	stale	stale
 launcher	packages/launcher/src/moxi_launcher/compose/common.py	BASE_NAMES = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "TZ", "TMPDIR",	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/compose/common.py	adds nothing), with each of `CALLER_FIRST_NAMES` that `environ`, the replaying	keep	environ	environ
 launcher	packages/launcher/src/moxi_launcher/compose/common.py	that `environ` holds; for a resume into the caller's own terminal (`terminal`), the	keep	environ	environ
@@ -8033,6 +8053,11 @@ rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"pid {fields.get('pid'
 rounds	packages/rounds/tests/test_lane_doctor.py	check_line.write_holder(far.lock, {**check_line.me(), "round": "proj-a/x",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/x", "stage": "B1", "step": "check",	keep	round	round
 rounds	packages/rounds/tests/test_lane_doctor.py	**check_line.me(), "round": "proj-a/y", "stage": "B2", "step": "check",	keep	round	round
+notes	packages/notes/src/moxi_notes/cli.py	p.add_argument("names", nargs="*", metavar="NAME",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/exports.py	__all__ = ["NAME", "FILE", "KEYS", "RESERVED", "Row", "Table", "TABLE", "path", "rows",	keep	NAME	NAME
+notes	packages/notes/src/moxi_notes/exports.py	if op != "set" and not file.exists():	keep	set	set
+notes	packages/notes/src/moxi_notes/exports.py	if op == "set" and problem:	keep	set	set
+notes	packages/notes/src/moxi_notes/exports.py	if op == "set":	keep	set	set
 comms	packages/comms/src/moxi_comms/client.py	ORDERED = ("activity", "turn_ended", "ready", "look", "relook", "injected")	keep	injected	injected
 comms	packages/comms/src/moxi_comms/sending.py	got = entry.load()(by, state.target, state.session_id, env=ctx.env)	keep	env	env
 comms	packages/comms/tests/test_claude_adapter.py	ep.settle(did, {"kind": "lost", "reason": "the endpoint is stopping"})	keep	handled	handled
@@ -8257,6 +8282,8 @@ sessions	packages/sessions/tests/test_page_list.py	assert set(found["/api/folder
 sessions	packages/sessions/tests/test_page_list.py	("not yet", "refused")]	keep	refused	refused
 sessions	packages/sessions/tests/test_page_projects.py	listed = read("/api/folders", "project=moxi")["folders"]	keep	folders	folders
 sessions	packages/sessions/tests/test_page_projects.py	assert [f["folder"] for f in listed] == ["/work/moxi", "/work/moxi/packages/ui"]	keep	folder	folder
+sessions	packages/sessions/src/moxi_sessions/opencode.py	skill_dir = _absolute_dir(metadata.get("directory"))	keep	directory	directory
+sessions	packages/sessions/src/moxi_sessions/opencode.py	skill_dir = _absolute_dir(state.get("directory"))	keep	directory	directory
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	for one in value.get("closed", ()):	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/pagehandlers.py	"record", "name", "events"]	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/by_name.py	return {"round": name, "stage": stage if stage is not None else event.get("stage"),	keep	round	round

@@ -53,6 +53,8 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
 
+from moxi import times
+
 from . import (brake, builds, checking, corrections, decisions, findings, model_tiers,
                pointers, report_block, stepping, steps, versions)
 from . import state as states
@@ -418,7 +420,7 @@ def _clock_lines(numbers: Mapping) -> list[str]:
                   f"while {due[0]} was due" if len(due) == 1 else
                   f"while {', '.join(due)} were due")
         found.append(f"longest stretch with nothing logged: {_duration(length)}, since "
-                     f"{gap.get('since')}, {while_}")
+                     f"{times.moment(gap.get('since'))}, {while_}")
     return found
 
 

@@ -48,11 +48,31 @@ def full_shell(ui_shells):
     return full
 
 
+@pytest.fixture
+def times_page(ui_times, ui_contexts):
+    """Open pages with the browser and root in opposite time arrangements."""
+    opened = []
+
+    def open_(shell, **options):
+        page = ui_times.context(shell, **options).pages[0]
+        opened.append(page)
+        return page
+
+    yield open_
+    for page in opened:
+        ui_times.check(page)
+
+
+@pytest.fixture
+def ui_page(shell, times_page):
+    return times_page(shell)
+
+
 @pytest.fixture(params=["small", "full"])
-def install_page(request, ui_contexts):
+def install_page(request, times_page):
     """A page signed in on the small install's shell, then on the full one's."""
     chosen = request.getfixturevalue("shell" if request.param == "small" else "full_shell")
-    return ui_contexts(chosen).pages[0]
+    return times_page(chosen)
 
 
 def placed(ui_page, ui_component_check, attrs):
@@ -138,9 +158,9 @@ def test_a_new_question_shows_without_a_reload(shell, ui_page, ui_component_chec
                                                 timeout=30_000)
 
 
-def test_at_390_px_the_block_is_one_vertical_rail_within_the_edge(shell, ui_contexts,
+def test_at_390_px_the_block_is_one_vertical_rail_within_the_edge(shell, times_page,
                                                                  ui_width_check):
-    page = ui_contexts(viewport={"width": 390, "height": 844}).pages[0]
+    page = times_page(shell, viewport={"width": 390, "height": 844})
     page.goto("/m/rounds/")
     ui_width_check(page, module="rounds", name="round", attrs={"round": BUSY, "stage": "B1"},
                    width=390)

@@ -110,7 +110,7 @@ def reopen(target: str, question_id: str, *, by: str, settings=None,
                              f"moxi rounds show {name}")
             if questions.reached(question, _held(view, name)):
                 return Unmet(f"{question_id} reads as open already: it was parked until "
-                             f"{question.until}, and that has come",
+                             f"{question.until}, and that has come",  # noqa: MX7 -- until is a stage
                              f"moxi rounds show {name}")
             return None
 
