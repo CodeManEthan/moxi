@@ -445,7 +445,7 @@ class Bases:
         cause = ("first" if newest is None else
                  "generation" if newest.generation != now.generation else
                  "retry" if newest.state == "failed" else "expiry")
-        made, base = self.make(now, cause)
+        made, base = self.make(now, cause, made_by=job)
         return Decision("made", base=base, job=made)
 
     def _held_for_failed(self, job: queue_store.Job) -> str | None:
@@ -459,15 +459,17 @@ class Bases:
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
         return held_for if base is not None and base.state == "failed" else None
 
-    def make(self, now: Table, cause: str) -> tuple[queue_store.Job, queue_store.Base]:
-        """Add a base job for `now`'s table, and its build."""
+    def make(self, now: Table, cause: str, *, made_by: queue_store.Job | None = None
+             ) -> tuple[queue_store.Job, queue_store.Base]:
+        """Add a base job for `now`'s table, and its build; it walks at `made_by`'s
+        place."""
         job_id = f"fork-base-{now.table.work}-{uuid.uuid4().hex[:8]}"
         return queue_store.add_base(
             self.conn, key=now.key, generation=now.generation, oid=now.oid,
             inputs_digest=now.inputs, rows_digest=now.rows_digest, cause=cause,
             job_id=job_id, harness=now.item.harness, cwd=now.table.repo,
             brief=now.brief, settings=base_settings(now.item, now.table),
-            at=store.stamp(self.at))
+            made_by=made_by, at=store.stamp(self.at))
 
     def _spent(self, job: queue_store.Job, now: Table,
                window: Sequence[queue_store.Base]) -> None:

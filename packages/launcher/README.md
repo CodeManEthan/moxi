@@ -1564,8 +1564,8 @@ it ran in.
 
 The base job is an ordinary queue job: `work` the table's, folder `repo`, the base brief,
 actor `queue`, and no preset, model, effort, folders, budget, declaration or bound of its
-own, so it resolves as a job of that work with no settings of its own. It walks only its
-own entry and passes room, lane backoff, `max_running` and the folder gate (a job in
+own, so it resolves as a job of that work with no settings of its own. It is walked at the place of
+the job whose decision made it, just before that job, and walks only its own entry and passes room, lane backoff, `max_running` and the folder gate (a job in
 `repo` itself makes it wait `folder-busy`; point `repo` at a worktree of its own to
 avoid that). It tells the jobs holding for it. It never continues: a run that would
 continue fails `base-not-done`. Its build is ready when it ends `done` and the base is

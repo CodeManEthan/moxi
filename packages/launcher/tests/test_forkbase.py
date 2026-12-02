@@ -443,6 +443,21 @@ def test_a_base_job_waits_on_a_busy_place_like_any_job(world):
     assert base.state == "waiting" and base.reason == "folder-busy inside"
 
 
+def test_a_base_job_walks_at_the_place_of_the_job_that_made_it(world):
+    world.write()
+    world.add("inside", worktree=".", work="build")  # the repository itself, running
+    world.add("early", worktree=".", work="build")  # queued before, waits on the folder
+    for job_id in "abcdef":
+        world.add(job_id)
+    run()
+    base = base_job()
+    assert base.state == "waiting" and base.reason == "folder-busy inside"
+    order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
+    assert order == ["early", base.job_id, *"abcdef"]
+    assert queue_store.positions(jobs())[base.seq] < queue_store.positions(jobs())[
+        find("a").seq]
+
+
 def test_a_base_job_never_continues(world):
     world.write()
     for job_id in "abcdef":
