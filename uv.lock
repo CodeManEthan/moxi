@@ -968,6 +968,11 @@ dependencies = [
     { name = "ruff" },
 ]
 
+[package.optional-dependencies]
+machines = [
+    { name = "moxi-machines" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "moxi-launcher" },
@@ -980,6 +985,7 @@ requires-dist = [
     { name = "deptry" },
     { name = "import-linter" },
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-machines", marker = "extra == 'machines'", editable = "packages/machines" },
     { name = "moxi-publishing", editable = "packages/publishing" },
     { name = "moxi-secrets", editable = "packages/secrets" },
     { name = "packaging" },
@@ -989,6 +995,7 @@ requires-dist = [
     { name = "pytest-xdist" },
     { name = "ruff", specifier = ">=0.17,<0.18" },
 ]
+provides-extras = ["machines"]
 
 [package.metadata.requires-dev]
 dev = [

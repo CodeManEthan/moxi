@@ -2,6 +2,11 @@
 
 ## 0.1.2 (unreleased)
 
+- `moxi-dev timed schedule --take NAME=DIR` checks `NAME` against the machines record
+  when machines is installed (the new `machines` extra) and its record holds a machine:
+  a name the record lacks, or a record that can't be read, exits 2 before anything is
+  written, with the `moxi machines add NAME --reach none` fix. With machines absent or
+  the record empty nothing is checked, as before.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
