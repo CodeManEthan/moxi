@@ -254,8 +254,8 @@ moxi config set memory export.dirs '{ "~/code/api" = "~/code/api-memory", "~/cod
 ```
 
 The export folder is never the project's own checkout, a folder that holds it, or a
-linked worktree of its repo: the export refuses one, so it never goes to the project's
-own repo.
+folder anywhere in a work tree of its repo, a linked worktree included (of a bare repo
+too): the export refuses one, so it never goes to the project's own repo.
 
 Which sessions:
 

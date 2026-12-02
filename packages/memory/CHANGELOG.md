@@ -10,9 +10,9 @@
   and name it writes is redacted again with `export.sets` (by default `credentials`,
   `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
   stops the export before it writes anything. It refuses a folder that is the project's
-  own checkout, holds it, or is a linked worktree of its repo. With the new `repo` extra
-  (moxi-repo 0.1.2 or later) it commits and pushes the folder through repo's committer;
-  `--no-push` writes the files only. The API gains `export(root)` as interface 2, which
+  own checkout, holds it, or is in a work tree of its repo (a linked worktree, of a
+  bare repo too). With the new `repo` extra (moxi-repo 0.1.2 or later) it commits and
+  pushes the folder through repo's committer; `--no-push` writes the files only. The API gains `export(root)` as interface 2, which
   is interface 1 and `export`.
 - `moxi memory import DIR` builds the index from an export instead of from transcripts,
   refusing an export format or a `redact` version it can't read, and sets the new

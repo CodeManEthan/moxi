@@ -33,8 +33,8 @@ file, not refused, and counted. A set that can't run (secrets' `SetUnavailable`,
 a `private-names` list that can't be read) stops the export before it writes anything.
 
 **The commit and push.** The export folder is never the project's own checkout, a
-folder that holds it, or a linked worktree of its repo, so the export never goes to the
-project's own repo. With repo installed, the export folder must be the top of a git
+folder that holds it, or anywhere in a work tree of its repo (a linked worktree, a bare
+repo's worktree included), so the export never goes to the project's own repo. With repo installed, the export folder must be the top of a git
 work tree, and the export ends with one pass of repo's committer (`SPEC_NAME`), which
 commits `export.json` and `sessions` alone and pushes to the clone's `origin`; its line,
 retries, lock and doctor record are repo's. `push=False` writes the files only. Without
@@ -184,11 +184,29 @@ def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def _git_common_dir(start: str) -> str | None:
+    """The common git dir of the repo `start` is in, resolved, which every worktree of
+    one repo shares; None when it is in none or git can't be run."""
+    try:
+        done = subprocess.run(["git", "-C", start, "rev-parse", "--git-common-dir"],
+                              capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    common = done.stdout.strip()
+    if done.returncode != 0 or not common:
+        return None
+    return _real(os.path.join(start, common))
+
+
 def _own_checkout(out_dir: str, root: str) -> bool:
-    """Whether export folder `out_dir` is project root `root`, holds it, or is in a linked
-    worktree of the root's repo at a place that is in the root or holds it, where a commit
+    """Whether export folder `out_dir` is project root `root`, holds it, is in a linked
+    worktree of the root's repo at a place that is in the root or holds it, or is anywhere
+    in a work tree of the root's repo (its common git dir is the root's), where a commit
     would go to the project's own repo."""
     if _inside(root, out_dir):
+        return True
+    common = _git_common_dir(out_dir)
+    if common is not None and common == _git_common_dir(root):
         return True
     main_place = labels.main_tree_cwd(out_dir)
     if main_place is None:
@@ -274,8 +292,9 @@ def export(root: str | os.PathLike | None = None, *, to: str | os.PathLike | Non
             raise Refused(f"{out_dir} is not a folder; clone the project's private export "
                           "repo there first")
         if _own_checkout(out_dir, real_root):
-            raise Refused(f"{out_dir} is the project's own checkout or holds it; clone the "
-                          "project's private export repo in a folder of its own")
+            raise Refused(f"{out_dir} is the project's own checkout, holds it, or is in a "
+                          "work tree of its repo; clone the project's private export repo "
+                          "in a folder of its own")
         if _inside(out_dir, real_root) and not os.path.lexists(os.path.join(out_dir, ".git")):
             raise Refused(f"{out_dir} is inside the project and is no git clone of its own")
         repo = links.repo() if push else None

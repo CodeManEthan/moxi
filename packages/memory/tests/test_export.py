@@ -302,6 +302,35 @@ def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder
     assert not (tree / export.MANIFEST).exists() and not (tree / "sessions").exists()
 
 
+def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
+        tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        *args], check=True, capture_output=True)
+
+    src = tmp_path / "src"
+    git("init", "-q", str(src))
+    git("-C", str(src), "commit", "-q", "--allow-empty", "-m", "x")
+    bare = tmp_path / "proj.git"
+    git("clone", "-q", "--bare", str(src), str(bare))
+    wt1, wt2 = tmp_path / "wt1", tmp_path / "wt2"
+    git("-C", str(bare), "worktree", "add", "-q", str(wt1))
+    git("-C", str(bare), "worktree", "add", "-q", str(wt2))
+    (wt1 / "api").mkdir()
+    (wt1 / "docs").mkdir()
+    session(wt1 / "api", "work")
+    run()
+    cases = [(wt1 / "api", wt2), (wt1, wt2), (wt1 / "api", wt1 / "docs")]
+    for root, to in cases:
+        for push in (True, False):
+            done = export.export(root, to=to, push=push)
+            assert not done.ok and "own checkout" in done.refused, (root, to, push)
+    for to in (wt2, wt1 / "docs"):
+        assert not (to / export.MANIFEST).exists() and not (to / "sessions").exists()
+
+
 def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
         tmp_path):
     import subprocess
