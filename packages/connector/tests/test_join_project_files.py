@@ -10,6 +10,7 @@ secrets' chat redaction installed beside the host, the module skips.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import os
 from importlib import metadata
@@ -46,8 +47,7 @@ DOTENV = "API_PASSWORD=hunter2-plain-words"
 def world(tmp_path):
     """A served project `alpha` with a planted `.env` and the canary in a served file, and
     a project `hidden` not in `chat.read`."""
-    from moxi_projects import store as projects_store
-
+    projects_store = importlib.import_module("moxi_projects.store")
     alpha = (tmp_path / "work" / "alpha").resolve()
     hidden = (tmp_path / "work" / "hidden").resolve()
     (alpha / "src").mkdir(parents=True)

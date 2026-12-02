@@ -8,7 +8,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import os
-import sys
 import tomllib
 from pathlib import Path
 
@@ -18,7 +17,8 @@ from files_kit import (API, call, chat, project, refusal, skip_without_host, tok
 
 skip_without_host()
 
-from moxi_projects.connector import PROVIDER, RENDERS, build  # noqa: E402 - after the skip
+from moxi_projects.connector import (PROVIDER, RENDERS, build,  # noqa: E402 - after the skip
+                                     secrets_api)
 
 PACKAGE = Path(__file__).resolve().parents[1]
 SRC = PACKAGE / "src" / "moxi_projects"
@@ -141,11 +141,10 @@ def test_a_long_line_is_cut_and_past_the_end_is_refused(root, tool):
 
 
 def test_an_unscanned_file_is_refused(root, tool, monkeypatch):
-    import moxi_secrets
-
+    secrets = secrets_api()
     write(root, "a.md", "alpha\nbeta\n")
-    real = moxi_secrets.chat_redact
-    monkeypatch.setattr(moxi_secrets, "chat_redact",
+    real = secrets.chat_redact
+    monkeypatch.setattr(secrets, "chat_redact",
                         lambda t: "[REDACTED:unscanned]" if "\n" in t else real(t))
     assert refusal(tool["read_file"], {"project": "alpha", "path": "a.md"}) == "unscanned"
 
@@ -241,12 +240,10 @@ def test_shown_times_follow_the_time_settings(root, tool, clock):
 
 @pytest.fixture
 def broken_secrets(monkeypatch):
-    import moxi_secrets
-
     def broken(text):
         raise RuntimeError("no engine")
 
-    monkeypatch.setattr(moxi_secrets, "chat_redact", broken)
+    monkeypatch.setattr(secrets_api(), "chat_redact", broken)
 
 
 def test_every_tool_refuses_when_a_chat_set_cant_run(root, tool, broken_secrets):
@@ -261,9 +258,34 @@ def test_every_tool_refuses_when_a_chat_set_cant_run(root, tool, broken_secrets)
     assert rows["redaction"] == "fail" and rows["projects"] == "fail"
 
 
-def test_every_tool_refuses_when_secrets_wont_load(root, tool, monkeypatch):
-    monkeypatch.setitem(sys.modules, "moxi_secrets", None)
-    assert refusal(tool["list_files"], {}) == "redaction-off"
+@pytest.mark.parametrize("state", ["absent", "broken"])
+def test_every_tool_refuses_when_secrets_wont_load(root, tool, monkeypatch, state):
+    from moxi import modules
+
+    real = modules.load
+    gone = modules.Found(name="secrets", state=state, reason="the rig took it away")
+
+    def load(name, *, interface=None):
+        return gone if name == "secrets" else real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    write(root, "a.md", "kiwi\n")
+    for name, args in (("list_files", {}), ("read_file", {"project": "alpha", "path": "a.md"}),
+                       ("search_files", {"words": "kiwi"})):
+        result, _ = call(tool[name], args)
+        assert result.refusal == "redaction-off" and "kiwi" not in result.text
+    files, provider = build(API)
+    asyncio.run(provider.start({}))
+    rows = {r.name: (r.level, r.text) for r in provider.status()}
+    assert rows["redaction"][0] == "fail" and f"secrets module is {state}" in \
+        rows["redaction"][1]
+
+
+def test_projects_reaches_secrets_only_through_modules_load():
+    for path in SRC.rglob("*.py"):
+        for names in _imports(path):
+            assert not any(n.startswith("moxi_secrets") for n in names), (path, names)
+    assert secrets_api() is not None
 
 
 def test_the_call_log_names_what_passed_and_holds_no_text(root, tool):

@@ -12,8 +12,10 @@ importing this package raises `ImportError` with the reason.
 
 * `list_files`, `read_file` and `search_files` (`tools`) read only the roots of the
   projects `chat.read` names in projects' config, judged by the kit against every root that
-  blocks (`served`), and every text they return goes through `moxi_secrets.chat_redact`
-  first. All three run under one `Limit` of the host's.
+  blocks (`served`), and every text they return goes through secrets' `chat_redact`
+  first, secrets reached at each call through `moxi.modules.load("secrets", interface=1)`
+  (`secrets_api`): a secrets module that doesn't load keeps every read closed. All three
+  run under one `Limit` of the host's.
 * `start(env)` checks the chat redaction, and never raises: a tool refuses per call, and
   the status rows say why.
 * `status()` gives two rows: `projects`, the served keys or why a key isn't served and
@@ -26,6 +28,8 @@ from __future__ import annotations
 import functools
 import time
 from collections.abc import Mapping
+
+from moxi import modules
 
 from .. import settings
 from . import served
@@ -41,18 +45,32 @@ RENDERS = {"list_files": tools_mod.render_list_files,
 NONE_OPEN = "none open; moxi config set projects chat.read --add KEY opens one"
 
 
-def chat_redact(text: str) -> str:
-    """`moxi_secrets.chat_redact(text)`, looked up at each call."""
-    import moxi_secrets
+#: The secrets interface the provider asks for.
+SECRETS_INTERFACE = 1
 
-    return moxi_secrets.chat_redact(text)
+
+class SecretsMissing(Exception):
+    """The secrets module doesn't load; the message says why."""
+
+
+def secrets_api():
+    """secrets' API, `moxi.modules.load("secrets", interface=1)`. Raises `SecretsMissing`
+    when it doesn't load."""
+    found = modules.load("secrets", interface=SECRETS_INTERFACE)
+    if not found.ok or found.api is None:
+        raise SecretsMissing(f"the secrets module is {found.state}"
+                             + (f" ({found.reason})" if found.reason else ""))
+    return found.api
+
+
+def chat_redact(text: str) -> str:
+    """secrets' `chat_redact(text)`, looked up at each call."""
+    return secrets_api().chat_redact(text)
 
 
 def is_secret_path(rel: str) -> bool:
-    """`moxi_secrets.is_secret_path(rel)`, looked up at each call."""
-    import moxi_secrets
-
-    return moxi_secrets.is_secret_path(rel)
+    """secrets' `is_secret_path(rel)`, looked up at each call."""
+    return secrets_api().is_secret_path(rel)
 
 
 #: secrets' two calls, as the kit takes them.
@@ -74,9 +92,7 @@ def redaction_problem() -> str | None:
 def _engine() -> str:
     """The engine secrets runs on: `RE2`, or `fallback`."""
     try:
-        import moxi_secrets
-
-        return "fallback" if moxi_secrets.engine.re2_module() is None else "RE2"
+        return "fallback" if secrets_api().engine.re2_module() is None else "RE2"
     except Exception:  # noqa: BLE001 - shown, never raised
         return "unknown"
 
