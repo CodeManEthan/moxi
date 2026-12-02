@@ -4,6 +4,11 @@
 
 - The catalogue lists directories (`moxi-directories`), named directory kinds such as
   media, marked `unreleased`. Its version is 10.
+- The `moxi` command prints a character its stdout can't encode as a backslash escape
+  instead of raising. A Windows stdout that is piped or redirected is cp1252, and a line
+  naming a folder such as 写真 raised there and lost every line after it, in every
+  command (`moxi doctor` included). A stdout with an error handler of its own keeps it,
+  and a caller passing `argv` in process keeps its streams.
 - The write guard lets a run write into its own checkout and that checkout's environment
   wherever the checkout sits: a run started from a checkout under a module's cache, state
   or data folder writes its bytecode, caches and build files there, as it would anywhere

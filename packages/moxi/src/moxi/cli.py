@@ -77,17 +77,19 @@ CMD_SHORTCUT_MARKER = "rem moxi shortcut: "
 def main(argv: list[str] | None = None) -> int:
     """The `moxi` console script. Returns the exit code.
 
-    Run as the console script (no `argv` given), a `TZ` in its environment sets the run's
-    time zone (`moxi.times.use_run_zone`), and every command but `help`, `version` and
-    `run` first tells each stray not told before (`moxi.strays`), then records the
+    Run as the console script (no `argv` given), stdout prints a character its encoding
+    can't hold as an escape (`_escape_unprintable`), a `TZ` in its environment sets the
+    run's time zone (`moxi.times.use_run_zone`), and every command but `help`, `version`
+    and `run` first tells each stray not told before (`moxi.strays`), then records the
     terminal's environment when it changed and a person typed the command
-    (`_record_terminal`). A caller passing `argv` in process runs the command alone, in
-    the zone the settings give, and records nothing.
+    (`_record_terminal`). A caller passing `argv` in process runs the command alone, with
+    its streams as they are, in the zone the settings give, and records nothing.
     """
     console = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         if console:
+            _escape_unprintable()
             _use_run_zone()
             _tell_strays(argv)
             _record_terminal(argv)
@@ -124,6 +126,21 @@ def _main(argv: list[str]) -> int:
         sys.stderr.write(USAGE)
         return 2
     return dispatch(first, rest)
+
+
+def _escape_unprintable() -> None:
+    """Have stdout write a character its encoding can't hold as a backslash escape
+    (写 as \\u5199) instead of raising, so one such character in a line (a folder named
+    写真 on a Windows stdout that is piped, so cp1252) costs that character, not the line
+    and every line after it. A stdout whose error handler isn't strict (surrogateescape
+    under a C locale or UTF-8 mode) keeps its own; stderr escapes already."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is None or getattr(sys.stdout, "errors", None) != "strict":
+        return
+    try:
+        reconfigure(errors="backslashreplace")
+    except (OSError, ValueError):
+        pass  # a stream that can't change keeps printing as it did
 
 
 def _use_run_zone() -> None:
