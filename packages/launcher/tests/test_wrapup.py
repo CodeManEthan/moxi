@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -354,3 +355,147 @@ def test_a_watch_that_fails_never_raises_into_its_waiter(tmp_path):
         assert "settings unreadable" in watch.lines[-1]
     finally:
         conn.close()
+
+
+def test_what_a_watch_does_is_a_line_in_its_waiter_s_output(tmp_path):
+    import io
+
+    from moxi_launcher import catalog
+
+    job = running(tmp_path, rule="")
+    first_sent(job)
+    out = io.StringIO()
+    conn = store.connect()
+    try:
+        def refuse(rid):
+            raise catalog.Refused(None, "a person is typing", "try later")
+
+        watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=True,
+                             keep_open=False, turns=Turns(),
+                             settings=lambda: {"queue.enabled": True},
+                             exit_session=refuse, clock=Clock(), out=out)
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    [line] = out.getvalue().splitlines()
+    assert line.startswith(f"launch {job.request_id}: first-turn exit refused")
+    assert "a person is typing" in line
+
+
+# -- finding the run's session ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("windows, where", [
+    (True, {"descendant_of_pid": 777}), (False, {"harness_pid": 777})])
+def test_a_codex_run_is_found_as_its_first_turn_s_sender_finds_it(monkeypatch, windows,
+                                                                    where):
+    """On Windows a headless Codex row's pid is the host's console-script `.exe`, not the
+    process the host names itself by, so the host is found below it."""
+    from moxi_launcher import first
+
+    monkeypatch.setattr(first, "WINDOWS", windows)
+    asked = []
+
+    class Finder:
+        def find(self, **kw):
+            asked.append(kw)
+            return "the session"
+
+    row = SimpleNamespace(harness="codex", pid=777, target="headless")
+    assert wrapup.session_of(row, Finder()) == "the session"
+    assert asked == [where]
+
+
+# -- an ask and the queue's lock -------------------------------------------------------------
+
+
+def busy_lock(monkeypatch, *, after: int = 0) -> list:
+    """The queue's lock held by another process from its `after`+1th take on, until the
+    list returned is cleared."""
+    from moxi import files
+
+    real, busy = files.lock, [True]
+    takes = []
+
+    def lock(path, **kw):
+        takes.append(path)
+        if busy and len(takes) > after:
+            raise files.LockTimeout(Path(path), 4242)
+        return real(path, **kw)
+    monkeypatch.setattr(files, "lock", lock)
+    return busy
+
+
+def test_an_ask_that_cant_take_the_lock_steers_nothing_and_can_be_made_again(
+        tmp_path, monkeypatch):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        busy = busy_lock(monkeypatch)
+        said = wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=turns, wait_s=0)
+        assert said == wrapup.LOCK_BUSY
+        assert turns.steers == [] and "wrap" not in find("j").runs[-1]
+        busy.clear()
+        assert wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=turns, wait_s=0) == "started"
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == "started" and run["wrap_asked"] is True
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == ["started"]
+
+
+def test_an_ask_whose_outcome_misses_the_lock_stands_as_asked(tmp_path, monkeypatch):
+    """The steer went in but its outcome could not be written: the run is not steered
+    again, and a hand-off it writes is one the queue asked for."""
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        busy_lock(monkeypatch, after=1)
+        assert wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=turns, wait_s=0) == "started"
+        assert wrapup.ask(conn, job.request_id, "again", lock=tick.lock_path(),
+                          turns=turns, wait_s=0) == "asked-before"
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == wrapup.ASKING and run["wrap_asked"] is True
+
+
+def test_a_switch_off_ask_the_lock_kept_back_is_made_at_the_next_read(tmp_path,
+                                                                      monkeypatch):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    clock = Clock()
+    busy = busy_lock(monkeypatch)
+    conn, watch, _ = a_watch(job, found={"queue.enabled": False}, turns=turns,
+                             clock=clock)
+    try:
+        watch(store.get(conn, job.request_id))
+        assert turns.steers == [] and watch.lines == [f"switch off: wrap-up "
+                                                      f"{wrapup.LOCK_BUSY}"]
+        busy.clear()
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+        clock.now += wrapup.SWITCH_POLL_S
+        watch(store.get(conn, job.request_id))
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1
+
+
+def test_an_ask_turns_cant_reach_is_not_held_as_asked(tmp_path):
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        assert wrapup.ask(conn, job.request_id, "a test", lock=tick.lock_path(),
+                          turns=Turns(found=False)).startswith("unreachable")
+    finally:
+        conn.close()
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == "unreachable" and "wrap_asked" not in run

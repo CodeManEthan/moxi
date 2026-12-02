@@ -3060,3 +3060,33 @@ def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, bri
     finally:
         conn.close()
     assert names == ["crew-lead", "crew-helper"]
+
+
+def test_a_slot_runs_waiter_calls_its_watch_with_the_row_while_the_run_lives(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    monkeypatch.setattr(tick, "slot_server_answers", lambda row: True)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    harness = sleeper()
+    try:
+        as_harness(job.request_id, harness, bound=600)
+        made, seen = [], []
+
+        def watch(conn, request_id):
+            made.append(request_id)
+
+            def call(row):
+                seen.append((row.request_id, row.pid))
+                harness.kill()
+                harness.wait(timeout=30)
+            return call
+
+        assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                                watch=watch) == codes.OK
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait(timeout=30)
+    assert made == [job.request_id]
+    assert seen == [(job.request_id, harness.pid)]
+    assert len(_ended(job.request_id)) == 1

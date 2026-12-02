@@ -49,6 +49,7 @@ import logging
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,6 +102,9 @@ _HEADER_STARTS = ("Brief from launcher, launched by ", "Handoff from launcher, l
 HANDOFF_TO = ("When you stop before the work is done, write your hand-off to {path}. "
               "Its first line is `state: left`, `state: blocked: <why>`, or `state: done`.")
 
+#: How long the deliverer waits before asking turns again for a headless first turn's
+#: end, after turns could not hold the wait open while the harness lives, in seconds.
+TURN_END_RETRY_S = 5.0
 #: The reason written with `first-sent` when turns could not say whether the text went in.
 UNCONFIRMED = "unconfirmed"
 #: The reason written with `failed` when the session was not ready in time.
@@ -408,8 +412,7 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
         pid = row.pid if pid is None else pid
         if not pid:
             return "no process to find the Codex host by"
-        where = ({"descendant_of_pid": pid}
-                 if WINDOWS and row.target == "terminal" else {"harness_pid": pid})
+        where = host_where(pid)
     else:
         if not row.session_id:
             return "no session id to find the session by"
@@ -420,6 +423,15 @@ def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
         return f"not ready within {timeout:g} s"
     except Exception as exc:  # noqa: BLE001  (turns could not find the session)
         return _why(exc)
+
+
+def host_where(pid: int) -> dict[str, int]:
+    """How turns finds the Codex host a launch started from `pid`, the process the
+    launch log holds: that exact process (`harness_pid`), except on Windows, where it is
+    the launcher's own process (a terminal launch) or the host's console-script `.exe` (a
+    headless one), neither the Python process the host names itself by, so the host is
+    found below it (`descendant_of_pid`)."""
+    return {"descendant_of_pid": pid} if WINDOWS else {"harness_pid": pid}
 
 
 def _settled(conn, row, session_id, delivery, the_ref, value) -> Outcome:
@@ -528,8 +540,7 @@ def finish_turn(conn: sqlite3.Connection, row: store.LaunchRow, outcome: Outcome
     try:
         if outcome.outcome in ("sent", "unconfirmed") and outcome.session_id:
             turns = turns_api(quiet=True) if turns is None else turns
-            value = turns.wait_ref(ref(row.request_id), session_id=outcome.session_id,
-                                   until="ended")
+            value = _turn_end(turns, row, outcome.session_id)
             if getattr(value, "KIND", None) == "ended":
                 ended = str(getattr(value, "outcome", "") or "error")
                 record = {"outcome": ended, "turn": "brief",
@@ -551,6 +562,27 @@ def finish_turn(conn: sqlite3.Connection, row: store.LaunchRow, outcome: Outcome
             headless.end_tree(proc.ProcId(int(now.pid), float(now.pid_started)),
                               reap=False)
     return said
+
+
+def _turn_end(turns: Any, row: store.LaunchRow, session_id: str) -> Any:
+    """turns' answer for the end of launch `row`'s first turn. turns raises `TimeoutError`
+    at once when it can't hold a wait open (a connect that fails while the host still
+    listens, a connection dropped twice); while the row's harness lives that is waited
+    out, `TURN_END_RETRY_S` apart, so a long turn is not cut short by it."""
+    while True:
+        try:
+            return turns.wait_ref(ref(row.request_id), session_id=session_id,
+                                  until="ended")
+        except TimeoutError:
+            if not _harness_lives(row):
+                raise
+            time.sleep(TURN_END_RETRY_S)
+
+
+def _harness_lives(row: store.LaunchRow) -> bool:
+    if not row.pid or row.pid_started is None:
+        return False
+    return proc.alive(proc.ProcId(int(row.pid), float(row.pid_started)))
 
 
 def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = None,
@@ -610,7 +642,8 @@ def deliver(request_id: str, *, pid: int | None = None, out: TextIO | None = Non
 
 __all__ = ["BRIEF_HEADER", "CACHE_EVENT", "EVENT", "HANDOFF_HEADER", "HANDOFF_UNREADABLE",
            "NO_MESSAGE", "NO_READY", "NO_TURNS", "RELAUNCH_HEADER", "SESSIONS_READ",
-           "TURNS_INTERFACE", "TURNS_ENV", "UNCONFIRMED", "WENT_COLD", "HandoffUnreadable",
-           "Outcome", "actor", "deliver", "deliverer_argv", "ends_with_its_turn",
-           "finish_turn", "on_argv", "read_handoff", "ref",
-           "relaunch_note", "run_log", "send", "start_deliverer", "text", "turns_api"]
+           "TURNS_INTERFACE", "TURNS_ENV", "TURN_END_RETRY_S", "UNCONFIRMED", "WENT_COLD",
+           "HandoffUnreadable", "Outcome", "actor", "deliver", "deliverer_argv",
+           "ends_with_its_turn", "finish_turn", "host_where", "on_argv", "read_handoff",
+           "ref", "relaunch_note", "run_log", "send", "start_deliverer", "text",
+           "turns_api"]
