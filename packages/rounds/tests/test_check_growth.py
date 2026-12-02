@@ -65,8 +65,8 @@ def test_tree_mib_of_a_pid_now_naming_another_process_is_none(fenced):
     assert check_line.tree_mib(proc.ProcId(me.pid, me.started - 3600)) is None
 
 
-#: A check that holds 64 MiB until the holder record `argv[1]` shows a peak, copies the
-#: record to `argv[2]`, and ends.
+#: A check that holds 64 MiB until the holder record `argv[1]` shows a sample of at least
+#: that (or 20 s pass), copies the record to `argv[2]`, and ends.
 SAMPLED = textwrap.dedent("""
     import json, pathlib, sys, time
     held = b"\\x01" * (64 << 20)
@@ -77,10 +77,10 @@ SAMPLED = textwrap.dedent("""
             found = json.loads(record.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             found = {}
-        if "peak_mib" in found:
-            out.write_text(json.dumps(found), encoding="utf-8")
+        if found.get("use_mib", 0) >= 64:
             break
         time.sleep(0.02)
+    out.write_text(json.dumps(found), encoding="utf-8")
     """)
 
 
