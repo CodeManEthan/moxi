@@ -216,9 +216,10 @@ def test_a_fork_made_by_hand_keeps_the_sessions_children(work, harness, no_exec)
 
 @pytest.fixture
 def comms_free(monkeypatch):
-    """comms is installed and calls every name free; the names it was asked about."""
-    from moxi_launcher import slots
-
+    """comms' identity check calls every name free; the names it was asked about. A launch
+    with a comms name composes comms' wrapper, so comms must be installed."""
+    if not moxi_modules.available("comms"):
+        pytest.skip("comms is not installed")
     asked = []
 
     def identity_state(name, scope=None):
@@ -226,8 +227,6 @@ def comms_free(monkeypatch):
         return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
                                reason=None)
 
-    real = slots.links
-    monkeypatch.setattr(slots, "links", lambda name: name == "comms" or real(name))
     monkeypatch.setattr(api, "_comms_api",
                         lambda: SimpleNamespace(identity_state=identity_state))
     return asked
