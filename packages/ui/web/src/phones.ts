@@ -55,6 +55,7 @@ export class UiPhones extends LitElement {
     .link:disabled { opacity: 0.6; cursor: not-allowed; }
     .dev { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 18px;
            font-size: 14px; line-height: 20px; padding: 7px 0; }
+    .dev + .dev, .devc + .dev { border-top: 1px solid var(--moxi-border); }
     .dev .d { color: var(--moxi-text-dim); margin-left: 10px; }
     .dev > span:first-child { flex: 1 1 0; min-width: 0; }
     .dev > button { margin-left: auto; }

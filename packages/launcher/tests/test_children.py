@@ -207,7 +207,6 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
 
 @pytest.mark.parametrize("values, words", [
     ({"lifetime": "with-parent"}, "lifetime"),
-    ({"target": ["headless", "slot"]}, "headless"),
 ])
 def test_a_value_not_built_yet_is_refused_not_yet(values, words):
     got = refused({**RUNS, **values})
@@ -257,6 +256,33 @@ def test_an_unmet_need_is_refused_naming_the_module(missing):
 def test_a_slot_target_where_slots_dont_run_is_refused():
     got = refused(RUNS, conditions=lambda name: name != "slots-here")
     assert got.code == "child-needs" and "slots don't run here" in got.problem
+
+
+@pytest.mark.parametrize("target", [["headless"], ["headless", "slot"], ["slot", "headless"]])
+def test_a_headless_target_runs_where_slots_dont(target):
+    child = check({**RUNS, "target": target}, conditions=lambda name: name != "slots-here",
+                  available=lambda module: module != "slots")
+    assert child.settings["target"] == target
+    assert "slots" not in [module for module, _ in children.needs(child.settings)]
+
+
+@pytest.mark.parametrize("target, slots_run, place", [
+    (["slot", "headless"], True, "slot"),
+    (["slot", "headless"], False, "headless"),
+    (["headless", "slot"], True, "headless"),
+    (["slot"], False, None),
+])
+def test_the_first_place_of_the_target_list_that_runs_here_is_taken(target, slots_run,
+                                                                      place):
+    got = children.target_here({"target": target}, available=every,
+                               conditions=lambda name: slots_run)
+    assert got == place
+
+
+def test_a_slot_needs_slots_installed_to_be_taken():
+    assert children.target_here({"target": ["slot", "headless"]},
+                                available=lambda module: module != "slots",
+                                conditions=every) == "headless"
 
 
 def test_a_child_the_launch_has_off_is_never_checked(shipping):
@@ -330,6 +356,48 @@ def test_defaults_turn_a_child_on_for_every_launch(slots_run):
     got = launch(seat="plain")
     assert [c.preset for c in got.children] == ["probe"]
     assert got.children[0].settings["hold_cap_s"] == 60
+
+
+#: A child only a caller launches, changed in `[defaults]`.
+CALLERS = """
+[child.recall]
+start = "fresh"
+context = "prompt"
+target = ["headless"]
+brief = "Find it."
+lifetime = "until-report"
+
+[child.recall.report]
+to = "caller"
+
+[defaults.child.recall]
+model = "haiku"
+
+[seat.plain]
+harness = "claude"
+identity = "plain"
+"""
+
+
+def test_defaults_turn_on_no_child_that_reports_to_its_caller(slots_run):
+    assert launch(CALLERS, seat="plain").children == ()
+    assert launch(CALLERS).children == ()
+
+
+@pytest.mark.parametrize("text, typed", [
+    (CALLERS, ("recall",)), (CALLERS + "\n[seat.plain.child.recall]\n", ())])
+def test_a_callers_child_a_preset_or_the_command_line_names_is_refused(slots_run, text,
+                                                                         typed):
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(text, seat="plain", children=typed)
+    assert caught.value.code == "child-no-caller"
+
+
+def test_check_reads_a_callers_child_in_defaults_as_its_callers_layer(slots_run):
+    write(CALLERS)
+    assert [p for p in presets.check(available=every) if p.code] == []
+    write(CALLERS.replace('model = "haiku"', 'hold_s = 0'))
+    assert [p.code for p in presets.check(available=every) if p.code] == ["child-key"]
 
 
 def test_the_command_line_turns_one_on_by_name_with_its_saved_settings(slots_run):

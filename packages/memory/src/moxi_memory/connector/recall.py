@@ -1,6 +1,7 @@
 """`recall`: a chat's subconscious. Each call hands back the pieces earlier chat recalls
 of its conversation found since its last call, then starts a chat recall for the user's
-words (`moxi_memory.recall_chat`), and returns at once.
+words (`moxi_memory.recall_chat`): the launcher's `chat-recall` child preset, launched
+through its interface 5 and read back through turns. It returns at once.
 
 The work runs off the event loop under a `Limit` of its own, so a slow `search_memory`
 never delays it, and inside that under `CALL_BUDGET_S` from the call's start: every lock
@@ -10,12 +11,14 @@ at most what is left of it. In order:
 1. checks the inputs (`bad-input`), that the provider has started (`not-started`), that
    secrets can redact (`redaction-off`) and that memory's config reads (`config`); each a
    refusal that collects and starts nothing;
-2. collects the conversation's pieces in one hold of its lock, numbering the call's words
-   when it has any (`recall_chat.collect`);
+2. collects the conversation's pieces in one hold of its lock, reading the reports of
+   its running launches with no wait, and numbering the call's words when it has any
+   (`recall_chat.collect`);
 3. starts a chat recall for the words, unless they are empty (`no-words`), leave no
    keyword (`no-keyword`), a start check fails (`recall_chat.why_not`'s reason), or the
    conversation's lock or the start lock wasn't got in time, or `CHATS_RUNNING_MAX`
-   recalls run (`busy`); the reason is `skipped`, never a refusal;
+   recalls run (`busy`), or the launcher refused the launch (`refused`); the reason is
+   `skipped`, never a refusal;
 4. redacts each piece, its words and each note as `search_memory` does:
    through secrets' `chat_redact` with sessions' local-path cut between its two passes
    (`walk.path_cut`), so no local path or loopback origin leaves the machine. A piece
@@ -132,8 +135,7 @@ SKIPPED_TEXT = {
 NO_CUT = ("the sessions installed here doesn't offer the interface memory reads it at, so "
           "their local paths can't be cut; moxi doctor connector says why.")
 #: The reasons whose detail goes in `notes`: what the chat itself can't see.
-NOTED = (recall_chat.BUSY, recall_chat.NO_LAUNCHER, recall_chat.NO_HARNESS,
-         recall_chat.REFUSED, recall_chat.FENCE)
+NOTED = (recall_chat.BUSY, recall_chat.NO_LAUNCHER, recall_chat.REFUSED)
 
 
 def bad_input(args: Mapping[str, Any]) -> bool:
@@ -236,19 +238,21 @@ def _settings(env: Mapping[str, str]):
 class Recaller:
     """`recall`'s work, called as `(args, started, handing)` with the call's start on
     `time.monotonic`'s scale. Gives `(Result, log fields)`. `env` is read at each call,
-    and is None until the provider has started. `budget_s` is `CALL_BUDGET_S`, and
+    and is None until the provider has started. `budget_s` is `CALL_BUDGET_S`,
+    `launcher` gives the launcher at interface 5 or None (`links.launcher_child`), and
     `sessions` gives sessions' API at the interface `search_memory` reads it at (a test
     hands in its own)."""
 
     def __init__(self, result: Any, gate: Gate,
                  env: Callable[[], Mapping[str, str] | None], *,
-                 budget_s: float = CALL_BUDGET_S, spawn=None,
+                 budget_s: float = CALL_BUDGET_S,
+                 launcher: Callable[[], Any] | None = None,
                  sessions: Callable[[], Any] = search_tool._sessions):
         self.result = result
         self.gate = gate
         self.env = env
         self.budget_s = budget_s
-        self.spawn = spawn
+        self.launcher = launcher or _launcher
         self.sessions = sessions
 
     def __call__(self, args: Mapping[str, Any], started: float, handing: Handing):
@@ -280,13 +284,15 @@ class Recaller:
         words = str(args.get("words") or "")
         context = str(args.get("context") or "")
         has_words = bool(words.strip())
+        launcher = self.launcher()
         collected = recall_chat.collect(
             conversation, has_words=has_words,
             drop_after_s=float(settings["subconscious.chat.drop_after_s"]),
-            deadline=deadline)
+            deadline=deadline, launcher=launcher, env=env)
         try:
             return self._answer(conversation, words, context, collected, has_words=has_words,
                                 settings=settings, env=env, deadline=deadline,
+                                launcher=launcher,
                                 redact=redact, path_cut=path_cut, handing=handing,
                                 logged=logged)
         except BaseException:
@@ -294,7 +300,7 @@ class Recaller:
             raise
 
     def _answer(self, conversation, words, context, collected, *, has_words, settings, env,
-                deadline, redact, path_cut, handing, logged):
+                deadline, launcher, redact, path_cut, handing, logged):
         from ..recall_brief import keywords
 
         record, skip = None, None
@@ -303,14 +309,16 @@ class Recaller:
         elif not keywords(words):
             skip = recall_chat.Skip(recall_chat.NO_KEYWORD)
         else:
-            skip = recall_chat.why_not(settings, env=env)
+            skip, ctx = recall_chat.checked(settings, env=env)
             if skip is None and collected.call is None:
                 skip = recall_chat.Skip(recall_chat.BUSY, "the conversation was busy past "
                                                           "this call's budget")
             if skip is None:
                 record, skip = recall_chat.start(conversation, words, context,
                                                  call=collected.call, settings=settings,
-                                                 deadline=deadline, spawn=self.spawn)
+                                                 deadline=deadline,
+                                                 launcher=launcher or ctx.launcher,
+                                                 env=env)
         running = recall_chat.running(recall_chat.key(conversation))
         pieces, kept, unscanned = [], [], 0
         uncut = len(collected.pieces) if path_cut is None else 0
@@ -367,6 +375,14 @@ class Recaller:
             "unscanned": unscanned,
         }
         return self.result(text=render_recall(value), structured=value), logged
+
+
+def _launcher() -> Any:
+    """The launcher at interface 5, or None when it isn't offered."""
+    from .. import links
+
+    link = links.launcher_child()
+    return link.api if link.ready else None
 
 
 def _midnight(now: float) -> float:
