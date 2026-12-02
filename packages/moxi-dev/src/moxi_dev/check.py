@@ -96,7 +96,11 @@ it there, before any step runs. Then, in order:
    pass is never serial, so N is passed explicitly: pytest-xdist's
    `PYTEST_XDIST_AUTO_NUM_WORKERS` (which can turn `-n auto` into a serial run) and the
    caller's `PYTEST_ADDOPTS` are dropped from the suites' environment, and an option that
-   would undo the workers (`--pdb`) makes pytest refuse the run.
+   would undo the workers (`--pdb`) makes pytest refuse the run. Each session hands its
+   tests to its workers by pytest-xdist's work stealing (`--dist worksteal`): a worker
+   starts with an even, contiguous share of the collection and, once it runs out, takes
+   half of what the busiest worker has left, so a run of slow tests in neighbouring files
+   is spread over the workers instead of waiting on one.
 
    Each package's run has a wall-clock bound, `SUITE_BOUND_S` (900 s) unless
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
@@ -246,6 +250,11 @@ SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
 #: How long one package's test run may take, wall clock, before the check ends it: well
 #: under an hour, and a few times the slowest package's run on a 16-CPU machine.
 SUITE_BOUND_S = 900.0
+#: How the check's suites hand tests to their workers: pytest-xdist's work stealing. Each
+#: worker starts with an even, contiguous share of the collection, and one that runs out
+#: takes half of what the busiest has left, so slow tests in neighbouring files are spread
+#: over the workers instead of queued on one.
+DIST_ARGS = ("--dist", "worksteal")
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
@@ -971,7 +980,8 @@ class _Steps:
             args, extra = browsers.get(package.dir, ((), {}))
             code: int | None
             try:
-                code = run([python, "-m", "pytest", *self.workers, *args], package.path,
+                code = run([python, "-m", "pytest", *self.workers, *DIST_ARGS, *args],
+                           package.path,
                            {**env, **extra, TIMED_ENV: "hold", DURATIONS_ENV: str(where),
                             **self.stacks_env(stacks_dir)},
                            timeout_s=self.suite_bound_s)
