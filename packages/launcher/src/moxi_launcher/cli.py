@@ -150,6 +150,10 @@ from moxi import exit as codes
 from moxi import store as core_store
 from moxi.config import ConfigError
 
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from . import store
+
 #: The tables `log --table` lists besides the launches.
 TABLES = ("runs", "exits", "holds", "declarations", "queue")
 #: The verbs that take the catalog's flags. Their parser is the launcher's rows plus the
