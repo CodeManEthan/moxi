@@ -311,7 +311,7 @@ class _Gather:
         try:
             archive = self.stack.enter_context(zipfile.ZipFile(path))
             infos = archive.infolist()
-        except READ_ERRORS as exc:
+        except Exception as exc:  # noqa: BLE001 - whatever it raises refuses this zip alone
             self._refuse(name, unread(exc, WHY_BAD_ZIP))
             return
         for info in infos:
@@ -828,29 +828,25 @@ def _run(gather: _Gather, fmts: Sequence[Any],
         assert chosen.action == READ
         fmt = chosen.fmt
         mine.format = fmt.name
+        # Whatever goes wrong with one member, from this code or a format's, refuses that
+        # member alone, with words that are never an exception's own (but a built-in's).
         try:
             got = list(fmt.read(member))
         except PastBudget:
             mine.refused = WHY_BUDGET
             past = True
             continue
-        except READ_ERRORS as exc:
-            mine.refused = unread(exc)
-            continue
         except Exception as exc:  # noqa: BLE001 - a format that raises fails its member only
-            mine.refused = first_line(exc)
-            if not any(fmt is ours for ours in BUILT_IN):
-                # An installed format's own words are shown, never recorded.
-                mine.kept = WHY_FORMAT_FAILED
+            mine.refused, mine.kept = _read_failed(fmt, exc)
             continue
-        bad = next((s for s in got if not isinstance(s, (FileSession, OpenCodeSession))
-                    or (isinstance(s, FileSession) and s.harness not in (CLAUDE, CODEX))),
-                   None)
-        if bad is not None:
+        try:
+            for entry in [_entry(session) for session in got]:
+                _gather_session(groups, entry, member.position, fmt.name)
+        except PastBudget:
+            mine.refused = WHY_BUDGET
+            past = True
+        except Exception:  # noqa: BLE001 - a session that isn't one fails its member only
             mine.refused = WHY_NOT_SESSION
-            continue
-        for session in got:
-            _gather_session(groups, session, member.position, fmt.name)
     result.members = [by_position[p] for p in sorted(by_position)]
     elsewhere = _Elsewhere(result)
     for group in groups.values():
@@ -858,39 +854,81 @@ def _run(gather: _Gather, fmts: Sequence[Any],
         if past:
             outcome, why = REFUSED, WHY_BUDGET
         else:
+            # Whatever goes wrong with one session refuses it alone; the others go on.
             try:
                 outcome, why, own = _store_one(group, elsewhere)
             except PastBudget:
                 past = True
                 outcome, why = REFUSED, WHY_BUDGET
-            except (*READ_ERRORS, sqlite3.Error) as exc:
-                # One session's copy or move failed (a damaged zip member, a file another
-                # process holds): it alone is refused, and the others go on.
-                why = (unread(exc, WHY_NOT_STORED) if isinstance(exc, READ_ERRORS)
-                       else WHY_NOT_STORED)
-                outcome = REFUSED
+            except Exception as exc:  # noqa: BLE001 - one session's failure is its own
+                outcome, why = REFUSED, _not_stored(group, exc)
         _count(result, by_position, group, outcome, why)
         if outcome in (ADDED, UPDATED):
             stored.append((group, time.time(), own))
     return stored
 
 
-def _gather_session(groups: dict[tuple[str, str], _Group], session: Any, position: int,
-                    format_name: str) -> None:
+def _read_failed(fmt: Any, exc: Exception) -> tuple[str, str | None]:
+    """Why a member whose format's `read` raised is refused, and the fixed words the
+    record keeps instead when those are an installed format's own."""
+    if isinstance(exc, READ_ERRORS):
+        return unread(exc), None
+    if not any(fmt is ours for ours in BUILT_IN):
+        # An installed format's own words are shown, never recorded.
+        return first_line(exc), WHY_FORMAT_FAILED
+    # A built-in's ValueError holds its own fixed words; anything else it raises doesn't.
+    return (first_line(exc) if isinstance(exc, ValueError) else unread(exc)), None
+
+
+def _not_stored(group: _Group, exc: Exception) -> str:
+    """Why a session whose storing raised is refused: the OS's reason or damaged bytes,
+    or that its installed format failed on it, never the exception's own words."""
+    if (not isinstance(exc, (*READ_ERRORS, sqlite3.Error))
+            and not any(group.format == ours.name for ours in BUILT_IN)):
+        return WHY_FORMAT_FAILED
+    return unread(exc, WHY_NOT_STORED)
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """One session a member brought, checked: its key, its files as `(role, source)`,
+    its own time (a number or None), and an OpenCode export."""
+
+    harness: str
+    id: str
+    files: tuple[tuple[str, Any], ...] = ()
+    updated: float | None = None
+    export: Any = None
+
+
+def _entry(session: Any) -> _Entry:
+    """What a format handed back, as an `_Entry`. Raises for anything that isn't a
+    session: another type, a harness not stored as files, or files that aren't
+    `(role, source)` pairs. An `updated` that isn't a number is taken as none."""
     if isinstance(session, OpenCodeSession):
         info = session.export.get("info") if isinstance(session.export, Mapping) else None
         sid = info.get("id") if isinstance(info, Mapping) else None
-        key = (OPENCODE, sid if isinstance(sid, str) else "")
-        group = groups.setdefault(key, _Group(OPENCODE, key[1], format_name))
-        group.export = session.export
+        return _Entry(OPENCODE, sid if isinstance(sid, str) else "", export=session.export)
+    if not isinstance(session, FileSession) or session.harness not in (CLAUDE, CODEX):
+        raise TypeError(WHY_NOT_SESSION)
+    pairs = tuple((str(role), source) for role, source in session.files)
+    updated = session.updated if isinstance(session.updated, (int, float)) else None
+    return _Entry(session.harness, str(session.id), pairs, updated)
+
+
+def _gather_session(groups: dict[tuple[str, str], _Group], entry: _Entry, position: int,
+                    format_name: str) -> None:
+    """Add a checked session to its group; nothing here raises."""
+    key = (entry.harness, entry.id)
+    group = groups.setdefault(key, _Group(entry.harness, entry.id, format_name))
+    if entry.harness == OPENCODE:
+        group.export = entry.export
         group.positions.append(position)
         return
-    key = (session.harness, str(session.id))
-    group = groups.setdefault(key, _Group(session.harness, str(session.id), format_name))
-    for role, source in session.files:
-        group.files.setdefault(str(role), source)
-    if session.updated is not None:
-        group.updated = max(group.updated or session.updated, session.updated)
+    for role, source in entry.files:
+        group.files.setdefault(role, source)
+    if entry.updated is not None:
+        group.updated = max(group.updated or entry.updated, entry.updated)
     if position not in group.positions:
         group.positions.append(position)
 
@@ -924,16 +962,7 @@ def _store_one(group: _Group, elsewhere: _Elsewhere) -> _Outcome:
     staged: dict[str, Path] = {}
     try:
         for role, source in group.files.items():
-            try:
-                staged[role] = _copy_in(source, staging)
-            except (PastBudget, *READ_ERRORS):
-                raise
-            except Exception:
-                if isinstance(source, (bytes, bytearray, Member)):
-                    raise
-                # A source an installed format handed back failed: it fails this session
-                # alone, and its own words aren't recorded.
-                return REFUSED, WHY_FORMAT_FAILED, None
+            staged[role] = _copy_in(source, staging)
         own = None
         for role, path in staged.items():
             why = _check_file(group, role, path)

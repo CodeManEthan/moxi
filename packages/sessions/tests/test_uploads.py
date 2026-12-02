@@ -565,13 +565,13 @@ def test_an_installed_formats_own_words_are_shown_and_never_recorded(places, mon
         "its format failed on it"]
 
 
-@pytest.mark.parametrize("fails_in", ["open", "read"])
+@pytest.mark.parametrize("fails_in", ["open", "read", "its-own-member"])
 def test_a_source_an_installed_format_hands_back_that_raises_fails_its_session_alone(
         places, monkeypatch, fails_in):
     import io
 
     from moxi_sessions import uploads
-    from moxi_sessions.formats import FileSession, installed
+    from moxi_sessions.formats import FileSession, Member, installed
     from moxi_sessions.uploads import record_path
 
     class Stream(io.RawIOBase):
@@ -595,7 +595,10 @@ def test_a_source_an_installed_format_hands_back_that_raises_fails_its_session_a
             return member.base_name == "x.data"
 
         def read(self, member):
-            yield FileSession("claude", SID, (("main", Source()),))
+            source = Source()
+            if fails_in == "its-own-member":
+                source = Member("x", 1, Source().open, budget=member._budget)
+            yield FileSession("claude", SID, (("main", source),))
 
     heard = []
     monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
@@ -611,6 +614,203 @@ def test_a_source_an_installed_format_hands_back_that_raises_fails_its_session_a
     assert "private" not in text and "x.data" not in text
     assert [s["id"] for s in json.loads(text)["sessions"]] == [SID2]
     assert heard == [{"claude": [SID2]}]
+
+
+def _repack(path: Path, *, flag: int = 0, method: int | None = None) -> None:
+    """Mark every member of a zip encrypted (`flag` 1) or packed by `method`, in its local
+    and central headers, as `zip -P` or `7z -mm=PPMd` would; its bytes stay stored."""
+    import struct
+
+    data = bytearray(path.read_bytes())
+    for signature, flag_at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        at = data.find(signature)
+        while at != -1:
+            (flags,) = struct.unpack_from("<H", data, at + flag_at)
+            struct.pack_into("<H", data, at + flag_at, flags | flag)
+            if method is not None:
+                struct.pack_into("<H", data, at + flag_at + 2, method)
+            at = data.find(signature, at + 4)
+    path.write_bytes(bytes(data))
+
+
+@pytest.mark.parametrize("packing", ["encrypted", "ppmd"])
+def test_a_zip_member_zipfile_cant_open_fails_alone_and_the_others_are_stored(
+        places, tmp_path, monkeypatch, packing):
+    from moxi_sessions import uploads
+
+    heard = []
+    monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
+    _transcript(tmp_path / "zipped", SID)
+    bundle = _zip_of(tmp_path / "private-name.zip", tmp_path / "zipped")
+    if packing == "encrypted":
+        _repack(bundle, flag=1)
+    else:
+        _repack(bundle, method=98)
+    _transcript(places.export, SID2)
+    result = _upload(places.export, bundle)
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "added")]
+    assert [m.refused for m in result.members if m.refused] == ["can't be read"]
+    text = uploads.record_path().read_text()
+    assert [s["id"] for s in json.loads(text)["sessions"]] == [SID2]
+    assert "private-name" not in text and SID not in text
+    assert heard == [{"claude": [SID2]}]
+
+
+def _hands(monkeypatch, read):
+    """An installed format `hands` that claims x.data and reads it with `read`."""
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import installed
+
+    format_ = SimpleNamespace(name="hands", doc="hands back what the test gives",
+                              claims=lambda member: member.base_name == "x.data", read=read)
+    ep = SimpleNamespace(name="hands", load=lambda: format_)
+    monkeypatch.setattr(uploads, "installed", lambda: installed(entries=[ep]))
+
+
+@pytest.mark.parametrize("bad", ["files-not-pairs", "files-not-a-list"])
+def test_a_session_whose_files_arent_role_and_source_fails_its_member_alone(
+        places, tmp_path, monkeypatch, bad):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession
+
+    good = _transcript(tmp_path / "theirs", SID).path.read_bytes()
+    files = (("main",),) if bad == "files-not-pairs" else 7
+
+    def read(member):
+        # A good session first: the member fails whole, so it isn't stored either.
+        yield FileSession("claude", SID, (("main", good),))
+        yield FileSession("claude", "33333333-4444-4555-8666-777777777777", files)
+
+    heard = []
+    monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
+    _hands(monkeypatch, read)
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "added")]
+    assert [m.refused for m in result.members if m.refused] == [
+        "handed back something that isn't a session"]
+    assert not (_store() / "claude" / "sessions" / f"{SID}.jsonl").exists()
+    assert [s["id"] for s in uploads.read_record()["sessions"]] == [SID2]
+    assert heard == [{"claude": [SID2]}]
+
+
+class Surprise(Exception):
+    """An exception no code of the upload names."""
+
+
+@pytest.mark.parametrize("raised_in", ["read", "files", "id", "source"])
+def test_whatever_a_format_raises_fails_its_own_part_and_the_others_are_stored(
+        places, monkeypatch, raised_in):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, Member
+
+    words = "/home/someone/private/x.data"
+
+    class Id:
+        def __str__(self):
+            raise Surprise(words)
+
+    def files():
+        raise Surprise(words)
+        yield
+
+    def opener():
+        raise Surprise(words)
+
+    def read(member):
+        if raised_in == "read":
+            raise Surprise(words)
+        if raised_in == "files":
+            yield FileSession("claude", SID, files())
+        elif raised_in == "id":
+            yield FileSession("claude", Id(), (("main", b""),))
+        else:
+            yield FileSession("claude", SID, (("main", Member("x", 1, opener)),))
+
+    heard = []
+    monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
+    _hands(monkeypatch, read)
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert [(s.id, s.outcome) for s in result.sessions if s.id == SID2] == [(SID2, "added")]
+    assert not result.ok
+    text = uploads.record_path().read_text()
+    assert [s["id"] for s in json.loads(text)["sessions"]] == [SID2]
+    assert "private" not in text and "x.data" not in text
+    assert not list((_store() / ".staging").iterdir())
+    assert heard == [{"claude": [SID2]}]
+
+
+@pytest.mark.parametrize("picked", ["not-iterable", "unhashable"])
+def test_a_pick_that_isnt_one_picks_nothing_and_the_upload_goes_on(
+        places, monkeypatch, picked):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import installed
+
+    chosen = SimpleNamespace(read=7 if picked == "not-iterable" else [["x.data"]])
+    format_ = SimpleNamespace(name="picks", doc="picks badly", pick=lambda listed: chosen,
+                              claims=lambda member: False, read=lambda member: iter(()))
+    ep = SimpleNamespace(name="picks", load=lambda: format_)
+    monkeypatch.setattr(uploads, "installed", lambda: installed(entries=[ep]))
+    _transcript(places.export, SID2)
+    result = _upload(places.export)
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "added")]
+
+
+def test_a_format_that_reads_past_the_limit_while_handing_back_stops_the_upload(
+        places, monkeypatch):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, PastBudget
+
+    def files():
+        raise PastBudget("past uploads.max_read_mib")
+        yield
+
+    _hands(monkeypatch, lambda member: iter([FileSession("claude", SID, files())]))
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert [(m.name, m.refused) for m in result.members if m.name == "x.data"] == [
+        ("x.data", "past uploads.max_read_mib")]
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "refused")]
+
+
+def test_a_zip_given_that_zipfile_cant_open_is_refused_alone(places, tmp_path):
+    from moxi_sessions import uploads
+
+    bundle = tmp_path / "private-name.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        zf.writestr("aZ.jsonl", "{}\n")
+    data = bytearray(bundle.read_bytes())
+    central = data.find(b"PK\x01\x02")
+    data[central + 9] |= 0x08  # names are UTF-8 (flag bit 11) ...
+    name_at = data.find(b"aZ.jsonl", central)
+    data[name_at + 1] = 0xFF  # ... and this one isn't
+    bundle.write_bytes(bytes(data))
+    _transcript(places.export, SID2)
+    result = _upload(places.export, bundle)
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "added")]
+    assert [m.refused for m in result.members if m.refused] == ["a zip that can't be read"]
+    text = uploads.record_path().read_text()
+    assert "private-name" not in text and "utf-8" not in text
+
+
+def test_a_built_in_format_that_raises_past_its_own_words_records_fixed_ones(places):
+    from moxi_sessions import uploads
+
+    (places.export).mkdir(parents=True)
+    deep = 200_000
+    (places.export / "export-ses_x.json").write_text(
+        '{"info": {"id": "ses_x"}, "messages": ' + "[" * deep + "]" * deep + "}")
+    _transcript(places.export, SID2)
+    result = _upload(places.export)
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "added")]
+    assert [(m.format, m.refused) for m in result.members if m.refused] == [
+        ("opencode-export", "can't be read")]
+    files = json.loads(uploads.record_path().read_text())["uploads"][-1]["files"]
+    assert [f["reasons"] for f in files if f["refused"]] == [["can't be read"]]
 
 
 # --- removing --------------------------------------------------------------------------------

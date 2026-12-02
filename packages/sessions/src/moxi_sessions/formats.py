@@ -186,10 +186,14 @@ READ_ERRORS = (OSError, EOFError, zipfile.BadZipFile, zlib.error)
 
 def unread(exc: BaseException, what: str = "can't be read") -> str:
     """Why a member can't be read, in words that name no file or path: `what`, then the
-    OS's reason for an OS error or that its bytes are damaged for any other."""
+    OS's reason for an OS error or that its bytes are damaged for the others of
+    `READ_ERRORS`. Any other exception (an encrypted zip member, a packing zipfile
+    lacks) gives `what` alone."""
     if isinstance(exc, OSError):
         return f"{what}: {exc.strerror}" if exc.strerror else what
-    return f"{what}: its bytes are damaged"
+    if isinstance(exc, READ_ERRORS):
+        return f"{what}: its bytes are damaged"
+    return what
 
 
 # --- the formats installed ------------------------------------------------------------------
@@ -280,9 +284,10 @@ def not_readable(fmts: Sequence[Any]) -> str:
 def route(members: Sequence[Member], fmts: Sequence[Any], *,
           on_error: Callable[[Member, str], None] | None = None) -> dict[int, Route]:
     """Each member's route by its position: picks first, then claims, in `fmts` order.
-    A format whose `pick` or `claims` raises is passed over for that call. A member whose
-    head can't be read is refused with why."""
+    A format whose `pick` or `claims` raises, or whose pick isn't one, is passed over for
+    that call. A member whose head can't be read, whatever it raises, is refused with why."""
     listed = tuple((m.name, m.size) for m in members)
+    names = {m.name for m in members}
     to_read: dict[str, Any] = {}
     to_skip: dict[str, Any] = {}
     for fmt in fmts:
@@ -291,11 +296,13 @@ def route(members: Sequence[Member], fmts: Sequence[Any], *,
             continue
         try:
             chosen = pick(listed)
-        except Exception:  # noqa: BLE001 - a pick that raises picks nothing
+            reads = [name for name in getattr(chosen, "read", ()) or () if name in names]
+            skips = [name for name in getattr(chosen, "skip", ()) or () if name in names]
+        except Exception:  # noqa: BLE001 - a pick that raises, or isn't one, picks nothing
             continue
-        for name in getattr(chosen, "read", ()) or ():
+        for name in reads:
             to_read.setdefault(name, fmt)
-        for name in getattr(chosen, "skip", ()) or ():
+        for name in skips:
             to_skip.setdefault(name, fmt)
     out: dict[int, Route] = {}
     for member in members:
@@ -309,7 +316,7 @@ def route(members: Sequence[Member], fmts: Sequence[Any], *,
             member.head  # noqa: B018 - read once here, so a failure refuses the member
         except PastBudget:
             raise
-        except READ_ERRORS as exc:
+        except Exception as exc:  # noqa: BLE001 - whatever its head raises refuses it alone
             out[member.position] = Route(REFUSE, why=unread(exc))
             continue
         chosen_fmt = None
