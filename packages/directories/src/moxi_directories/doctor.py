@@ -23,7 +23,9 @@
 - `<kind>: size`: only when `cap_mib` is above 0; `warn` past the cap with the three
   largest folders, `ok` under it. Its size is from the same walk the backup row makes,
   and a kind whose backup row walks nothing (no command, backed up elsewhere, a program
-  not found) is walked here instead, so each root is walked at most once.
+  not found) is walked here instead, so each root is walked at most once. A folder name
+  that is not valid Unicode is shown with its surrogates escaped (`\\udcff`), so the
+  row prints on any stream.
 - `<kind>: names`: only after a walk of the root found names that are not valid Unicode
   (`backup.Walk.odd_names`); `warn` with how many, since a backup program can skip or
   refuse such a name. The walk itself takes them in.
@@ -230,6 +232,12 @@ def largest(found, count: int = LARGEST) -> list[tuple[tuple[str, ...], int]]:
     return [(parts, tallies[parts]) for parts in tops[:count]]
 
 
+def _shown(path: str) -> str:
+    """`path` with each surrogate escaped, as from a name that is not valid Unicode, so a
+    strict output stream can print it."""
+    return path.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _size_row(kind, found) -> Row:
     name = f"{kind.name}: size"
     cap = f"{kind.cap_mib} MiB"
@@ -237,7 +245,7 @@ def _size_row(kind, found) -> Row:
         return Row(MODULE, name, "ok", f"nothing saved yet; the cap is {cap}")
     if not state.over_cap(kind.cap_mib, found.size_bytes):
         return Row(MODULE, name, "ok", f"{_mib(found.size_bytes)} of its cap of {cap}")
-    named = ", ".join(f"{os.path.join(kind.root, *parts)} ({_mib(size)})"
+    named = ", ".join(f"{_shown(os.path.join(kind.root, *parts))} ({_mib(size)})"
                       for parts, size in largest(found))
     text = f"{_mib(found.size_bytes)}, past its cap of {cap}"
     if named:

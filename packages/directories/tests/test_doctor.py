@@ -4,10 +4,13 @@ kind backed up elsewhere ok with no walk."""
 
 from __future__ import annotations
 
+import io
 import shutil
+from contextlib import redirect_stdout
 from dataclasses import replace
 from types import SimpleNamespace
 
+import moxi.cli
 import moxi.doctor
 from moxi import files
 
@@ -307,6 +310,24 @@ def test_names_that_are_not_valid_unicode_are_counted_in_a_names_row(monkeypatch
     assert row.detail.startswith(f"2 names under {media_root()} are not valid Unicode")
     set_row("media.backup", "[]")
     assert "media: names" not in rows()
+
+
+def test_a_largest_dir_whose_name_is_not_valid_unicode_prints_escaped(monkeypatch):
+    set_row("media.cap_mib", "1")
+    media_root().mkdir()
+    big = 3 * state.MIB
+    monkeypatch.setattr(backup, "walk", lambda root: backup.Walk(
+        "x", 2, 2 * big, {("big\udcff",): big, ("odd\ud800",): big}, 2))
+    row = rows()["media: size"]
+    assert row.state == "warn"
+    assert f"{media_root() / 'big'}\\udcff (3.0 MiB)" in row.detail
+    assert f"{media_root() / 'odd'}\\ud800 (3.0 MiB)" in row.detail
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+    with redirect_stdout(out):
+        moxi.cli.main(["doctor", "directories"])
+    out.seek(0)
+    printed = out.read()
+    assert "media: size" in printed and "media: names" in printed
 
 
 def test_largest_takes_the_top_dirs_that_hold_files():
