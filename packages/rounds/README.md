@@ -1644,6 +1644,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
+| `check_lock.reserve_growth` | `false` | whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its repo and step's last runs reached (see The machine's check lock) |
 | `lanes` | `{}` | other machines a check can be sent to, `[lanes.<name>]` (see Lanes) |
 
 ```toml

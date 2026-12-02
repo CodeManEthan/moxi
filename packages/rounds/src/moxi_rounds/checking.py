@@ -109,6 +109,7 @@ longer names counts for nothing.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 import re
@@ -678,13 +679,76 @@ def lock_file(env=None) -> Path:
     return paths.locks_dir(env) / LOCK_FILE
 
 
-def lock_setting(settings, key: str) -> int:
+def lock_setting(settings, key: str) -> int | bool:
     """The machine's `check_lock.<key>` as the settings give it: `at_once` or
-    `need_mib`, their defaults where the settings hold no such key."""
+    `need_mib`, a whole number, or `reserve_growth`, a bool; each its default where the
+    settings hold no such key."""
+    if key == "reserve_growth":
+        try:
+            return settings[f"check_lock.{key}"] is True
+        except KeyError:
+            return False
     try:
         return int(settings[f"check_lock.{key}"])
     except (KeyError, TypeError):
         return 1 if key == "at_once" else 0
+
+
+def lock_limits(settings) -> check_line.Limits:
+    """The check lock's three figures as `settings` give them (`lock_setting`)."""
+    return check_line.Limits(at_once=lock_setting(settings, "at_once"),
+                             need_mib=lock_setting(settings, "need_mib"),
+                             reserve_growth=lock_setting(settings, "reserve_growth"))
+
+
+def _file_stamp(path) -> tuple | None:
+    """What says a settings file changed: its size, modification time and inode; None
+    when it is gone."""
+    try:
+        found = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return ("error", str(exc))
+    return (found.st_size, found.st_mtime_ns, found.st_ino)
+
+
+_UNREAD = ("unread",)
+
+
+class LockLimits:
+    """The check lock's figures as rounds' settings give them now, for a run that reads
+    them at every poll of its wait: calling it gives a `check_line.Limits`.
+
+    Built from the settings the verb already read (`first`), it loads them again
+    (`load`, `settings.load` when None) only when the file `first` was read from has
+    changed size, modification time or inode since the last load, so a call with no
+    change costs one stat; the first call loads once. A file that has gone away is a
+    change, and its defaults stand. A load that raises `moxi.config.ConfigError` (the
+    file doesn't parse, or holds a value rounds refuses) gives the last good figures
+    with `problem` set to the error's words, until a load succeeds. Settings read from
+    no file (given in memory) keep their first figures."""
+
+    def __init__(self, first, *, load: Callable[[], object] | None = None):
+        self._file = getattr(first, "file", None)
+        self._load = load or own.load
+        self._stamp: tuple | None = _UNREAD
+        self._last = lock_limits(first)
+
+    def __call__(self) -> check_line.Limits:
+        from moxi import config
+
+        if self._file is None:
+            return self._last
+        stamp = _file_stamp(self._file)
+        if stamp == self._stamp:
+            return self._last
+        self._stamp = stamp
+        try:
+            self._last = lock_limits(self._load())
+        except config.ConfigError as exc:
+            self._last = dataclasses.replace(self._last, problem=str(exc))
+        return self._last
 
 
 def lock_fields(taken: check_line.Taken) -> dict:
@@ -1787,7 +1851,8 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill",
+           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_limits", "LockLimits",
+           "lock_fields", "fill",
            "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",

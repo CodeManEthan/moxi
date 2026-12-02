@@ -1,4 +1,5 @@
-"""The check lock's settings: `check_lock.at_once` and `check_lock.need_mib`, and
+"""The check lock's settings: `check_lock.at_once`, `check_lock.need_mib` and
+`check_lock.reserve_growth`, read again by a waiting run (`checking.LockLimits`), and
 `memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
 that table's own command lines."""
 
@@ -7,7 +8,7 @@ from __future__ import annotations
 import pytest
 from moxi import config
 
-from moxi_rounds import checking, ci, settings
+from moxi_rounds import check_line, checking, ci, settings
 
 
 def refusal(text: str) -> config.ConfigError:
@@ -104,3 +105,78 @@ def test_with_no_memory_mib_the_placeholder_is_left_as_written(write_config):
 def test_the_fill_keeps_the_other_placeholders_for_the_build():
     words = settings.fill_memory(["x", "{memory_mib}", "{tip}"], {"memory_mib": 100})
     assert checking.fill(words, {"tip": "abc"}) == ["x", "100", "abc"]
+
+
+# -- the figures a waiting run reads again ----------------------------------------------
+
+def rewrite(write_config, text: str):
+    """Write `text` as rounds' config file, its modification time moved on so a file
+    system whose clock is coarse still shows the change."""
+    import os
+
+    path = write_config(text)
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+    return path
+
+
+def test_lock_limits_read_a_changed_file(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14592\n")
+    limits = checking.LockLimits(settings.load())
+    assert (limits().at_once, limits().need_mib) == (2, 14592)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 10240\n")
+
+    found = limits()
+    assert (found.at_once, found.need_mib, found.problem) == (2, 10240, None)
+
+
+def test_lock_limits_keep_the_last_figures_while_the_file_is_bad(write_config):
+    path = write_config("[check_lock]\nat_once = 2\nneed_mib = 14592\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits().problem is None
+
+    rewrite(write_config, "[check_lock\nat_once = 2\n")
+    found = limits()
+    assert (found.at_once, found.need_mib) == (2, 14592)
+    assert str(path) in found.problem and "TOML" in found.problem
+
+    rewrite(write_config, "[check_lock]\nat_once = 3\nneed_mib = -1\n")
+    found = limits()
+    assert (found.at_once, found.need_mib) == (2, 14592)
+    assert str(path) in found.problem and "check_lock.need_mib" in found.problem
+
+    rewrite(write_config, "[check_lock]\nat_once = 3\nneed_mib = 8192\n")
+    assert limits() == check_line.Limits(at_once=3, need_mib=8192)
+
+
+def test_lock_limits_stat_only_while_the_file_is_unchanged(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 4096\n")
+    loads = []
+
+    def load():
+        loads.append(1)
+        return settings.load()
+
+    limits = checking.LockLimits(settings.load(), load=load)
+    found = [limits() for _ in range(10)]
+
+    assert len(loads) == 1
+    assert {(one.at_once, one.need_mib) for one in found} == {(2, 4096)}
+
+
+def test_lock_limits_of_settings_from_no_file_keep_their_first_figures():
+    limits = checking.LockLimits({"check_lock.at_once": 2, "check_lock.need_mib": 512},
+                                 load=lambda: pytest.fail("loaded"))
+    assert limits() == check_line.Limits(at_once=2, need_mib=512)
+
+
+def test_reserve_growth_reads_false_by_default_and_refuses_a_non_bool(write_config):
+    write_config("")
+    read = settings.load()
+    assert read["check_lock.reserve_growth"] is False
+    assert checking.lock_limits(read).reserve_growth is False
+    write_config("[check_lock]\nreserve_growth = true\n")
+    assert checking.lock_limits(settings.load()).reserve_growth is True
+    error = refusal('[check_lock]\nreserve_growth = "yes"\n')
+    assert error.key == "check_lock.reserve_growth"

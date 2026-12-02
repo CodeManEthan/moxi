@@ -702,6 +702,20 @@ def available_mib() -> int:
 
 
 @dataclass(frozen=True)
+class Limits:
+    """The check lock's figures as one read of the settings gives them: how many runs
+    may hold it `at_once`, the free memory a run beside others needs (`need_mib`, 0 for
+    the sum of every run's memory_mib), and whether admission keeps room for the running
+    checks to grow (`reserve_growth`). `problem` is set while the settings can't be read:
+    the figures are then the last good ones."""
+
+    at_once: int
+    need_mib: int
+    reserve_growth: bool = False
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
 class Held:
     """A held place of the check lock: its number `k`, its holder `record` (None when
     the lock is held with none, or by a process that is gone), and whether it is an
@@ -1131,7 +1145,7 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FILE", "LINE_POLL_S",
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
-           "orphan", "new_tag", "available_mib", "Held", "Decision", "decide", "Taken",
+           "orphan", "new_tag", "available_mib", "Limits", "Held", "Decision", "decide", "Taken",
            "NotFree", "slot", "coordinated_place", "gib",
            "changing", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
