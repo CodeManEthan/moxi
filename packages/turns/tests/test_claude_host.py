@@ -9,7 +9,9 @@ lifeline, its signals and exit codes, a SIGKILL) runs it as one."""
 from __future__ import annotations
 
 import contextlib
+import io
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -1162,12 +1164,13 @@ def test_a_delivery_the_moment_the_host_is_found_runs_with_its_settings(proc_hos
 
 
 @needs_endpoint
-def test_a_sigterm_ends_the_run_and_the_host_exits_0(proc_host):
+def test_a_sigterm_ends_the_run_and_the_host_exits_0(proc_host, short_runtime):
     host = proc_host()
     pids = _run_tree(host)
     assert all(not _gone(pid) for pid in pids)
     host.send_signal(signal.SIGTERM)
     assert _exit_code(host) == 0
+    assert _left(short_runtime) == [], host.out.read_text()
     assert _until(lambda: all(_gone(pid) for pid in pids), 15)
     assert "the Claude host was stopped (SIGTERM)" in host.out.read_text()
 
@@ -1206,6 +1209,22 @@ def test_a_host_that_ended_leaves_no_endpoint_or_lock(proc_host, short_runtime):
 
 
 @needs_endpoint
+def test_a_host_ended_by_sigterm_leaves_no_endpoint_fifo_or_lock(proc_host, short_runtime):
+    host = proc_host()
+    session = _session(host)
+    assert session is not None, host.out.read_text()
+    try:
+        delivery = session.deliver("[[sleep 0.1]]")
+        assert isinstance(delivery.wait_ended(WAIT_S), Ended), host.out.read_text()
+    finally:
+        session.close()
+    assert any(name.endswith(".in") for name in _left(short_runtime))
+    host.send_signal(signal.SIGTERM)
+    assert _exit_code(host) == 0
+    assert _left(short_runtime) == [], host.out.read_text()
+
+
+@needs_endpoint
 def test_a_host_that_failed_to_start_leaves_no_endpoint_or_lock(short_runtime, tmp_path,
                                                               monkeypatch):
     fake_claude_stream.install(tmp_path / "bin")
@@ -1236,3 +1255,35 @@ def test_the_host_exits_1_without_the_guards_only_runner(short_runtime, tmp_path
     monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
     monkeypatch.setattr(signal, "signal", lambda *args: None)
     assert claude_host.main(["--cwd", str(tmp_path), "--session-id", SID]) == 1
+
+
+class _Exiting(_Proc):
+    """A run's process that ends at `wait` unless `hangs`."""
+
+    def __init__(self, *, hangs: bool):
+        self.hangs = hangs
+        self.lifeline = io.BytesIO()
+
+    def wait(self, timeout=None):
+        if self.hangs:
+            raise subprocess.TimeoutExpired("claude", timeout)
+        return 0
+
+
+@pytest.mark.parametrize("hangs", [False, True])
+def test_the_hosts_end_clears_the_runs_endpoint_once_it_exits_and_not_before(
+        stream, tmp_path, caplog, hangs):
+    harness, run, _ep, _written, _clock = stream
+    endpoint_dir = tmp_path / "v2" / "claude-nonce"
+    endpoint_dir.mkdir(parents=True)
+    run.fifo = endpoint_dir / "run-1.in"
+    os.mkfifo(run.fifo)
+    run.proc = _Exiting(hangs=hangs)
+    harness.hook_server = None
+    with caplog.at_level(logging.WARNING, logger=claude_host.log.name):
+        harness.close()
+    if hangs:
+        assert run.fifo.exists()
+        assert "left to the next find" in caplog.text
+    else:
+        assert not endpoint_dir.exists()

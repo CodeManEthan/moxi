@@ -90,7 +90,9 @@ Code can't be driven: the run ends, its turn reads `error`, and the host exits 1
 
 Its end. SIGTERM, SIGINT, SIGHUP (CTRL_BREAK on Windows), turns' `exit` command and its
 lifeline closing each stop the host: a live run is ended, a turn in flight reads
-`aborted`, the endpoint closes, and the host exits 0. Its log goes to stderr.
+`aborted`, the endpoint closes, and the host exits 0 once the run has exited, waited
+for up to `END_WAIT_S`, its FIFO and the endpoint's folder removed with it. Its log goes
+to stderr.
 
 Windows is not served yet: `procs.with_stdin` ends in `os.execv`, which there starts a
 new process rather than keeping the pid the run's Job Object holds, and turns' endpoint
@@ -134,6 +136,10 @@ TICK_S = 5.0
 #: How long a run waits for the turn a finished subagent or monitor reports with, from
 #: the stream line that drops it from the list, in seconds.
 REPORT_WAIT_S = 10.0
+#: How long the host's end waits for its ending run to exit before it removes the run's
+#: FIFO and the endpoint's folder, in seconds: the lifeline's SIGKILL comes after
+#: `moxi.proc.KILL_GRACE`.
+END_WAIT_S = 12.0
 #: How long the host waits for a run's stdin to be opened, in seconds.
 OPEN_WAIT_S = 30.0
 #: How long `claude --version` may take, in seconds.
@@ -612,6 +618,26 @@ class ClaudeHostHarness(Harness):
         self.end_run("the host is ending", aborted=True)
         if self.hook_server is not None:
             self.hook_server.stop()
+        self._clear_ended_run()
+
+    def _clear_ended_run(self) -> None:
+        """Once the ending run has exited, waited for up to `END_WAIT_S`, remove its
+        stdin's FIFO and the endpoint's folder it kept in place. A run that outlives the
+        wait leaves the folder to the next find's sweep."""
+        with self._lock:
+            run = self._ending
+        if run is None or run.proc is None or run.fifo is None:
+            return
+        try:
+            run.proc.wait(timeout=END_WAIT_S)
+        except subprocess.TimeoutExpired:
+            log.warning("run %s outlived the host's end by %ss: its folder %s is left "
+                        "to the next find", run.number, END_WAIT_S, run.fifo.parent)
+            return
+        with contextlib.suppress(OSError):
+            run.fifo.unlink()
+        with contextlib.suppress(OSError):
+            run.fifo.parent.rmdir()
 
     # -- the endpoint's calls ----------------------------------------------------------
 

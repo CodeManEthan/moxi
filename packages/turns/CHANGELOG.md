@@ -55,8 +55,10 @@
     yet: the host exits 1 there with its reason.
   - `turns.claude_host_refusal(argv, env=None)` says why the host would refuse a line
     (exit 2), or None, so a launch about to exec it refuses before anything starts.
-  - At its end the host leaves no endpoint folder, settings file or hook-server lock
-    behind, after a clean exit and after a failed start alike.
+  - At its end the host leaves no endpoint folder, run FIFO, settings file or
+    hook-server lock behind, after a signal, a closed lifeline and a failed start alike.
+    It waits up to `END_WAIT_S` (12 s) for an ending run to exit first; a run that
+    outlives that leaves its folder to the next find, and the host logs it.
 - An endpoint holds `protocol.life_lock`, `RUNTIME/turns/v2/<name>.lock`, from before
   it makes its folder until it has removed it (not on Windows). A finder clears a folder
   with no `hello.json` whose lock is free (`protocol.sweep_unopened`): its endpoint
