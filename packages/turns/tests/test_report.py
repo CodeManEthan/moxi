@@ -435,6 +435,75 @@ def test_the_childs_end_ends_its_invocation_child_gone(pair):
     assert parent.invocations.state("i1") == {"state": ENDED, "end": "child-gone"}
 
 
+# -- a child that lives with its parent: a later brief as a turn of its own ---------
+
+
+def test_the_duty_moves_to_a_later_invocation_with_a_fresh_candidate_and_tries(tmp_path):
+    r, parent, route = reporter(tmp_path, duty(tries=1))
+    r.hold("Found: one")
+    assert r.at_stop() is None
+    r.move("i2")
+    assert r.owes and r.duty.invocation == "i2"
+    assert r.at_stop() == rp.NOT_SENT            # a fresh try count: one refusal left
+    r.hold("Found: two")
+    assert r.at_stop() is None
+    assert parent.calls == [("accepted", "i1"), ("accepted", "i2")]
+    # The grant is the launch's: claimed once, posted under for both invocations.
+    assert route.claims == ["g1"]
+    assert route.posts == [("cred-g1", "i1", "Found: one"), ("cred-g1", "i2", "Found: two")]
+    r.move("i2")                                  # the second ask changes nothing
+    assert not r.owes
+
+
+def test_moving_past_an_invocation_still_open_ends_it_failed(tmp_path):
+    r, parent, _ = reporter(tmp_path)
+    r.move("i2")
+    assert parent.calls[0][:3] == ("ended", "i1", "failed")
+    assert r.owes and r.duty.invocation == "i2"
+
+
+@_POSIX
+def test_a_later_brief_carries_the_duty_line_and_moves_the_duty_at_its_turn(pair):
+    parent, child, route = pair
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    try:
+        session.report("Found: first")
+        assert child.on_stop(StopFacts()) is None
+        parent.invocations.register("i2", "sub", launch_s=30, lifetime="with-parent")
+        harness = child.harness
+        harness.auto = False
+        handed = session.deliver("look again", invocation="i2", by="launcher")
+        sent = harness.handed(1)[-1]
+        assert sent.text.startswith("[turns: you are the child 'sub'")
+        assert sent.text.endswith("\n\nlook again")
+        # Before its turn starts the duty is still the first invocation's, ended.
+        assert session.report("x")["held"] is False
+        # The prompt the delivery raises moves the duty; its turn's start changes nothing.
+        child.prompt(sent.text, None, delivery_id=sent.id)
+        harness.enter(sent)
+        assert session.report("Found: second") == {"held": True, "reason": rp.HELD,
+                                                   "invocation": "i2"}
+        assert child.on_stop(StopFacts()) is None
+        assert parent.invocations.state("i2") == {"state": IN_FLIGHT, "end": None}
+        assert route.posts[-1] == ("cred-g1", "i2", "Found: second")
+        assert handed.id
+    finally:
+        session.close()
+
+
+@_POSIX
+def test_a_later_brief_to_a_session_that_owes_no_report_is_refused(make_endpoint):
+    from moxi_turns.client import TurnsError
+
+    plain, _ = make_endpoint(session_id="plain")
+    session = Session(plain.address, plain.session(), endpoint_dir=plain.dir)
+    try:
+        with pytest.raises(TurnsError):
+            session.deliver("look again", invocation="i2")
+    finally:
+        session.close()
+
+
 def test_a_stamp_turns_cannot_read_owes_nothing(turns_env, caplog):
     import os
     env = {**os.environ, rp.REPORT_ENV: "{"}
