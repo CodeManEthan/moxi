@@ -44,8 +44,9 @@ result's `advice()` says what to do: fix a staged file, rewrite a commit that ho
 secret (fixing the file leaves the old commit, which the push would still send; a name
 in an author or committer line is rewritten with another identity, a message reworded, a
 file's name renamed), or, for a hit that is no secret, add a line to the private
-allowlist. A rewrite that reaches a commit with no parent names `git rebase --root`,
-since `<commit>~1` doesn't exist there.
+allowlist. Every rewrite keeps the history's merges (`--rebase-merges`), and one that
+reaches a commit with no parent names `git rebase --root`, since `<commit>~1` doesn't
+exist there. A line with several matches is named once, with their count.
 
 The scan reads secrets' two allowlist files as notes' judges do: the public
 `.secrets-allow` at the work tree's top (credentials lines only) and the private
@@ -108,6 +109,9 @@ class Result:
     lines worth saying, such as an allowlist read as empty; `at` when it ended; `roots`
     the hits' commits that have no parent, which a rewrite reaches with `git rebase
     --root`.
+
+    `line()` names each hit; `summary()`, the doctor's words, counts them instead, and
+    `next_step()` says what clears them.
     """
 
     status: str
@@ -136,7 +140,33 @@ class Result:
             return f"pushed {_commits(self.pushed)} to {self._where()}"
         if self.status == "clean":
             return f"clean: {self._where()} has every commit"
-        what = "; ".join(h.words() for h in self.hits) or self.detail
+        return self._said(listed(self.hits) or self.detail)
+
+    def summary(self) -> str:
+        """`line()` with the hits counted, not named: how many, in how many commits (or
+        staged), and in which kind of line."""
+        if not self.hits:
+            return self.line()
+        return self._said(counted(self.hits))
+
+    def next_step(self) -> str | None:
+        """For a refusal on hits, what clears them, in one line; else None."""
+        if self.status != "refused" or not self.hits:
+            return None
+        made = [h for h in self.hits if h.commit is not None]
+        acts = []
+        if len(made) < len(self.hits):
+            acts.append("fix or rename the staged files")
+        if made:
+            acts.append("rewrite the commits that hold them (git rebase -i --rebase-merges "
+                        f"{self._upstream(made)})")
+        what = ", ".join(acts)
+        if self.allow_file:
+            what += f", or keep a hit that is no secret in {self.allow_file}"
+        return (f"{what}, then moxi loadout push, which names each hit and the allowlist "
+                "line for it")
+
+    def _said(self, what: str) -> str:
         if self.pushed:
             return (f"{self.status}: pushed {_commits(self.pushed)} to {self._where()}; "
                     f"not committed: {what}")
@@ -166,25 +196,25 @@ class Result:
         said = [h for h in made if h.path == pushscan.MESSAGE]
         if said:
             out.append("a hit in a commit's message: reword the commit (git rebase -i "
-                       f"{self._upstream(said)} and reword it, or git commit --amend when "
-                       "it is the newest), then run moxi loadout push again; revoke a real "
-                       "secret too")
+                       f"--rebase-merges {self._upstream(said)} and reword it, or git commit "
+                       "--amend when it is the newest), then run moxi loadout push again; "
+                       "revoke a real secret too")
         names = [h for h in made if h.path == pushscan.PATH]
         if names:
             out.append("a hit in a file's name: path N is the Nth name git show "
                        "--diff-merges=first-parent --no-renames --diff-filter=A --name-only "
                        f"--format= {names[0].commit[:12]} lists; rename the file in the "
-                       f"commit that adds it (git rebase -i {self._upstream(names)} and edit "
-                       "it, or git commit --amend when it is the newest), then run moxi "
-                       "loadout push again")
+                       "commit that adds it (git rebase -i --rebase-merges "
+                       f"{self._upstream(names)} and edit it, or git commit --amend when it "
+                       "is the newest), then run moxi loadout push again")
         made = [h for h in made if h.path not in (pushscan.AUTHOR, pushscan.MESSAGE,
                                                   pushscan.PATH)]
         if made:
             out.append("a hit in a commit stays in that commit after the file is fixed, and "
                        "the push would send it: rewrite the commit (git rebase -i "
-                       f"{self._upstream(made)} and edit it, or git commit --amend when it is "
-                       "the newest), then run moxi loadout push again; revoke a real secret "
-                       "too")
+                       f"--rebase-merges {self._upstream(made)} and edit it, or git commit "
+                       "--amend when it is the newest), then run moxi loadout push again; "
+                       "revoke a real secret too")
         if self.hits and self.allow_file:
             out.append(f"a hit that is no secret: add its line to {self.allow_file} (path, "
                        "rule, fingerprint, date, why, tab-separated), then push again:")
@@ -221,6 +251,33 @@ class Result:
 
 def _commits(n: int) -> str:
     return f"{n} commit{'s' if n != 1 else ''}"
+
+
+def listed(hits) -> str:
+    """Each hit's words, a line with several matches once with their count."""
+    seen: dict[str, int] = {}
+    for h in hits:
+        seen[h.words()] = seen.get(h.words(), 0) + 1
+    return "; ".join(w if n == 1 else f"{w} ({n} matches)" for w, n in seen.items())
+
+
+#: The kind of line a hit is in, by its path; any other path is a file's line.
+KINDS = {pushscan.AUTHOR: "author or committer lines", pushscan.MESSAGE: "messages",
+         pushscan.PATH: "file names"}
+
+
+def counted(hits) -> str:
+    """How many hits, in how many commits (or staged), and in which kinds of line."""
+    commits = len({h.commit for h in hits if h.commit is not None})
+    where = " and ".join([*([_commits(commits)] if commits else []),
+                          *(["staged"] if any(h.commit is None for h in hits) else [])])
+    kinds: dict[str, int] = {}
+    for h in hits:
+        kind = KINDS.get(h.path, "file lines")
+        kinds[kind] = kinds.get(kind, 0) + 1
+    each = ", ".join(f"{n} in {kind}" for kind, n in kinds.items())
+    return (f"{len(hits)} hit{'s' * (len(hits) != 1)} "
+            f"{'in ' if commits else ''}{where} ({each})")
 
 
 # -- the links ------------------------------------------------------------------------------
@@ -278,8 +335,8 @@ class PushState:
     branch, which a fetch or a push leaves; `ahead` is how many commits `HEAD` has that
     the ref lacks and `behind` how many the ref has that `HEAD` lacks, which a push
     can't send until they are merged (each None when there is no ref or git can't say);
-    `last` is the last push's result, or None. `problem` says what git couldn't read, or
-    None. With commits behind, `fix` is the pull that takes them, then the push.
+    `last` is the last push's result, or None, which `line()` gives as its `summary()`.
+    `problem` says what git couldn't read, or None. With commits behind, `fix` is the pull that takes them, then the push.
     """
 
     enabled: bool
@@ -312,7 +369,7 @@ class PushState:
         else:
             head = f"{where} has every commit"
         if self.last is not None:
-            head += f"; the last push ({_when(self.last.at)}): {self.last.line()}"
+            head += f"; the last push ({_when(self.last.at)}): {self.last.summary()}"
         return head
 
     def as_dict(self) -> dict:
@@ -569,7 +626,7 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
             return repo.Prepared(refuse=f"the scan can't run: {exc}")
         if found:
             staged.extend(found)
-            return repo.Prepared(refuse="; ".join(h.words() for h in found))
+            return repo.Prepared(refuse=listed(found))
         return repo.Prepared()
 
     spec = repo.Spec(name=SPEC, root=Path(top), paths=(pathspec,), author=author(),
@@ -642,5 +699,5 @@ def _allowlist(secrets, top: str, common: str) -> tuple[object, tuple[str, ...]]
 
 
 __all__ = ["SPEC", "NEEDS", "STATUSES", "EXIT_CODES", "Result", "PushState", "links",
-           "install_line", "missing_words", "pull_line", "author", "push", "push_state",
+           "install_line", "missing_words", "listed", "counted", "KINDS", "pull_line", "author", "push", "push_state",
            "last"]

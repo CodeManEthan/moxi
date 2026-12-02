@@ -96,7 +96,8 @@ def test_a_refusal_names_the_commit_path_line_and_rule_and_says_what_to_do():
                              "credentials/github-pat")
     advice = "\n".join(result.advice())
     assert "fix the file" in advice
-    assert "git rebase -i 0123456789ab~1" in advice and "stays in that commit" in advice
+    assert "git rebase -i --rebase-merges 0123456789ab~1" in advice
+    assert "stays in that commit" in advice
     assert "/r/.git/x" in advice
     assert "skills/a/SKILL.md\tcredentials/github-pat\tsha256:00112233aabbccdd\t" in advice
     assert result.exit_code == 3
@@ -227,7 +228,7 @@ def test_a_credential_in_a_hand_commit_refuses_naming_the_commit_even_once_fixed
     commit_by_hand(world.work, "fixed")
     again = push.push()
     assert again.status == "refused" and again.hits[0].commit == bad
-    assert f"git rebase -i {bad[:12]}~1" in "\n".join(again.advice())
+    assert f"git rebase -i --rebase-merges {bad[:12]}~1" in "\n".join(again.advice())
     assert world.remote_tip() is None
     # Rewritten away, the push goes.
     run(world.work, "reset", "-q", "--hard", world.first)
@@ -360,7 +361,10 @@ def test_the_push_state_reads_never_pushed_then_ahead_then_the_last_refusal(worl
     state = api.push_state()
     assert state.ahead == 2 and state.last.status == "refused"
     row = doctor.push_row(state)
-    assert row.state == "warn" and "skill.md line 1 credentials/github-pat" in row.detail
+    assert row.state == "warn"
+    assert row.detail.endswith("refused: not pushed: 1 hit in 1 commit (1 in file lines)")
+    assert row.fix.startswith("rewrite the commits that hold them (git rebase -i "
+                              "--rebase-merges ")
     assert "push" in {r.name for r in doctor.rows()}
 
 
@@ -568,12 +572,12 @@ def test_a_hit_in_a_commit_with_no_parent_says_to_rewrite_from_the_root():
         roots=(first,))
     advice = "\n".join(result.advice())
     assert "~1" not in advice
-    assert advice.count("git rebase -i --root") == 3
+    assert advice.count("git rebase -i --rebase-merges --root") == 3
     assert "--reset-author --allow-empty' --root)" in advice
     assert push.Result.from_dict(json.loads(json.dumps(result.as_dict()))) == result
     # A commit with a parent still starts from that parent.
     later_hit = push.Result("refused", "1 hit", (hit(later),), at=0, roots=(first,))
-    assert f"git rebase -i {later[:12]}~1" in "\n".join(later_hit.advice())
+    assert f"git rebase -i --rebase-merges {later[:12]}~1" in "\n".join(later_hit.advice())
 
 
 def test_the_patch_reader_gives_the_paths_of_the_files_a_patch_adds():
@@ -656,3 +660,128 @@ def test_a_private_name_in_the_path_of_a_new_empty_file_refuses_before_its_commi
     assert any("rename the file" in a for a in result.advice())
     assert run(world.work, "rev-parse", "HEAD").strip() == world.first
     assert world.remote_tip() is None
+
+
+# -- rewrites that keep merges, and hits counted --------------------------------------------
+
+def test_every_rewrite_the_advice_gives_keeps_the_merges():
+    first = "0123456789abcdef0123"
+    for roots in ((), (first,)):
+        result = push.Result("refused", "5 hits", (
+            hit(first), hit(first, pushscan.MESSAGE, 1), hit(first, pushscan.PATH, 2),
+            hit(first, pushscan.AUTHOR, 1), hit(None)), remote="origin", branch="main",
+            allow_file="/r/.git/x", at=0, roots=roots)
+        said = [*result.advice(), result.next_step()]
+        rebases = [part for line in said for part in line.split("git rebase")[1:]]
+        assert len(rebases) == 5
+        assert all(part.startswith((" -i --rebase-merges ", " --rebase-merges "))
+                   for part in rebases), rebases
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_commit_rewritten_as_the_advice_says_keeps_the_merges_after_it(world, tmp_path):
+    import shlex
+    import sys
+
+    secret = token(43)
+    (world.loadout_dir / "global.md").write_text(f"key {secret}\n", encoding="utf-8")
+    bad = commit_by_hand(world.work, "a hand commit")
+    run(world.work, "checkout", "-q", "-b", "side")
+    (world.loadout_dir / "side.md").write_text("side\n", encoding="utf-8")
+    commit_by_hand(world.work, "side")
+    run(world.work, "checkout", "-q", "main")
+    (world.loadout_dir / "main.md").write_text("main\n", encoding="utf-8")
+    commit_by_hand(world.work, "main")
+    run(world.work, "merge", "-q", "--no-ff", "--no-edit", "side")
+    result = push.push()
+    assert [h.commit for h in result.hits] == [bad]
+    advice = next(a for a in result.advice() if "stays in that commit" in a)
+    command = advice[advice.index("(git rebase") + 1:advice.index(" and edit it")]
+    # The todo list marks the commit that holds the hit for editing, as one would by hand.
+    editor = tmp_path / "mark_edit.py"
+    editor.write_text(
+        "import sys\nfrom pathlib import Path\n"
+        "todo = Path(sys.argv[1])\n"
+        f"todo.write_text(todo.read_text().replace('pick {bad[:7]}', 'edit {bad[:7]}', 1))\n",
+        encoding="utf-8")
+    env = {**os.environ,
+           "GIT_SEQUENCE_EDITOR": f'"{Path(sys.executable).as_posix()}" '
+                                  f'"{editor.as_posix()}"'}
+    done = subprocess.run(["git", "-C", str(world.work), *shlex.split(command)[1:]],
+                          capture_output=True, text=True, env=env)
+    assert done.returncode == 0, done.stderr
+    (world.loadout_dir / "global.md").write_text("key in the vault\n", encoding="utf-8")
+    run(world.work, "commit", "-q", "-a", "--amend", "--no-edit")
+    done = subprocess.run(["git", "-C", str(world.work), "rebase", "--continue"],
+                          capture_output=True, text=True, env={**os.environ,
+                                                               "GIT_EDITOR": "true"})
+    assert done.returncode == 0, done.stderr
+    assert run(world.work, "rev-list", "--merges", "--count", "HEAD").strip() == "1"
+    assert push.push().status == "pushed"
+    assert run(world.remote, "rev-list", "--merges", "--count", "main").strip() == "1"
+    assert secret not in run(world.remote, "log", "-p", "main")
+
+
+def test_a_line_with_several_matches_is_named_once_with_their_count():
+    c = "0123456789abcdef0123"
+    result = push.Result("refused", "4 hits", (hit(c), hit(c), hit(c, line=4), hit(c)),
+                         remote="origin", branch="main", at=0)
+    assert result.line() == ("refused: not pushed: 0123456789ab skills/a/SKILL.md line 3 "
+                             "credentials/github-pat (3 matches); 0123456789ab "
+                             "skills/a/SKILL.md line 4 credentials/github-pat")
+    # The record keeps each match.
+    assert len(push.Result.from_dict(json.loads(json.dumps(result.as_dict()))).hits) == 4
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_line_holding_a_private_name_twice_refuses_once_with_the_count(world):
+    private_names("quillfeather")
+    (world.loadout_dir / "global.md").write_text("Quillfeather and quillfeather\n",
+                                                 encoding="utf-8")
+    bad = commit_by_hand(world.work, "twice")
+    result = push.push()
+    assert len(result.hits) == 2
+    assert result.line() == (f"refused: not pushed: {bad[:12]} loadout/global.md line 1 "
+                             "private-names/private-name (2 matches)")
+
+
+@pytest.mark.parametrize("hits, fix", [
+    ((hit(None),), "fix or rename the staged files, or keep a hit that is no secret in "
+                   "/r/.git/x, then moxi loadout push"),
+    ((hit(), hit("fedcba9876543210fedc", pushscan.MESSAGE, 2)),
+     "rewrite the commits that hold them (git rebase -i --rebase-merges 0123456789ab~1), "
+     "or keep a hit that is no secret in /r/.git/x, then moxi loadout push"),
+    ((hit(None), hit()),
+     "fix or rename the staged files, rewrite the commits that hold them (git rebase -i "
+     "--rebase-merges 0123456789ab~1), or keep a hit that is no secret in /r/.git/x, "
+     "then moxi loadout push"),
+])
+def test_the_push_row_after_a_refusal_counts_the_hits_and_says_what_clears_them(hits, fix):
+    last = push.Result("refused", "", (*hits, *hits), remote="origin", branch="main",
+                       allow_file="/r/.git/x", at=0)
+    state = push.PushState(enabled=True, remote="origin", branch="main", last=last)
+    row = doctor.push_row(state)
+    assert row.state == "warn"
+    assert "skills/a/SKILL.md" not in row.detail and "line 3" not in row.detail
+    assert row.fix.startswith(fix)
+    assert row.fix != "moxi loadout push"
+
+
+def test_the_push_row_counts_the_hits_by_commit_and_kind():
+    a, b = "0123456789abcdef0123", "fedcba9876543210fedc"
+    hits = (hit(a), hit(a), hit(b), hit(b, pushscan.MESSAGE, 9), hit(None, "x.md", 1),
+            hit(None, pushscan.PATH, 1), hit(a, pushscan.AUTHOR, 2))
+    last = push.Result("refused", "", hits, remote="origin", branch="main", at=0)
+    assert last.summary() == ("refused: not pushed: 7 hits in 2 commits and staged (4 in "
+                              "file lines, 1 in messages, 1 in file names, 1 in author or "
+                              "committer lines)")
+    state = push.PushState(enabled=True, remote="origin", branch="main", last=last)
+    assert state.line().endswith(last.summary())
+    # A failure keeps its own line and the push as its fix.
+    failed = push.Result("failed", "can't read origin's tip: no", remote="origin",
+                         branch="main", at=0)
+    row = doctor.push_row(push.PushState(enabled=True, remote="origin", branch="main",
+                                         last=failed))
+    assert row.detail.endswith(failed.line()) and row.fix == "moxi loadout push"

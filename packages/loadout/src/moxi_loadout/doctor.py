@@ -24,11 +24,12 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   record of its own, which the core's rows show.
 - push: `moxi loadout push`'s state, read without reaching the remote. `off` without
   repo or secrets (naming the install line) or with the folder in no git work tree;
-  `warn` when the last push was refused or failed (its line, with each hit's commit,
-  path, line and rule), when the remote's branch has commits this clone lacks (its fix
-  the pull that takes them, then the push) or git can't read the branch; else `ok`,
-  saying never pushed, how many commits ahead of the remote, or that the remote has
-  every commit.
+  `warn` when the last push was refused or failed (its line, a refusal's hits counted
+  by commit and kind, its fix what clears them: a staged file fixed, the commits
+  rewritten, or an allowlist line), when the remote's branch has commits this clone
+  lacks (its fix the pull that takes them, then the push) or git can't read the branch;
+  else `ok`, saying never pushed, how many commits ahead of the remote, or that the
+  remote has every commit.
 - codex: Codex's agents switch, its desktop import, and hooks waiting for trust (`ok`
   with the detail).
 - module <name>: an adopted module skill whose module is gone (`off`, needing the module
@@ -343,8 +344,11 @@ def push_row(state) -> Row:
     last = state.last
     if state.problem or state.behind or (
             last is not None and last.status in ("refused", "failed")):
-        return Row(MODULE, "push", "warn", state.line(),
-                   state.fix if state.behind else "moxi loadout push")
+        if state.behind:
+            fix = state.fix
+        else:
+            fix = (last.next_step() if last is not None else None) or "moxi loadout push"
+        return Row(MODULE, "push", "warn", state.line(), fix)
     fix = "moxi loadout push" if not state.pushed_before or state.ahead else None
     return Row(MODULE, "push", "ok", state.line(), fix)
 

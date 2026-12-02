@@ -9,10 +9,11 @@
   its message at `@message` and the paths of the files it adds at `@path`), and what
   the pass stages, with the sets `push.sets`
   (default `credentials` and `private-names`). A hit refuses the push and names its
-  commit (or `staged`), path, line and rule, never the matched text, and says what to
-  do: fix the file, rewrite a commit that still holds it (with another identity for a
-  name in an author or committer line, and from `--root` for a commit with no parent),
-  or keep a hit that is no secret in the repo's
+  commit (or `staged`), path, line and rule, never the matched text (a line with several
+  matches once, with their count), and says what to do: fix the file, rewrite a commit
+  that still holds it (keeping merges, with another identity for a name in an author or
+  committer line, and from `--root` for a commit with no parent), or keep a hit that is
+  no secret in the repo's
   private allowlist. A push the remote rejects because it has commits this clone lacks
   says to pull them first. It prints `pushed`, `clean`, `refused` or `failed`, exiting
   0, 0, 3 or 1, and keeps the last result in `STATE/loadout/push.json`. It needs repo
@@ -25,7 +26,8 @@
   last result) and `reads(harness)` (the global text files a harness reads through
   loadout). `moxi doctor loadout` gains a `push` row from `push_state()`: `off` without
   repo or secrets, `warn` after a refused or failed push or while the remote's branch
-  has commits this clone lacks.
+  has commits this clone lacks. After a refusal the row counts the hits by commit and
+  kind and its fix says what clears them.
 - Three doctor rows that are `off` because a module is not installed now say which in
   a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
   projects), `git hook` while repo is absent (needing repo), and `module <name>` for an

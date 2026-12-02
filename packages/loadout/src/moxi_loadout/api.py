@@ -10,14 +10,17 @@ Interface 1 is three calls:
 - `push()`: runs `moxi loadout push` and returns its `Result`: `status` (`pushed`,
   `clean`, `refused` or `failed`), `hits` (each with its commit or None for a staged
   line, `path`, `line`, `rule` and `fingerprint`, never the matched text), `pushed` (the
-  commit count), `line()` and `advice()`, `exit_code` and `as_dict()`. See
+  commit count), `line()` (a line with several matches named once, with their count),
+  `summary()` (the hits counted by commit and kind, not named), `next_step()` (what
+  clears a refusal's hits) and `advice()`, `exit_code` and `as_dict()`. See
   `moxi_loadout.push`.
 - `push_state(timeout_s=3.0)`: how the push stands, without reaching the remote, as a
   `PushState`: `enabled`, or off with `why`, `fix` and the `missing` modules; `remote`
   and `branch`; `pushed_before`, false when this clone has never pushed or fetched the
   branch; `ahead`, the commits the remote-tracking ref lacks, and `behind`, the commits
   it has that this clone lacks (with `fix` the pull that takes them); `last`, the last
-  push's `Result`; `problem`, what git couldn't read; `line()` and `as_dict()`. Its git
+  push's `Result`; `problem`, what git couldn't read; `line()` (with the last result's
+  `summary()`) and `as_dict()`. Its git
   calls take `timeout_s` seconds in all.
 - `reads(harness)`: the global text files `harness` reads through loadout, as absolute
   paths: the shared file (`global.md` by default) while it exists, then the harness's

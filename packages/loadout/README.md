@@ -147,22 +147,25 @@ scanned; the line then reads `refused: pushed N commits to origin main; not comm
 ...`. The refusal names each hit's commit (its first 12 characters, or `staged` for a
 change not yet committed), path, line and rule (`author`, `committer` or `message line
 N` for a commit's own lines, `path N` for the name of the Nth file it adds), never the
-matched text, and then says what to do:
+matched text; a line with several matches is named once, with their count (`(2
+matches)`). It then says what to do:
 
 - **A staged hit**: fix the file (or, for `path N`, rename the Nth new file) and run the
   push again.
 - **A hit in a commit**: the commit still holds the secret after you fix the file, and
-  the push would send it. Rewrite that commit (`git rebase -i <commit>~1` and edit it,
-  reword its message or rename its file, or `git commit --amend` when it is the newest),
-  and revoke the secret if it was real. For `path N`, `git show
+  the push would send it. Rewrite that commit (`git rebase -i --rebase-merges
+  <commit>~1` and edit it, reword its message or rename its file, or `git commit
+  --amend` when it is the newest), and revoke the secret if it was real. For `path N`, `git show
   --diff-merges=first-parent --no-renames --diff-filter=A --name-only --format=
   <commit>` lists the commit's new files in that order.
 - **A hit in an author or committer line**: set `user.name` and `user.email` to what may
   go out, then rewrite those commits with it (`git rebase --rebase-merges --exec 'git
   commit --amend --no-edit --reset-author --allow-empty' <commit>~1`).
 - In a commit with no parent, the first of its history, `<commit>~1` doesn't exist: the
-  rewrite starts from `--root` instead (`git rebase -i --root`), and the refusal's
-  advice says so.
+  rewrite starts from `--root` instead (`git rebase -i --rebase-merges --root`), and
+  the refusal's advice says so.
+- Each rewrite keeps the history's merges (`--rebase-merges`); a plain `git rebase -i`
+  would flatten them, and a conflict a merge resolved would come back.
 - **A hit that is no secret**: keep it in the repo's private allowlist,
   `<common git dir>/secrets-allow-private`, which git never tracks. The refusal prints
   the line to add for each hit: path, rule and fingerprint (`sha256:` and 16 hex digits
@@ -191,8 +194,13 @@ pushed), the remote rejects the push, and the push says to take them first: `git
 `moxi doctor loadout`'s `push` row reads the push without reaching the remote: `off`
 without repo or secrets or with the folder in no git work tree, `ok` saying never
 pushed, how many commits ahead of the remote, or that the remote has every commit, and
-`warn` when the last push was refused or failed, with its line, or when the remote's
-branch, as last fetched, has commits this clone lacks, with the pull as its fix.
+`warn` when the last push was refused or failed, or when the remote's branch, as last
+fetched, has commits this clone lacks, with the pull as its fix. After a refusal the row
+counts the hits rather than naming each (`refused: not pushed: 132 hits in 10 commits
+(129 in file lines, 3 in messages)`), and its fix says what clears them: fix the staged
+files, rewrite the commits (`git rebase -i --rebase-merges <upstream>`), or keep a hit
+that is no secret in the private allowlist; `moxi loadout push` then names each hit and
+its allowlist line.
 
 The push runs where repo's committer runs. repo calls Windows and macOS untested, and
 so the push is untested there too.
