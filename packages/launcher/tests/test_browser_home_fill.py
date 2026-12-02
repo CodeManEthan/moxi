@@ -330,12 +330,12 @@ def test_another_harness_the_last_launch_ran_fills_first_and_clear_takes_the_for
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Codex").click()
-    expect(chip).to_have_text(re.compile(r"^codex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     page.keyboard.press("Escape")
     body = launch(page, piece, "say the word codex")
     assert body["values"]["harness"] == "codex", body
     piece = kit.open_home(page)
-    expect(chip).to_have_text(re.compile(r"^codex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     expect(item(piece)).to_have_text("Harness▾")
     listed = open_list(piece)
     expect(listed.locator("[data-fill]")).to_have_text(["HarnesscodexClear"])
@@ -344,14 +344,14 @@ def test_another_harness_the_last_launch_ran_fills_first_and_clear_takes_the_for
     expect(piece.locator('.said [data-line="started"]')).to_be_visible()
     open_list(piece).get_by_role("button", name="Clear Harness").click()
     expect(item(piece)).to_have_count(0)
-    expect(chip).to_have_text(re.compile(r"^claude · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model\s*▾$"))
 
 
 def pick_harness(piece, label: str) -> None:
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text=label).click()
-    expect(chip).to_have_text(re.compile(rf"^{label.lower()} · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(rf"^{label.lower()} · default model\s*▾$"))
     piece.page.keyboard.press("Escape")
 
 

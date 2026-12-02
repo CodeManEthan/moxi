@@ -267,7 +267,7 @@ def test_home_opens_with_no_preset_and_a_project_picked_applies_none(page):
     # proj-a has a project preset of its own; Home opens with none applied all the same.
     expect_faces(piece, "none", "none")
     kit.assert_colour(trigger(piece, "project").locator(".p"), "text-dim")
-    expect(piece.locator(".chip")).to_have_text("Clclaude · default model▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · default model▾")
     # A project picked on the line moves the line and applies none.
     pick_place(piece, "proj-b")
     pick_place(piece, "proj-a")
@@ -275,10 +275,10 @@ def test_home_opens_with_no_preset_and_a_project_picked_applies_none(page):
     # A project preset applies only when picked; a project picked then takes it off.
     pick_preset(piece, "project", "project:proj-a")
     expect_faces(piece, "proj-a", "none")
-    expect(piece.locator(".chip")).to_have_text("Clclaude · sonnet · low▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · sonnet · low▾")
     pick_place(piece, "proj-b")
     expect_faces(piece, "none", "none")
-    expect(piece.locator(".chip")).to_have_text("Clclaude · default model▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · default model▾")
     piece.locator("textarea").fill("say the word none")
     body = press(page, piece)
     assert "seat" not in body and "project_preset" not in body, body
@@ -389,7 +389,7 @@ def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command
     # The seat's home is the line's place now.
     expect(piece.locator(".where .face")).to_have_text("proj-b▾")
     expect_faces(piece, "none", "planner")
-    expect(piece.locator(".chip")).to_have_text("Clclaude · opus · high▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · opus · high▾")
     expect(piece.locator(".opt")).to_have_text("Options")
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     expect(piece.locator('[data-line="preset"]')).to_have_count(0)
@@ -407,7 +407,7 @@ def test_a_preset_picked_is_named_in_the_launch_and_its_values_reach_the_command
     pick_place(piece, "proj-a")
     expect(piece.locator(".where .face")).to_have_text("proj-a▾")
     expect_faces(piece, "none", "planner")
-    expect(piece.locator(".chip")).to_have_text("Clclaude · opus · high▾")
+    kit.expect_chip(piece.locator(".chip"), "claude · opus · high▾")
     piece.locator("textarea").fill("say the word planner again")
     body = press(page, piece)
     assert body["seat"] == "planner" and body["values"]["project"] == "proj-a", body

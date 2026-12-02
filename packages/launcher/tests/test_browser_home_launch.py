@@ -118,7 +118,7 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
     with ui_page.expect_response(lambda answer: answer.url.endswith(CATALOG)) as read:
         piece = kit.open_home(ui_page)
     chip = piece.locator(".chip")
-    expect(chip).to_have_text(re.compile(r"^Clclaude · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model\s*▾$"))
     expect(chip).to_have_css("font-family", re.compile("mono", re.I))
     # The chip is led by the harness's mark, named as the catalog names the harness.
     expect(chip.get_by_role("img", name=harnesses.display_name("claude", env=ui_shell.env),
@@ -155,11 +155,11 @@ def test_the_chip_says_the_harness_the_model_and_the_effort_as_its_menu_sets_the
         menu.locator(f'[data-list="{name}"] .row', has_text=re.compile(f"^\\W*{label}$")).click()
 
     pick("model", "sonnet")
-    expect(chip).to_have_text(re.compile(r"^Clclaude · sonnet\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · sonnet\s*▾$"))
     pick("effort", "medium")
-    expect(chip).to_have_text(re.compile(r"^Clclaude · sonnet · medium\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · sonnet · medium\s*▾$"))
     pick("model", "Default")
-    expect(chip).to_have_text(re.compile(r"^Clclaude · default model · medium\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · default model · medium\s*▾$"))
     # The menu stays open through the picks; the launch carries them.
     expect(menu).to_be_visible()
     pick("model", "opus")
@@ -182,10 +182,10 @@ def test_a_typed_model_name_and_another_harness_show_on_the_chip(fake, ui_page):
     expect(field).to_be_focused()
     field.fill("claude-test-model-1")
     field.press("Enter")
-    expect(chip).to_have_text(re.compile(r"^Clclaude · claude-test-model-1\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^claude · claude-test-model-1\s*▾$"))
     # Codex has no effort and offers no model names: `Default`, and the field.
     menu.locator('[data-list="harness"] .row', has_text="Codex").click()
-    expect(chip).to_have_text(re.compile(r"^Cxcodex · default model\s*▾$"))
+    kit.expect_chip(chip, re.compile(r"^codex · default model\s*▾$"))
     expect(menu.locator('[data-list="effort"]')).to_have_count(0)
     assert menu.locator('[data-list="model"] .row .name').all_inner_texts() == ["Default", "older…"]
     expect(menu.locator('[data-list="harness"] .row[data-current="true"] .name')).to_have_text("Codex")
