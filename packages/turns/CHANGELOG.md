@@ -2,6 +2,21 @@
 
 ## 0.2.11 (unreleased)
 
+- A reporting child is told that its report is checked when it stops: the duty line says
+  so, and `moxi turns report` answers `report held: the check runs when you stop. Stop
+  now.` in place of `held for check`, which children read as a failure and resent.
+- A Claude Code run nobody attends runs the full endpoint (`moxi-turns-endpoint
+  --headless`) in place of the guards-only one: its listeners, its Stop, a reporting
+  child's check and callers all reach it, and only question mode stays out. The runner
+  is 0.3.11. `--guards-only` is still taken and runs the same way. In a `claude -p` run a
+  reporting child's duty line goes with its first prompt, since its start context comes
+  too late.
+- A child's report may go to its caller (`MOXI_TURNS_REPORT`'s target `caller`, no parent
+  needed): the child's endpoint keeps the invocation's end in turns' state folder before
+  its stop passes, and `turns.kept_report(invocation, session_id=...)` reads it.
+- A child's report placed into a held prompt just as the hold's wait ran out no longer
+  goes missing: the invocation's end and the placement are one step, so the hold sees
+  both or neither.
 - Claude's runner is 0.3.10 so installing this release replaces the 0.3.9 cache with
   the runner that enforces launch run limits.
 - Every time turns shows follows the core time zone and clock settings: the panel's

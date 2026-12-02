@@ -48,6 +48,9 @@ MAX_ROWS = 10
 #: scratch launch, and a fork launch, which copies another session's whole transcript.
 SCRATCH = "scratch"
 FORK = "fork"
+#: The launch kind default search also leaves out, with forks: a child preset's launch
+#: (the subconscious, a chat recall), which recalls from the other sessions.
+CHILD = "child"
 
 
 class Row(NamedTuple):
@@ -298,7 +301,7 @@ def _cap(limit: int) -> int:
     return max(0, min(int(limit), MAX_ROWS))
 
 
-__all__ = ["MAX_ROWS", "SCRATCH", "FORK", "Row", "Listed", "row", "every_row", "write_start",
-           "write_identity",
+__all__ = ["MAX_ROWS", "SCRATCH", "FORK", "CHILD", "Row", "Listed", "row", "every_row",
+           "write_start", "write_identity",
            "write_late_identity", "write_read", "relabel", "remove_unseen",
            "agent_sessions", "project_sessions"]

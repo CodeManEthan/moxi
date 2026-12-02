@@ -107,7 +107,7 @@ read = "use"
 [subconscious.chat.running_max]
 type = "int"
 default = 2
-doc = "The most chat recalls of one conversation running at once, 1 to 5; a new one hurries the oldest past it."
+doc = "The most chat recalls of one conversation running at once, 1 to 5; past it a call starts none."
 read = "use"
 
 [subconscious.chat.drop_after_s]
@@ -119,7 +119,7 @@ read = "use"
 [subconscious.chat.model]
 type = "string"
 default = ""
-doc = "The model a chat recall's agent runs on; empty means the harness's default."
+doc = "Not read: a chat recall runs the launcher's chat-recall child preset, whose model row picks its model."
 read = "use"
 
 [recall.scope]

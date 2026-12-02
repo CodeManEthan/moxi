@@ -24,6 +24,18 @@
   which a later read keeps once the worktree is gone. A session read before has none
   until `moxi memory reindex`.
 
+- A chat recall is the launcher's `chat-recall` child preset, which memory now ships
+  beside the subconscious: the recall tool launches it with the launcher's
+  `launch_child` (interface 5) and reads its checked report back with `wait_report`,
+  through turns. memory starts no session for it and reads no harness output. The
+  headless route, the fence and its probe (`recall_fence`, `subconscious/chat/fence.json`)
+  are gone; the tool's `skipped` reasons `no-harness` and `fence` with them. A piece's id
+  is the launch's request id. Change chat recall's tools, limits or model in
+  `[defaults.child.chat-recall]`; `subconscious.chat.model` is no longer read.
+- The subconscious preset runs headless where slots don't (`target = ["slot",
+  "headless"]`) and has run limits of its own, 60 seconds and 8 tool calls a turn.
+- Default search leaves out sessions of the launch kind `child` (the subconscious, a chat
+  recall) as it does forks; `--forks` finds them.
 - Every time memory shows a person follows the core's time settings, `time.zone` and
   `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
   doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or

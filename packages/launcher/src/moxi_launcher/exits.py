@@ -80,7 +80,7 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc
 
-from . import (catalog, first, fork, headless, job, quiet, recycle, relaunch, slots,
+from . import (catalog, first, fork, job, quiet, recycle, relaunch, slots,
                store, target)
 
 #: What each verdict exits with.
@@ -168,7 +168,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
               dry_run: bool = False, clock: Callable[[], float] = time.monotonic,
               sleep: Callable[[float], None] = time.sleep) -> Result:
-    """End a plain harness's recorded process tree at once with `headless.end_tree`, on
+    """End a plain harness's recorded process tree at once with `moxi.proc.end_tree`, on
     any target. A plain launch has no turns session, so nothing reads whether it is
     mid-turn."""
     return end_process_tree(conn, row, dry_run=dry_run, clock=clock, sleep=sleep)
@@ -205,7 +205,7 @@ def end_process_tree(conn: sqlite3.Connection, row: store.LaunchRow, *,
              "can't be read",),
             data={**data, "outcome": "dry-run"})
     try:
-        headless.end_tree(root)
+        proc.end_tree(root)
         deadline = clock() + PLAIN_STOP_S
         alive = proc.alive(root)
         while alive:

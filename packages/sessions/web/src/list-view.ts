@@ -164,7 +164,7 @@ const STYLES = css`
          padding: 5px 2px; }
   .grp .gk { color: var(--moxi-text-dim); padding-top: 7px; }
   .grp .gl { grid-column: 2; min-width: 0; }
-  moxi-ui-row[open] + moxi-ui-row { border-top: 1px solid var(--moxi-border); padding-top: 3px; }
+  moxi-ui-row[open] + moxi-ui-row { padding-top: 3px; }
   .do { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
   .do:hover:not(:disabled) { text-decoration: underline; }
   /* A row opened in place: label, what it says, and an act at the right end. */

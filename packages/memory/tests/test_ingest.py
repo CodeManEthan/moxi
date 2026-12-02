@@ -205,7 +205,7 @@ def put_headless_line(sid):
     with recalls.session_lock("chat-kiosk-approver-1530"):
         recalls.put_line("chat-kiosk-approver-1530", {
             "recall": "c1", "state": recalls.OPEN, "harness": "claude",
-            "start": recalls.CHAT, "route": recalls.HEADLESS, "headless_session": sid})
+            "start": recalls.CHAT, "route": "headless", "headless_session": sid})
 
 
 def headless_agent():

@@ -25,9 +25,8 @@ again only when the reason changes. A session stamped `SUBCONSCIOUS_FORK_ENV` is
 recall's fork: no recall starts in it.
 
 **A new recall (`begin`).** Under the session's subconscious lock it sets every recall of
-the session still running `hurried` (but the newest `keep_running`, which a chat recall
-passes and the terminal recall leaves at 0), starts the detached starter (`spawn_starter`) for
-the child, `moxi-memory-subconscious`, with the session and the recall's id, and writes
+the session still running `hurried` (but the newest `keep_running`, 0 unless a caller
+passes it), starts the detached starter (`spawn_starter`) for the child, `moxi-memory-subconscious`, with the session and the recall's id, and writes
 the new recall's record, state `starting`, naming the starter as the recall's holder
 (`moxi_memory.recall_holder`) and holding everything its child runs on: the prompt's
 text or the topic, its senders and the subconscious settings the caller holds. It
@@ -79,9 +78,6 @@ STAMPS = (SUBCONSCIOUS_ENV, SUBCONSCIOUS_ROUTE_ENV, SUBCONSCIOUS_FORK_ENV)
 #: The routes: a fork inside the session through turns.
 SUBAGENT = "subagent"
 ROUTES = (SUBAGENT,)
-#: The route of a chat recall: a fresh headless launch per recall, through the launcher's
-#: interface 4. No launch value names it; only a chat's `recall` call starts it.
-HEADLESS = recalls.HEADLESS
 #: Why a session's subconscious can't run.
 NO_FORK = "no turns fork in this session"
 UNKNOWN_ROUTE = "the launch's route {route!r} is not one of " + ", ".join(ROUTES)
@@ -202,13 +198,11 @@ def new_id() -> str:
 def begin(session_id: str, harness: str | None, *, start: str, text: str,
           senders, settings: Mapping[str, object], cwd: str | None,
           notes_dir: str | None, route_name: str, keep_running: int = 0,
-          lock_s: float | None = None, chat: Mapping[str, object] | None = None,
-          now: float | None = None, spawn=None) -> dict:
+          lock_s: float | None = None, now: float | None = None, spawn=None) -> dict:
     """Write a new recall's record, hurrying the session's running ones but the newest
     `keep_running`, start its child and return the record. `lock_s` bounds the wait for
     the session's lock (`moxi.files.LockTimeout` past it, with nothing written; None
-    waits as long as it takes). `chat` holds a chat recall's own record fields
-    (`context`, `call`). See the module's docstring."""
+    waits as long as it takes). See the module's docstring."""
     from . import recall_holder
 
     recall_id = new_id()
@@ -227,8 +221,7 @@ def begin(session_id: str, harness: str | None, *, start: str, text: str,
             "senders": list(senders or ()), "settings": dict(settings), "cwd": cwd,
             "notes_dir": notes_dir, "route": route_name, "tools": 0, "answered": False,
             "rounds": 0,
-            "holder": None if failed else recall_holder.holder(pid),
-            **{k: v for k, v in (chat or {}).items() if k in CHAT_FIELDS}}, now=now)
+            "holder": None if failed else recall_holder.holder(pid)}, now=now)
     if failed is not None:
         record = lose_spawn(session_id, recall_id, failed) or record
     return record
@@ -247,10 +240,6 @@ def lose_spawn(session_id: str, recall_id: str, error: str) -> dict | None:
             "reason": SPAWN, "error": error, "start": known.get("start"),
             "head": recalls.head(known.get("text") or ""), "route": known.get("route")})
     return record
-
-
-#: The record fields only a chat recall's `begin` writes.
-CHAT_FIELDS = ("context", "call")
 
 
 #: The flag that runs `moxi-memory-subconscious` as the detached starter.
@@ -394,7 +383,7 @@ def reset_asked(session_id: str) -> None:
 
 __all__ = ["SUBCONSCIOUS_ENV", "SUBCONSCIOUS_ROUTE_ENV", "SUBCONSCIOUS_FORK_ENV",
            "STAMPS", "route_stamp", "AUTOMATIC", "ON_DEMAND", "MODES", "SUBAGENT",
-           "HEADLESS", "CHAT_FIELDS", "ROUTES", "NO_FORK", "UNKNOWN_ROUTE", "SLOT_MOVED",
+           "ROUTES", "NO_FORK", "UNKNOWN_ROUTE", "SLOT_MOVED",
            "CODEX", "IN_FORK", "is_fork", "offers_fork", "USER", "USER_AND_COMMS",
            "SCRIPT", "ASKED", "SPAWN", "mode",
            "counts", "route", "subconscious_settings", "settings_keys",

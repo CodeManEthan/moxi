@@ -36,8 +36,8 @@ fork's calls before the fork's id is written are judged by its own record
 (`moxi_memory.recall_guard`, "Knowing its fork").
 
 A route (`Route`) asks turns for the rounds; `moxi_memory.recall_route` holds the
-subagent route's. A route that keeps more on a settled round's entry (the headless
-route's request id and cost) gives it by `round_fields`.
+subagent route's. A route that keeps more on a settled round's entry gives it by
+`round_fields`.
 
 Standard library at import; turns' result values are imported at use.
 """
@@ -142,8 +142,8 @@ def is_last(recall, settings, round_number: int, *, now: float) -> bool:
 
 
 def round_fields(route) -> dict:
-    """What `route` keeps on a settled round's entry beyond its text (the headless
-    route's request id and cost); nothing for a route that keeps none."""
+    """What `route` keeps on a settled round's entry beyond its text; nothing for a
+    route that keeps none."""
     fields = getattr(route, "round_fields", None)
     return dict(fields()) if fields is not None else {}
 

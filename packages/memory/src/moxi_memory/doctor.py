@@ -56,9 +56,8 @@
   still `sending`, with how long it waited and comms' last refusal; the recalls whose
   child never ran or whose fork's id never came. `warn` for each of those. With the
   subconscious on in a live session it also says that a recall fork's permission asks
-  are refused. Last, the chat recall: off, or on with the reason none can start (`warn`)
-  and the fence record's outcome for the `claude` the launcher would start, a failed
-  part named (`warn`).
+  are refused. Last, the chat recall: off, or on with the reason none can start
+  (`warn`).
 
 No row writes anything: the index is opened to read, and the state store only when it
 is there.
@@ -637,27 +636,17 @@ def _config_losses(lines: list[dict]) -> list[dict]:
 def _chat(config) -> tuple[str, bool]:
     """The chat recall's part of the subconscious row, and whether it warns: off, or on
     with the reason none can start (its start checks, as the connector's `recall` tool
-    asks them) and the fence record's outcome for the `claude` the launcher would start."""
+    asks them)."""
     from . import recall_chat
 
     if not config["subconscious.chat.enabled"]:
         return (f"the chat recall is off ({CHAT_ON} turns it on)", False)
-    skip, ctx = recall_chat.checked(config)
-    if skip is not None and skip.reason != recall_chat.FENCE:
+    skip = recall_chat.why_not(config)
+    if skip is not None:
         return (f"the chat recall is on, but none can start: {skip.reason}"
                 f"{f' ({skip.detail})' if skip.detail else ''}", True)
-    verdict = ctx.verdict
-    outcome = verdict.outcome if verdict is not None else None
-    if outcome is None:
-        fence = ("the fence isn't probed yet for the claude the launcher would start; the "
-                 "first chat recall probes it")
-    elif outcome.passed:
-        fence = f"the fence passed for claude {outcome.version or '(no version)'}"
-    else:
-        return (f"the chat recall is on, but none can start: the fence failed for claude "
-                f"{outcome.version or '(no version)'}, part {outcome.part}: "
-                f"{outcome.detail}; it stands until claude changes", True)
-    return (f"the chat recall is on; {fence}", False)
+    return (f"the chat recall is on, as the launcher's {recall_chat.PRESET} child preset",
+            False)
 
 
 def _subconscious(*, config_in_error: bool, config=None, now: float | None = None) -> Row:

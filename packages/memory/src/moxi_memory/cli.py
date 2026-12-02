@@ -485,7 +485,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--scratch", action="store_true",
                    help="search sessions launched as scratch too")
     p.add_argument("--forks", action="store_true",
-                   help="search sessions launched as forks of another session too")
+                   help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
     p.add_argument("--json", action="store_true", help="print one JSON object")

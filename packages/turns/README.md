@@ -227,12 +227,12 @@ the table decides, except where a guard that is on didn't load: the runner then 
 what that guard covers by the same rules and reasons.
 
 A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
-Code says the session isn't interactive) is guarded too. The runner starts the endpoint
-with `--guards-only`, which loads the guards that are on, sends the table and answers the
-runner's guard questions, and does nothing else: no other module hears of the session, it
-gets no start context, and no caller can find it. With nobody watching, question mode is
-left out, and the removal, no-nested-agents and ask-step guards refuse a call when they
-can't check it in time. Such a run's first call often comes at once, so a call the rules
+Code says the session isn't interactive) runs the full endpoint too, started with
+`--headless`: its listeners hear the session, a caller finds it as any other, its Stop is
+asked, and a reporting child's check runs there. In a `claude -p` run the start context
+comes too late to reach the agent, so a reporting child's duty line goes with its first
+prompt. With nobody watching, question mode is left out, and the removal,
+no-nested-agents and ask-step guards refuse a call when they can't check it in time. Such a run's first call often comes at once, so a call the rules
 above would refuse waits up to 2 s for the endpoint's table before it is refused. A guard
 turned on during the run reaches the next run. An Agent SDK run is guarded only where its
 Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
@@ -350,20 +350,30 @@ and sends the report itself:
     moxi turns report --file report.md
 
 The command hands the text to the session's own endpoint, which holds it for the check
-(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
-it must hold (lines starting `<field>:`) and the references that must point to something
-real (`path`: a backticked path, relative to the child's folder; a module can register
-more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
-reason, up to `tries` times; after that the stop goes through and the report fails,
-loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
-through the report route a module registers in `moxi.turns.report_routes` (comms, for a
-session child), all before the stop goes through. A report that is exactly the
-nothing-found text is accepted and only logged.
+and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
+and the references that must point to something real (`path`: a backticked path, relative
+to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
+A failing report refuses the stop with the reason, up to `tries` times; after that the
+stop goes through and the report fails, loudly. A passing one is announced to the
+parent's endpoint and, once it answers, posted through the report route a module
+registers in `moxi.turns.report_routes` (comms, for a session child), all before the stop
+goes through. A report that is exactly the nothing-found text is accepted and only
+logged.
+
+A child may report to its caller instead (the stamp's target `caller`, with no parent
+needed): a module that launched it with no session of its own. Then nothing travels: the
+child's endpoint keeps the invocation itself and, before the stop goes through, writes its
+end to turns' state folder under the invocation's id: `passed` with the report's text,
+`nothing-found` or `failed` with none, and `child-gone` when the endpoint ends owing it.
+The caller reads it with `turns.kept_report(invocation, session_id=...)`, after the
+session has ended too, and removes it with `turns.ack(invocation, session_id=...)`.
 
     moxi turns reports [SESSION] [--json]
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
-`undeliverable`, `late`, `parent-gone`), with the stops each took.
+`undeliverable`, `late`, `parent-gone`, and `child-gone` for a caller's), with the stops
+each took.
 
 A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
 prompt goes on at once; `timed`, it waits up to its seconds and a later report is
@@ -531,7 +541,7 @@ the panel.
   the page server reads every session again within 30 s.
 - **Reading.** The list follows the shell's push channel as sessions start, turn and end,
   is read again when the tab is shown, and is redrawn once a minute for its day words.
-  A Claude Code run with no window (headless) has no caller socket and is not listed.
+  A Claude Code run with no window (headless) has a caller socket too and is listed.
 
 ### The sessions route
 
