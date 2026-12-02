@@ -54,8 +54,8 @@ from typing import Any
 
 from moxi import modules, times
 
-from . import (answering, corrections, folders, listing, log, pageacts, pointers,
-               questions, ruling)
+from . import (answering, corrections, folders, listing, log, pageacts, places,
+               pointers, questions, ruling)
 from . import settings as own_settings
 from . import telling
 from .errors import Refused, RoundsError, UnfencedTest
@@ -301,7 +301,7 @@ def notes_root() -> str | None:
         return None
     if root is None:
         return None
-    resolved = os.path.realpath(os.path.expanduser(str(root)))
+    resolved = os.path.realpath(places.expand_home(root))
     return resolved if os.path.isdir(resolved) else None
 
 
