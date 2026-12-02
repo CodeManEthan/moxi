@@ -8601,3 +8601,4 @@ comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "del
 comms	packages/comms/tests/test_page_notices.py	("104", "refused"), ("103", "delivered"), ("102", "queued"),	keep	delivered	delivered
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/tests/test_timed_schedule.py	return {"PATH": str(fakes.bin_dir), "HOME": str(tmp_path / "home"),	keep	HOME	HOME
