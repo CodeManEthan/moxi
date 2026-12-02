@@ -1,4 +1,5 @@
-"""moxi._win: private directories by access list, and Job Objects (Windows only).
+"""moxi._win: private directories by access list, and Job Objects, a memory limit's among
+them (Windows only).
 
 Off Windows the import is checked, and `Job.start`'s order with the Win32 calls faked.
 """
@@ -282,3 +283,100 @@ def test_is_below_normal_reads_this_process_priority_class(priority, said):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           check=True, creationflags=getattr(subprocess, priority))
     assert done.stdout.strip() == said
+
+
+# -- a job with a memory limit ---------------------------------------------------------------
+
+#: Starts a child that allocates in 16 MiB steps until a commit fails, catches the failure,
+#: touches `caught`, and sleeps holding what it has; the root sleeps too.
+CATCHER = """\
+import subprocess, sys, time
+caught = sys.argv[1]
+if len(sys.argv) == 2:
+    subprocess.Popen([sys.executable, __file__, caught, "child"])
+    time.sleep(60)
+held = []
+try:
+    while True:
+        held.append(bytearray(16 << 20))
+except MemoryError:
+    open(caught, "w").close()
+time.sleep(60)
+"""
+
+
+def job_plan():
+    from moxi import _cap
+
+    return _cap.CapPlan(_cap.Cap(128), "job", "Windows: a job object")
+
+
+def wait_for(path, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} did not appear"
+        time.sleep(0.02)
+
+
+@WINDOWS
+def test_a_run_job_ends_whole_when_a_child_commits_past_its_limit(tmp_path):
+    script = tmp_path / "catcher.py"
+    script.write_text(CATCHER)
+    caught = tmp_path / "caught"
+    outside = subprocess.Popen(SLEEPER)
+    try:
+        child = proc.spawn([sys.executable, str(script), str(caught)], cap=job_plan())
+        assert child.cap_job is not None
+        wait_for(caught, 60)
+        hit = time.monotonic()
+        assert child.wait(timeout=10) == _win.MEMORY_EXIT
+        assert time.monotonic() - hit < 2.0
+        assert child.cap_job.memory_ended
+        assert outside.poll() is None
+    finally:
+        outside.kill()
+        outside.wait()
+
+
+@WINDOWS
+def test_a_capped_runs_job_reads_its_limit_inside():
+    code = ("from moxi import proc; held = proc.capped_here(); "
+            "print(held.backend, held.kind, held.max_mib)")
+    done = proc.run([sys.executable, "-c", code], timeout_s=60, cap=job_plan())
+    assert done.stdout.decode().split() == ["job", "run", "128"], done.stderr.decode()
+
+
+def test_a_cap_jobs_name_carries_its_kind_and_pid():
+    assert _win.cap_job_name("run", 42) == "Local\\moxi-cap-run-42"
+    assert _win.cap_job_name("job", 7) == "Local\\moxi-cap-job-7"
+    with pytest.raises(ValueError):
+        _win.cap_job_name("pane", 7)
+
+
+#: Spawns a capped sleeper, prints its pid, and sleeps holding its job.
+MAKER = """\
+import sys
+from moxi import _cap, proc
+plan = _cap.CapPlan(_cap.Cap(128), "job", "Windows: a job object")
+child = proc.spawn([sys.executable, "-c", "import time; time.sleep(60)"], cap=plan)
+print(child.pid, flush=True)
+import time
+time.sleep(60)
+"""
+
+
+@WINDOWS
+def test_a_capped_jobs_processes_end_with_its_maker():
+    maker = subprocess.Popen([sys.executable, "-c", MAKER], stdout=subprocess.PIPE, text=True)
+    try:
+        held = proc.identity(int(maker.stdout.readline()))
+        assert held is not None and proc.alive(held)
+        maker.kill()  # TerminateProcess
+        maker.wait(timeout=10)
+        ended = time.monotonic()
+        while proc.alive(held):
+            assert time.monotonic() - ended < 2.0, "the capped child outlived its maker"
+            time.sleep(0.02)
+    finally:
+        maker.kill()
+        maker.wait()

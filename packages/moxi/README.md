@@ -103,8 +103,9 @@ commands:
   stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
-  (`ui[gateway]`). `--costs` also measures each module's daemons. `moxi doctor --clear
-  <module> <key>` removes a record a program left for the doctor.
+  (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
+  Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
+  record a program left for the doctor.
 - `moxi help [<command>|<module>]` prints the command list, or one command's or module's
   help.
 - `moxi version` prints the versions of `moxi` and the modules it sees.
@@ -209,6 +210,16 @@ module's process dies. A process started with an environment built from scratch 
 left the group is not reached. This holds with the command's output to a file (`output=`),
 or once its pipes close: with `capture=True`, a leftover that keeps stdout open keeps the
 run waiting until its timeout.
+
+A module that passes `moxi.proc.run` or `spawn` a memory cap (`cap=`) starts its command,
+on Linux with a systemd user manager, in a transient scope of that manager,
+`moxi-<name>-<12 hex>.scope` in `moxi-<group>.slice`, which ends when the process that
+started it ends; before each such start it ends any Moxi scope whose starter is gone and
+clears any that failed. A cap in the `tests` group sets that slice's MemoryMax to
+`memory_cap.tests_max_mib` as a runtime property, which a reboot clears. On Windows the
+command runs in a job object, and elsewhere under a watching process. Every cap ships
+off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
+names the backend this machine gets.
 
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 

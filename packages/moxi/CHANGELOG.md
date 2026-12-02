@@ -2,6 +2,34 @@
 
 ## 0.1.13 (unreleased)
 
+- `moxi.proc.run` and `spawn` take `cap=`, a memory cap: a `Cap` (MemoryMax,
+  MemorySwapMax, a MemoryHigh for a run only, its group, its kind, run or job, and its
+  unit's name) or a `CapPlan`. `cap_plan` picks the backend: a `systemd-run --user
+  --scope` in `moxi-<group>.slice` where a user manager delegates memory, a job object
+  with a memory limit on Windows, and elsewhere the watch, `moxi.capwatch`, which ends a
+  run's tree past its figure. The command keeps its own pid, and with `cap=None` nothing
+  changes. A cap that can't be made raises `CapError` and starts nothing.
+- A scope or watch is bound to the process that started it: a binder in the scope
+  (`moxi._bind`) ends the scope through `cgroup.kill` when that process ends, by any
+  death, and on Windows the capped job is kill-on-close. `reap()` ends any Moxi scope
+  whose starter is gone, before each capped start and from `moxi doctor --fix`.
+- `capped_here()` says which cap can end this process: a cgroup's `memory.max`, a job's
+  memory limit or a live watch. `capped_argv()` is a capped command line for a caller
+  that execs into it.
+- `moxi._win.Job` takes `memory_mib`: past it the whole job ends with `MEMORY_EXIT`,
+  even a process that caught the failed allocation. A cap's job is named
+  `Local\moxi-cap-<kind>-<pid>` (`cap_job_name`), so `cap_job_limit()` finds it from a
+  descendant even past a launcher's own job.
+- The core's settings gain `memory_cap.required`, `memory_cap.tests`,
+  `memory_cap.static_max_mib`, `memory_cap.dev_scopes`, `memory_cap.checks` and
+  `memory_cap.tests_max_mib`, read by `cap_policy()`, all false or 0 as shipped, so no cap
+  is on until your config turns it on. The core makes no cap of its own: a starter
+  passes one where its setting is on.
+- `moxi doctor moxi` shows the memory cap backend this machine gets and what it
+  measures, `required` and the caps that are on; on the scope backend the `tests`
+  group's figure and use, and any Moxi scope whose starter is gone. `moxi doctor --fix`
+  ends those.
+
 - `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
   descendant on every system, TERM first, then KILL after a grace, and signals nothing
   when the pid no longer names that process. `spawn`'s own end of a watched child that
