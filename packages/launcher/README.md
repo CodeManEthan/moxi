@@ -622,8 +622,9 @@ child waits for that end before it launches, and tells the parent `launch-failed
 the earlier child still runs. A child whose parent's endpoint crashed is ended the same
 way: crash discovery starts a detached `end-child` for each, and `moxi launcher doctor`
 names the `end-child` to run. A child's launch row records `child_of` (its parent's
-session id), `child` and `lifetime`; park leaves a child's slot alone, restore drops its
-entry, and crash discovery settles its slot, since nothing brings a child back.
+session id), `child` and `lifetime`; a caller's child with no parent records no
+`child_of`. Park leaves any child's slot alone, restore drops its entry, and crash
+discovery settles its slot, since nothing brings a child back.
 
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets list child`
@@ -1119,9 +1120,8 @@ subagents, a draft and a read that failed. Each slot gets one line:
   first, if you want it ended before the reboot.
 - The session park itself runs in is recorded `not-exited: the session running park` and
   left for you to exit.
-- A launch an older memory made as a recall's slot fork is listed `a recall's fork,
-  which memory ends; left alone`: it is neither exited nor reserved, and no entry brings
-  it back.
+- A child session is listed `a child session, which the launcher ends; left alone`: it
+  is neither exited nor reserved, and no entry brings it back.
 - A live run the launcher did not launch is `left alone`; a session launched into a
   terminal is listed `not in a slot; left running`; a slot taken by something else since
   park found it is `changed; left alone`; a slot another holder holds is `held by H; left
@@ -1147,9 +1147,8 @@ launch's too. Sessions go one at a time, in slot order, each with one line:
   `comms is offline` when the comms daemon is not up yet. The entry and reservation stay;
   run restore again.
 - A session resumed some other way since is marked restored, and its slot let go.
-- An entry for a launch an older memory made as a recall's slot fork, parked before park
-  left them out, is `dropped` (`a recall's fork, which nothing brings back`): its slot is
-  let go, and it doesn't count against the exit status.
+- An entry for a child session is `dropped` (`a child session, which nothing brings
+  back`): its slot is let go, and it doesn't count against the exit status.
 
 A launch that fails after it was placed takes the reservation again, so the entry stays
 open; if something took the slot in between, the entry is closed and the line names the
@@ -1168,9 +1167,8 @@ still going when its tmux server went down reads `crashed`. Before any launch in
 and at the start of park, restore and unpark, the launcher turns each crashed slot whose
 last launch was its own into a park entry with a reservation, so no fresh launch takes the
 slot and `restore` brings the session back; a resume of the session, or a relaunch
-repair, runs this before it chooses a slot. A crashed slot whose last launch was an
-older memory recall's slot fork is settled
-instead, since nothing brings one back. A launch that names such a slot is refused
+repair, runs this before it chooses a slot. A crashed slot whose last launch was a child
+session is settled instead, since nothing brings one back. A launch that names such a slot is refused
 `held by park-<id>`, with the hint to restore or unpark it. A Codex session quit by hand
 in the two minutes before an unplanned shutdown, and a run whose window was killed by
 hand, read crashed too; unpark them.

@@ -7,6 +7,12 @@
   its next turn, carrying the firing's invocation, and the child's report duty moves to
   it when that turn starts. A child whose endpoint can't be reached is ended and launched
   anew. `launch_child` refuses one with no parent (`child-no-parent`).
+- `fork.recall_fork` is removed: a launch that carries memory's old recall fork stamp is
+  an ordinary launch to park, restore, crash discovery and exit. A caller's child
+  launched with no parent counts as a child session there (`fork.child_launch` reads its
+  `child` mark as well as `child_of`): park leaves it alone, restore drops its entry and
+  crash discovery settles its slot. Park's line for a child reads `a child session, which
+  the launcher ends; left alone`.
 
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
