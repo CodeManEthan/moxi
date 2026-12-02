@@ -18,7 +18,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, subscribe } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
 
 import { go } from "./go.ts";
 import {
@@ -118,7 +118,7 @@ export class LauncherRunning extends LitElement {
   #go(event: MouseEvent, where: Place): void {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    go(where);
+    go(where, { navigate, setAddress });
   }
 }
 

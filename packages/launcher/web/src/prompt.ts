@@ -222,7 +222,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, installed, subscribe } from "/m/ui/client.js";
+import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
 import {
   boxAddress, NOTHING_TO_RESUME, PAST_LABEL, pastLine, resumePlace, resumeWords, sessionRead,
 } from "./address-model.ts";
@@ -1980,7 +1980,7 @@ export class LauncherPrompt extends LitElement {
     if (event !== null && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event?.preventDefault();
     this.menu = "";
-    go(where);
+    go(where, { navigate, setAddress });
   }
 
   #closePalette = (): void => {
@@ -3594,7 +3594,7 @@ export class LauncherPrompt extends LitElement {
     return html`${around[0]}<a href=${address} @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      go({ module: "ui", route: address });
+      go({ module: "ui", route: address }, { navigate, setAddress });
     }}>${LAUNCHES_LIST}</a>${around[1]}`;
   }
 

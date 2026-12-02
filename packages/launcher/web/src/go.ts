@@ -3,22 +3,31 @@
 // Launches list, or the list) written in place of Home's own, which the shell takes as the
 // same page, with a `hashchange` to tell the list, which a written address does not send.
 // Where Home is not the page shown, an address on Home is gone to as any other page.
+//
+// The caller passes the client's `navigate` and `setAddress` from its own import, so each
+// component's script imports the shared client once.
 
-import { navigate, setAddress } from "/m/ui/client.js";
+import type { navigate, setAddress } from "/m/ui/client.js";
 
 import { onHome } from "./running-model.ts";
 import type { Place } from "./running-model.ts";
 
-/** Goes to `where`. */
-export function go(where: Place): void {
+/** The client's two ways to go somewhere. */
+export interface Moves {
+  navigate: typeof navigate;
+  setAddress: typeof setAddress;
+}
+
+/** Goes to `where` through `moves`. */
+export function go(where: Place, moves: Moves): void {
   if (onHome(where)) {
     try {
-      setAddress(where.module, where.route);
+      moves.setAddress(where.module, where.route);
       dispatchEvent(new HashChangeEvent("hashchange"));
       return;
     } catch {
       // Home is not the page shown.
     }
   }
-  navigate(where.module, where.route);
+  moves.navigate(where.module, where.route);
 }
