@@ -2,6 +2,9 @@
 
 ## 0.2.11 (unreleased)
 
+- Claude's runner labels a fork in the agent list with the name its request gives, and
+  with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
+  names none, where it said `subconscious`. The runner is 0.3.12.
 - A reporting child that lives with its parent takes each later brief as a turn of its
   own: `deliver` takes `invocation`, the endpoint puts the duty line ahead of the text,
   and the child's report duty moves to that invocation when its turn starts, with a
