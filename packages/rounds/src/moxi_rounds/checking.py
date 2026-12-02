@@ -728,9 +728,9 @@ class LockLimits:
     them at every poll of its wait: calling it gives a `check_line.Limits`.
 
     Built from the settings the verb already read (`first`), it loads them again
-    (`load`, `settings.load` when None) only when the file `first` was read from has
-    changed size, modification time or inode since the last load, so a call with no
-    change costs one stat; the first call loads once. A file that has gone away is a
+    (`load`; when None, the file `first` was read from, through rounds' whole loader)
+    only when that file has changed size, modification time or inode since the last
+    load, so a call with no change costs one stat; the first call loads once. A file that has gone away is a
     change, and its defaults stand. A load that raises `moxi.config.ConfigError` (the
     file doesn't parse, or holds a value rounds refuses) gives the last good figures
     with `problem` set to the error's words, until a load succeeds. Settings read from
@@ -738,9 +738,15 @@ class LockLimits:
 
     def __init__(self, first, *, load: Callable[[], object] | None = None):
         self._file = getattr(first, "file", None)
-        self._load = load or own.load
+        self._load = load or self._load_file
         self._stamp: tuple | None = _UNREAD
         self._last = lock_limits(first)
+
+    def _load_file(self):
+        """rounds' settings as the file the first settings came from gives them now."""
+        from moxi import config
+
+        return own.check(config.load(own.MODULE, own.schema(), path=self._file))
 
     def __call__(self) -> check_line.Limits:
         from moxi import config
