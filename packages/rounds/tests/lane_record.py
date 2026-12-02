@@ -48,9 +48,18 @@ class MachinesRecord:
         self.path.write_text(text, encoding="utf-8")
 
     def machine(self, name: str):
-        from moxi_machines import api
+        return machines_api().machine(name)
 
-        return api.machine(name)
+
+def machines_api():
+    """machines' API at the interface rounds reads, loaded the way rounds loads it; a
+    test fails here when machines can't be loaded."""
+    from moxi import modules
+    from moxi_rounds import settings
+
+    found = modules.load(settings.MACHINES, interface=settings.MACHINES_INTERFACE)
+    assert found.ok, found.reason
+    return found.api
 
 
 def lane_of(machine, shared_lock: str | None = None) -> dict:

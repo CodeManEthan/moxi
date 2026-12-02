@@ -22,7 +22,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_rounds import check_line, checking, frames, paths, sending, serving
 from moxi_rounds.errors import RoundsError
 
-from lane_record import MachinesRecord, lane_of
+from lane_record import MachinesRecord, lane_of, machines_api
 
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="POSIX signals: Windows ends the run's job at once")
@@ -170,10 +170,8 @@ def test_the_session_is_machines_words_with_the_two_server_alive_settings(fenced
     assert options == ["BatchMode=yes", "ConnectTimeout=3", "ControlMaster=no",
                        "ControlPath=none", "ServerAliveInterval=15", "ServerAliveCountMax=4"]
     assert words[-2:] == ["far", "C:\\Moxi\\moxi.exe rounds serve"]
-    from moxi_machines import api
-
-    assert words == api.ssh_argv(machine, "C:\\Moxi\\moxi.exe rounds serve",
-                                 options=sending.SESSION_OPTIONS)
+    assert words == machines_api().ssh_argv(machine, "C:\\Moxi\\moxi.exe rounds serve",
+                                            options=sending.SESSION_OPTIONS)
     assert sending.probe_argv(lane_of(machine))[-1] == (
         "C:\\Moxi\\moxi.exe rounds serve --probe")
 
@@ -330,9 +328,7 @@ def test_an_unreachable_lane_says_what_failed(lane, work, tmp_path, code, err, w
     assert caught.value.reason.startswith("lane far: ")
     assert words in caught.value.reason and err in caught.value.reason
     if code == 255:
-        from moxi_machines import api
-
-        found = api.unreached(lane.table["machine"], stderr=err)
+        found = machines_api().unreached(lane.table["machine"], stderr=err)
         assert caught.value.reason == f"lane far: {found.reason}"
         assert caught.value.fix == found.fix
     elif code == 127:
