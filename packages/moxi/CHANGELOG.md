@@ -2,6 +2,9 @@
 
 ## 0.1.13 (unreleased)
 
+- The catalogue lists remote, which runs commands on recorded machines in work
+  directories that clean up even when the sender stops. The module is marked
+  `unreleased`, and the catalogue's version is 10.
 - `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
   descendant on every system, TERM first, then KILL after a grace, and signals nothing
   when the pid no longer names that process. `spawn`'s own end of a watched child that

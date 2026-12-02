@@ -21,6 +21,7 @@ members = [
     "moxi-notes",
     "moxi-projects",
     "moxi-publishing",
+    "moxi-remote",
     "moxi-repo",
     "moxi-rounds",
     "moxi-secrets",
@@ -1379,6 +1380,33 @@ requires-dist = [
     { name = "packaging" },
 ]
 provides-extras = ["projects"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-remote"
+version = "0.1.0"
+source = { editable = "packages/remote" }
+dependencies = [
+    { name = "moxi" },
+    { name = "moxi-machines" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-machines", editable = "packages/machines" },
+]
 
 [package.metadata.requires-dev]
 dev = [

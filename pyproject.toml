@@ -7,57 +7,59 @@
 
 [tool.uv.workspace]
 members = [
-    "packages/moxi",
-    "packages/sessions",
-    "packages/turns",
     "packages/cache",
     "packages/comms",
-    "packages/usage",
-    "packages/moxi-dev",
-    "packages/launcher",
-    "packages/repo",
-    "packages/secrets",
-    "packages/projects",
-    "packages/slots",
-    "packages/services",
-    "packages/ui",
-    "packages/notes",
-    "packages/loadout",
-    "packages/tunnel",
     "packages/connector",
-    "packages/rounds",
-    "packages/publishing",
-    "packages/memory",
-    "packages/statusline",
     "packages/fleet",
+    "packages/launcher",
+    "packages/loadout",
     "packages/machines",
+    "packages/memory",
+    "packages/moxi",
+    "packages/moxi-dev",
+    "packages/notes",
+    "packages/projects",
+    "packages/publishing",
+    "packages/remote",
+    "packages/repo",
+    "packages/rounds",
+    "packages/secrets",
+    "packages/services",
+    "packages/sessions",
+    "packages/slots",
+    "packages/statusline",
+    "packages/tunnel",
+    "packages/turns",
+    "packages/ui",
+    "packages/usage",
 ]
 
 [tool.uv.sources]
 moxi = { workspace = true }
-moxi-sessions = { workspace = true }
-moxi-turns = { workspace = true }
 moxi-cache = { workspace = true }
 moxi-comms = { workspace = true }
-moxi-usage = { workspace = true }
-moxi-dev = { workspace = true }
-moxi-launcher = { workspace = true }
-moxi-repo = { workspace = true }
-moxi-secrets = { workspace = true }
-moxi-projects = { workspace = true }
-moxi-slots = { workspace = true }
-moxi-services = { workspace = true }
-moxi-ui = { workspace = true }
-moxi-notes = { workspace = true }
-moxi-loadout = { workspace = true }
-moxi-tunnel = { workspace = true }
 moxi-connector = { workspace = true }
-moxi-rounds = { workspace = true }
-moxi-publishing = { workspace = true }
-moxi-memory = { workspace = true }
-moxi-statusline = { workspace = true }
+moxi-dev = { workspace = true }
 moxi-fleet = { workspace = true }
+moxi-launcher = { workspace = true }
+moxi-loadout = { workspace = true }
 moxi-machines = { workspace = true }
+moxi-memory = { workspace = true }
+moxi-notes = { workspace = true }
+moxi-projects = { workspace = true }
+moxi-publishing = { workspace = true }
+moxi-remote = { workspace = true }
+moxi-repo = { workspace = true }
+moxi-rounds = { workspace = true }
+moxi-secrets = { workspace = true }
+moxi-services = { workspace = true }
+moxi-sessions = { workspace = true }
+moxi-slots = { workspace = true }
+moxi-statusline = { workspace = true }
+moxi-tunnel = { workspace = true }
+moxi-turns = { workspace = true }
+moxi-ui = { workspace = true }
+moxi-usage = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -76,29 +78,30 @@ dev = ["moxi-dev"]
 [tool.moxi-publishing]
 not-ready = [
     "moxi",
-    "moxi-sessions",
-    "moxi-turns",
     "moxi-cache",
     "moxi-comms",
-    "moxi-usage",
-    "moxi-dev",
-    "moxi-launcher",
-    "moxi-repo",
-    "moxi-secrets",
-    "moxi-projects",
-    "moxi-slots",
-    "moxi-services",
-    "moxi-ui",
-    "moxi-notes",
-    "moxi-loadout",
-    "moxi-tunnel",
     "moxi-connector",
-    "moxi-rounds",
-    "moxi-publishing",
-    "moxi-memory",
-    "moxi-statusline",
+    "moxi-dev",
     "moxi-fleet",
+    "moxi-launcher",
+    "moxi-loadout",
     "moxi-machines",
+    "moxi-memory",
+    "moxi-notes",
+    "moxi-projects",
+    "moxi-publishing",
+    "moxi-remote",
+    "moxi-repo",
+    "moxi-rounds",
+    "moxi-secrets",
+    "moxi-services",
+    "moxi-sessions",
+    "moxi-slots",
+    "moxi-statusline",
+    "moxi-tunnel",
+    "moxi-turns",
+    "moxi-ui",
+    "moxi-usage",
 ]
 ready = []
 check-workflow = "ci.yml"
