@@ -419,6 +419,21 @@ Each run sweeps, at its start, what earlier runs that were killed left behind: o
 directories this kit made, beside its own owner record, once no process holds that
 record's lock and the directory is over a minute old. It never touches anything else.
 
+Set `MOXI_TEST_SWEEP_KILLED=on` to also remove numbered pytest basetemps left by killed
+runs. The sweep removes one only when its `.lock` names a process that no longer runs and
+nothing in the folder's first two levels has changed for an hour. It keeps pytest's
+newest three, `pytest-current`'s target and every folder without a readable `.lock`.
+Unset, this extra removal is off and pytest's own retention stands.
+
+When a run uses moxi-ui's `ui_browser`, only that fixture's setup points Playwright's
+driver and browser at the run's owned `mx-*` directory; the process environment and
+`tempfile` cache are restored before another fixture or test runs. A `ram` run gives the
+browser a second owned directory on disk. The directory goes when the run ends, or at
+the next run's sweep after a killed run. Under `moxi remote run` without --system-temp,
+`mx-*` directories never hold the browser temp: an existing temp path
+inside a folder with a regular `moxi-work.marker` stays where it is, for that folder's
+removal to take.
+
 ## Timed tests
 
 A test marked `timed` asserts a wall-clock budget, which a busy machine breaks whatever
