@@ -2,6 +2,12 @@
 
 ## 0.1.5 (unreleased)
 
+- A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
+  refused `not-yet`: a later firing hands the running child its brief through turns as
+  its next turn, carrying the firing's invocation, and the child's report duty moves to
+  it when that turn starts. A child whose endpoint can't be reached is ended and launched
+  anew. `launch_child` refuses one with no parent (`child-no-parent`).
+
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with

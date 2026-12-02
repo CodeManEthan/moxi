@@ -546,7 +546,7 @@ the parent needs comms and turns, a `target` list none of whose places can run h
 (a slot where slots don't run, with no `headless` after it), a `brief_from`
 its module, and the modules in its own `requires`), a report to a parent the launch
 doesn't have (`child-no-parent`) or to a caller it doesn't have (`child-no-caller`), and
-a value this version can't run yet (`not-yet`). Each refusal names the child and hints
+a value this version can't run yet (`not-yet`; every value runs now). Each refusal names the child and hints
 `--leave-out child.NAME`. A child the launch leaves off is never checked. The launch row
 records each child on, with every key resolved, under `children` in its values.
 
@@ -603,7 +603,13 @@ to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. A caller's child with
-no parent ends with its first turn under `until-report` too. Each end runs `moxi
+no parent ends with its first turn under `until-report` too. A `with-parent` child (the
+default lifetime) lives until its parent's session ends: a later firing finds it running
+and hands it the brief through turns as its next turn, carrying the new invocation, so
+the child's report duty moves to that invocation when the turn starts and the earlier one
+runs to its own end. A child whose endpoint can't be reached is ended and launched anew,
+and a hand-in turns refuses ends the firing `launch-failed`. A caller's child with no
+parent can't live with one and is refused `child-no-parent`. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits
 without waiting for an active turn to end (a headless child's process tree is ended
 with the core's `moxi.proc.end_tree`), and a child already ended is left as it is. A

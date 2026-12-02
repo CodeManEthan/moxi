@@ -358,6 +358,12 @@ class FakeSession:
         self.turns.calls.append(("launched", invocation, launch, session_id))
         return self.turns.answer(invocation)
 
+    def deliver(self, text, *, by=None, invocation=None):
+        self.turns.calls.append(("deliver", text, invocation, by))
+        if self.turns.refuse_deliver:
+            raise RuntimeError(self.turns.refuse_deliver)
+        return SimpleNamespace(id="d-1")
+
     def invocation(self, invocation):
         self.turns.calls.append(("state", invocation))
         return self.turns.states.pop(0) if self.turns.states else {"state": "ended",
@@ -377,9 +383,11 @@ class FakeTurns:
         self.unknown = unknown
         self.state = state
         self.states: list = []
+        self.unreachable: set = set()
+        self.refuse_deliver: str | None = None
 
     def find(self, *, session_id):
-        return None if self.gone else FakeSession(self)
+        return None if self.gone or session_id in self.unreachable else FakeSession(self)
 
     def answer(self, invocation):
         if self.unknown:
@@ -502,6 +510,72 @@ def test_a_firing_launches_nothing_beside_an_earlier_child_that_still_runs(
         ending=lambda row: "not-exited")
     assert turns.calls[-1] == ("ended", "inv-9", "launch-failed",
                                "the earlier sub child (launch c1) could not be ended")
+
+
+# -- a child that lives with its parent ---------------------------------------------------
+
+
+def later_job(**over):
+    return job(child=child("sub", lifetime="with-parent", **over))
+
+
+def test_a_running_with_parent_child_takes_the_later_brief_as_its_next_turn(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, later_job(), launch=lambda j, b: pytest.fail("launched beside it"),
+        ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls == [("deliver", "look", "inv-9", "launcher"),
+                           ("launched", "inv-9", "c1", CHILD_SID)]
+
+
+def test_a_fresh_with_parent_childs_later_brief_carries_its_context(conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, later_job(start="fresh", context="prompt"),
+        launch=lambda j, b: pytest.fail("launched"))
+    [deliver] = [c for c in turns.calls if c[0] == "deliver"]
+    assert deliver[1] == ("Context from the session that started you:\nfix the bug\n\n"
+                          "look")
+
+
+def test_a_later_brief_the_child_refuses_ends_launch_failed(conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    turns.refuse_deliver = "invalid params"
+    run(turns, later_job(), launch=lambda j, b: pytest.fail("launched"),
+        ending=lambda row: pytest.fail("ended it"))
+    assert turns.calls[-1] == ("ended", "inv-9", "launch-failed",
+                               "the running sub child refused its next brief: invalid "
+                               "params")
+
+
+def test_a_with_parent_child_that_cant_be_reached_is_ended_and_a_new_one_launched(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1", lifetime="with-parent")
+    order = []
+    monkeypatch.setattr(live, "alive", lambda row: ("end", row.request_id) not in order)
+    turns = FakeTurns()
+    turns.unreachable = {CHILD_SID}
+    run(turns, later_job(), launch=lambda j, b: order.append("launch")
+        or firing.Launched("c9", "new-sid"),
+        ending=lambda row: order.append(("end", row.request_id)))
+    assert order == [("end", "c1"), "launch"]
+    assert turns.calls[-1] == ("launched", "inv-9", "c9", "new-sid")
+
+
+def test_a_with_parent_childs_first_firing_launches_it(conn):
+    parent(conn)
+    turns = FakeTurns()
+    run(turns, later_job(), launch=lambda j, b: firing.Launched("c9", CHILD_SID))
+    assert turns.calls == [("launched", "inv-9", "c9", CHILD_SID)]
 
 
 # -- a child still in its turn ------------------------------------------------------------

@@ -205,12 +205,17 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
     assert got.code == "child-key" and got.problem.startswith("model")
 
 
-@pytest.mark.parametrize("values, words", [
-    ({"lifetime": "with-parent"}, "lifetime"),
-])
-def test_a_value_not_built_yet_is_refused_not_yet(values, words):
-    got = refused({**RUNS, **values})
-    assert got.code == "not-yet" and words in got.problem, got.problem
+def test_a_child_that_lives_with_its_parent_is_taken():
+    child = check({**RUNS, "lifetime": "with-parent"})
+    assert child.settings["lifetime"] == "with-parent"
+    assert check({k: v for k, v in RUNS.items() if k != "lifetime"}).settings["lifetime"] \
+        == "with-parent"
+
+
+def test_a_value_not_built_yet_is_refused_not_yet(monkeypatch):
+    monkeypatch.setattr(children, "NOT_YET", {"lifetime": frozenset({"with-parent"})})
+    got = refused({**RUNS, "lifetime": "with-parent"})
+    assert got.code == "not-yet" and "lifetime" in got.problem, got.problem
     assert "--leave-out child.probe" in got.hint
 
 

@@ -17,7 +17,8 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    it never cuts a report that was accepted, then ends it (`end_child`), which revokes its
    granted sender before this firing's launch asks for its own. An earlier child still
    running once it was ended tells the parent `launch-failed`, and nothing launches
-   beside it;
+   beside it. A session child with `lifetime = "with-parent"` that still runs is not
+   ended: it takes this firing as its next turn (step 4);
 3. builds the brief (`children.build_brief`): a builder's None tells the parent
    `declined`, a builder that raises or overruns `launch-failed`;
 4. launches the child (`launch_child`): a child reporting to its parent is granted its
@@ -29,6 +30,13 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    `launch-failed`, its grant revoked;
 5. ends what it launched when the parent has gone or the invocation had already ended by
    then.
+
+A child that lives with its parent and still runs gets the brief through turns as its
+next turn (`hand_later`), carrying this firing's invocation: its endpoint puts the report
+duty line ahead of the brief and moves the duty to the new invocation when that turn
+starts, so the earlier invocation runs to its own end first. The parent is told
+`launched` with the running child's launch and session; a hand-in turns refuses tells
+`launch-failed`. A child whose endpoint can't be reached is ended and a new one launched.
 
 Each word to the parent is a turns call naming the parent by its session id. turns
 registers the invocation once every `prompt` row has answered, which may come after this
@@ -88,6 +96,8 @@ HELD_STEP_S = 3.0
 RUN_OPEN, FORCED = "run-open", "forced"
 #: The outcomes that are asked again within the grace.
 ASK_AGAIN = ("held", RUN_OPEN)
+#: The lifetime whose child takes each later firing as a turn of its own.
+WITH_PARENT = "with-parent"
 
 
 @dataclass(frozen=True)
@@ -693,6 +703,57 @@ def _end_earlier(turns: Any, job: Job, *, clock, sleep,
     return left
 
 
+def _lives_on(job: Job) -> bool:
+    """Whether the job's child is a session child that lives with its parent."""
+    return str(job.child.get("lifetime") or "") == WITH_PARENT \
+        and str(job.child.get("route") or "session") == "session"
+
+
+def _later_child(turns: Any, job: Job) -> tuple[store.LaunchRow, str] | None:
+    """The running child of a with-parent job, with the session id its turns endpoint
+    answers under, newest first; None when none runs or none can be reached."""
+    for row in sorted(_earlier(job), key=lambda r: r.created_at or "", reverse=True):
+        with contextlib.closing(store.connect(create=False)) as conn:
+            known = store.session_ids(conn, row.request_id)
+        sid = known[-1][0] if known else row.session_id
+        if not sid:
+            continue
+        try:
+            found = turns.find(session_id=sid)
+        except Exception:  # noqa: BLE001 -- an endpoint that can't be read is gone
+            found = None
+        if found is not None:
+            getattr(found, "close", lambda: None)()
+            return row, sid
+    return None
+
+
+def hand_later(turns: Any, job: Job, row: store.LaunchRow, session_id: str,
+               brief: str) -> Launched:
+    """Hand the brief to the running with-parent child `row` as its next turn, carrying
+    the job's invocation (turns' `deliver` with `invocation`); a fresh child's context
+    goes ahead of it as at its first turn. Raises `LaunchFailed` with turns' reason."""
+    fresh = str(job.child.get("start") or "fork") == "fresh"
+    text = first_turn(job, brief) if fresh else brief
+    try:
+        session_obj = turns.find(session_id=session_id)
+    except Exception as exc:  # noqa: BLE001 -- the hand-in's failure is the firing's end
+        raise LaunchFailed(f"the running {job.name} child can't be reached: {exc}") \
+            from exc
+    if session_obj is None:
+        raise LaunchFailed(f"the running {job.name} child's endpoint is gone")
+    try:
+        delivery = session_obj.deliver(text, by=BY, invocation=job.invocation)
+    except Exception as exc:  # noqa: BLE001 -- turns' refusal is the firing's end
+        raise LaunchFailed(f"the running {job.name} child refused its next brief: "
+                           f"{exc}") from exc
+    finally:
+        getattr(session_obj, "close", lambda: None)()
+    log.info("firing.handed-later invocation=%s child=%s launch=%s delivery=%s",
+             job.invocation, job.name, row.request_id, getattr(delivery, "id", None))
+    return Launched(row.request_id, session_id)
+
+
 def fire(invocation: str, *, turns: Any = None,
          launch: Callable[[Job, str], Launched] | None = None,
          ending: Callable[[store.LaunchRow], Any] | None = None,
@@ -725,7 +786,9 @@ def fire(invocation: str, *, turns: Any = None,
         return 0
     getattr(parent_obj, "close", lambda: None)()
     ending = ending or (lambda row: end_child(row, turns=turns))
-    left = _end_earlier(turns, job, clock=clock, sleep=sleep, ending=ending)
+    later = _later_child(turns, job) if _lives_on(job) else None
+    left = [] if later is not None else _end_earlier(turns, job, clock=clock, sleep=sleep,
+                                                     ending=ending)
     if left:
         _end_word(turns, job, LAUNCH_FAILED,
                   f"the earlier {job.name} child (launch {left[0].request_id}) could not "
@@ -745,6 +808,20 @@ def fire(invocation: str, *, turns: Any = None,
     if brief.outcome != children.BUILT:
         _end_word(turns, job, LAUNCH_FAILED, brief.reason, deadline=deadline, clock=clock,
                   sleep=sleep)
+        return 0
+    if later is not None:
+        try:
+            launched = hand_later(turns, job, later[0], later[1], brief.text or "")
+        except LaunchFailed as exc:
+            _end_word(turns, job, LAUNCH_FAILED, str(exc), deadline=deadline, clock=clock,
+                      sleep=sleep)
+            return 0
+        answer = tell(turns, job.parent,
+                      lambda s: s.launched(job.invocation, launched.request_id,
+                                           session_id=launched.session_id),
+                      deadline=deadline, clock=clock, sleep=sleep)
+        log.info("firing.launched invocation=%s child=%s launch=%s answer=%s later=true",
+                 invocation, job.name, launched.request_id, answer)
         return 0
     try:
         launched = (launch or (lambda j, text: launch_child(j, text, turns=turns)))(
@@ -837,8 +914,8 @@ def end(request_id: str) -> int:
 
 
 __all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "duty_of", "end",
-           "end_child", "end_grace_s", "end_orphaned_children", "fire",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "WITH_PARENT", "duty_of", "end",
+           "end_child", "end_grace_s", "end_orphaned_children", "fire", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
