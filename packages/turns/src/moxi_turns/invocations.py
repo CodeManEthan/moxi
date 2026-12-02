@@ -202,10 +202,12 @@ class Invocations:
             return inv.answer()
 
     def ended(self, invocation: str, end: str, reason: str | None = None, *,
-              by: str | None = None) -> dict[str, Any]:
+              by: str | None = None, tell: bool = True) -> dict[str, Any]:
         """An end reaching the endpoint. Answers `{taken, state, end}`: `taken` true when
-        this end is the invocation's end. Raises `ValueError` for an end not in
-        `ENDS`."""
+        this end is the invocation's end. With `tell` false an end taken is not handed to
+        `on_end` here: the caller decides it inside a step of its own (under its own
+        lock) and calls `tell_end` once that step is done. Raises `ValueError` for an end
+        not in `ENDS`."""
         if end not in ENDS:
             raise ValueError(f"{end!r} is not an end; use {', '.join(ENDS)}")
         with self._lock:
@@ -222,8 +224,17 @@ class Invocations:
                          f" ({inv.end})" if inv.end else "")
                 return {"taken": False, **inv.answer()}
             self._end(inv, end, reason, by)
-        self._tell([inv])
+        if tell:
+            self._tell([inv])
         return {"taken": True, **inv.answer()}
+
+    def tell_end(self, invocation: str) -> None:
+        """Hand an end taken with `tell` false to `on_end`, outside this lock."""
+        with self._lock:
+            inv = self._held.get(invocation)
+            if inv is None or inv.state != ENDED:
+                return
+        self._tell([inv])
 
     def launched(self, invocation: str, launch: str | None, *,
                  session_id: str | None = None) -> dict[str, Any]:

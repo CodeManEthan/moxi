@@ -11,6 +11,9 @@
 - A child's report may go to its caller (`MOXI_TURNS_REPORT`'s target `caller`, no parent
   needed): the child's endpoint keeps the invocation's end in turns' state folder before
   its stop passes, and `turns.kept_report(invocation, session_id=...)` reads it.
+- A child's report placed into a held prompt just as the hold's wait ran out no longer
+  goes missing: the invocation's end and the placement are one step, so the hold sees
+  both or neither.
 - Claude's runner is 0.3.10 so installing this release replaces the 0.3.9 cache with
   the runner that enforces launch run limits.
 - Every time turns shows follows the core time zone and clock settings: the panel's

@@ -892,20 +892,32 @@ class Endpoint:
         hold open: `while-running` hands it in as its own way; a late `with-prompt`
         report goes where its `late_report` says (`at-once` as `while-running`,
         `next-prompt` kept for the next prompt, `log` logged only). Ended or unknown:
-        logged, and goes nowhere. A hand-in the endpoint takes is settled at once."""
+        logged, and goes nowhere. A hand-in the endpoint takes is settled at once.
+
+        The invocation's end and the report's placement are one step under the
+        endpoint's lock, which a hold takes to end: a hold that runs out meanwhile sees
+        the report placed and the invocation `passed`, or neither. An end that came
+        first (the flight bound) leaves the report going nowhere."""
         with self._lock:
             if self._gone is not None:
                 return None
             state = self.invocations.state(invocation)["state"]
             hold = self._holds.get(invocation)
             meta = self._fired_meta.get(invocation)
-            into_hold = (state == turns_invocations.IN_FLIGHT and hold is not None
-                         and hold.open)
-            late = (state == turns_invocations.IN_FLIGHT and not into_hold
+            passed = False
+            if state == turns_invocations.IN_FLIGHT:
+                passed = self.invocations.ended(
+                    invocation, "passed", "placed with the prompt"
+                    if hold is not None and hold.open else "handed in", by="endpoint",
+                    tell=False)["taken"]
+                if not passed:
+                    state = self.invocations.state(invocation)["state"]
+            into_hold = (passed and hold is not None and hold.open)
+            late = (passed and not into_hold
                     and meta is not None and meta.delivery == "with-prompt"
                     and meta.late_report in ("next-prompt", "log"))
             d = None
-            if into_hold or state != turns_invocations.IN_FLIGHT or late:
+            if into_hold or not passed or late:
                 if into_hold:
                     hold.text = text
                 elif late and meta is not None and meta.late_report == "next-prompt":
@@ -918,9 +930,8 @@ class Endpoint:
                              meta.child if meta else "?", len(text))
                 d = self._new(kind, text, ref, by=by, senders=tuple(senders))
                 self._settle(d, started=Started(None), ended=Ended(None, "answer"))
-        if state == turns_invocations.IN_FLIGHT:
-            self.invocations.ended(invocation, "passed", "placed with the prompt"
-                                   if into_hold else "handed in", by="endpoint")
+        if passed:
+            self.invocations.tell_end(invocation)
         else:
             log.info("report.nowhere session=%s invocation=%s: it is %s; its text goes "
                      "nowhere (%d characters)", self.ledger.session_id, invocation, state,
