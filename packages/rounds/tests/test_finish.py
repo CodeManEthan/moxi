@@ -316,7 +316,7 @@ def test_a_held_lock_refuses_naming_its_holder_with_nothing_written(ready, repo)
     before = events(path)
     with pytest.raises(Refused) as refused:
         finishing.finish(ROUND, "B1", by="coder")
-    assert held.holder.line in refused.value.unmet[0].reason
+    assert held.holder.shown in refused.value.unmet[0].reason
     assert events(path) == before and lock_ref(repo) == held.blob
 
 
@@ -339,7 +339,7 @@ def test_a_dead_holders_lock_is_cleared_and_recorded_before_the_merge(ready, rep
 
     done = finishing.finish(ROUND, "B1", by="coder")
 
-    assert done.cleared == line
+    assert done.cleared == finish_lock.parse(line).shown
     kinds = [one["type"] for one in events(path)][-4:]
     assert kinds == ["lock.cleared", "finish.action", "finish.done", "round.closed"]
     (cleared,) = of_type(path, "lock.cleared")
@@ -852,4 +852,3 @@ def _blob(repo, text: str) -> str:
                           input=text, capture_output=True, text=True, env=repo.env(),
                           check=True)
     return done.stdout.strip()
-

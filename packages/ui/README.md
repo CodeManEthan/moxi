@@ -636,13 +636,23 @@ is declared, and the runner's rules.
 beside it. Its `ui_*` fixtures start a real shell over the installed modules
 (`ui_shell`), open signed-in browser contexts (`ui_page`), and run the contract check
 (`ui_component_check`) and the 360 px width check (`ui_width_check`) on a module's own
-components. The browser fixtures need the `testing` extra and a browser:
+components, and the clipped-text check (`ui_clip_check`) on its page. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
 docstring lists every fixture.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a
 test opens something of that module; a test that reads Home opens `/m/ui/` itself.
+
+The clipped-text check reads the page at 1280, 1440, 1920 and 390 px, each with the
+shell's band of pages hidden, shown, hidden again and shown again, and fails on each text
+or control the layout cuts off: part or all of it outside a box that clips it (a box
+that scrolls sideways included, since what is past its shown edge is out of sight),
+past the page's edge, or under a layer placed `absolute` that paints over it. It tells a
+deliberate overlay apart by what it is, never by what it covers: a layer placed `fixed`,
+a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
+role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
+less passes (`ellipsis_share`).
 
 A test presses a control through `ui_press(locator)`. While reads that decide a page's
 layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with

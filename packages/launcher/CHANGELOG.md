@@ -15,6 +15,10 @@
 - Home's Launches rows are led by their harness mark between the time and the name, name
   the harness by `harness_name`, and name each launch as the Sessions list names a session.
   The launch box's harness and model chip, and each harness in its menu, show the mark.
+- Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
+  so its trust screen does not hold the session or write a saved trust choice; an
+  explicit no-trust choice is refused for that target. Grok's startup probe found only
+  its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

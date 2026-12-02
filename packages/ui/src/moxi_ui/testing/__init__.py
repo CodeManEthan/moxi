@@ -86,6 +86,12 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `check(page, *, module=None, name="page", attrs=None, route="", width=360)`: the
     document has no horizontal scroll at 360 CSS px, with the module's panel open or its
     component placed (see `moxi_ui.testing.browser.check_width`).
+`ui_clip_check`
+    `check(page, *, module=None, route="", widths=CLIP_WIDTHS, height=900,
+    toggle_band=True, ellipsis_share=ELLIPSIS_SHARE)`: no text or control is cut off by
+    the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's band of pages hidden,
+    shown, hidden again and shown again; a deliberate overlay covering content is no cut
+    (see `moxi_ui.testing.browser.check_clipped`).
 `ui_press`
     `press(locator, *, wait_ms=WAIT_MS, **click_args)`: clicks `locator` once it is
     visible and no read that decides its page's layout is out, which `client.js` marks
@@ -601,3 +607,11 @@ def ui_width_check() -> Callable[..., Any]:
     from .browser import check_width
 
     return check_width
+
+
+@pytest.fixture
+def ui_clip_check() -> Callable[..., Any]:
+    """The clipped-text check (`browser.check_clipped`)."""
+    from .browser import check_clipped
+
+    return check_clipped

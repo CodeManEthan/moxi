@@ -4,8 +4,9 @@
 // Node tests drive it.
 
 import type { Board, Column, Round } from "./feed.ts";
-import { cellAt, foldKey, holdsWords, slugOf } from "./model.ts";
+import { cellAt, foldKey, holdsWords, momentOnDay, slugOf } from "./model.ts";
 import type { Section } from "./model.ts";
+import type { Times } from "/m/ui/client.js";
 
 export const OPEN_ON_PAGE = "Open on the Rounds page";
 export const QUESTIONS_HEAD = "Questions";
@@ -14,11 +15,13 @@ export const CANT_READ_ROUND = "Moxi can't read this round.";
 
 /** The words for a round that is not open: closed or dropped with when, or no longer
  * open at all. */
-export function notOpenWords(board: Board, name: string): string {
+export function notOpenWords(board: Board, name: string, clock: Times): string {
   const closed = board.closed.find((one) => one.name === name);
   if (!closed) return `${slugOf(name)} is not an open round.`;
   const how = closed.how === "dropped" ? "dropped" : "closed";
-  return `${slugOf(name)} ${how}${closed.ended_at ? ` ${closed.ended_at.slice(0, 10)}` : ""}.`;
+  const ended = closed.ended_at
+    ? ` ${clock.date(closed.ended_at, { now: momentOnDay(board.today, clock) })}` : "";
+  return `${slugOf(name)} ${how}${ended}.`;
 }
 
 /** A step the block opens: its column and stage. */
