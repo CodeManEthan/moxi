@@ -9,6 +9,7 @@ import sys
 import textwrap
 
 import pytest
+from moxi import times as moxi_times
 from moxi.doctor import Row
 
 from moxi_rounds import doctor, events, finish_lock, places, settings, showing
@@ -154,7 +155,7 @@ def test_a_lock_held_by_a_live_holder_is_refused_naming_it_and_the_command(git_r
         finish_lock.take(git_repo.root, REF, by="pilot", name="proj-a/b-round",
                          stage="B2")
     (unmet,) = refused.value.unmet
-    assert first.holder.line in unmet.reason and "Ask the holder" in unmet.reason
+    assert first.holder.shown in unmet.reason and "Ask the holder" in unmet.reason
     assert unmet.fix == f"git -C {git_repo.root} update-ref -d {REF} {first.blob}"
     assert points_at(git_repo, REF) == first.blob
 
@@ -335,7 +336,8 @@ def test_the_doctor_names_a_lock_older_than_an_hour_with_its_holder_and_command(
     (row,) = lock_rows()
     assert row.state == "warn"
     assert row.name == "finish lock proj-a refs/rounds/finishing/release%2F1.0"
-    assert "coder pid=4321 host=box-1 2026-01-02T03:04:05Z" in row.detail
+    assert (f"coder pid=4321 host=box-1 {moxi_times.moment('2026-01-02T03:04:05Z')}"
+            in row.detail)
     assert row.fix.endswith(f"git -C {repo_project.root} update-ref -d "
                             f"refs/rounds/finishing/release%2F1.0 {blob}")
 

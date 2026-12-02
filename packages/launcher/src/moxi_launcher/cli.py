@@ -941,7 +941,7 @@ def _child(args: argparse.Namespace, prog: str) -> int:
     from . import firing
 
     try:
-        invocation = firing.fire_one(args.name)
+        invocation = firing.fire_one(args.name, prompt=args.text or "")
     except ValueError as exc:
         print(f"{prog} child: {exc}", file=sys.stderr)
         return codes.ERROR
@@ -1341,6 +1341,9 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                                          "session, now: it launches as its preset says and "
                                          "reports as it says.")
     child.add_argument("name", help="the child preset's name")
+    child.add_argument("text", nargs="?", default="", metavar="TEXT",
+                       help="what the child is fired for, which its brief takes as the "
+                            "prompt (a topic to recall, say)")
     end_child = verbs.add_parser("end-child", help="internal: end a child session",
                                  description="Internal: revoke a child launch's granted "
                                              "sender and exit its session.")
