@@ -12,7 +12,8 @@
   `rounds` extra), tells a round's lead once per cold spell when its launched session
   has been cold for `watch.cold_notice_minutes` with work out; a pass whose cold-lead
   half fails still tells the queue's stop, then exits 1. `moxi launcher watch
-  [--dry-run] [--json]` runs one pass. A tick that takes the queue's lock writes
+  [--dry-run] [--json]` runs one pass; under `--json` its said lines go to stderr, and
+  the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
   `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
   `watch.enabled`.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer

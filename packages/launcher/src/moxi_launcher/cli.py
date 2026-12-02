@@ -1141,8 +1141,11 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
 def _watch(args: argparse.Namespace, prog: str) -> int:
     from . import queue, watch
 
+    def to_stderr(line: str) -> None:
+        print(line, file=sys.stderr)
+
     try:
-        found = watch.run(dry_run=args.dry_run)
+        found = watch.run(dry_run=args.dry_run, say=to_stderr if args.json else print)
     except watch.WatchBusy as exc:
         return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
     return _said(queue.Said(tuple(watch.lines(found)), found.data(), found.exit_code),

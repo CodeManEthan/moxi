@@ -716,8 +716,9 @@ def tell(comms: Comms | None, key: tuple[str, ...], text: str, *, to: Sequence[s
 class Watched:
     """What a pass found: whether it acted (`enabled`), where its settings came from
     (`config`, `copied`, or None when it had none), the stop reading now (None for
-    none), the open stop and cold spells after the pass, what it told, and whether its
-    cold-lead half failed (`cold_failed`), which makes the pass exit non-zero."""
+    none), the open stop and cold spells after the pass, what it told, and why its
+    cold-lead half failed (`cold_failed`, None when it didn't), which makes the pass exit
+    non-zero."""
 
     enabled: bool
     source: str | None
@@ -725,12 +726,12 @@ class Watched:
     stop: Stop | None = None
     cold: tuple[Spell, ...] = ()
     told: tuple[Told, ...] = ()
-    cold_failed: bool = False
+    cold_failed: str | None = None
 
     @property
     def exit_code(self) -> int:
         """The pass's exit: an error when its cold-lead half failed, else OK."""
-        return codes.ERROR if self.cold_failed else codes.OK
+        return codes.OK if self.cold_failed is None else codes.ERROR
 
     def data(self) -> dict[str, Any]:
         """The pass as `--json` prints it."""
@@ -740,7 +741,7 @@ class Watched:
         return {"enabled": self.enabled, "settings": self.source, "queue": queue,
                 "cold": [{"lead": s.lead, "session": s.session_id, "since": s.since,
                           "told": s.told} for s in self.cold],
-                "tells": [t.as_dict() for t in self.told]}
+                "tells": [t.as_dict() for t in self.told], "cold_failed": self.cold_failed}
 
 
 def run(*, dry_run: bool = False, now: float | None = None,
@@ -805,15 +806,15 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     record, reading = _queue(record, current, now=now, env=env, comms=found_comms,
                              config_broken=source == "copied", dry_run=dry_run, told=told,
                              say=say)
-    cold_failed = False
+    cold_failed = None
     try:
         record = _cold(record, current, now=now, env=env, comms=found_comms,
                        rounds_api=rounds_api, cache=cache, turns=turns,
                        directing=directing, running=running, dry_run=dry_run, told=told,
                        say=say)
     except Exception as exc:  # noqa: BLE001 -- the cold half failed: the queue's stands
-        say(f"launcher watch: the cold leads can't be read ({_words(exc)})")
-        cold_failed = True
+        cold_failed = _words(exc)
+        say(f"launcher watch: the cold leads can't be read ({cold_failed})")
     if not dry_run:
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,

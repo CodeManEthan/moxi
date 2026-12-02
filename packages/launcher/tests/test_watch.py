@@ -367,6 +367,7 @@ def test_the_json_form_names_the_queue_and_cold_fields():
     assert data["queue"] == {"reading": "no-tick", "at": watch.iso(NOW - 1199),
                              "told": True}
     assert data["cold"] == []
+    assert data["cold_failed"] is None
 
 
 def test_moxi_launcher_watch_json_prints_the_pass(capsys):
@@ -554,6 +555,34 @@ def test_moxi_launcher_watch_by_hand_exits_1_when_the_cold_half_fails(monkeypatc
     fail_the_cold_half(monkeypatch)
     assert cli.main(["watch"]) == 1
     assert watch.read_record().stop.told
+
+
+def test_moxi_launcher_watch_json_keeps_stdout_one_object_and_names_the_failed_cold_half(
+        monkeypatch, capsys):
+    from moxi_launcher import cli
+
+    fail_the_cold_half(monkeypatch)
+    assert cli.main(["watch", "--json"]) == 1
+    out, err = capsys.readouterr()
+    data = json.loads(out)
+    assert data["cold_failed"] == "a fault in the cold half"
+    assert data["queue"]["told"] is True
+    assert "told queue-stop / " in err
+    assert err.count("the cold leads can't be read (a fault in the cold half)") == 1
+
+
+def test_moxi_launcher_watch_json_dry_run_says_what_it_would_tell_on_stderr(
+        monkeypatch, capsys):
+    from moxi_launcher import cli
+
+    monkeypatch.setattr(watch, "comms_of", lambda *a, **k: None)
+    turn_on()
+    write_runs(*every_minute(60, 20))
+    assert cli.main(["watch", "--dry-run", "--json"]) == 0
+    out, err = capsys.readouterr()
+    data = json.loads(out)
+    assert data["queue"]["reading"] == "no-tick" and data["cold_failed"] is None
+    assert "would tell the queue owner, but comms is not available" in err
 
 
 # -- the tick's stamp and the doctor -----------------------------------------------------

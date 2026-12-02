@@ -1703,7 +1703,9 @@ the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round'
 when its launched session goes cold with work out. It acts only while `watch.enabled` is
 on (`moxi config set launcher watch.enabled true`); `moxi launcher watch` runs one pass by
 hand, `--dry-run` reads and prints what it would tell and writes and sends nothing, and
-`--json` prints `{queue: {reading, at, told}, cold: [{lead, session, since, told}]}`.
+`--json` prints `{queue: {reading, at, told}, cold: [{lead, session, since, told}],
+cold_failed}` on stdout, where `cold_failed` is null or why the cold-lead half failed, and
+sends the lines the pass says to stderr.
 
 **It has no switch of the core's.** A gated timer reads its switch from the launcher's
 config file through the core's gate, and a file that won't parse stops every timer gated
