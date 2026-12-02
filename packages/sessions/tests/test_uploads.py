@@ -743,6 +743,29 @@ def test_whatever_a_format_raises_fails_its_own_part_and_the_others_are_stored(
     assert heard == [{"claude": [SID2]}]
 
 
+def test_a_format_raising_an_exception_whose_words_cant_be_made_fails_its_member_alone(
+        places, monkeypatch):
+    from moxi_sessions import uploads
+
+    class Wordless(Exception):
+        def __str__(self):
+            raise RuntimeError("no words")
+
+    def read(member):
+        raise Wordless()
+
+    _hands(monkeypatch, read)
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert [(s.id, s.outcome) for s in result.sessions] == [(SID2, "added")]
+    assert [m.refused for m in result.members if m.refused] == ["Wordless"]
+    record = uploads.read_record()
+    assert [s["id"] for s in record["sessions"]] == [SID2]
+    assert [f["reasons"] for f in record["uploads"][-1]["files"] if f["refused"]] == [
+        ["its format failed on it"]]
+
+
 @pytest.mark.parametrize("picked", ["not-iterable", "unhashable"])
 def test_a_pick_that_isnt_one_picks_nothing_and_the_upload_goes_on(
         places, monkeypatch, picked):

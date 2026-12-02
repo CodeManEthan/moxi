@@ -73,19 +73,21 @@ class Budget:
 
 
 class _Counted(io.RawIOBase):
-    """A member's bytes, counted against its upload's budget as they are read."""
+    """A member's bytes, handing `reached` how far into the member each read got."""
 
-    def __init__(self, raw: BinaryIO, budget: Budget | None):
+    def __init__(self, raw: BinaryIO, reached: Callable[[int], None]):
         self._raw = raw
-        self._budget = budget
+        self._reached = reached
+        self._at = 0
 
     def readable(self) -> bool:
         return True
 
     def readinto(self, buffer) -> int:
         data = self._raw.read(len(buffer))
-        if self._budget is not None and data:
-            self._budget.take(len(data))
+        if data:
+            self._at += len(data)
+            self._reached(self._at)
         buffer[:len(data)] = data
         return len(data)
 
@@ -106,7 +108,9 @@ class Member:
     * `size`: its size in bytes, as listed.
     * `position`: its place in the upload's set, from 1.
     * `head`: its first 64 KiB, read once when first asked for.
-    * `open()`: a stream of its bytes, counted against the upload's read limit.
+    * `open()`: a stream of its bytes, counted against the upload's read limit. Each byte
+      counts once, however often it is read: a stream counts only the bytes past the
+      furthest any stream of this member has read.
     """
 
     def __init__(self, name: str, size: int, opener: Callable[[], BinaryIO], *,
@@ -117,9 +121,16 @@ class Member:
         self._opener = opener
         self._budget = budget
         self._head: bytes | None = None
+        self._counted = 0
 
     def open(self) -> BinaryIO:
-        return io.BufferedReader(_Counted(self._opener(), self._budget))
+        return io.BufferedReader(_Counted(self._opener(), self._reached))
+
+    def _reached(self, end: int) -> None:
+        """Counts the bytes before `end` that no stream of this member has counted."""
+        if self._budget is not None and end > self._counted:
+            more, self._counted = end - self._counted, end
+            self._budget.take(more)
 
     @property
     def head(self) -> bytes:
@@ -174,8 +185,12 @@ MemberSession = FileSession | OpenCodeSession
 
 
 def first_line(exc: BaseException) -> str:
-    """An exception's message, its first line, or its type's name when it has none."""
-    text = str(exc).strip()
+    """An exception's message, its first line, or its type's name when it has none or its
+    message can't be made."""
+    try:
+        text = str(exc).strip()
+    except Exception:  # noqa: BLE001 - an exception's own __str__ may raise anything
+        text = ""
     return text.splitlines()[0] if text else type(exc).__name__
 
 
@@ -281,13 +296,13 @@ def not_readable(fmts: Sequence[Any]) -> str:
     return "not a file Moxi can read (formats: " + ", ".join(f.name for f in fmts) + ")"
 
 
-def route(members: Sequence[Member], fmts: Sequence[Any], *,
-          on_error: Callable[[Member, str], None] | None = None) -> dict[int, Route]:
-    """Each member's route by its position: picks first, then claims, in `fmts` order.
-    A format whose `pick` or `claims` raises, or whose pick isn't one, is passed over for
-    that call. A member whose head can't be read, whatever it raises, is refused with why."""
-    listed = tuple((m.name, m.size) for m in members)
-    names = {m.name for m in members}
+def picked(listed: Sequence[tuple[str, int]],
+           fmts: Sequence[Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What every format's `pick` chose from `listed` (`(name, size)` pairs), in `fmts`
+    order: the names picked to read and those picked to skip, each with the first format
+    that picked it. A pick that raises, or isn't one, picks nothing."""
+    listed = tuple(listed)
+    names = {name for name, _size in listed}
     to_read: dict[str, Any] = {}
     to_skip: dict[str, Any] = {}
     for fmt in fmts:
@@ -304,6 +319,16 @@ def route(members: Sequence[Member], fmts: Sequence[Any], *,
             to_read.setdefault(name, fmt)
         for name in skips:
             to_skip.setdefault(name, fmt)
+    return to_read, to_skip
+
+
+def route(members: Sequence[Member], fmts: Sequence[Any], *,
+          on_error: Callable[[Member, str], None] | None = None) -> dict[int, Route]:
+    """Each member's route by its position: picks first (`picked`), then claims, in `fmts`
+    order. A format whose `pick` or `claims` raises, or whose pick isn't one, is passed
+    over for that call. A member whose head can't be read, whatever it raises, is refused
+    with why."""
+    to_read, to_skip = picked([(m.name, m.size) for m in members], fmts)
     out: dict[int, Route] = {}
     for member in members:
         if member.name in to_read:
@@ -346,6 +371,6 @@ def iter_lines(data: bytes, *, whole: bool) -> Iterator[bytes]:
 
 __all__ = ["GROUP", "STORED_GROUP", "HEAD_BYTES", "NAME_RE", "MAIN", "SUBAGENT", "WORKFLOW",
            "PastBudget", "Budget", "Member", "Pick", "FileSession", "OpenCodeSession",
-           "MemberSession", "Installed", "installed", "formats", "Route", "route", "READ",
-           "SKIP", "REFUSE", "not_readable", "first_line", "READ_ERRORS", "unread",
+           "MemberSession", "Installed", "installed", "formats", "Route", "picked", "route",
+           "READ", "SKIP", "REFUSE", "not_readable", "first_line", "READ_ERRORS", "unread",
            "iter_lines"]

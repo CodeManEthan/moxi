@@ -58,7 +58,7 @@ from . import claude, codex
 from .builtin_formats import BUILT_IN
 from .formats import (MAIN, SUBAGENT, WORKFLOW, Budget, FileSession, Member, OpenCodeSession,
                       PastBudget, READ, READ_ERRORS, REFUSE, SKIP, STORED_GROUP, first_line,
-                      installed, route, unread)
+                      installed, picked, route, unread)
 from .shape import CLAUDE, CODEX, OPENCODE
 from .source import (ARCHIVE, CLOUD, COWORK, LIVE, UPLOADED, WORKFLOW_DIR, HarnessRoot,
                      Source, upload_root, uploads_dir)
@@ -227,11 +227,10 @@ def bad_name(name: str) -> bool:
     return ".." in re.split(r"[\\/]", name)
 
 
-def _is_zip(path: Path, name: str) -> bool:
-    if name.lower().endswith(".zip"):
-        return True
+def _zip_bytes(path: Path) -> bool:
+    """Whether a file starts as a zip does; opens it to read 4 bytes."""
     try:
-        with open(path, "rb") as fh:
+        with _file_opener(path)() as fh:
             return fh.read(4) == ZIP_MAGIC
     except OSError:
         return False
@@ -241,13 +240,31 @@ def _file_opener(path: Path) -> Callable[[], BinaryIO]:
     return lambda: open(path, "rb")
 
 
+@dataclass
+class _Found:
+    """One thing an upload's paths hold, before it is a member: refused with `why`; a
+    member with its `opener`; or a file at `path` that may yet be a zip by its bytes,
+    opened as one (its members named `<prefix><member>`) when no pick skips it."""
+
+    name: str
+    size: int = 0
+    opener: Callable[[], BinaryIO] | None = None
+    path: Path | None = None
+    prefix: str = ""
+    why: str | None = None
+
+
 class _Gather:
-    """Turns the paths of an upload into its members, in order."""
+    """Turns the paths of an upload into its members, in order. `add_path` lists what
+    each path holds, opening only zips named `.zip`; `settle` makes the members, and looks
+    into a file to see whether it is a zip only when no format's pick skips it, so a
+    member a pick skips is never opened."""
 
     def __init__(self, stack: contextlib.ExitStack, budget: Budget, max_file_bytes: int):
         self.stack = stack
         self.budget = budget
         self.max_file_bytes = max_file_bytes
+        self.found: list[_Found] = []
         self.members: list[Member] = []
         self.refused: list[MemberResult] = []
         self.position = 0
@@ -272,18 +289,12 @@ class _Gather:
         try:
             st = path.stat()
         except OSError as exc:
-            self._refuse(name, unread(exc))
+            self.found.append(_Found(name, why=unread(exc)))
             return
         if path.is_dir():
             self._walk_dir(path)
             return
-        if st.st_size > self.max_file_bytes:
-            self._refuse(name, WHY_BIG)
-            return
-        if _is_zip(path, name):
-            self._zip(path, name)
-            return
-        self._member(name, st.st_size, _file_opener(path))
+        self._file(path, name, st.st_size, prefix="")
 
     def _walk_dir(self, top: Path) -> None:
         found: list[tuple[str, Path]] = []
@@ -298,31 +309,56 @@ class _Gather:
             try:
                 size = path.stat().st_size
             except OSError as exc:
-                self._refuse(name, unread(exc))
+                self.found.append(_Found(name, why=unread(exc)))
                 continue
-            if size > self.max_file_bytes:
-                self._refuse(name, WHY_BIG)
-            elif _is_zip(path, name):
-                self._zip(path, name, prefix=f"{name}/")
-            else:
-                self._member(name, size, _file_opener(path))
+            self._file(path, name, size, prefix=f"{name}/")
 
-    def _zip(self, path: Path, name: str, *, prefix: str = "") -> None:
+    def _file(self, path: Path, name: str, size: int, *, prefix: str) -> None:
+        if size > self.max_file_bytes:
+            self.found.append(_Found(name, why=WHY_BIG))
+        elif name.lower().endswith(".zip"):
+            self.found.extend(self._zip(path, name, prefix=prefix))
+        else:
+            self.found.append(_Found(name, size, path=path, prefix=prefix))
+
+    def _zip(self, path: Path, name: str, *, prefix: str) -> list[_Found]:
         try:
             archive = self.stack.enter_context(zipfile.ZipFile(path))
             infos = archive.infolist()
         except Exception as exc:  # noqa: BLE001 - whatever it raises refuses this zip alone
-            self._refuse(name, unread(exc, WHY_BAD_ZIP))
-            return
+            return [_Found(name, why=unread(exc, WHY_BAD_ZIP))]
+        out = []
         for info in infos:
             if info.is_dir():
                 continue
             member_name = f"{prefix}{info.filename}"
             if info.filename.lower().endswith(".zip"):
-                self._refuse(member_name, WHY_NESTED)
+                out.append(_Found(member_name, why=WHY_NESTED))
                 continue
-            self._member(member_name, info.file_size,
-                         (lambda archive=archive, info=info: archive.open(info)))
+            out.append(_Found(member_name, info.file_size,
+                              opener=(lambda archive=archive, info=info: archive.open(info))))
+        return out
+
+    def settle(self, fmts: Sequence[Any]) -> None:
+        """Make the members and refusals of what `add_path` found, in order."""
+        listed = [(f.name, f.size) for f in self.found if f.why is None]
+        to_read, to_skip = picked(listed, fmts)
+        skipped = set(to_skip) - set(to_read)
+        for found in self.found:
+            if found.why is not None:
+                self._refuse(found.name, found.why)
+            elif found.opener is not None:
+                self._member(found.name, found.size, found.opener)
+            elif (found.path is not None and found.name not in skipped
+                  and not bad_name(found.name) and _zip_bytes(found.path)):
+                for inner in self._zip(found.path, found.name, prefix=found.prefix):
+                    if inner.why is not None:
+                        self._refuse(inner.name, inner.why)
+                    else:
+                        self._member(inner.name, inner.size, inner.opener)
+            else:
+                self._member(found.name, found.size, _file_opener(found.path))
+        self.found = []
 
 
 # --- the store's paths ------------------------------------------------------------------------
@@ -791,6 +827,7 @@ def upload_files(paths: Sequence[str | os.PathLike], *, names: Sequence[str] | N
         for index, path in enumerate(paths):
             given = Path(path)
             gather.add_path(given, names[index] if names is not None else given.name)
+        gather.settle(fmts)
         stored = _run(gather, fmts, result)
         _record_upload(result, stored)
     _tell_stored(result)

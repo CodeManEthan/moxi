@@ -150,6 +150,46 @@ def test_a_copied_projects_dir_skips_memory_tool_results_and_sidecars(places, tm
     assert sorted(s.harness for s in result.sessions) == ["claude", "opencode"]
 
 
+def test_a_file_a_pick_skips_is_never_opened_and_a_zip_by_its_bytes_still_is(
+        places, tmp_path, monkeypatch):
+    import builtins
+
+    from moxi_sessions import uploads
+    from moxi_sessions.testing import ClaudeTranscript
+
+    projects = places.export / "projects"
+    t = _transcript(projects, subagent="abc123")
+    project = t.path.parent
+    (project / "memory").mkdir()
+    (project / "memory" / "MEMORY.md").write_text("notes")
+    (project / SID / "tool-results").mkdir(parents=True)
+    (project / SID / "tool-results" / "out.txt").write_text("output")
+    skipped_paths = {project / "memory" / "MEMORY.md", project / SID / "tool-results" / "out.txt",
+                     *project.rglob("agent-*.meta.json")}
+    assert len(skipped_paths) == 3
+    other = "33333333-4444-4555-8666-777777777777"
+    inner = ClaudeTranscript(tmp_path / "inner", session_id=other)
+    inner.user("question")
+    inner.assistant("answer")
+    inner.write()
+    with zipfile.ZipFile(projects / "bundle", "w") as zf:
+        zf.write(inner.path, f"p/{other}.jsonl")
+    opened = []
+
+    def spy(path, *args, **kw):
+        opened.append(Path(path))
+        return builtins.open(path, *args, **kw)
+
+    monkeypatch.setattr(uploads, "open", spy, raising=False)
+    result = _upload(projects)
+    assert result.ok, result.as_dict()
+    assert not skipped_paths & set(opened)
+    skipped = sorted(m.name.rsplit("/", 1)[-1] for m in result.members if m.skipped)
+    assert skipped == ["MEMORY.md", "agent-abc123.meta.json", "out.txt"]
+    assert sorted(s.id for s in result.sessions) == [SID, other]
+    assert f"bundle/p/{other}.jsonl" in {m.name for m in result.members}
+
+
 def test_a_pick_to_read_beats_another_formats_pick_to_skip(places, monkeypatch):
     from moxi_sessions import uploads
     from moxi_sessions.formats import FileSession, Pick, installed
@@ -289,6 +329,46 @@ def test_a_set_that_reads_past_max_read_mib_stops_there(places, monkeypatch):
     assert set(_refusals(result).values()) == {"past uploads.max_read_mib"}
     from moxi_sessions.source import uploads_dir
     assert not list(uploads_dir().rglob("*.jsonl"))
+
+
+@pytest.mark.parametrize("short_bytes", [0, 1])
+def test_each_byte_counts_once_and_the_members_read_whole_before_the_limit_are_kept(
+        places, monkeypatch, short_bytes):
+    from moxi_sessions import formats
+    from moxi_sessions.source import uploads_dir
+    from moxi_sessions.testing import ClaudeTranscript
+
+    later = "22222222-3333-4444-8555-666666666666"
+    sizes = []
+    for session_id in (SID, later):
+        t = ClaudeTranscript(places.export, session_id=session_id)
+        t.user("question")
+        t.assistant("answer")
+        t.user("x" * 300_000)
+        t.write()
+        sizes.append(t.path.stat().st_size)
+    assert min(sizes) > 4 * formats.HEAD_BYTES
+    budgets = []
+    real = formats.Budget.__init__
+
+    def init(self, limit_bytes):
+        real(self, sum(sizes) - short_bytes)
+        budgets.append(self)
+
+    monkeypatch.setattr(formats.Budget, "__init__", init)
+    result = _upload(places.export)
+    outcomes = {s.id: s.outcome for s in result.sessions}
+    stored = {p.stem for p in uploads_dir().rglob("*.jsonl")}
+    if short_bytes == 0:
+        assert result.ok, result.as_dict()
+        assert outcomes == {SID: "added", later: "added"}
+        assert budgets[0].used == sum(sizes)
+        assert stored == {SID, later}
+    else:
+        assert outcomes == {SID: "added", later: "refused"}
+        assert [s.why for s in result.sessions if s.id == later] == [
+            "past uploads.max_read_mib"]
+        assert stored == {SID}
 
 
 def test_members_past_the_count_are_refused(places, monkeypatch):

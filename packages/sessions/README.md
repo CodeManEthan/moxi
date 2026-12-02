@@ -498,8 +498,8 @@ answer is named ("not compared with ...") and the session stored.
 
 **Limits.** `uploads.max_file_mib` (2048) is the largest file an upload takes, a zip
 counted packed, refused before it is read. `uploads.max_read_mib` (8192) is the most one
-upload reads, every file and zip member together; the members read whole by then are
-kept and the rest refused. An upload takes at most 100,000 members; a zip inside a zip,
+upload reads, every file and zip member together, each byte counted once however often it
+is read; the members read whole by then are kept and the rest refused. An upload takes at most 100,000 members; a zip inside a zip,
 and a member whose name is absolute, holds `..` or is longer than 1,024 characters, is
 refused.
 
