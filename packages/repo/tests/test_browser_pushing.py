@@ -10,8 +10,8 @@ committer keep:
 - without services, the line is drawn with no button;
 - without notes, another module's spec that gives no line draws none, and no button.
 
-The times the page draws are put on 2026-01-01, in a browser set to UTC, so each reads the
-same at any local time: a date, then the time of day as the browser writes one.
+The times the page draws are put on 2026-01-01 and checked in each of `ui_times`'
+arrangements: in the zone and clock the core's time settings give, not the browser's own.
 """
 
 from __future__ import annotations
@@ -61,17 +61,6 @@ moxi_repo.save_spec(moxi_repo.Spec(
     root=sys.argv[1], name="kestrel/billing-export", paths=("exports",),
     author=("export-bot", "export@example.invalid"), push="origin", min_interval_s=0))
 """
-
-
-def utc_page(ui_contexts, shell):
-    return ui_contexts(shell, timezone_id="UTC").pages[0]
-
-
-def on_jan_1(page, at: float) -> str:
-    """A time on 2026-01-01 as the page writes one in a later month."""
-    return "Jan 1 " + page.evaluate(
-        "at => new Date(at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})",
-        at)
 
 
 def notes_repo(shell, tmp_path: Path) -> tuple[Path, Path]:
@@ -125,7 +114,7 @@ def auto_commit(panel, repo: Path, name: str):
 
 
 def test_the_notes_repo_says_whether_it_still_pushes_and_what_runs_it(
-        ui_shells, ui_contexts, hook_env, tmp_path_factory, tmp_path):
+        ui_shells, ui_contexts, hook_env, tmp_path_factory, tmp_path, ui_times):
     shell = kit.own_shell(ui_shells, kit.shell_options(tmp_path_factory, hook_env))
     notes, deny = notes_repo(shell, tmp_path)
     assert "pushed main" in snapshot(shell, notes, "a.md")
@@ -142,9 +131,10 @@ def test_the_notes_repo_says_whether_it_still_pushes_and_what_runs_it(
 
     edit_state(notes, back)
 
-    page = utc_page(ui_contexts, shell)
+    page = ui_times.context(shell).pages[0]
     panel = kit.open_page(page)
-    pushed_word, since_word = on_jan_1(page, PUSHED_AT), on_jan_1(page, FAILING_SINCE)
+    pushed_word = kit.shown_when(PUSHED_AT, ui_times)
+    since_word = kit.shown_when(FAILING_SINCE, ui_times)
     push = kit.item(panel, "Auto-commit notes/snapshot can't push")
     expect(push).to_have_attribute("data-weight", "need")
     expect(push.locator("[data-line=time]")).to_have_text(f"since {since_word}")
@@ -160,6 +150,7 @@ def test_the_notes_repo_says_whether_it_still_pushes_and_what_runs_it(
         re.compile(rf" · last pushed {re.escape(pushed_word)}$"))
     expect(auto.locator("[data-line=auto]").filter(has_text="main pushed")).to_have_text(
         f"main pushed {pushed[:7]} at {pushed_word}")
+    ui_times.check(panel)
     services = auto.locator("[data-action=services]")
     expect(services).to_have_text("Services")
     services.click()
@@ -167,7 +158,7 @@ def test_the_notes_repo_says_whether_it_still_pushes_and_what_runs_it(
 
 
 def test_a_piece_left_by_an_uninstalled_module_says_when_it_went(
-        ui_shells, ui_contexts, hook_env, tmp_path_factory):
+        ui_shells, ui_contexts, hook_env, tmp_path_factory, ui_times):
     shell = kit.own_shell(ui_shells, kit.shell_options(tmp_path_factory, hook_env))
     lumen = kit.make_repo(shell, "code/lumen-docs")
     sites = [p for p in shell.env.get("PYTHONPATH", "").split(":") if p]
@@ -182,15 +173,16 @@ def test_a_piece_left_by_an_uninstalled_module_says_when_it_went(
     assert abs(noted[kit.OLD_MODULE] - time.time()) < 300
     store.write_text(json.dumps({kit.OLD_MODULE: LEFT_AT}), encoding="utf-8")
 
-    page = utc_page(ui_contexts, shell)
+    page = ui_times.context(shell).pages[0]
     panel = kit.open_page(page)
-    left_word = on_jan_1(page, LEFT_AT)
+    left_word = kit.shown_when(LEFT_AT, ui_times)
     left = kit.item(panel, "~/code/lumen-docs refuses every commit: prose-check has no module")
     expect(left.locator("[data-line=dim]")).to_have_text(
         f"{kit.OLD_MODULE} was uninstalled at {left_word} and left its piece")
     expect(left.locator("[data-line=time]")).to_have_text(f"since {left_word}")
     expect(left.locator("[data-line=fix] code")).to_have_text(
         f"moxi repo git-hooks remove {lumen} {kit.OLD_PIECE}")
+    ui_times.check(panel)
 
 
 def test_without_services_the_line_has_no_button(
@@ -199,7 +191,7 @@ def test_without_services_the_line_has_no_button(
                                                          ["services"]))
     notes, _ = notes_repo(shell, tmp_path)
     assert "pushed main" in snapshot(shell, notes, "a.md")
-    page = utc_page(ui_contexts, shell)
+    page = ui_contexts(shell).pages[0]
     panel = kit.open_page(page)
     auto = auto_commit(panel, notes, "notes/snapshot")
     expect(auto.locator("[data-line=doc]")).to_have_text(f" · {DOC}")
@@ -222,7 +214,7 @@ def test_without_notes_a_spec_that_gives_no_line_draws_none(
                     check=False)
     assert "pushed main" in done.stdout + done.stderr
 
-    page = utc_page(ui_contexts, shell)
+    page = ui_contexts(shell).pages[0]
     panel = kit.open_page(page)
     auto = auto_commit(panel, atlas, "kestrel/billing-export")
     expect(auto.locator("[data-line=doc]")).to_have_count(0)

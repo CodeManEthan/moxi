@@ -3582,9 +3582,7 @@ notes	packages/notes/src/moxi_notes/setup.py	_yes	kwonly	default	default
 notes	packages/notes/src/moxi_notes/setup.py	if h.set == "private-names":	keep	set	set
 notes	packages/notes/src/moxi_notes/snapshot.py	backoff=float(spec.push_backoff) if spec else 300.0,	use	.push_backoff	.push_backoff_s
 notes	packages/notes/src/moxi_notes/snapshot.py	interval=float(spec.min_interval) if spec else 0.0,	use	.min_interval	.min_interval_s
-notes	packages/notes/src/moxi_notes/snapshot.py	self.dir = paths.Layout(_settings.MODULE).runtime_dir(create=True)	keep	create	create
 notes	packages/notes/src/moxi_notes/spec.py	__all__ = ["NAME", "PREPARE", "PATHS", "TIMER", "author", "doc", "build", "same",	keep	NAME	NAME
-notes	packages/notes/src/moxi_notes/spec.py	__all__ = ["NAME", "PREPARE", "PATHS", "author", "build", "same", "ensure_saved"]	keep	NAME	NAME
 notes	packages/notes/src/moxi_notes/validate.py	_check	name	handle	fh
 notes	packages/notes/src/moxi_notes/validate.py	walk	name	folder	current_dir
 notes	packages/notes/src/moxi_notes/validate.py	walk	name	unlisted	on_unlisted
@@ -3819,41 +3817,8 @@ repo	packages/repo/tests/conftest.py	done = ctx.git("hash-object", "--stdin", in
 repo	packages/repo/tests/conftest.py	git	name	input	stdin_data
 repo	packages/repo/tests/repo_page_kit.py	done = subprocess.run(list(argv), cwd=cwd or shell.env["HOME"],	keep	HOME	HOME
 repo	packages/repo/tests/repo_page_kit.py	home = Path(shell.env["HOME"])	keep	HOME	HOME
-repo	packages/repo/tests/repo_page_kit.py	hook.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
-repo	packages/repo/tests/test_api_reexports.py	assert set(api.REEXPORTS) == set(NAMES)	keep	set	set
-repo	packages/repo/tests/test_api_reexports.py	assert set(moxi_repo.EXPORTS) <= set(api.REEXPORTS)	keep	set	set
-repo	packages/repo/tests/test_api_reexports.py	return set(json.loads(done.stdout.splitlines()[-1]))	keep	set	set
-repo	packages/repo/tests/test_browser_page.py	assert any(REPOS in url for url in check.requests), check.requests	keep	any	any
-repo	packages/repo/tests/test_browser_page.py	repo = Path(ui_shell.env["HOME"]) / "alpha-notes"	keep	HOME	HOME
-repo	packages/repo/tests/test_browser_project_facts.py	assert set(repo_reads(page)) <= {"/m/repo/project-facts.js", "/m/repo/api/repos"}, page.asked	keep	set	set
-repo	packages/repo/tests/test_browser_project_facts.py	done = subprocess.run(list(argv), env=shell.env, cwd=cwd or shell.env["HOME"],	keep	HOME	HOME
-repo	packages/repo/tests/test_browser_project_facts.py	expect(lines.first).to_contain_text("refused")	keep	refused	refused
-repo	packages/repo/tests/test_browser_project_facts.py	root = Path(shell.env["HOME"]) / "code" / key	keep	HOME	HOME
 repo	packages/repo/tests/test_browser_pushing.py	config.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
 repo	packages/repo/tests/test_browser_pushing.py	holder.wait(timeout=30)	keep	timeout	timeout
-repo	packages/repo/tests/test_browser_questions.py	for text in ("says no", "refused"):	keep	refused	refused
-repo	packages/repo/tests/test_browser_questions.py	(notes / "notes").mkdir(exist_ok=True)	keep	exist_ok	exist_ok
-repo	packages/repo/tests/test_browser_questions.py	assert "refused" in run_pass("c.md", {"DEMO_PREPARE": "refuse"})	keep	refused	refused
-repo	packages/repo/tests/test_browser_whole.py	assert {"text", "text-dim"} <= set(reached), (scheme, reached)	keep	set	set
-repo	packages/repo/tests/test_browser_whole.py	texts = set()	keep	set	set
-repo	packages/repo/tests/test_cli.py	assert gitconf.read(gitconf.resolve(repo)).sections == set()	keep	set	set
-repo	packages/repo/tests/test_cli.py	assert set(found["refused"]) == {"demo/camel", "demo/reserved"}	keep	set	set
-repo	packages/repo/tests/test_commit_proof.py	"commit-msg", "closed", 20)	keep	closed	closed
-repo	packages/repo/tests/test_commit_proof.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
-repo	packages/repo/tests/test_commit_records.py	OPEN = {"record", "ledger"}	keep	record	record
-repo	packages/repo/tests/test_commit_records.py	assert back.pushed == ("main",) and is_open(key) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert first.status == "refused"	keep	refused	refused
-repo	packages/repo/tests/test_commit_records.py	assert good.status == "clean" and is_open(commit_key(repo)) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(commit_key(repo)) == set() and is_open(push_key(repo)) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(key) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(key) == set() and "index_busy_passes" not in state(repo)	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(key) == set() and state(repo)["push"] == {}	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(push_key(repo)) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(push_key(repo)) == set() and state(repo)["push"] == {}	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(push_key(repo, "a")) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert is_open(push_key(repo, "a")) == set() and is_open(push_key(repo)) == OPEN	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert missing.status == "error" and is_open(commit_key(repo, "demo/none")) == set()	keep	set	set
-repo	packages/repo/tests/test_commit_records.py	assert moxi_repo.commit(spec(repo)).status == "refused"	keep	refused	refused
 repo	packages/repo/tests/test_commit_records.py	assert moxi_repo.commit(spec(repo, min_interval=3600)).status == "throttled"	use	min_interval=	min_interval_s=
 repo	packages/repo/tests/test_commit_records.py	deny(bare, on=False)	use	on=	enabled=
 repo	packages/repo/tests/test_commit_records.py	deny(bare, on=True)	use	on=	enabled=
@@ -3877,25 +3842,7 @@ repo	packages/repo/tests/test_doctor.py	moxi_repo.save_spec(spec(repo, min_inter
 repo	packages/repo/tests/test_doctor.py	moxi_repo.save_spec(spec(repo, push="origin", min_interval=600))	use	min_interval=	min_interval_s=
 repo	packages/repo/tests/test_git_hooks.py	blob = git(repo, "hash-object", "--stdin", input="hello\n").stdout.strip()	use	input=	stdin_data=
 repo	packages/repo/tests/test_installs.py	deny(bare, on=True)	use	on=	enabled=
-repo	packages/repo/tests/test_installs.py	site.module("ears", package="ears_module")	keep	package	package
 repo	packages/repo/tests/test_installs.py	holder.wait(timeout=30)	keep	timeout	timeout
-repo	packages/repo/tests/test_listing.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
-repo	packages/repo/tests/test_listing.py	assert len(set(api.PROBLEM_CODES)) == len(api.PROBLEM_CODES) == 15	keep	set	set
-repo	packages/repo/tests/test_listing.py	("fail", "closed"), ("order", "10"), ("enabled", "true")):	keep	closed	closed
-repo	packages/repo/tests/test_page.py	"pre-commit", "closed", 20, True)	keep	closed	closed
-repo	packages/repo/tests/test_page.py	api.index_path().parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
-repo	packages/repo/tests/test_page.py	assert facts["place"] == "inline" and set(facts["attributes"]) == {"projects", "open"}	keep	set	set
-repo	packages/repo/tests/test_page.py	assert set(body) == {"now", "state", "detail", "repos"}	keep	set	set
-repo	packages/repo/tests/test_page.py	assert set(listed) == {str(broken_repo), str(fine_repo)}	keep	set	set
-repo	packages/repo/tests/test_page.py	assert set(module.COMPONENTS) == {"page", "project-facts"}	keep	set	set
-repo	packages/repo/tests/test_page.py	assert set(module.OPTIONAL) == {"ui", "projects"}	keep	set	set
-repo	packages/repo/tests/test_page.py	inner = lb.app(page.PAGE, module="repo", server_id=SERVER_ID, strict=True)	keep	strict	strict
-repo	packages/repo/tests/test_page.py	monkeypatch.setattr(pagehandlers, "_logged", set())	keep	set	set
-repo	packages/repo/tests/test_page.py	assert set(body) == {"now", "today", "home", "state", "detail", "repos", "offered",	keep	set	set
-repo	packages/repo/tests/test_page.py	"refused", "unindexed"}	keep	refused	refused
-repo	packages/repo/tests/test_page.py	"""`offered` and `refused` as the route gives them, from `api.available()`."""	keep	refused	refused
-repo	packages/repo/tests/test_page.py	return offered, [{"id": pid, "why": why} for pid, why in found["refused"].items()]	keep	refused	refused
-repo	packages/repo/tests/test_page.py	"refused": refused, "unindexed": []}	keep	refused	refused
 repo	packages/repo/tests/test_page.py	monkeypatch.setenv("HOME", str(tmp_path / "the-home"))	keep	HOME	HOME
 repo	packages/repo/tests/test_page.py	monkeypatch.setenv("HOME", "")	keep	HOME	HOME
 repo	packages/repo/tests/test_projects.py	Projects.held	name	holder	holder_conn
