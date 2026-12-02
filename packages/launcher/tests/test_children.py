@@ -208,7 +208,6 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
 @pytest.mark.parametrize("values, words", [
     ({"lifetime": "with-parent"}, "lifetime"),
     ({"target": ["headless", "slot"]}, "headless"),
-    ({"run_limit_s": 60}, "run limits"),
 ])
 def test_a_value_not_built_yet_is_refused_not_yet(values, words):
     got = refused({**RUNS, **values})
@@ -567,6 +566,10 @@ def test_no_child_route_accepts_codex(values):
 
 @pytest.mark.parametrize("values", [
     {**RUNS, "route": "subagent", "start": "fresh", "effort": "low"},
+    {**RUNS, "route": "subagent", "run_limit_s": 60},
+    {**RUNS, "route": "subagent", "run_limit_calls": 5},
+    {**RUNS, "route": "subagent", "start": "fresh", "run_limit_s": 60},
+    {**RUNS, "route": "subagent", "start": "fresh", "run_limit_calls": 5},
 ])
 def test_a_subagent_refuses_child_rows_it_cannot_enforce(values):
     got = refused(values)

@@ -514,9 +514,9 @@ def form_modes(query: str = "") -> dict[str, str | None]:
 
 
 def test_the_form_names_the_command_a_launch_composes_in_each_target():
-    assert form()["modes"] == [{"target": "terminal", "mode": "interactive"},
-                               {"target": "headless", "mode": "print"},
-                               {"target": "slot", "mode": "interactive"}]
+    assert form()["modes"] == [{"target": "terminal", "mode": "interactive", "fixed": []},
+                               {"target": "headless", "mode": "print", "fixed": []},
+                               {"target": "slot", "mode": "interactive", "fixed": []}]
     assert form_modes("harness=codex") == {"terminal": "interactive", "headless": "exec",
                                            "slot": "interactive"}
 
@@ -562,16 +562,28 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
     assert form_modes("seat=coder")["headless"] == "exec"
     # A form that is refused still says its harness's modes.
     said = form("seat=coder&harness=claude")
-    assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print"}
-    # Every mode named is one some row of that harness composes into.
-    # None where no mode composes the target: Muse and Antigravity refuse those targets.
+    assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print",
+                                                       "fixed": []}
+    # Every mode named is one some row of that harness composes into. None where no mode
+    # composes the target: Antigravity refuses headless.
     for harness in catalog.HARNESSES:
         known = {mode for row in catalog.load(harness) for mode in row.modes}
         assert set(form_modes(f"harness={harness}").values()) - {None} <= known
     assert form_modes("harness=muse") == {
-        "terminal": "interactive", "headless": "exec", "slot": None}
+        "terminal": "interactive", "headless": "exec", "slot": "interactive"}
     assert form_modes("harness=antigravity") == {
         "terminal": "interactive", "headless": None, "slot": "interactive"}
+
+
+def test_the_forms_modes_carry_target_fixed_values():
+    by_target = {entry["target"]: entry["fixed"] for entry in form("harness=muse")["modes"]}
+    assert by_target == {
+        "terminal": [],
+        "headless": [],
+        "slot": [{"name": "trust_cwd", "value": "true", "items": None}],
+    }
+    for harness in ("claude", "codex", "grok"):
+        assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):

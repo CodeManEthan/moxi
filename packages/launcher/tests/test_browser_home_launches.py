@@ -379,15 +379,11 @@ def _resume_posts(page) -> list[str]:
 
 
 def _expect_resume_after_request(row, sid: str) -> None:
-    link = row.get_by_role("link", name="Resume")
+    # One stale live-session push can briefly redraw a newly ended row as running. Match
+    # the request line and following action in one retrying assertion, after that redraw.
+    link = row.locator(".open [data-field='request'] + .acts [data-act='resume']")
     expect(link).to_be_visible()
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{sid}")
-    order = row.locator(".open").evaluate("""(box) => {
-      const req = box.querySelector("[data-field='request']");
-      const act = box.querySelector("[data-act='resume']");
-      return Boolean(req && act && (req.compareDocumentPosition(act) & Node.DOCUMENT_POSITION_FOLLOWING));
-    }""")
-    assert order is True
 
 
 @pytest.mark.parametrize("width", [1280, 390])

@@ -216,7 +216,7 @@ export function defineForm(installed: (module: string) => boolean): void {
       const shown: HTMLElement[] = [];
       const more: HTMLElement[] = [];
       for (const plan of all) {
-        const held = this.#held.get(plan.name) ?? heldOf(plan);
+        const held = plan.off !== null ? heldOf(plan) : (this.#held.get(plan.name) ?? heldOf(plan));
         const sig = JSON.stringify([plan, held, mode, this.#disabled]);
         const old = this.#rows.get(plan.name);
         const row = old !== undefined && old.sig === sig ? old : { sig, node: this.#row(plan, held) };

@@ -54,6 +54,8 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
+from moxi import times
+
 from . import builds, decisions, ending, findings, folders, pointers, write
 from . import settings as own
 from . import state as states
@@ -210,12 +212,13 @@ def is_misfiled(one: Mapping) -> bool:
     return one.get("misfiled") is not None
 
 
-def origin_line(one: Mapping) -> str:
+def origin_line(one: Mapping, *, format_times: bool = False) -> str:
     """Where a waiting item, as its data gives it, came from: `from: report.md   by:
     critic   at: TIME`. A fix owed on a rejected decision came from a ruling, not a
     report, so its line has no `from:`."""
     said = [] if one.get("report") is None else [f"from: {one['report']}"]
-    return "   ".join([*said, f"by: {one.get('by')}", f"at: {one.get('at')}"])
+    at = times.moment(one.get("at")) if format_times else one.get("at")
+    return "   ".join([*said, f"by: {one.get('by')}", f"at: {at}"])  # noqa: MX7 -- generated notes keep UTC ISO
 
 
 def mark_line(name: str, key: str) -> str:

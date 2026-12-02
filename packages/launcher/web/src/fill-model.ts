@@ -232,11 +232,11 @@ export function keptFill(filled: Readonly<Record<string, FormValue>>, fields: re
 }
 
 /** The filled values a launch in `mode` takes: those of the chip's rows, and of the rows the
- * panel draws in that mode. */
+ * panel draws in that mode, less any row whose value the launch target fixes (`fixed`). */
 export function fillIn(filled: Readonly<Record<string, FormValue>>, fields: readonly PanelField[],
-                       mode: Mode): Record<string, FormValue> {
+                       mode: Mode, fixed: ReadonlySet<string> = new Set()): Record<string, FormValue> {
   const names = new Set([...CHIP_ROWS, ...panelFields(fields, mode).map((field) => field.name)]);
-  return Object.fromEntries(Object.entries(filled).filter(([name]) => names.has(name)));
+  return Object.fromEntries(Object.entries(filled).filter(([name]) => names.has(name) && !fixed.has(name)));
 }
 
 /** The filled values less the rows `names`: what `Clear` on a row other than the harness
