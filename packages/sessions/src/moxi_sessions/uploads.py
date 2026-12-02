@@ -148,11 +148,15 @@ class MemberResult:
     reasons: list[str] = field(default_factory=list)
     #: The fixed text the record keeps for `refused` when that is a format's own words.
     kept: str | None = None
+    #: The fixed text the record keeps for each of `reasons` that holds a format's words.
+    kept_reasons: dict[str, str] = field(default_factory=dict)
 
-    def add(self, outcome: str, why: str | None = None) -> None:
+    def add(self, outcome: str, why: str | None = None, kept: str | None = None) -> None:
         self.counts[outcome] = self.counts.get(outcome, 0) + 1
         if why and why not in self.reasons:
             self.reasons.append(why)
+        if why and kept:
+            self.kept_reasons[why] = kept
 
     def as_dict(self) -> dict[str, Any]:
         return {"position": self.position, "name": self.name, "format": self.format,
@@ -887,7 +891,7 @@ def _run(gather: _Gather, fmts: Sequence[Any],
     result.members = [by_position[p] for p in sorted(by_position)]
     elsewhere = _Elsewhere(result)
     for group in groups.values():
-        own = None
+        own = kept = None
         if past:
             outcome, why = REFUSED, WHY_BUDGET
         else:
@@ -898,8 +902,8 @@ def _run(gather: _Gather, fmts: Sequence[Any],
                 past = True
                 outcome, why = REFUSED, WHY_BUDGET
             except Exception as exc:  # noqa: BLE001 - one session's failure is its own
-                outcome, why = REFUSED, _not_stored(group, exc)
-        _count(result, by_position, group, outcome, why)
+                outcome, (why, kept) = REFUSED, _not_stored(group, exc)
+        _count(result, by_position, group, outcome, why, kept)
         if outcome in (ADDED, UPDATED):
             stored.append((group, time.time(), own))
     return stored
@@ -908,22 +912,33 @@ def _run(gather: _Gather, fmts: Sequence[Any],
 def _read_failed(fmt: Any, exc: Exception) -> tuple[str, str | None]:
     """Why a member whose format's `read` raised is refused, and the fixed words the
     record keeps instead when those are an installed format's own."""
+    installed_format = not any(fmt is ours for ours in BUILT_IN)
     if isinstance(exc, READ_ERRORS):
-        return unread(exc), None
-    if not any(fmt is ours for ours in BUILT_IN):
+        # An installed format's OSError reason is its own words: shown, never recorded.
+        return unread(exc), _fixed(exc, "can't be read") if installed_format else None
+    if installed_format:
         # An installed format's own words are shown, never recorded.
         return first_line(exc), WHY_FORMAT_FAILED
     # A built-in's ValueError holds its own fixed words; anything else it raises doesn't.
     return (first_line(exc) if isinstance(exc, ValueError) else unread(exc)), None
 
 
-def _not_stored(group: _Group, exc: Exception) -> str:
+def _not_stored(group: _Group, exc: Exception) -> tuple[str, str | None]:
     """Why a session whose storing raised is refused: the OS's reason or damaged bytes,
-    or that its installed format failed on it, never the exception's own words."""
-    if (not isinstance(exc, (*READ_ERRORS, sqlite3.Error))
-            and not any(group.format == ours.name for ours in BUILT_IN)):
-        return WHY_FORMAT_FAILED
-    return unread(exc, WHY_NOT_STORED)
+    or that its installed format failed on it, never the exception's own words; and the
+    fixed words the record keeps instead when an installed format's OSError gave the
+    reason."""
+    if any(group.format == ours.name for ours in BUILT_IN):
+        return unread(exc, WHY_NOT_STORED), None
+    if not isinstance(exc, (*READ_ERRORS, sqlite3.Error)):
+        return WHY_FORMAT_FAILED, None
+    return unread(exc, WHY_NOT_STORED), _fixed(exc, WHY_NOT_STORED)
+
+
+def _fixed(exc: BaseException, what: str) -> str:
+    """`unread`'s words for `exc` without an OSError's reason, which an installed format
+    may have written: `what` alone for an OSError."""
+    return what if isinstance(exc, OSError) else unread(exc, what)
 
 
 @dataclass(frozen=True)
@@ -971,11 +986,12 @@ def _gather_session(groups: dict[tuple[str, str], _Group], entry: _Entry, positi
 
 
 def _count(result: UploadResult, by_position: dict[int, MemberResult], group: _Group,
-           outcome: str, why: str | None) -> None:
+           outcome: str, why: str | None, kept: str | None = None) -> None:
     result.sessions.append(SessionResult(group.harness, group.id, outcome, why,
                                          format=group.format))
     for position in group.positions:
-        by_position[position].add(outcome, why if outcome in (REFUSED, KEPT, HERE) else None)
+        by_position[position].add(outcome, why if outcome in (REFUSED, KEPT, HERE) else None,
+                                  kept)
 
 
 _Outcome = tuple[str, str | None, float | None]
@@ -1237,8 +1253,10 @@ def _upload_entry(result: UploadResult, at: float) -> dict[str, Any]:
     if len(result.members) <= KEPT_FILE_COUNTS:
         entry["files"] = [{"n": m.position, "format": m.format, "counts": dict(m.counts),
                            "skipped": m.skipped, "refused": 1 if m.refused else 0,
-                           "reasons": sorted(set(m.reasons) | ({m.kept or m.refused}
-                                                              if m.refused else set()))}
+                           "reasons": sorted({m.kept_reasons.get(why, why)
+                                              for why in m.reasons}
+                                             | ({m.kept or m.refused}
+                                                if m.refused else set()))}
                           for m in result.members]
     return entry
 

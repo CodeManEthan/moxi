@@ -801,6 +801,43 @@ def test_an_os_error_whose_reason_cant_be_read_fails_its_own_part_alone(
             (SID, "refused")]
 
 
+@pytest.mark.parametrize("raised_in", ["read", "source"])
+def test_an_installed_formats_os_error_words_are_shown_and_never_recorded(
+        places, monkeypatch, raised_in):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, Member
+
+    words = "/home/someone/private/x.data is mine"
+
+    def opener():
+        raise OSError(5, words)
+
+    def read(member):
+        if raised_in == "read":
+            raise OSError(5, words)
+        yield FileSession("claude", SID, (("main", Member("x", 1, opener)),))
+
+    _hands(monkeypatch, read)
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert not result.ok
+    if raised_in == "read":
+        shown = [m.refused for m in result.members if m.refused]
+        assert shown == [f"can't be read: {words}"]
+        kept = "can't be read"
+    else:
+        shown = [s.why for s in result.sessions if s.id == SID]
+        assert shown == [f"couldn't be copied in or put in place: {words}"]
+        kept = "couldn't be copied in or put in place"
+    text = uploads.record_path().read_text()
+    assert "private" not in text and "is mine" not in text
+    record = json.loads(text)
+    assert [s["id"] for s in record["sessions"]] == [SID2]
+    assert [f["reasons"] for f in record["uploads"][-1]["files"] if f["format"] == "hands"] == [
+        [kept]]
+
+
 @pytest.mark.parametrize("picked", ["not-iterable", "unhashable"])
 def test_a_pick_that_isnt_one_picks_nothing_and_the_upload_goes_on(
         places, monkeypatch, picked):
