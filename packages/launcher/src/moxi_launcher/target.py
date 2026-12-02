@@ -65,7 +65,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from moxi import exit as exits
-from moxi import modules, proc
+from moxi import proc
 from moxi import store as core_store
 
 from . import catalog, first, slots, store, targets
@@ -318,7 +318,7 @@ def _asked_live(session_id: str, turns: Any | None) -> Any | None:
     installed. Raises `TurnsFailed` when an installed turns does not load or its `find`
     raises."""
     if turns is None:
-        if not os.environ.get(first.TURNS_ENV) and not modules.available("turns"):
+        if not first.turns_installed():
             return None
         turns = first.turns_api(quiet=True)
         if turns is None:

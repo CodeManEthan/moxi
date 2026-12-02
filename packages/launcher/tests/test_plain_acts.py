@@ -209,14 +209,14 @@ def test_a_plain_launch_whose_process_is_gone_is_refused_not_live(conn):
 
 
 def test_keep_warm_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None, **kw: toy_row())
     verdict = keepwarm.ask(SID, conn=conn, turns=None, slots_api=None)
     assert verdict.word == "plain-harness"
     assert verdict.detail == "the launcher doesn't keep warm toy sessions"
 
 
 def test_clear_expired_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None, **kw: toy_row())
     verdict = recycle.ask_expiry(SID, conn=conn, turns=None, slots_api=None)
     assert verdict.word == "plain-harness"
     assert verdict.detail == "the launcher doesn't recycle toy sessions"

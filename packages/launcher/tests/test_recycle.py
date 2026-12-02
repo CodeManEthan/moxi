@@ -1580,10 +1580,10 @@ def test_turns_that_cannot_answer_for_an_unheld_id_is_turns_failed(conn):
 
 
 def test_an_installed_turns_whose_api_does_not_load_is_turns_failed(conn, monkeypatch):
-    from moxi_launcher import first, target
+    from moxi_launcher import first
 
     monkeypatch.delenv(first.TURNS_ENV, raising=False)
-    monkeypatch.setattr(target.modules, "available", lambda name: name == "turns")
+    monkeypatch.setattr(first.modules, "available", lambda name: name == "turns")
     monkeypatch.setattr(first, "turns_api", lambda quiet=False: None)
     got = recycle.ask_expiry(NEW, conn=conn, slots_api=FakeSlots(), cache=FakeCache(),
                              settings=SETTINGS)
@@ -1591,10 +1591,10 @@ def test_an_installed_turns_whose_api_does_not_load_is_turns_failed(conn, monkey
 
 
 def test_turns_not_installed_leaves_an_unheld_id_quietly_not_launched(conn, monkeypatch):
-    from moxi_launcher import first, target
+    from moxi_launcher import first
 
     monkeypatch.delenv(first.TURNS_ENV, raising=False)
-    monkeypatch.setattr(target.modules, "available", lambda name: False)
+    monkeypatch.setattr(first.modules, "available", lambda name: False)
     got = recycle.ask_expiry(NEW, conn=conn, slots_api=FakeSlots(), cache=FakeCache(),
                              settings=SETTINGS)
     assert (got.outcome, got.word) == (None, "not-launched")
