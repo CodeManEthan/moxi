@@ -315,6 +315,31 @@ def test_an_inner_root_in_a_blocked_dir_serves_nothing_and_is_warned(tmp_path, t
     assert level == "warn" and "inner's root lies in a folder acme blocks" in text
 
 
+def test_an_unblock_an_outer_project_still_blocks_is_warned(nest, tool):
+    acme, api = nest
+    write(api, "dist/app.js", "kiwi\n")
+    chat(unblock={"api": ["dist"]})
+    assert answers(tool, "api", "dist/app.js")[0] == "blocked"
+    level, text = row()
+    assert level == "warn"
+    assert ("chat.unblock names api, but acme holds its root and blocks dist; it lifts "
+            "nothing there") in text
+    chat(read=["api"], blocked={"acme": ["x"]})       # blocking though not served
+    assert answers(tool, "api", "dist/app.js")[0] == "blocked"
+    assert "acme holds its root and blocks dist" in row()[1]
+
+
+def test_an_unblock_no_outer_project_blocks_takes_effect_unwarned(nest, tool):
+    acme, api = nest
+    write(api, "dist/app.js", "kiwi\n")
+    chat(read=["api"], unblock={"api": ["dist"]})
+    assert answers(tool, "api", "dist/app.js")[0] is None
+    assert row()[0] == "ok"
+    chat(read=["acme", "api"], unblock={"api": ["dist"], "acme": ["dist"]})
+    assert answers(tool, "api", "dist/app.js")[0] is None
+    assert row()[0] == "ok"
+
+
 def test_one_file_through_both_projects_gets_one_answer(nest, tool):
     chat(blocked={"api": ["config/"]})
     for rel in ("config/prod.yaml", "notes.txt"):

@@ -75,6 +75,7 @@ def test_a_path_that_isnt_plainly_relative_is_bad_path(rel):
 @pytest.mark.parametrize("rel", ["C:x", "a:stream", "id_rsa.", "name ", "NUL.txt",
                                  "CONIN$", "sub/Com1.log"])
 def test_on_windows_a_spelling_windows_reads_as_another_file_is_bad_path(rel, monkeypatch):
+    monkeypatch.setattr(kit, "ON_WINDOWS", False)
     assert kit.parts_of(rel, allow_empty=False)          # its own file elsewhere
     monkeypatch.setattr(kit, "ON_WINDOWS", True)
     with pytest.raises(kit.Refused) as got:
@@ -323,7 +324,7 @@ def test_the_search_ranks_path_hits_first_then_newest_across_walks(tmp_path):
     os.utime(write(two, "b.md", "kiwi\n"), (200, 200))
     os.utime(write(two, "kiwi.md", "x\n"), (50, 50))
     write(one, "SECRETWORD-kiwi.md", "kiwi\n")
-    os.utime(write(one, "c.md", "kiwi SECRETWORD\n"), (10, 10))
+    os.utime(write(one, "c.md", b"kiwi SECRETWORD\n"), (10, 10))   # no CR on Windows
     walks = [kit.Walk(rules(one), cap_bytes=CAP), kit.Walk(rules(two), cap_bytes=CAP)]
     found = kit.search(walks, kit.cut("kiwi"), 10, 0.0, clock=lambda: 0.0)
     assert [(h.label, h.rel) for h in found.hits] == [

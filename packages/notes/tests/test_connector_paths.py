@@ -43,11 +43,16 @@ def test_a_path_that_isnt_plainly_relative_is_bad_path(root, rel):
     assert refusal(root, rel) == "bad-path"
 
 
-@pytest.mark.parametrize("rel", [".git/config", ".secrets-allow", "a/.env", "x.pem",
-                                 "keys/credentials", "a/./b.md"])
-def test_dot_parts_and_secret_paths_are_blocked(root, rel):
+# Windows reads a part ending in a dot as another name, so rule 1 refuses `.` there first.
+DOT_PART = "bad-path" if os.name == "nt" else "blocked"
+
+
+@pytest.mark.parametrize(("rel", "code"), [
+    (".git/config", "blocked"), (".secrets-allow", "blocked"), ("a/.env", "blocked"),
+    ("x.pem", "blocked"), ("keys/credentials", "blocked"), ("a/./b.md", DOT_PART)])
+def test_dot_parts_and_secret_paths_are_blocked(root, rel, code):
     write(root, rel.replace("/./", "/"), "alpha\n")
-    assert refusal(root, rel) == "blocked"
+    assert refusal(root, rel) == code
 
 
 def test_a_name_the_chat_redaction_would_change_is_blocked(root):

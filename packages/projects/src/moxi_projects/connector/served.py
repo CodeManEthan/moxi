@@ -19,7 +19,8 @@ that project's own globs and the defaults its `chat.unblock` lifts.
 **Problems** are the `projects` status row's warnings and failures: a `chat.read` key not
 served, with why; a `chat.blocked` or `chat.unblock` key that names no project, whose
 root doesn't resolve, or whose project neither holds nor lies in a served root, so it
-blocks or lifts nothing now; a served root inside a folder another blocking project
+blocks or lifts nothing now; a `chat.unblock` name that another blocking root holding the
+project's root blocks, so it lifts nothing there; a served root inside a folder another blocking project
 blocks; a served root in a per-user app folder (`AppData` on Windows, `~/Library` on
 macOS); and a root a root rule refuses, which fails the row.
 """
@@ -226,6 +227,9 @@ def look(chat: settings.Chat, secrets) -> View:
             view.problems.append(Problem(WARN, f"chat.unblock names {name}, which isn't "
                                                "served or named in chat.blocked; it lifts "
                                                "nothing now"))
+        else:
+            _warn_void_lifts(view, view.served.get(folded_key) or held[folded_key], name,
+                             chat.unblock[name])
     for root in view.roots():
         _warn_placement(view, root)
     return view
@@ -236,6 +240,21 @@ def _meets_served(view: View, root) -> bool:
     above = _identities_up(root.path)
     return any(s.identity in above or root.identity in _identities_up(s.path)
                for s in view.roots())
+
+
+def _warn_void_lifts(view: View, root, name: str, lifted) -> None:
+    """Warn of each name in `lifted` (`name`'s `chat.unblock` entry) that another
+    blocking root holding `root` blocks there, so the lift has no effect below it."""
+    rules = view.rules(root)
+    for holder, below in rules.holders(root.path):
+        if holder is root or not below:
+            continue
+        for lift in lifted:
+            if rules.names_block(holder, (*below, lift), is_dir=True):
+                view.problems.append(Problem(WARN, f"chat.unblock names {name}, but "
+                                                   f"{holder.label} holds its root and "
+                                                   f"blocks {lift}; it lifts nothing "
+                                                   "there"))
 
 
 def _warn_placement(view: View, root) -> None:

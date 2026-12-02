@@ -515,7 +515,8 @@ nothing then.
 blocks it, whichever project the call names, judged on its path below each root. A block
 you write for an inner project holds through the outer one, even when only the outer is
 open. A served project whose root lies in a folder another project blocks serves nothing,
-and the row warns.
+and the row warns. So does a `chat.unblock` name the outer project still blocks: it lifts
+nothing below the outer root.
 
 **Roots.** A project is served only when its root, with `~` expanded and every link
 followed, is a local folder that exists, isn't a drive or file-system root, isn't your
