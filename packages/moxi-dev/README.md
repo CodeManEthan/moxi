@@ -708,8 +708,9 @@ the root, and the line names that folder. A thread of the kit's own writes them 
 the GIL, so the dump can't crash a process whose threads are running Python at that
 moment (faulthandler's own timer reads the frames without the GIL, which segfaults on
 CPython 3.12); a failed or errored test earlier in the process doesn't stop it, and a
-process stuck in C code that never lets go of the GIL writes nothing. A run that ends in time leaves no such folder, and the next check
-removes it. The test kit does the writing, so it works in any package that loads
+process stuck in C code that never lets go of the GIL writes nothing. A run that ends in
+time leaves no such folder, and the next check removes it. The test kit does the writing,
+so it works in any package that loads
 `moxi_dev.testing`: `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<seconds since the
 epoch>` arm it in a run started by hand too.
 
