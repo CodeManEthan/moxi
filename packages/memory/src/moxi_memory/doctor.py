@@ -39,18 +39,8 @@
   installed module without memory's interface, and is left out when none is left.
 - retention: each harness's transcript retention, from sessions. `warn` where sessions
   warns.
-- subconscious: for each live session whose launch turned the subconscious on, whether a
-  recall route can run in it now, checked as a recall's own try checks it, naming the
-  reason only while it holds; while memory's config file is in error, each recall it
-  stopped (its line `lost` with the reason `config`) and the error; each recall line
-  left at the late wait's last limit with its fork's round still open, with its fork
-  and age; each recall line still open or kept whose child and taker are gone,
-  with its age, until a taker settles it; each stored line from the retired comms route
-  still `sending`, with how long it waited and comms' last refusal; the recalls whose
-  child never ran or whose fork's id never came. `warn` for each of those. With the
-  subconscious on in a live session it also says that a recall fork's permission asks
-  are refused. Last, the chat recall: off, or on with the reason none can start
-  (`warn`).
+- recall: the chat recall, off, or on with the reason none can start (`warn`). It is
+  left out while memory's config can't be read.
 
 No row writes anything: the index is opened to read, and the state store only when it
 is there.
@@ -59,7 +49,6 @@ is there.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from functools import partial
 
 from moxi.doctor import Row
 
@@ -88,8 +77,7 @@ def rows() -> Iterator[Row]:
               ("start", _start, (harnesses,)),
               ("sessions", _sessions, ()), ("links", _links, ()),
               ("retention", _retention, (harnesses,)),
-              ("subconscious",
-               partial(_subconscious, config_in_error=config is None, config=config), ()))
+              ("recall", _recall, (config,)))
     for name, check, args in checks:
         try:
             found = check(*args)
@@ -451,207 +439,28 @@ def _retention(harnesses) -> Row:
                "moxi doctor sessions" if warn else None)
 
 
-# -- the subconscious --------------------------------------------------------------------
+# -- the chat recall ----------------------------------------------------------------------
 
-#: The most recalls the subconscious row names in one of its lists.
-SUBCONSCIOUS_SHOWN = 5
-#: A line this young whose owner is gone is not listed: its child may not have written
-#: its identity yet.
-UNTAKEN_GRACE_S = 30.0
-SUBCONSCIOUS_LIST = "moxi memory subconscious list"
-SUBCONSCIOUS_DISCARD = "moxi memory subconscious discard RECALL_ID"
-CHAT_ON = "moxi config set memory subconscious.chat.enabled true"
+CHAT_ON = "moxi config set memory recall.chat.enabled true"
 
 
-def _age(seconds: float) -> str:
-    seconds = max(0, int(seconds))
-    if seconds < 120:
-        return f"{seconds}s"
-    if seconds < 7200:
-        return f"{seconds // 60}m"
-    if seconds < 172800:
-        return f"{seconds // 3600}h"
-    return f"{seconds // 86400}d"
-
-
-def _shown(items: list[str]) -> str:
-    more = len(items) - SUBCONSCIOUS_SHOWN
-    return ", ".join(items[:SUBCONSCIOUS_SHOWN]) + (f" and {more} more" if more > 0 else "")
-
-
-def live_subconscious() -> list[tuple[str, str, str | None]]:
-    """(session id, mode, the reason no route can run, or None) for each live session
-    turns serves whose launch turned the subconscious on."""
-    import moxi_turns as client
-
-    from . import recall_start
-
-    out = []
-    for session in client.sessions():
-        with session:
-            try:
-                stamps = session.env(list(recall_start.STAMPS))
-            except Exception:  # noqa: BLE001 - an endpoint that can't read it is passed by
-                continue
-            env = {k: v for k, v in stamps.items() if v is not None}
-            run_mode = recall_start.mode(env)
-            if (run_mode is None or session.session_id is None
-                    or recall_start.is_fork(env)):
-                continue
-            _route, why = recall_start.route(session.harness, session.session_id, env)
-            out.append((session.session_id, run_mode, why))
-    return out
-
-
-def _never_ran(lines: list[dict], *, now: float) -> str | None:
-    """The recalls whose child never ran or whose fork's id never came: lines lost with
-    reason `spawn` in the last day (the child could not be started); records `starting`
-    or `hurried` with no fork, on any route, each with its state and age: those that
-    name no holder past `records.STARTING_GRACE_S` (an old record whose child ended
-    before it wrote its line or found no identity of its own, or one whose holder's
-    identity could not be read), and those whose holder is gone with no log line naming
-    a child (it ended before the child wrote one); and, on the subagent route, whose
-    fork the recall guards no longer wait on, those whose holder still runs past its
-    wait (`recall_guard.holder_wait_s`). None when there are none."""
-    from . import recall_guard, recall_holder, recall_start, recalls, records
-
-    said = []
-    spawn = [line for line in lines if line.get("state") == recalls.LOST
-             and line.get("reason") == recall_start.SPAWN
-             and now - float(line.get("at") or 0) < records.SWEEP_AFTER_S]
-    if spawn:
-        said.append(f"{_plural(len(spawn), 'recall')} in the last day whose child could "
-                    f"not start ({_shown([str(x.get('recall')) for x in spawn[::-1]])}): "
-                    f"{spawn[-1].get('error') or 'no error recorded'}")
-    named = {line.get("recall") for line in lines if recall_guard.line_child(line)}
-    boot = recall_holder.boot_now()
-    silent, past = [], []
-    for session_id in records.session_ids():
-        for record in records.session_records(session_id):
-            _waits, why = recall_guard.waiting(session_id, record, now=now, boot=boot)
-            age = recall_holder.age(record, now=now, boot=boot)
-            if why == recall_guard.PAST_WAIT:
-                if record.get("route") in (None, recall_start.SUBAGENT):
-                    past.append((age, record))
-            elif why == recall_guard.NO_HOLDER or (
-                    why == recall_guard.HOLDER_GONE and record.get("recall") not in named):
-                silent.append((age, record))
-    for found, text in ((silent, "with no log line naming its child (gone before it "
-                                 "wrote one, or with no identity to write)"),
-                        (past, "whose holder still runs past its wait for the fork's id, "
-                               "so the recall guards take it as no fork")):
-        if found:
-            found.sort(key=lambda pair: pair[0])
-            ages = [f"{r.get('recall')} ({r.get('state')}, {_age(age)} old)"
-                    for age, r in found]
-            said.append(f"{_plural(len(found), 'recall')} {text}: {_shown(ages)}")
-    return "; ".join(said) or None
-
-
-def _config_losses(lines: list[dict]) -> list[dict]:
-    """The lines lost with reason `config` since memory's config last read cleanly for a
-    recall: those opened after the newest line whose child got past its config read (its
-    first search noted on it). A loss to an error fixed since is left out. `lines` are
-    oldest first."""
-    from . import recall_child, recalls
-
-    out: list[dict] = []
-    for line in lines:
-        if line.get("state") == recalls.LOST and line.get("reason") == recall_child.CONFIG:
-            out.append(line)
-        elif line.get("prefetch_hits") is not None:
-            out = []
-    return out
-
-
-def _chat(config) -> tuple[str, bool]:
-    """The chat recall's part of the subconscious row, and whether it warns: off, or on
-    with the reason none can start (its start checks, as the connector's `recall` tool
-    asks them)."""
+def _recall(config) -> list[Row]:
+    """The chat recall's row: off, or on with the reason none can start (its start
+    checks, as the connector's `recall` tool asks them), which warns. None while
+    memory's config can't be read."""
     from . import recall_chat
 
-    if not config["subconscious.chat.enabled"]:
-        return (f"the chat recall is off ({CHAT_ON} turns it on)", False)
+    if config is None:
+        return []
+    if not config["recall.chat.enabled"]:
+        return [Row(MODULE, "recall", "ok", f"the chat recall is off ({CHAT_ON} turns it on)")]
     skip = recall_chat.why_not(config)
     if skip is not None:
-        return (f"the chat recall is on, but none can start: {skip.reason}"
-                f"{f' ({skip.detail})' if skip.detail else ''}", True)
-    return (f"the chat recall is on, as the launcher's {recall_chat.PRESET} child preset",
-            False)
+        return [Row(MODULE, "recall", "warn",
+                    f"the chat recall is on, but none can start: {skip.reason}"
+                    f"{f' ({skip.detail})' if skip.detail else ''}")]
+    return [Row(MODULE, "recall", "ok",
+                f"the chat recall is on, as the launcher's {recall_chat.PRESET} child preset")]
 
 
-def _subconscious(*, config_in_error: bool, config=None, now: float | None = None) -> Row:
-    import time
-
-    from . import recall_take, recalls
-
-    now = time.time() if now is None else now
-    parts: list[str] = []
-    warn = False
-    try:
-        live = live_subconscious()
-    except Exception as exc:  # noqa: BLE001 - turns that can't list its sessions
-        live = []
-        parts.append(f"turns can't list its live sessions ({exc}), so none is checked")
-    on = [sid for sid, _mode, why in live if why is None]
-    off = [f"{sid} ({why})" for sid, _mode, why in live if why is not None]
-    if on:
-        parts.append(f"on in {_plural(len(on), 'live session')}; a recall fork's "
-                     "permission asks are refused")
-    if off:
-        warn = True
-        parts.append(f"off for want of a route in {_shown(off)}")
-    lines = recalls.all_lines()
-    if config_in_error:
-        lost = _config_losses(lines)
-        if lost:
-            warn = True
-            newest = lost[-1]
-            parts.append(f"{_plural(len(lost), 'recall')} stopped while memory's config "
-                         f"is in error ({_shown([str(x.get('recall')) for x in lost[::-1]])}"
-                         f"): {newest.get('error') or 'no error recorded'}")
-    untaken = [line for line in lines
-               if now - float(line.get("updated") or line.get("at") or 0) >= UNTAKEN_GRACE_S
-               and recall_take.takeable(line)]
-    at_limit = [line for line in untaken if line.get("past_bound") and line.get("kept")]
-    untaken = [line for line in untaken if line not in at_limit]
-    if at_limit:
-        warn = True
-        named = [f"{line.get('recall')} ({line.get('state')}, fork {line.get('fork')}, "
-                 f"{_age(now - float(line.get('updated') or line.get('at') or now))} old)"
-                 for line in at_limit[::-1]]
-        parts.append(f"{_plural(len(at_limit), 'recall line')} left at the late wait's "
-                     f"last limit, its fork's round still open: {_shown(named)}; the "
-                     "first taker after that round ends settles it")
-    if untaken:
-        warn = True
-        named = [f"{line.get('recall')} ({line.get('state')}, "
-                 f"{_age(now - float(line.get('updated') or line.get('at') or now))} old)"
-                 for line in untaken[::-1]]
-        parts.append(f"{_plural(len(untaken), 'recall line')} not yet taken, child gone: "
-                     f"{_shown(named)}; the next recall child or session end takes it")
-    sending = [line for line in lines if line.get("state") == recalls.SENDING]
-    if sending:
-        warn = True
-        from .recall_cli import sending_text
-
-        named = [f"{line.get('recall')} ({sending_text(line, now=now)})"
-                 for line in sending[::-1]]
-        parts.append(f"{_plural(len(sending), 'stored recall')} from the retired comms "
-                     f"route still sending: {_shown(named)}; end it with "
-                     f"{SUBCONSCIOUS_DISCARD}")
-    never_ran = _never_ran(lines, now=now)
-    if never_ran:
-        warn = True
-        parts.append(never_ran)
-    if not parts:
-        parts.append("on in no live session")
-    if config is not None:
-        chat, chat_warn = _chat(config)
-        parts.append(chat)
-        warn = warn or chat_warn
-    fix = CONFIG if config_in_error and warn else (SUBCONSCIOUS_LIST if warn else None)
-    return Row(MODULE, "subconscious", "warn" if warn else "ok", "; ".join(parts), fix)
-
-
-__all__ = ["rows", "live_subconscious"]
+__all__ = ["rows"]

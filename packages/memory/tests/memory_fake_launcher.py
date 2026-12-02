@@ -36,8 +36,10 @@ class Refused(Exception):
 
 class FakeLauncher:
     """`launch_child` and `wait_report`. Each launch is recorded and gets the request id
-    `launch-<n>`; its report is `pending` until a test sets one with `report`. `refuse`
-    makes the next launches raise; `end` makes them end at once with `reason`."""
+    `launch-<n>` and its child the session id `session-<n>`; its report is `pending`
+    until a test sets one with `report`. `refuse` makes the next launches raise; `end`
+    makes them end at once with `reason`. It has no `alive`: a test that needs the
+    launcher's answer on whether a session runs sets one."""
 
     Refusal = Refused
 
@@ -52,11 +54,13 @@ class FakeLauncher:
     def launch_child(self, name, *, parent=None, text=None, cwd=None, env=None):
         if self.refuse is not None:
             raise Refused(self.refuse)
-        request_id = f"launch-{len(self.launched) + 1}"
+        number = len(self.launched) + 1
+        request_id, session_id = f"launch-{number}", f"session-{number}"
         self.launched.append(SimpleNamespace(name=name, parent=parent, text=text, cwd=cwd,
-                                             request_id=request_id))
-        return SimpleNamespace(request_id=request_id, invocation=f"inv-{request_id}",
-                               end=self.end, reason=self.reason)
+                                             request_id=request_id, session_id=session_id))
+        return SimpleNamespace(request_id=request_id, session_id=session_id,
+                               invocation=f"inv-{request_id}", end=self.end,
+                               reason=self.reason)
 
     def report(self, request_id: str, outcome: str, text: str | None = None) -> None:
         self.reports[request_id] = SimpleNamespace(outcome=outcome, text=text, reason=None,

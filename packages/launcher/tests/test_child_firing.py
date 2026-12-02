@@ -1121,7 +1121,16 @@ def test_a_subagent_wait_that_expires_fails_the_launch(conn):
 
 def test_the_child_verb_names_its_child():
     args = cli.parse(["child", "subconscious"])
-    assert args.verb == "child" and args.name == "subconscious"
+    assert args.verb == "child" and args.name == "subconscious" and args.text == ""
+
+
+def test_the_child_verb_gives_its_text_to_the_firing_as_the_prompt(monkeypatch):
+    asked = {}
+    monkeypatch.setattr(firing, "fire_one",
+                        lambda name, *, prompt="": asked.update(name=name, prompt=prompt)
+                        or "inv-1")
+    assert cli.main(["child", "subconscious", "the flaky render test"]) == 0
+    assert asked == {"name": "subconscious", "prompt": "the flaky render test"}
 
 
 # -- the headless target ------------------------------------------------------------------
