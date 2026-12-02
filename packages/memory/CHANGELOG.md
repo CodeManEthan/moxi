@@ -2,6 +2,30 @@
 
 ## 0.1.1 (unreleased)
 
+- The subconscious is only the `subconscious` child preset: memory runs no recall of its
+  own. Gone: the subagent route, the detached recall starter and child, the stream, take,
+  discard and guard pieces, memory's turns guards, its own check of whether a session
+  still runs, the `subconscious` and `subconscious_gone` listener rows, the on-demand
+  start line, the `moxi memory subconscious` commands (and exit code 3) and the
+  `moxi-memory-subconscious` script. An agent asks a recall on a topic with
+  `moxi launcher child subconscious "TOPIC"`. The old recall log is only read now, so
+  those recalls' forks stay out of search. The recall brief builder reads the firing
+  session's notes directory override (notes' `MOXI_NOTES_DIR`, set by the launcher's
+  `notes_dir` row) from the environment the launcher runs it in, as the old route did.
+- `subconscious.chat.enabled`, `.running_max` and `.drop_after_s` are renamed
+  `recall.chat.*`. `subconscious.trigger`, `.limit_s`, `.max_tools`, `.max_rounds`,
+  `.on_demand_per_prompt`, `.fork_commands` and `.chat.model` are retired; a config that
+  sets one is refused with what to set instead (the preset's run and tool limits, among
+  them).
+- A chat recall counts against its caps until the launcher's `alive` answers that its
+  child's session ended, so a conversation no call comes back to frees its places. A
+  launcher without `alive`, or one that can't answer, leaves the launch counted.
+- memory's API is interface 2: the three `MOXI_MEMORY_SUBCONSCIOUS` variable names are
+  gone, and memory reads no environment variable of its own. The doctor's
+  `subconscious` row is now `recall`, the chat recall's, and the store is named
+  `recall` (its folder, `subconscious/`, stays). Installing memory offers the launcher
+  as what runs the subconscious and chat recall.
+
 - A chat recall is the launcher's `chat-recall` child preset, which memory now ships
   beside the subconscious: the recall tool launches it with the launcher's
   `launch_child` (interface 5) and reads its checked report back with `wait_report`,

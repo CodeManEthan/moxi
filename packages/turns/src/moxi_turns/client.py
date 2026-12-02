@@ -591,10 +591,15 @@ class Session:
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
-                keep: bool = False, report: str | None = None) -> Delivery:
+                keep: bool = False, report: str | None = None,
+                invocation: str | None = None) -> Delivery:
         """Hand `text` to the session as the next input. `report` is the invocation id of
         a child's accepted report this text carries: the endpoint places it by that id
-        (into the prompt holding for it) and may settle the delivery at once. With `only_if_idle` it starts a
+        (into the prompt holding for it) and may settle the delivery at once.
+        `invocation`, on a reporting child that lives with its parent, is the invocation
+        id of a later brief this text is: the endpoint puts the child's duty line ahead
+        of it, and the duty moves to that invocation when its turn starts; a session
+        that owes no report refuses it (invalid params). With `only_if_idle` it starts a
         turn only when none is open, and `if_turn_number`, `refuse_draft` and
         `refuse_agents` add their checks; without it those are a `ValueError`. `ref` is
         the caller's own name for the delivery (at most 256 bytes as UTF-8), echoed on
@@ -619,6 +624,8 @@ class Session:
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents)
         if report is not None:
             params["report"] = report
+        if invocation is not None:
+            params["invocation"] = invocation
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,

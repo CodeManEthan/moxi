@@ -177,11 +177,14 @@ SHELL = notice("b2vujz1dx", 'Background command "build" completed (exit code 0)'
 
 
 def log_fork(session_id, fork=FORK):
+    """A line of the log an earlier recall wrote, naming its fork."""
     from moxi_memory import recalls
 
-    with recalls.session_lock(session_id):
-        recalls.put_line(session_id, {"recall": f"r-{fork}", "state": recalls.BACK,
-                                      "harness": "claude", "fork": fork})
+    path = recalls.log_path(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"recall": f"r-{fork}", "state": "back", "harness": "claude",
+                             "fork": fork}) + "\n")
 
 
 def test_a_recall_answer_gives_no_row_and_other_task_notices_do(capsys):
