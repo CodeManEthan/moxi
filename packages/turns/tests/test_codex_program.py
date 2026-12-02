@@ -173,6 +173,15 @@ CMD_QUOTE_CASES = [
 ]
 
 
+def test_each_windows_machine_names_the_npm_package_and_triple_codex_ships():
+    assert codex_appserver._VENDOR_PACKAGES == {
+        "amd64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "x86_64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "arm64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        "aarch64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+    }
+
+
 def _vendor(wrapper: Path, relative: str, *, machine: str,
             entrypoint: str | None) -> Path:
     """Plant `relative` under the 0.170 package triple for `machine` beside `wrapper`."""
