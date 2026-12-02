@@ -378,7 +378,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 def read_catalog(call: Any) -> dict[str, Any]:
     """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
-    preset takes, which the page types a child's table by whatever harness it runs on."""
+    preset takes, which Home's preset sheet types a child's table by whatever harness it
+    runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name

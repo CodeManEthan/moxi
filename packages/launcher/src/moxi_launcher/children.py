@@ -146,7 +146,7 @@ FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
-#: the page's catalog sends such a harness no child form.
+#: the page server's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value.
