@@ -985,7 +985,7 @@ def requests_lines(found: Any) -> list[str]:
         percent = ""
         if context is not None and row["window"] is not UNKNOWN:
             percent = f"{100 * context / row['window']:.0f}%"
-        cells = [f"{row['n']:>5}", f"{stamp:<{width}}",
+        cells = [f"{row['n']:>5}", f"{stamp:<{width}}",  # noqa: MX7 -- stamp is times.moment
                  f"{'' if row['turn'] is None else row['turn']:>4}",
                  f"{_cut(_model(row['model']), 24):<24}",
                  f"{'?' if context is None else _tokens(context):>9}", f"{percent:>4}"]
