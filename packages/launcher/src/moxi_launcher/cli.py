@@ -901,15 +901,18 @@ def _picked(key: str) -> list[str]:
 
 
 def _wait(args: argparse.Namespace, prog: str) -> int:
-    from . import tick, waiter
+    from . import tick, waiter, wrapup
 
     lock = Path(args.db).parent / tick.LOCK_NAME
 
     def after(conn, request_id: str, detail: dict) -> None:
         tick.on_run_end(conn, request_id, detail, lock=lock)
 
+    def watch(conn, request_id: str):
+        return wrapup.watch(conn, request_id, lock=lock, slot=bool(args.slot))
+
     if args.slot:
-        return tick.follow_slot(args.request_id, db=args.db, after=after)
+        return tick.follow_slot(args.request_id, db=args.db, after=after, watch=watch)
     if not (args.log and args.cwd and args.argv):
         print(f"{prog} wait: a headless waiter needs --log, --cwd and --argv",
               file=sys.stderr)
@@ -922,7 +925,7 @@ def _wait(args: argparse.Namespace, prog: str) -> int:
         print(f"{prog} wait: --argv is not a JSON list of strings", file=sys.stderr)
         return codes.USAGE
     return waiter.run(args.request_id, db=args.db, log=args.log, cwd=args.cwd,
-                      command=command, after=after)
+                      command=command, after=after, watch=watch)
 
 
 def _deliver(args: argparse.Namespace, prog: str) -> int:
@@ -1608,8 +1611,8 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--max-budget-usd", metavar="N", type=float,
                      help="Claude's own dollar stop for a headless run")
     add.add_argument("--keep-open", action="store_true",
-                     help="a slot run stays open after its first turn; refused "
-                          "for now (not-yet)")
+                     help="a slot run stays open after its first turn, instead of its "
+                          "waiter exiting it once the turn has ended")
     add.add_argument("--wall-clock-s", metavar="N", type=int,
                      help="seconds each run may last, 60 to 86400, before its waiter ends "
                           "it; default its rotation entry's wall_clock_s")

@@ -42,10 +42,16 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
    (`person-only`, `harness-not-in-rotation`, `no-entry-accepts`). A job held by hand,
-   behind its `after` chain or by a busy folder is not told a stall.
+   behind its `after` chain or by a busy folder is not told a stall;
+8. asks each running job to wrap up, once per run, when its entry's rule answers `wrap`
+   (a wrap mark over): one steer through turns (`wrapup.ask`), which a run turns can't
+   reach doesn't get.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
+While the run lives it watches the switch (`wrapup.watch`): at the switch-off it asks the
+run to wrap up, or lets it finish, as `queue.on_switch_off` says; a slot run's waiter
+exits the session once its first turn has ended, unless the job set `--keep-open`.
 Each run has its own hand-off file, `queue/<job id>/<run n>.md` beside the launch log,
 named on its launch as `handoff_to`. A run reads only a hand-off written by that run: the
 tick removes the run's file before it launches (on a job's first run, the job's whole
@@ -62,8 +68,8 @@ hand-off reads `state: done`, else `continuing` as a cut-off, reason
 `cut-off (wall-clock)`, told (", from its hand-off" when the run wrote one), and the
 cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 `wall-clock-loop`; a completed turn whose hand-off reads `state: left`, `continuing`
-`left`, and the third such hand-off in a row that no wrap-up asked for `failed`
-`hand-off-loop`; status 0, or a slot run's end (which has no status), `done` only when
+`left` (after a wrap-up the queue asked for, with no count), and the third such hand-off
+in a row that no wrap-up asked for `failed` `hand-off-loop`; status 0, or a slot run's end (which has no status), `done` only when
 the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
@@ -135,6 +141,8 @@ from . import (catalog, live, presets, queue, queue_store, room, rotation, store
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
 UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
+#: The warning an entry gets whose wrap marks no steer can reach its runs with.
+WRAP_UNREACHABLE = "wrap-unreachable"
 #: The queue's lock file and the file holding each entry's last room answer, beside the
 #: launch log.
 LOCK_NAME = "queue.lock"
@@ -345,6 +353,7 @@ class _Tick:
             return self._done()
         self.data["enabled"] = True
         self._pick()
+        self._wrap_ups()
         self.data["told"] = tell_notices(self.conn, self.teller)
         self._write_room()
         return self._done()
@@ -373,6 +382,8 @@ class _Tick:
                     self.lines.append(f"rotation entry {item.name}: {problem.problem}; a "
                                       "job that sets no --wall-clock-s, --run-limit-s or "
                                       "--preset of its own is passed over on it")
+                elif problem.code == WRAP_UNREACHABLE and item.in_rotation:
+                    self.lines.append(f"rotation entry {item.name}: {problem.problem}")
 
     def _usable(self) -> list[rotation.Entry]:
         """The entries in rotation that their checks don't refuse, in rotation order."""
@@ -521,6 +532,28 @@ class _Tick:
                     held_places[started.place] = started.job_id
                 self.answers.pop(item.name, None)
         self._stalls(stalled)
+
+    def _wrap_ups(self) -> None:
+        """Ask each running job, once per run, to wrap up when its entry's rule answers
+        `wrap` this tick (`wrapup.ask`)."""
+        from . import wrapup
+
+        for job in queue_store.jobs(self.conn, ("running",)):
+            run = job.last_run or {}
+            if job.is_command or not job.entry or run.get(wrapup.EVENT):
+                continue
+            item = next((e for e in self.entries if e.name == job.entry), None)
+            if item is None or not (item.limit or {}).get("wrap_marks") \
+                    or self.refused.get(item.name):
+                continue
+            answer = self._room(item)
+            if not answer.wrap:
+                continue
+            why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
+            said = wrapup.ask(self.conn, job.request_id, why, lock=None)
+            self.lines.append(f"{job.job_id}: asked to wrap up ({said})")
+            self.data.setdefault("wrapped", []).append({"job": job.job_id,
+                                                        "outcome": said})
 
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         out: list[str] = []
@@ -1309,7 +1342,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             else:
                 tell = (f"handed off after its context warning; context_handoffs "
                         f"{used} used, {cap - used} left.")
-        else:
+        elif not run.get("wrap_asked"):
+            # A hand-off the queue asked for continues with no count; one nobody asked
+            # for counts toward the hand-off loop.
             row_of = 1 + _self_handoffs(runs[:-1])
             if row_of >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
@@ -1947,7 +1982,9 @@ def pane_now(conn, row: store.LaunchRow) -> tuple[str, store.LaunchRow | None]:
 
 def follow_slot(request_id: str, *, db: str,
                 after: Callable[[Any, str, dict], Any] | None = None,
-                poll_s: float = SLOT_POLL_S) -> int:
+                poll_s: float = SLOT_POLL_S,
+                watch: Callable[[Any, str], Callable[[Any], None] | None] | None = None
+                ) -> int:
     """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
     the slot run's session runs, write the run's one `ended` event, then
     `after(conn, request_id, end)`. Seeing the harness gone, it then reads the slot from
@@ -1962,7 +1999,8 @@ def follow_slot(request_id: str, *, db: str,
     seen, a server gone is not. At the row's wall-clock bound, read at each poll, it ends
     the harness's tree from the pid in the slot (never by `exit-session`) and writes the
     end with its cause. The end is written before the settling, so a waiter that can't
-    take the lock leaves it for the next tick."""
+    take the lock leaves it for the next tick. `watch(conn, request_id)`, when given, makes
+    the watch called with the row at each poll while the run lives (`wrapup.watch`)."""
     from moxi import proc
 
     conn = store.connect(db)
@@ -1971,6 +2009,7 @@ def follow_slot(request_id: str, *, db: str,
         store.add_values(conn, request_id, **{waiter.WAITER: {
             "pid": os.getpid(), "started": me.started if me is not None else None}})
         end: dict[str, Any] | None = None
+        watching = watch(conn, request_id) if watch is not None else None
         while True:
             row = store.get(conn, request_id)
             if row is None or row.state == "failed":
@@ -1992,6 +2031,8 @@ def follow_slot(request_id: str, *, db: str,
             if waiter.past_bound(row):
                 end = end_at_bound(conn, row, by=waiter.WAITER)
                 break
+            if watching is not None:
+                watching(row)
             time.sleep(poll_s)
         if after is not None and end is not None:
             after(conn, request_id, end)

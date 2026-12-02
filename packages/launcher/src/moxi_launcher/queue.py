@@ -43,8 +43,8 @@ every setting before it writes anything:
   in a git repository (`pre-merge-needs-git`); a job with no `--cwd` runs where its preset
   resolves to, known only at the pick, where a folder outside git fails it
   `pre-merge-failed`;
-- `--keep-open` is not built yet (`not-yet`). A slot run stays open until someone ends
-  it or its wall-clock bound does.
+- `--keep-open`: a slot run is left open after its first turn, where without it its
+  waiter exits the session once that turn has ended (a headless run ends by itself).
 
 A command job takes `--command -- ARGV`, a non-empty list of non-empty words. It takes
 none of an agent launch's brief, harness, model, effort, add-dir, target, preset, budget
@@ -98,8 +98,6 @@ COMMAND_TAKES_NO = {
     "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
     "keep_open": "--keep-open", "declaration": "--declaration",
 }
-#: The settings not built yet, by their flag.
-NOT_YET = {"keep_open": "--keep-open"}
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to.
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -178,11 +176,6 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
-        for name, flag in NOT_YET.items():
-            value = getattr(asked, name)
-            if value not in (None, (), [], False):
-                raise QueueRefused("not-yet", f"{flag} is not built yet",
-                                   f"queue the job without {flag}")
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
@@ -213,6 +206,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         settings["target"] = _target(target)
         if asked.wall_clock_s is not None:
             settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
+        if asked.keep_open:
+            settings["keep_open"] = True
         one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
         if one_per not in ONE_PER:
             raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
@@ -974,7 +969,7 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     return ended.outcome + (f": {ended.error}" if ended.error else "")
 
 
-__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
            "add", "bound_words", "check_row", "command_line", "end_run", "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",

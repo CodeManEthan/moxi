@@ -106,7 +106,6 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
     (["--harness", "codex", "--run-limit-s", "60"], "not-yet", codes.REFUSED),
     (["--harness", "claude,codex", "--run-limit-calls", "9"], "not-yet", codes.REFUSED),
     (["--harness", "claude", "--run-limit-s", "-1"], "bad-value", codes.USAGE),
-    (["--keep-open"], "not-yet", codes.REFUSED),
     (["--wall-clock-s", "59"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "86401"], "bad-value", codes.USAGE),
     (["--cwd", "no-such-folder-here"], "no-cwd", codes.REFUSED),

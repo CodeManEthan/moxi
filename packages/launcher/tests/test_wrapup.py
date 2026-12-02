@@ -1,0 +1,356 @@
+"""The wrap-up steer and a queued run's watch: one steer per run at a wrap mark or the
+switch-off, recorded on the run; a hand-off the queue asked for continues with no count;
+`queue.on_switch_off`; a slot run exited once its first turn has ended unless
+`--keep-open`."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+from moxi_launcher import presets, queue, queue_store, store, targets, tick, waiter, wrapup
+
+HARNESS = "claude"
+WRAP_RULE = ('\n[rotation.a1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
+             'wrap_marks = [{ window = "5h", percent = 80 }]\n')
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda: True)
+
+
+class Usage:
+    """usage's room interface: room always, and `wrap` as the test sets it."""
+
+    def __init__(self) -> None:
+        self.wrap = False
+
+    def room(self, harness, rule):
+        return {"has_room": True, "wrap": self.wrap, "reason": "room",
+                "why": "5h at 85%" if self.wrap else "room"}
+
+    def check_rule(self, harness, rule):
+        return []
+
+    def windows(self, harness):
+        return ("5h",)
+
+
+class Session:
+    def __init__(self, turns) -> None:
+        self.turns = turns
+
+    def steer(self, text, *, by=None, ref=None, senders=()):
+        self.turns.steers.append((text, by, ref))
+        return SimpleNamespace(wait_started=lambda timeout: self.turns.answer)
+
+    def facts(self):
+        return SimpleNamespace(turn_number=self.turns.turn_number,
+                               turn_open=self.turns.turn_open)
+
+    def close(self):
+        pass
+
+
+class Turns:
+    """turns' API as the watch and the steer call it."""
+
+    def __init__(self, *, found: bool = True) -> None:
+        self.found = found
+        self.steers: list = []
+        self.answer = SimpleNamespace(KIND="started", turn_id="t1")
+        self.turn_number, self.turn_open = 1, False
+
+    def find(self, *, session_id=None, harness_pid=None):
+        return Session(self) if self.found else None
+
+
+class Launcher:
+    """The launcher's `launch`: writes the row and starts nothing."""
+
+    def __call__(self, request, *, env=None):
+        conn = store.connect()
+        try:
+            store.insert(conn, request_id=request.request_id, by="queue",
+                         harness=request.typed["harness"], target=request.typed["target"],
+                         cwd=request.cwd,
+                         values={waiter.BOUND: request.wall_clock_s,
+                                 "handoff_to": request.typed["handoff_to"]},
+                         argv=["x"], env={}, posture="go",
+                         session_id=str(uuid.uuid4()))
+            targets._on_started(conn, request.request_id, os.getpid())
+        finally:
+            conn.close()
+        return SimpleNamespace(state="started", target=request.typed["target"],
+                               reason=None)
+
+
+def write_entry(rule: str = WRAP_RULE) -> None:
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(f'\n[rotation.a1]\nharness = "{HARNESS}"\n' + rule)
+
+
+def find(job_id: str) -> queue_store.Job:
+    conn = store.connect()
+    try:
+        return queue_store.find(conn, job_id)
+    finally:
+        conn.close()
+
+
+def running(tmp_path, *, rule: str = WRAP_RULE, usage: Usage | None = None,
+            **asked) -> queue_store.Job:
+    write_entry(rule)
+    brief = tmp_path / "job.md"
+    brief.write_text("Do the work.\n")
+    work_dir = tmp_path / "work"
+    work_dir.mkdir(exist_ok=True)
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work_dir), job_id="j",
+                          caller_cwd=str(tmp_path), **asked))
+    tick.tick(room_api=usage or Usage(), teller=None, launch=Launcher())
+    job = find("j")
+    assert job.state == "running"
+    return job
+
+
+def events(job: queue_store.Job, kind: str) -> list:
+    conn = store.connect()
+    try:
+        return [e for e in queue_store.events(conn, job.seq) if e.kind == kind]
+    finally:
+        conn.close()
+
+
+# -- at a wrap mark ------------------------------------------------------------------------
+
+
+def test_a_running_job_is_asked_to_wrap_up_once_when_its_entrys_wrap_mark_is_over(
+        tmp_path, monkeypatch):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    job = running(tmp_path, usage=usage)
+    assert turns.steers == []
+    usage.wrap = True
+    done = tick.tick(room_api=usage, teller=None, launch=Launcher())
+    [(text, by, _ref)] = turns.steers
+    assert by == "launcher" and "wrap up now (a1's wrap mark is over: 5h at 85%)" in text
+    assert tick.handoff_path(job, job.runs[0]).name in text
+    run = find("j").runs[-1]
+    assert run["wrap_asked"] is True and run["wrap"]["outcome"] == "started"
+    assert [e.detail["outcome"] for e in events(job, "wrap")] == ["started"]
+    assert done.data["wrapped"] == [{"job": "j", "outcome": "started"}]
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert len(turns.steers) == 1
+
+
+def test_a_run_turns_cant_reach_gets_no_steer_and_is_not_asked_again(tmp_path,
+                                                                     monkeypatch):
+    turns = Turns(found=False)
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    running(tmp_path, usage=usage)
+    usage.wrap = True
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    run = find("j").runs[-1]
+    assert run["wrap"]["outcome"] == "unreachable" and not run.get("wrap_asked")
+    assert turns.steers == []
+
+
+def test_an_entry_with_no_wrap_marks_asks_nothing(tmp_path, monkeypatch):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    usage = Usage()
+    usage.wrap = True
+    running(tmp_path, rule='\n[rotation.a1.limit]\nmarks = [{ window = "5h", '
+            'percent = 90 }]\n', usage=usage)
+    tick.tick(room_api=usage, teller=None, launch=Launcher())
+    assert turns.steers == [] and "wrap" not in find("j").runs[-1]
+
+
+def test_a_hand_off_the_queue_asked_for_continues_and_is_never_a_loop(tmp_path,
+                                                                      monkeypatch):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    job = running(tmp_path)
+    conn = store.connect()
+    try:
+        for n in range(4):
+            job = queue_store.find(conn, "j")
+            assert wrapup.ask(conn, job.request_id, "a test", lock=None) == "started"
+            job = queue_store.find(conn, "j")
+            path = tick.handoff_path(job, job.runs[-1])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("state: left\n\nwhere I got to\n")
+            new = tick.settle(conn, job, store.get(conn, job.request_id),
+                              {"status": 0, "signal": None, "at": store.now()})
+            assert (new.state, new.reason) == ("continuing", "left"), n
+            queue_store.update(conn, new.seq, expect=("continuing",), state="running",
+                               runs=[*new.runs, {"n": len(new.runs) + 1,
+                                                 "request_id": new.request_id}])
+    finally:
+        conn.close()
+
+
+# -- the waiter's watch --------------------------------------------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def a_watch(job, *, slot=False, keep_open=False, found=None, turns=None, exits=None,
+            clock=None):
+    conn = store.connect()
+    exits = exits if exits is not None else []
+    watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=slot,
+                         keep_open=keep_open, turns=turns,
+                         settings=lambda: found if found is not None else
+                         {"queue.enabled": True},
+                         exit_session=lambda rid: exits.append(rid) or SimpleNamespace(
+                             exit_code=0, data={"outcome": "exited"}),
+                         clock=clock or Clock())
+    return conn, watch, exits
+
+
+@pytest.mark.parametrize("on_off, steered", [("wrap", 1), (None, 1), ("finish", 0)])
+def test_the_switch_off_asks_once_or_lets_the_run_finish(tmp_path, monkeypatch, on_off,
+                                                         steered):
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    job = running(tmp_path, rule="")
+    found = {"queue.enabled": True}
+    clock = Clock()
+    conn, watch, _ = a_watch(job, found=found, turns=turns, clock=clock)
+    try:
+        watch(store.get(conn, job.request_id))
+        assert turns.steers == []
+        found["queue.enabled"] = False
+        if on_off:
+            found["queue.on_switch_off"] = on_off
+        watch(store.get(conn, job.request_id))
+        assert turns.steers == []  # read again only after the poll
+        for _ in range(3):
+            clock.now += wrapup.SWITCH_POLL_S
+            watch(store.get(conn, job.request_id))
+        assert len(turns.steers) == steered
+        if steered:
+            assert wrapup.SWITCH_OFF in turns.steers[0][0]
+            assert find("j").runs[-1]["wrap"]["why"] == wrapup.SWITCH_OFF
+    finally:
+        conn.close()
+
+
+def first_sent(job) -> None:
+    conn = store.connect()
+    try:
+        for step in ("ready", "sending", "first-sent"):
+            store.set_state(conn, job.request_id, step)
+    finally:
+        conn.close()
+
+
+def test_a_slot_run_is_exited_once_its_first_turn_has_ended(tmp_path):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    clock = Clock()
+    conn, watch, exits = a_watch(job, slot=True, turns=turns, clock=clock)
+    try:
+        watch(store.get(conn, job.request_id))
+        assert exits == []  # the first turn was not sent yet
+        first_sent(job)
+        turns.turn_open = True
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == []  # its turn still runs
+        turns.turn_open = False
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == [job.request_id]
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert exits == [job.request_id]
+    finally:
+        conn.close()
+
+
+def test_a_held_first_turn_exit_is_tried_again(tmp_path):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    first_sent(job)
+    clock = Clock()
+    tries = []
+    conn = store.connect()
+    try:
+        watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=True,
+                             keep_open=False, turns=turns,
+                             settings=lambda: {"queue.enabled": True},
+                             exit_session=lambda rid: tries.append(rid) or SimpleNamespace(
+                                 exit_code=75 if len(tries) == 1 else 0,
+                                 data={"outcome": "held"}),
+                             clock=clock)
+        watch(store.get(conn, job.request_id))
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        clock.now += wrapup.EXIT_POLL_S
+        watch(store.get(conn, job.request_id))
+        assert len(tries) == 2
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("slot, keep_open", [(True, True), (False, False)])
+def test_a_kept_open_or_headless_run_is_never_exited_by_its_watch(tmp_path, slot,
+                                                                  keep_open):
+    turns = Turns()
+    job = running(tmp_path, rule="")
+    first_sent(job)
+    clock = Clock()
+    conn, watch, exits = a_watch(job, slot=slot, keep_open=keep_open, turns=turns,
+                                 clock=clock)
+    try:
+        for _ in range(3):
+            watch(store.get(conn, job.request_id))
+            clock.now += wrapup.EXIT_POLL_S
+        assert exits == []
+    finally:
+        conn.close()
+
+
+def test_keep_open_is_taken_at_add_and_read_by_the_watch(tmp_path):
+    job = running(tmp_path, rule="", keep_open=True)
+    assert job.settings["keep_open"] is True
+    conn = store.connect()
+    try:
+        made = wrapup.watch(conn, job.request_id, lock=tick.lock_path(), slot=True)
+        assert made is not None and made.exit_due is None
+        assert wrapup.watch(conn, "no-such-request", lock=tick.lock_path()) is None
+    finally:
+        conn.close()
+
+
+def test_a_watch_that_fails_never_raises_into_its_waiter(tmp_path):
+    job = running(tmp_path, rule="")
+    conn = store.connect()
+    try:
+        def broken():
+            raise RuntimeError("settings unreadable")
+
+        watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=False,
+                             keep_open=False, settings=broken)
+        watch(store.get(conn, job.request_id))
+        assert "settings unreadable" in watch.lines[-1]
+    finally:
+        conn.close()

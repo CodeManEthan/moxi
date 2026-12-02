@@ -1405,7 +1405,7 @@ settings, each a flag of `queue add`:
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a harness turns can't hold to one is refused (`not-yet`) |
-| `--keep-open` | off | a slot run stays open after its first turn; refused for now (`not-yet`) |
+| `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
@@ -1487,10 +1487,13 @@ an entry in rotation it may run on is refused at add, naming the entry
 (`row-refused <entry>: run_limit_s`), and one with its own larger `--wall-clock-s` runs
 there.
 
-`--keep-open` is refused for now (`not-yet`). A refusal writes nothing. A queued slot run stays open
-until someone ends it (the person or the agent in it, `moxi launcher exit-session`, or
-`queue remove --end`) or its wall-clock bound does; while it runs, its job holds its folder
-and a job `--after` it waits.
+A queued slot run is exited by its waiter, with `moxi launcher exit-session`, once its
+first turn has ended and the session reads quiet; a held exit is tried again every 30
+seconds. With `--keep-open` it stays open until someone ends it (the person or the agent
+in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
+turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
+`state: done` settles `done` there. While it runs, its job holds its folder and a job
+`--after` it waits.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -1580,9 +1583,18 @@ without waiting, so a slow tick never runs twice, then:
    `no-entry-accepts`. A job held by hand, behind its `after` chain or by a busy folder
    is not told a stall.
 
-Turning the switch off launches nothing more; a run already going runs to its end.
-`queue.on_switch_off` (`wrap` or `finish`) is kept for the wrap-up a later version asks
-of running jobs; today both let them finish.
+**Wrap-up.** A running job is asked to wrap up once per run: when its rotation entry's
+rule has `wrap_marks` and usage answers `wrap` (the tick asks after it picks), and when
+the switch is turned off with `queue.on_switch_off = "wrap"` (the default; each run's
+waiter reads the switch every 30 seconds). The ask is one steer through turns into the
+turn now running: stop at a consistent point, commit what is done, write the hand-off to
+the run's file, and end the turn. Nothing is interrupted or ended. A run turns can't reach
+(a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
+and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
+why and what came of it. A run asked that writes `state: left` continues with its
+hand-off and never counts toward `hand-off-loop`. With `finish` the switch-off asks
+nothing and running jobs run to their end. Either way the switch-off launches nothing
+more, and a wrapped-up job continues once the switch is on again.
 
 A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
 its own too), under the lock. The outcomes, first match wins: off its branch, or its

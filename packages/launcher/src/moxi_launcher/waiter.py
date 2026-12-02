@@ -26,6 +26,11 @@ start time, so a pid used again is never ended), reads the exit and writes the `
 event with `cause = "wall-clock"`, the bound and who ended it, `waiter`. A launch with no
 bound is waited on for as long as it runs.
 
+A queued run's waiter also watches its run while it runs (`wrapup.watch`): at the
+queue's switch-off it asks the run to wrap up once, or lets it finish, as
+`queue.on_switch_off` says; a slot run's waiter exits its session once its first turn has
+ended, unless its job set `--keep-open`.
+
 A queued slot run has a waiter too (`moxi launcher wait REQUEST_ID --slot`,
 `tick.follow_slot`), started by the tick beside the slot launch. It is not the harness's
 parent, so it watches the row's pid and start time, and when it sees the harness gone
@@ -178,14 +183,18 @@ def bound_detail(row, by: str) -> dict[str, object]:
 
 def follow(conn, request_id: str, pid: int, *,
            status: Callable[[int], int | None] = proc.status,
-           clock: Callable[[], float] = time.time) -> dict[str, object]:
+           clock: Callable[[], float] = time.time,
+           watch: Callable[[object], None] | None = None) -> dict[str, object]:
     """Wait for the harness `pid` this process started to end, and write its `ended`
-    event; end its tree first when it runs past the row's wall-clock bound. Returns the
+    event; end its tree first when it runs past the row's wall-clock bound. `watch`, when
+    given, is called with the row at each poll while the harness runs. Returns the
     event's detail."""
     row = store.get(conn, request_id)
     bounded = row is not None and row.pid == pid and bound_of(row) is not None
     cut: dict[str, object] = {}
     while True:
+        if watch is not None and not cut:
+            watch(store.get(conn, request_id))
         if bounded and not cut and past_bound(row, now=clock()):
             end_at_bound(row, reap=False)
             cut = bound_detail(row, WAITER)
@@ -210,10 +219,13 @@ def follow(conn, request_id: str, pid: int, *,
 
 
 def run(request_id: str, *, db: str, log: str, cwd: str, command: Sequence[str],
-        after: Callable[[object, str, dict], None] | None = None) -> int:
+        after: Callable[[object, str, dict], None] | None = None,
+        watch: Callable[[object, str], Callable[[object], None] | None] | None = None
+        ) -> int:
     """`moxi launcher wait`: record this waiter, start the harness, wait for its end and
-    write it; then `after(conn, request_id, detail)`, when given. Returns 0, or 1 when the
-    harness could not be started."""
+    write it; then `after(conn, request_id, detail)`, when given. `watch(conn,
+    request_id)`, when given, makes the watch `follow` calls at each poll (None: none).
+    Returns 0, or 1 when the harness could not be started."""
     if not command:
         print("moxi launcher wait: no command to run", file=sys.stderr)
         return exits.USAGE
@@ -225,7 +237,8 @@ def run(request_id: str, *, db: str, log: str, cwd: str, command: Sequence[str],
         pid = begin(conn, request_id, command, cwd=cwd, output=log)
         if pid is None:
             return exits.ERROR
-        detail = follow(conn, request_id, pid)
+        detail = follow(conn, request_id, pid,
+                        watch=watch(conn, request_id) if watch is not None else None)
         if after is not None:
             after(conn, request_id, detail)
         return exits.OK
