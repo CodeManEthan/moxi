@@ -7,11 +7,9 @@ import {
   PROJECT_MARKS, projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
 import { modelSeries, OTHER_KEY, OTHER_MODELS } from "../src/chart-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const TODAY = "2026-11-20";
 const NOW = at("2026-11-20T06:09:00Z");

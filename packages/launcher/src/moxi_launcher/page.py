@@ -154,7 +154,9 @@ FIELD = _table(
     shown=Out("bool"), typed=Out("bool"), not_yet=_texts(),
 )
 
+#: A harness's generated child form; null for a harness that runs no children.
 CHILD_FIELDS = _table(
+    nullable=True,
     definition_fields=Out("list", items=FIELD),
     attachment_fields=Out("list", items=FIELD),
     report_fields=Out("list", items=FIELD),
@@ -162,12 +164,17 @@ CHILD_FIELDS = _table(
                          fresh=Out("list", items=FIELD)),
 )
 
+#: Per harness, the rows a launch may set and its child form; `child_keys` holds the
+#: fields of every key a child preset takes and of its report, the same for every harness
+#: (null when the catalog can't be read).
 CATALOG = {**STANDING,
            "harness_names": Out("table", items={name: _text() for name in (
                "claude", "codex", "grok", "muse", "antigravity")}),
            "harnesses": Out("list", items=_table(
                name=_text(), person_only=Out("bool"),
-               fields=Out("list", items=FIELD), child=CHILD_FIELDS))}
+               fields=Out("list", items=FIELD), child=CHILD_FIELDS)),
+           "child_keys": _table(nullable=True, definition_fields=Out("list", items=FIELD),
+                                report_fields=Out("list", items=FIELD))}
 
 #: One value a preset sets: a list row's in `items`, any other's in `value`, spelled as
 #: the command line spells it. A preset's inline brief or instructions is named, never
@@ -184,9 +191,10 @@ CHILD_PRESET = _table(
     values=Out("list", items=PRESET_VALUE), copy=Out("list", items=PRESET_VALUE),
     edit=Out("list", items=PRESET_VALUE),
 )
-#: One thing wrong with a preset, or with the file (`where` is `file`).
+#: One thing wrong with a preset, or with the file (`where` is `file`); `child`, present
+#: only on a child's problem, names the child preset at fault.
 PROBLEM = _table(where=_text(), key=_text(nullable=True), problem=_text(), hint=_text(),
-                 code=_text(), level=_text())
+                 code=_text(), level=_text(), child=_text(nullable=True))
 PRESETS = {**STANDING, "presets": Out("list", items=PRESET),
            "children": Out("list", items=CHILD_PRESET),
            "default_children": Out("list", items=CHILD_ATTACHMENT),

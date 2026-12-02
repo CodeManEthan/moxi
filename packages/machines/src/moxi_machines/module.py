@@ -1,0 +1,40 @@
+"""The announcement of Moxi's machines module, which moxi.modules reads.
+
+machines keeps the user's record of their machines: each one's name, how Moxi reaches it
+from here (over ssh, or not at all), how Moxi runs there, its system, its shell and path
+form, and its roles. Its verb is `moxi machines` and its library is
+`moxi_machines.api`. With turns installed, every session's start reads one line naming
+the machines. turns is its one optional link. Its doctor rows (`DOCTOR`) read the
+record and turns' start plan, and reach no machine.
+"""
+
+INTERFACES = frozenset({1})
+API = "moxi_machines.api"
+#: What `moxi machines` runs, in process, as `main(argv, prog="moxi machines")`.
+CLI = "moxi_machines.cli:main"
+SUMMARY = ("A record of your machines: how to reach each over ssh, its system and what it "
+           "is for, checked over ssh and shown to every session at its start")
+OPTIONAL = {
+    "turns": "A line at every session's start naming your machines, how to reach each and "
+             "which run checks for their systems, and the doctor's row saying whether "
+             "machines is on turns' start list.",
+}
+GATED = {}
+#: The config schema: the `machines` table, read at each use.
+SETTINGS = "settings.toml"
+#: The module's whole loader over a config text: the schema, then each machine's table.
+CONFIG_CHECK = "moxi_machines.settings:check_text"
+#: Run at every install, upgrade and `--setup-only`: the first install in a home puts
+#: machines on a turns start list the user set.
+SETUP = "moxi_machines.setup:setup"
+#: `moxi doctor machines`' rows: the record, the ssh client here, and whether machines is
+#: on turns' start list. None of them reaches a machine.
+DOCTOR = "moxi_machines.doctor:rows"
+#: The marker that the first install's start-list step has run in this home. Nothing
+#: else holds what it says, so it is kept and can't be rebuilt.
+STORES = {
+    "start-list": {"root": "state", "path": "start-list.json", "kind": "file",
+                   "private": False, "retention": "keep", "rebuildable": False,
+                   "lazy": True},
+}
+SEGMENT = None
