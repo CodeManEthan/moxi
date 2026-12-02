@@ -664,7 +664,7 @@ def _park(item: str, asked: Asked) -> Form | None:
             def waits_for_a_stage_of_the_round(view):
                 if not questions.unrecorded((until,), view.state):
                     return None
-                return Unmet(f"{until} is not a stage of {asked.name}: "
+                return Unmet(f"{until} is not a stage of {asked.name}: "  # noqa: MX7 -- until is a stage
                              f"{questions.stages_said(view.state)}",
                              f"moxi rounds rule {asked.name} {item} --record PTR "
                              "[--until B<n>|round:<project>/<slug>]")

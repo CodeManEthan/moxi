@@ -7,6 +7,8 @@
   took or how long it has been due, a step's record gains `Times`, a strip card reads
   `check 14m`, and a build's line gives how long since its commission. Every length on
   the page, a check run's included, is worded by the shell's shared `duration` form.
+- Reader-facing times in rounds commands, refusals, connector prose and the page follow
+  the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - A plain check that waits locally now keeps polling every eligible lane it heads, so a
   lane that becomes free can take it. Per-lane stored ownership preserves queue order;
   `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary

@@ -7,7 +7,7 @@
 // string goes into the page as text, never as markup. The clock is passed in, so the
 // tests read the same words in any zone and locale.
 
-import type { Times, TimeSpan } from "/m/ui/client.js";
+import type { TimeAt, Times, TimeSpan } from "/m/ui/client.js";
 
 import type {
   Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
@@ -16,30 +16,6 @@ import type {
 
 // --- times ---------------------------------------------------------------------------------
 
-/** How the page reads a moment (epoch seconds): its time of day as shown, and its day. */
-export interface Clock {
-  /** The hour and minute. */
-  time(at: number): string;
-  /** The day, `YYYY-MM-DD`. */
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. */
-export const LOCAL: Clock = {
-  time: (at) => {
-    const d = new Date(at * 1000);
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  },
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
 /** An ISO time as epoch seconds; null when there is none or it can't be read. */
 export function epoch(iso: string | null | undefined): number | null {
   if (!iso) return null;
@@ -47,19 +23,22 @@ export function epoch(iso: string | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms / 1000;
 }
 
-/** A day (`YYYY-MM-DD`) as `Nov 3`. */
-export function dateWord(day: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  return match ? `${MONTHS[Number(match[2]) - 1]} ${Number(match[3])}` : day;
+/** A UTC moment that falls within `day` in the shown zone. */
+export function momentOnDay(day: string, clock: Times): string {
+  const first = `${day}T00:00:00Z`;
+  return clock.day(first) === day ? first : `${day}T23:59:59Z`;
 }
 
 /** A moment: its clock time today (`11:40`), else its date and time (`Nov 3 11:40`); `-`
  * when there is none. */
-export function timeWord(iso: string | null | undefined, today: string, clock: Clock = LOCAL): string {
-  const at = epoch(iso);
-  if (at === null) return "-";
-  const day = clock.day(at);
-  return day === today ? clock.time(at) : `${dateWord(day)} ${clock.time(at)}`;
+export function timeWord(at: TimeAt | null | undefined, today: string, clock: Times): string {
+  if (at === null || at === undefined || at === "") return "-";
+  return clock.near(at, { now: momentOnDay(today, clock) });
+}
+
+/** A record pointer as shown to a person, kept whole so it still names its record. */
+export function pointerWord(pointer: string): string {
+  return pointer;
 }
 
 /** ui's `duration`, the shared form every length the page shows is worded with. */
@@ -540,9 +519,8 @@ export function closedFoldText(closed: readonly Closed[]): string {
 }
 
 /** A closed round's words: `closed Nov 20`, with how it ended when that wasn't a close. */
-export function closedWords(one: Closed, clock: Clock = LOCAL): string {
-  const at = epoch(one.ended_at);
-  const when = at === null ? "closed" : `closed ${dateWord(clock.day(at))}`;
+export function closedWords(one: Closed, clock: Times): string {
+  const when = one.ended_at ? `closed ${clock.date(one.ended_at)}` : "closed";
   return one.how && one.how !== "closed" ? `${when}, ${one.how}` : when;
 }
 
@@ -827,7 +805,7 @@ export interface Context {
   today: string;
   home: string | null;
   now: number | null;
-  clock?: Clock;
+  clock: Times;
   /** ui's `times`, the shared formatter's moments. */
   times: Times;
   /** ui's `duration`, the shared formatter's lengths. */
@@ -937,7 +915,10 @@ const SEVERITY_ORDER = ["blocker", "major", "minor", "note"];
 
 function factRow(fact: { key: string; value: string }, ctx: Context): Row {
   const mono = ["worktree", "branch", "target", "head"].includes(fact.key);
-  const value: Piece = { text: fact.key === "worktree" ? tildePath(fact.value, ctx.home) : fact.value, mono };
+  const text = ["opened", "commissioned"].includes(fact.key)
+    ? timeWord(fact.value, ctx.today, ctx.clock)
+    : fact.key === "worktree" ? tildePath(fact.value, ctx.home) : fact.value;
+  const value: Piece = { text, mono };
   return [{ text: `${fact.key} `, tone: "dim" }, value];
 }
 
@@ -1215,7 +1196,11 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   let passage: ItemView["passage"] = null;
   if (kind === "question") {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
-    if (item.replied) lines.push(`You replied (${item.replied.record}); not yet paired.`);
+    if (item.replied) {
+      const record = item.replied.record
+        ? pointerWord(item.replied.record) : "no pointer";
+      lines.push(`You replied (${record}); not yet paired.`);
+    }
     const since = sinceWords(item.since);
     if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
@@ -1233,7 +1218,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     lines.push(`${from}.`, HOLDS_CLOSE);
   } else if (ruling) {
     lines.push(...rulingWords(ruling.said, ruling.answers));
-    if (ruling.record) lines.push(`Recorded ${ruling.record}.`);
+    if (ruling.record) lines.push(`Recorded ${pointerWord(ruling.record)}.`);
     if (ruling.at) lines.push(`Ruled ${timeWord(ruling.at, ctx.today, ctx.clock)}.`);
     const newer = record.replaced_by;
     if (newer) {
@@ -1312,7 +1297,7 @@ export const PARKED_HEAD = "Parked questions";
 
 /** A parked question's line: `Parked by C3 at 11:40`, with `until <what>` when it waits
  * for something; empty when the record holds no parking. */
-export function parkingWords(record: RecordValue, today: string, clock: Clock = LOCAL): string {
+export function parkingWords(record: RecordValue, today: string, clock: Times): string {
   const ruling = record.ruling;
   if (!ruling || record.item?.state !== "parked") return "";
   const at = ruling.at ? ` at ${timeWord(ruling.at, today, clock)}` : "";
@@ -1345,7 +1330,7 @@ export interface DropFacts {
 
 /** The drop's confirm, in the drop's own terms: what ends, what it removes if nothing
  * would be lost, what it removes from the remote, what it keeps and what it records. */
-export function dropLines(facts: DropFacts, today: string, home: string | null, clock: Clock = LOCAL)
+export function dropLines(facts: DropFacts, today: string, home: string | null, clock: Times)
   : { head: string; rows: string[] }[] {
   const when = facts.at ? timeWord(facts.at, today, clock) : "at a time not on record";
   const made = [{ head: "Ends", rows: [
@@ -1372,11 +1357,12 @@ export function dropReceipt(receipt: { state: string; reason?: string | null; re
                                        refs?: string[]; unscanned?: string[];
                                        message?: { to: string | null; at: string | null; id: string | null } | null;
                                        not_told?: string | null; to?: string | null },
-                            today: string, home: string | null, clock: Clock = LOCAL): string[] {
+                            today: string, home: string | null, clock: Times): string[] {
   if (receipt.state !== "recorded" && receipt.state !== "recorded-not-told") {
     return [receipt.reason ?? "The drop was refused."];
   }
-  const made = ["Dropped.", ...(receipt.record ? [`Recorded with ${receipt.record}`] : [])];
+  const made = ["Dropped.", ...(receipt.record
+    ? [`Recorded with ${pointerWord(receipt.record)}`] : [])];
   for (const one of receipt.removed ?? []) made.push(`Removed ${tildePath(one, home)}`);
   for (const one of receipt.kept ?? []) made.push(`Kept ${tildePath(one.path, home)}: ${one.why ?? "it fails the removal rule"}`);
   for (const one of receipt.refs ?? []) made.push(`Ref ${one}`);
@@ -1529,12 +1515,11 @@ export const OPEN_ROUNDS = "Open rounds";
 /** The foot: `Read 11:40`, the parked questions, and the last read's failure while the
  * board shown is an older one. */
 export function footWords(board: Board | null, readAt: number | null, failed: string | null, today: string,
-                          clock: Clock = LOCAL): string[] {
+                          clock: Times): string[] {
   const made: string[] = [];
   if (readAt !== null) {
-    const at = new Date(readAt * 1000).toISOString();
-    made.push(failed ? `Read ${timeWord(at, today, clock)}; the last read failed: ${failed}`
-                     : `Read ${timeWord(at, today, clock)}`);
+    made.push(failed ? `Read ${timeWord(readAt, today, clock)}; the last read failed: ${failed}`
+                     : `Read ${timeWord(readAt, today, clock)}`);
   }
   const parked = board ? parkedWords(board) : null;
   if (parked) made.push(parked);

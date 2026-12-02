@@ -66,6 +66,26 @@ def full_shell(ui_shells):
     return full
 
 
+@pytest.fixture
+def times_page(ui_times, ui_contexts):
+    """Open pages with the browser and root in opposite time arrangements."""
+    opened = []
+
+    def open_(shell, **options):
+        page = ui_times.context(shell, **options).pages[0]
+        opened.append(page)
+        return page
+
+    yield open_
+    for page in opened:
+        ui_times.check(page)
+
+
+@pytest.fixture
+def ui_page(shell, times_page):
+    return times_page(shell)
+
+
 @pytest.fixture(params=["small", "full"])
 def install(request):
     """The install a test of the board's layout runs on: the small one, then the full."""
@@ -79,9 +99,9 @@ def install_shell(install, request):
 
 
 @pytest.fixture
-def install_page(install_shell, ui_contexts):
+def install_page(install_shell, times_page):
     """A page signed in on `install_shell`."""
-    return ui_contexts(install_shell).pages[0]
+    return times_page(install_shell)
 
 
 @pytest.fixture
@@ -254,12 +274,12 @@ def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(ins
 
 def test_an_open_strip_card_stays_with_its_build_when_the_strip_moves(ui_shells,
                                                                       ui_shell_options,
-                                                                      ui_contexts):
+                                                                      times_page):
     # A shell of its own, so the build it commissions changes no other test's strip.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
-    panel = open_panel(ui_contexts(own).pages[0])
+    panel = open_panel(times_page(own))
     cards = panel.locator(".strip .card")
     first = cards.filter(has_text="billing-export B1").first
     expect(cards.first).to_contain_text("B1")
@@ -302,7 +322,7 @@ FOCUSED_MARK = """() => {
 
 
 def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell_options,
-                                                             ui_contexts):
+                                                             times_page):
     # A shell of its own, so the round it adds changes no other test's counts.
     own = ui_shells(**ui_shell_options)
     tally = "kestrel/tally"
@@ -312,7 +332,7 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
                            flow="staged")
         page_kit.design(rounds_dir / "tally", tally,
                         "\n".join(page_kit.stage(f"B{n}") for n in (1, 2, 3)))
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     first = panel.locator(f'moxi-ui-rail[data-round="{tally}"][data-line="0"]')
     more = panel.get_by_role("button", name=re.compile(r"^(Show|Fold) 2 other stages of tally$"))
@@ -373,8 +393,8 @@ REASON_EDGES = """(page) => {
 
 
 def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(install_shell,
-                                                                             ui_contexts):
-    page = ui_contexts(install_shell, viewport={"width": 1000, "height": 900}).pages[0]
+                                                                             times_page):
+    page = times_page(install_shell, viewport={"width": 1000, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".line.unreadable")).to_have_count(1)
     for width in (1000, 900):
@@ -400,7 +420,7 @@ ELLIPSES = """(page) => [...page.shadowRoot.querySelectorAll("*")]
 
 
 def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_options,
-                                                         ui_contexts):
+                                                         times_page):
     # A shell of its own, so the round it adds changes no other test's counts.
     own = ui_shells(**install_options)
     name = f"kestrel/{LONG_NAME}"
@@ -416,7 +436,7 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
                         repo="kestrel", branch=LONG_BRANCH, base=page_kit.BASE,
                         target="main", builder="builder-1", build="0123456789abcdef",
                         worktree="/w/long")
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     line = panel.locator(".line").filter(
         has=page.locator(f'moxi-ui-rail[data-round="{name}"][data-line="0"]'))
@@ -440,7 +460,7 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
     assert card.evaluate("(one) => one.scrollWidth <= one.clientWidth")
     assert panel.evaluate(ELLIPSES) == []
     # On the phone the round and its strip row wrap inside the width.
-    phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    phone = times_page(own, viewport={"width": 390, "height": 844})
     phone.goto("/m/rounds/")
     small = phone.locator("#moxi-panel > moxi-rounds-page")
     expect(small.locator(f'.round[data-name="{name}"] .slug')).to_have_text(LONG_NAME)
@@ -461,7 +481,7 @@ FULL_FLOW = {
 }
 
 
-def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_contexts):
+def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_page):
     # A shell of its own, holding only full-flow rounds.
     own = ui_shells(**install_options)
     with page_kit.under(own):
@@ -481,7 +501,7 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, ui_con
                                 branch=branch, base=page_kit.BASE, target="main",
                                 builder="builder-1", build="0123456789abcdef",
                                 worktree="/w/" + stage)
-    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    page = times_page(own, viewport={"width": 1280, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
     expect(panel.locator(".labels .col")).to_have_count(11)
@@ -513,7 +533,7 @@ CLEAR = 3
 
 
 def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_options,
-                                                            ui_contexts):
+                                                            times_page):
     # A shell of its own: three stages, each with its build open, are three lines in a
     # row that each mark a current step.
     own = ui_shells(**ui_shell_options)
@@ -529,7 +549,7 @@ def test_a_current_steps_mark_stays_clear_of_the_line_above(ui_shells, ui_shell_
                             repo="kestrel", branch=f"branch-b{n}", base=page_kit.BASE,
                             target="main", builder="builder-1", build=f"{n:016x}",
                             worktree=f"/w/tally-B{n}")
-    panel = open_panel(ui_contexts(own).pages[0])
+    panel = open_panel(times_page(own))
     expect(panel.locator(f'moxi-ui-rail[data-round="{tally}"]')).to_have_count(3)
     expect(panel.locator(f'moxi-ui-rail[data-round="{tally}"] .here')).to_have_count(3)
     lines = panel.locator(".line").evaluate_all(LINE_BOXES)
@@ -613,7 +633,7 @@ def test_each_round_sits_in_one_box(install_page):
 
 
 def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(
-        ui_shells, ui_shell_options, ui_contexts):
+        ui_shells, ui_shell_options, times_page):
     # A shell of its own, so the rulings it adds change no other test's counts.
     own = ui_shells(**ui_shell_options)
     words = 'Asked: "What is the file named after?"\nSaid: "the account"'
@@ -623,7 +643,7 @@ def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_an
                     at="2026-01-03T00:00:00Z")
         ruling.rule(BUSY, text="Exports name the file after the account.", said=words,
                     record=page_kit.PTR, by="lead", at="2026-01-04T00:00:00Z")
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     panel.locator(f'.cardlink[data-name="{BUSY}"]').click()
     rulings = popover(panel).locator(".sec").filter(
@@ -650,12 +670,12 @@ def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):
     expect(panel.locator(".foot")).to_contain_text("Question Q9 of kestrel/billing-export is no longer open")
 
 
-def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ui_contexts):
+def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, times_page):
     # A shell of its own, so the question it adds changes no other test's counts.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
-    panel = open_panel(ui_contexts(own).pages[0])
+    panel = open_panel(times_page(own))
     waiting = panel.locator(".waiting")
     expect(waiting).to_contain_text("3 questions in 2 rounds")
     with page_kit.under(own):
@@ -682,12 +702,12 @@ def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(sh
 
 
 def test_an_older_ended_rounds_ruling_opens_from_its_card_and_old_address(
-        ui_shells, ui_shell_options, ui_contexts):
+        ui_shells, ui_shell_options, times_page):
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
         rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
         older = page_kit.seed_older_ended_round(rounds_dir)
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     expect(panel.locator(f'.recent [data-round="{older}"]')).to_have_count(0)
     panel.get_by_role("button", name=re.compile(r"closed rounds?$")).click()
@@ -705,7 +725,7 @@ def test_an_older_ended_rounds_ruling_opens_from_its_card_and_old_address(
 
 
 def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_shell_options,
-                                                                 ui_contexts):
+                                                                 times_page, ui_times):
     # A shell of its own, so the round it adds changes no other test's counts.
     own = ui_shells(**ui_shell_options)
     quick = "kestrel/quick"
@@ -723,7 +743,7 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
         ruling.rule(quick, text="Quick rounds skip the docket.",
                     said="the operator's words,\nin two lines", record=page_kit.PTR, by="lead",
                     at="2026-01-02T00:00:00Z")
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     panel = open_panel(page)
     expect(panel.locator(f'moxi-ui-rail[data-round="{quick}"][data-line="0"] '
                          'moxi-ui-mark[key="docket"]')).to_have_count(0)
@@ -732,6 +752,8 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
     expect(pop.locator(".title")).to_have_text("Ruling C1")
     expect(pop).to_be_in_viewport()
     expect(pop.get_by_role("button", name="Not what I said…")).to_be_visible()
+    clock = "5:30 AM" if ui_times.clock == "12-hour" else "05:30"
+    expect(pop).to_contain_text(f"Ruled Jan 2 {clock}.")
     # Its older address opens the same view.
     panel = open_panel(page, f"shown/{quick}/C1")
     pop = popover(panel)
@@ -743,7 +765,7 @@ def test_a_ruling_of_a_round_with_no_docket_opens_under_its_line(ui_shells, ui_s
 
 
 def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_shell_options,
-                                                               ui_contexts):
+                                                               times_page):
     # A shell of its own, so the rulings it adds change no other test's counts.
     own = ui_shells(**ui_shell_options)
     with page_kit.under(own):
@@ -758,7 +780,7 @@ def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_she
             "receipt": {"act": act, "holder": BUSY, "item": "C1", "kind": "correct",
                         "state": "sent", "message": {"to": "atlas", "at": "2026-01-03T00:00:00Z",
                                                      "id": "7000001", "delivery": "delivered"}}}
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     open_panel(page)
     page.evaluate("tray => localStorage.setItem(`moxi-rounds-tray:${location.origin}`, tray)",
                   json.dumps({"drafts": [], "sent": [sent], "messages": []}))
@@ -770,7 +792,7 @@ def test_a_sent_correction_reads_recorded_with_who_recorded_it(ui_shells, ui_she
 
 
 def test_a_sent_correction_finds_a_closed_rounds_replacing_ruling(ui_shells, ui_shell_options,
-                                                                  ui_contexts):
+                                                                  times_page):
     # A shell of its own, so the round it adds changes no other test.
     own = ui_shells(**ui_shell_options)
     spare = "kestrel/spare"
@@ -789,7 +811,7 @@ def test_a_sent_correction_finds_a_closed_rounds_replacing_ruling(ui_shells, ui_
             "receipt": {"act": act, "holder": spare, "item": "C1", "kind": "correct",
                         "state": "sent", "message": {"to": "atlas", "at": "2026-01-03T00:00:00Z",
                                                      "id": "7000001", "delivery": "delivered"}}}
-    page = ui_contexts(own).pages[0]
+    page = times_page(own)
     open_panel(page)
     page.evaluate("tray => localStorage.setItem(`moxi-rounds-tray:${location.origin}`, tray)",
                   json.dumps({"drafts": [], "sent": [sent], "messages": []}))
@@ -820,8 +842,8 @@ def test_a_closed_rounds_name_opens_its_card(shell, ui_page):
     expect(pop).to_contain_text("Ended")
 
 
-def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, ui_contexts, ui_width_check):
-    page = ui_contexts(viewport={"width": 390, "height": 844}).pages[0]
+def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_width_check):
+    page = times_page(shell, viewport={"width": 390, "height": 844})
     ui_width_check(page, module="rounds", width=390)
     panel = open_panel_phone(page)
     expect(panel.locator(".waiting")).to_contain_text(re.compile(r"\d+ wait on you in \d+ rounds"))

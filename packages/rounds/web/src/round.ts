@@ -24,7 +24,7 @@ import type { Board, RecordRead, Round } from "./feed.ts";
 import { attributes, labelsRow, LINE_STYLES, phraseView, roundLines } from "./lines.ts";
 import type { LineHost } from "./lines.ts";
 import {
-  addressRoute, CANT_READ, LOCAL, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
+  addressRoute, CANT_READ, markKey, parseMarkKey, PHONE_PX, READING, recordQuery, sheetMarks,
   stepCell, stepHead, stepSections,
 } from "./model.ts";
 import type { Context, Section } from "./model.ts";
@@ -205,7 +205,7 @@ export class RoundsRound extends LitElement {
   }
 
   #ctx(value: Board): Context {
-    return { today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL, times, duration };
+    return { today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: times, times, duration };
   }
 
   render(): TemplateResult | typeof nothing {
@@ -224,7 +224,7 @@ export class RoundsRound extends LitElement {
     if (round === null) {
       const unreadable = value.unreadable.some((one) => one.name === this.#name);
       return html`<section class="round" data-round=${this.#name}>
-        <p class="dim" data-line="not-open">${unreadable ? CANT_READ_ROUND : notOpenWords(value, this.#name)}</p>
+        <p class="dim" data-line="not-open">${unreadable ? CANT_READ_ROUND : notOpenWords(value, this.#name, times)}</p>
         <div>${link}</div></section>`;
     }
     const questions = questionLines(value, round.name);
@@ -255,7 +255,7 @@ export class RoundsRound extends LitElement {
     const read = this.#record?.read ?? null;
     if (read === null) return html`<div class="opened"><p class="dim">${READING}</p></div>`;
     if (read.kind === "failed") return html`<div class="opened"><p class="dim">${read.failure.why}</p></div>`;
-    if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name)}</p></div>`;
+    if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name, times)}</p></div>`;
     const head = stepHead(read.record, null);
     const cell = stepCell(value, { round: this.#name, column: opened.column, stage: opened.stage });
     const { rest, next } = nextApart(stepSections(read.record, this.#ctx(value), cell));
@@ -289,4 +289,3 @@ declare global {
     [TAG]: RoundsRound;
   }
 }
-

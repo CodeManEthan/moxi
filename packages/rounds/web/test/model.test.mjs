@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
@@ -10,13 +12,9 @@ import {
   stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
-import { duration, timesFor } from "../../../ui/web/src/times.ts";
 
-/** A clock in UTC that writes `HH:MM`. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+/** The shared forms pinned to UTC and a 24-hour clock. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const NOW = Date.parse("2026-11-21T12:00:00Z") / 1000;
 /** The shared formatter's forms, in UTC on a 24-hour clock, as the page passes them. */
 const FORMS = { times: timesFor({ zone: "UTC", clock: "24-hour" }), duration };
@@ -66,6 +64,22 @@ test("times: a clock time today, a date before, and ages in the shared form", ()
   assert.equal(ageWord("2026-11-21T11:53:00Z", LENGTHS), "7m");
   assert.equal(ageWord(null, LENGTHS), "");
   assert.equal(ageWord("2026-11-21T11:00:00Z", { now: null, duration }), "");
+});
+
+test("shown times follow the shared zone and each clock", () => {
+  for (const [clock, expected] of [["12-hour", "7:33 PM"], ["24-hour", "19:33"]]) {
+    const shown = timeWord("2026-11-21T14:03:00Z", "2026-11-21",
+                           timesFor({ zone: "Asia/Kolkata", clock }));
+    assert.equal(shown, expected);
+    noRawTimes(shown, clock);
+  }
+});
+
+test("today stays today east of UTC+12", () => {
+  for (const [zone, expected] of [["Pacific/Auckland", "16:00"], ["Pacific/Kiritimati", "17:00"]]) {
+    const shown = timeWord("2026-12-01T03:00:00Z", "2026-12-01", timesFor({ zone, clock: "24-hour" }));
+    assert.equal(shown, expected);
+  }
 });
 
 test("a marker's accessible name says the step, stage, round and state", () => {
@@ -299,7 +313,8 @@ test("an address's record query, and what the foot says when it is no longer ope
 test("a step record's sections in order, with CI red first and green folded", () => {
   const record = {
     round: "kestrel/a", column: "check", stage: "B1", state: "failed", word: "red",
-    facts: [{ key: "builder", value: "builder-1" }, { key: "worktree", value: "/home/u/w/a" }],
+    facts: [{ key: "builder", value: "builder-1" }, { key: "worktree", value: "/home/u/w/a" },
+            { key: "commissioned", value: "2026-11-21T11:40:00Z" }],
     ci: { commit: "0123456789ab", at: "2026-11-21T11:00:00Z", reading: "red",
           jobs: [{ name: "lint", reading: "green" },
                  { name: "linux", reading: "red", url: "https://github.com/o/r/actions/runs/446/job/135" },
@@ -334,6 +349,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.equal(plain[0].rows[0][0].session, undefined);
   assert.equal(plain[1].rows[0][1].session, undefined);
   assert.equal(sections[2].rows[1][1].text, "~/w/a");
+  assert.equal(sections[2].rows[2][1].text, "11:40");
   assert.deepEqual(sections[3].rows.map((row) => row.map((one) => one.text).join("")),
                    ["red linux  run 446 job 135", "pending mac"]);
   assert.deepEqual(sections[3].folds.map((one) => one.label), ["1 green job"]);

@@ -53,7 +53,7 @@ import {
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
   KEY_HERE, KEY_STATES, KEY_TITLE,
-  LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
+  markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
   parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
   lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
@@ -762,7 +762,7 @@ export class RoundsPage extends LitElement {
 
   #ctx(value: Board): Context {
     return {
-      today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL, times, duration,
+      today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: times, times, duration,
       hasSessions: installed("sessions"),
       kindOf: (round, id) => {
         const found = itemsOf(value).find((one) => one.holder === round && one.id === id);
@@ -937,13 +937,13 @@ export class RoundsPage extends LitElement {
           @click=${() => this.#toggle({ kind: "round", round: one.name })}>${slugOf(one.name)}</button></span>
         <span class="stagecell"></span><moxi-ui-rail data-closed=${one.name}>${value.columns.map((column) => html`<moxi-ui-mark
           ${attributes({ state: "done", settled: "", quiet: "", label: `${column.label}: done` })}></moxi-ui-mark>`)}</moxi-ui-rail>
-        <span class="phrase dim">${closedWords(one)}</span><span class="age"></span>
+        <span class="phrase dim">${closedWords(one, times)}</span><span class="age"></span>
       </div>`) : nothing}`;
   }
 
   #foot(value: Board): TemplateResult {
     const feed = this.#feed!;
-    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today), ...this.#notes];
+    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today, times), ...this.#notes];
     const parked = parkedWords(value);
     // The parked questions' list opens from the foot at the desk only: the phone does not act.
     return html`<div class="foot">${lines.map((one) => (one === parked && !this.#phone
@@ -1273,7 +1273,7 @@ export class RoundsPage extends LitElement {
         <button type="button" class="linkish" @click=${() => { tray.clearSent(); this.requestUpdate(); }}>Clear</button></div>
         ${tray.sent.map((draft) => sentRow(draft, host))}
         ${tray.value.messages.length ? html`<div class="messages" aria-label="Messages sent">${tray.value.messages.map(
-          (one) => html`<div class=${one.refused ? "t-failed" : "dim"}>${messageWords(one, { today: value.today })}</div>`)}
+          (one) => html`<div class=${one.refused ? "t-failed" : "dim"}>${messageWords(one, { today: value.today, clock: times })}</div>`)}
         </div>` : nothing}` : nothing}
     </section>`;
   }
@@ -1281,7 +1281,7 @@ export class RoundsPage extends LitElement {
   /** The tray's rows' host: this page's tray, To choice, sending and correction. */
   #trayHost(value: Board): TrayHost {
     return {
-      tray: this.#tray, reach: this.#reach(value), today: value.today, sending: this.#sending, editing: this.#editing,
+      tray: this.#tray, reach: this.#reach(value), today: value.today, times, sending: this.#sending, editing: this.#editing,
       edit: (act) => { this.#editing = act; this.requestUpdate(); },
       send: (drafts) => void this.#send(drafts),
       correction: (draft) => this.#correction(draft),
@@ -1318,7 +1318,7 @@ export class RoundsPage extends LitElement {
   /** An item's popover body: a question's prepared answer and its options to pick, or a
    * parked question's parking. */
   #itemBody(item: ItemRef, record: RecordValue, view: ItemView, value: Board): TemplateResult {
-    const parked = item.kind === "question" ? parkingWords(record, value.today) : "";
+    const parked = item.kind === "question" ? parkingWords(record, value.today, times) : "";
     const lead = leadOf(value)(item.holder);
     const prepared = item.kind === "question" ? preparedView(record.item?.prepared, lead) : null;
     const open = item.kind === "question" && record.item?.state !== "parked"
@@ -1439,7 +1439,7 @@ export class RoundsPage extends LitElement {
     const keep = html`<button type="button" class="btn" @click=${() => { this.#drop = null; this.requestUpdate(); }}>
       ${drop.receipt ? "Close" : "Keep it"}</button>`;
     if (drop.receipt) {
-      return html`<div class="confirm" role="status">${dropReceipt(drop.receipt, value.today, value.home)
+      return html`<div class="confirm" role="status">${dropReceipt(drop.receipt, value.today, value.home, times)
         .map((one) => html`<div>${one}</div>`)}<div class="acts">${keep}</div></div>`;
     }
     if (drop.why) return html`<div class="confirm"><div class="t-failed">${drop.why}</div><div class="acts">${keep}</div></div>`;
@@ -1449,7 +1449,7 @@ export class RoundsPage extends LitElement {
         <div class="acts">${keep}</div></div>`;
     }
     return html`<div class="confirm" role="group" aria-label="Drop ${drop.stage}'s build">
-      ${dropLines(drop.facts, value.today, value.home).map((one) => html`<div class="sec"><h3>${one.head}</h3>
+      ${dropLines(drop.facts, value.today, value.home, times).map((one) => html`<div class="sec"><h3>${one.head}</h3>
         ${one.rows.map((row) => html`<div class="row">${row}</div>`)}</div>`)}
       ${drop.lost ? html`<div class="t-failed">The drop got no answer (${drop.lost}), so it may or may not have run.
         Drop again sends the same drop once more, and it runs at most once.</div>` : nothing}
