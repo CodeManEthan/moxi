@@ -2,6 +2,12 @@
 
 ## 0.1.5 (unreleased)
 
+- `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
+  it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
+  work on another harness; a job only entries out of rotation take is added with a
+  warning naming them (`warnings` in `--json`). A job the tick holds `no-entry-accepts`
+  is told within 5 minutes, then hourly while it still waits, naming the entries out of
+  rotation that would take it, rather than after `queue.stall_notice_minutes`.
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and
