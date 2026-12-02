@@ -7106,7 +7106,7 @@ ui	packages/ui/src/moxi_ui/loopback/routes.py	Table.add	kwonly	stream	stream
 ui	packages/ui/src/moxi_ui/loopback/routes.py	Table.add	name	stream	streaming
 ui	packages/ui/src/moxi_ui/loopback/routes.py	_cut	kwonly	strict	strict
 ui	packages/ui/src/moxi_ui/loopback/routes.py	_cut	name	dropped	on_dropped
-ui	packages/ui/src/moxi_ui/loopback/routes.py	`kind` is `read`, `act`, `asset` or `builtin`. `stream` marks a read that answers	keep	stream	stream
+ui	packages/ui/src/moxi_ui/loopback/routes.py	`kind` is `read`, `act`, `upload`, `asset` or `builtin`. `stream` marks a read that answers	keep	stream	stream
 ui	packages/ui/src/moxi_ui/loopback/routes.py	build_table	name	err	exc
 ui	packages/ui/src/moxi_ui/loopback/routes.py	list_assets	name	err	exc
 ui	packages/ui/src/moxi_ui/loopback/routes.py	parse_body	name	err	exc
@@ -7389,6 +7389,8 @@ ui	packages/ui/tests/test_loopback_transport.py	listener	kwonly	listen	listen
 ui	packages/ui/tests/test_loopback_transport.py	test_bind_unix_refuses_a_dir_open_to_others	name	directory	runtime_dir
 ui	packages/ui/tests/test_loopback_transport.py	test_bind_unix_refuses_a_path_that_is_not_a_socket	name	directory	runtime_dir
 ui	packages/ui/tests/test_loopback_transport.py	test_windows_restart_on_the_same_fixed_port_is_recorded	name	err	exc
+ui	packages/ui/tests/test_loopback_upload.py	assert built.find("POST", f"/m/{MODULE}/api/upload") is None	keep	find	find
+ui	packages/ui/tests/test_loopback_upload.py	assert shapes.table({MODULE: data}).find("POST", f"/m/{MODULE}/api/upload") is None	keep	find	find
 ui	packages/ui/tests/test_loopback_wire.py	Wire.__init__.run	name	err	exc
 ui	packages/ui/tests/test_loopback_wire.py	answer	name	stream	streaming
 ui	packages/ui/tests/test_loopback_wire.py	wire	name	directory	socket_dir
