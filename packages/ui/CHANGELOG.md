@@ -2,6 +2,16 @@
 
 ## 0.2.9 (unreleased)
 
+- For module authors, a page may declare an upload route, `Route(path, "upload", handler,
+  upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
+  to a new owner-only file in a folder of that one name under the module's state
+  directory, never holding it whole, and the handler gets it as `call.upload` (an
+  `Upload` with `path` and `size_bytes`). The cap is required and has no 1 MiB ceiling; a
+  body past it is a 413. A refused body, a client gone mid-body, a short body and a
+  handler that raises leave no file. The request carries `Content-Type:
+  application/octet-stream`, and an upload route is never reached through the gateway.
+  The shell's proxy sends it as an act, its body streamed. The export carries
+  `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.

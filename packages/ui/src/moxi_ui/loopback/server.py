@@ -11,6 +11,11 @@ a runtime file's token.
 A confirmed act runs at most once per `Idempotency-Key`: the app keeps a map of the keys
 it has seen and answers a repeat itself (see `PageApp`).
 
+An upload route's body is written, as it arrives, to a new owner-only file in the route's
+folder under the module's state directory, and the handler gets the file as
+`call.upload`. A body past the route's cap, a client gone mid-body, a body short of its
+`Content-Length` and a handler that raises each leave no file (see `PageApp._upload`).
+
 `Topics` holds the last value of each named topic and hands each publish to the open
 streams; `Snapshot` rebuilds one topic's value single-flight and publishes it only when it
 changed. `busy(name)` holds the idle exit while work runs. `Activity` holds the counts
@@ -33,10 +38,12 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from moxi_ui.loopback.check import (
@@ -72,6 +79,7 @@ __all__ = [
     "Refused",
     "Snapshot",
     "Topics",
+    "Upload",
     "app",
     "busy",
     "guard",
@@ -151,19 +159,34 @@ class Stream:
         self.topics = topics
 
 
+@dataclass(frozen=True)
+class Upload:
+    """An upload route's body as its handler gets it: `path`, a new file in the route's
+    folder holding the whole body, and `size_bytes`, its length.
+
+    The file is the handler's from the call on: it moves or removes it. Only when the
+    handler raises does the base remove it.
+    """
+
+    path: Path
+    size_bytes: int
+
+
 class Call:
     """What a handler gets: the checked `query` and `body`, the `module` name, `busy`
     and, on the stream route, `stream`. On a confirmed act `key` is the request's
-    `Idempotency-Key`; elsewhere it is None."""
+    `Idempotency-Key`; elsewhere it is None. On an upload route `upload` is the body's
+    `Upload`; elsewhere it is None."""
 
-    __slots__ = ("body", "key", "module", "query")
+    __slots__ = ("body", "key", "module", "query", "upload")
 
     def __init__(self, module: str, query: Mapping[str, Any], body: Mapping[str, Any],
-                 key: str | None = None):
+                 key: str | None = None, upload: Upload | None = None):
         self.module = module
         self.query = query
         self.body = body
         self.key = key
+        self.upload = upload
 
     @staticmethod
     def busy(name: str) -> contextlib.AbstractContextManager[None]:
@@ -866,9 +889,19 @@ class PageApp:
             return _bad_request(exc)
         if key is not None:
             return await self._confirmed(route, Call(self.module, query, body, key), raw)
-        call = Call(self.module, query, body)
+        upload = None
+        if route.kind == "upload":
+            upload = await self._upload(route, scope, receive)
+            if not isinstance(upload, Upload):
+                return upload  # The refusal, or None when the client went away.
+        call = Call(self.module, query, body, upload=upload)
         try:
-            result = await self._run(self._handlers[route.path], call)
+            try:
+                result = await self._run(self._handlers[route.path], call)
+            except Exception:
+                if upload is not None:
+                    self._remove(upload.path)
+                raise
         except Conflict as exc:
             return _json(409, {"conflict": exc.text})
         except Refused as exc:
@@ -964,6 +997,81 @@ class PageApp:
             return None, None
         return b"".join(chunks), None
 
+    async def _upload(self, route: Route, scope: dict[str, Any],
+                      receive: Callable[..., Any]) -> Upload | Any:
+        """The upload route's body, written to a new file in its folder, as an `Upload`;
+        or the answer that refuses it, or None when the client went away.
+
+        A `Content-Length` past the cap is a 413 before anything is made. The folder is
+        made owner-only (`moxi.files.private_dir`) under the module's state directory,
+        and a folder that can't be is a 500 with nothing written. The body is written as
+        it arrives, one received chunk at a time, so it is never held whole. A body that
+        passes the cap (413), a client that goes away, and a body that ends short of its
+        `Content-Length` (400) have their file removed before the answer.
+        """
+        cap = route.upload_cap_bytes
+        assert cap is not None and route.upload_dir is not None
+        lengths = _header_values(scope, b"content-length")
+        declared = int(lengths[0]) if len(lengths) == 1 and lengths[0].isdigit() else None
+        if declared is not None and declared > cap:
+            return _response(413)
+        try:
+            path, upload_fh = self._new_upload_file(route.upload_dir)
+        except OSError as exc:
+            self.log.error("%s: the upload folder %s can't be made private, or a file made "
+                           "in it: %s", route.path, route.upload_dir, exc)
+            return _json(500, {"error": "the upload folder can't be made private"})
+        size = 0
+        whole = False
+        try:
+            with upload_fh:
+                while True:
+                    message = await receive()
+                    if message.get("type") == "http.disconnect":
+                        return None
+                    chunk = message.get("body", b"")
+                    size += len(chunk)
+                    if size > cap:
+                        return _response(413)
+                    if chunk:
+                        upload_fh.write(chunk)
+                    if not message.get("more_body"):
+                        break
+            if declared is not None and size != declared:
+                return _json(400, {"error": "the body ended short of its Content-Length"})
+            whole = True
+        finally:
+            if not whole:
+                self._remove(path)
+        return Upload(path, size)
+
+    def _new_upload_file(self, upload_dir: str) -> tuple[Path, Any]:
+        """A new file, created here and never opened over one that exists, in the route's
+        owner-only folder, and its handle for writing. On Linux and macOS it is 0600; on
+        Windows it takes the folder's access list, which grants only this user."""
+        from moxi import files
+        from moxi.paths import Layout
+
+        target_dir = files.private_dir(Layout(self.module).state_dir() / upload_dir)
+        path = target_dir / secrets.token_hex(16)
+        flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_BINARY", 0))
+        fd = os.open(path, flags, 0o600)
+        try:
+            return path, os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            self._remove(path)
+            raise
+
+    def _remove(self, path: Path) -> None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self.log.error("an upload's file could not be removed: %s", exc)
+
     def _on_dropped(self, route_path: str, key: str) -> None:
         if (route_path, key) not in self._dropped_seen:
             self._dropped_seen.add((route_path, key))
@@ -1057,7 +1165,9 @@ def app(page: Page, *, module: str, server_id: str, prefix: str = "",
     `CHECKED` key, so serve it behind `guard`. It strips `prefix` from the raw path before
     it matches, and a raw path that does not start with `prefix + "/"` is a 404. It does
     not answer `/api/prove`. A confirmed act needs an `Idempotency-Key` and runs at most
-    once per key while the app keeps it (see `PageApp._confirmed`). Handler and health
+    once per key while the app keeps it (see `PageApp._confirmed`). An upload route's body
+    goes to a file in its folder under `module`'s state directory (see
+    `PageApp._upload`). Handler and health
     targets are resolved here, once; a
     target that cannot be loaded, or an asset that cannot be read, raises `PageError`, as
     `build_table` does for a refused asset table. `version` is reported by the health route. `strict` (the testing
