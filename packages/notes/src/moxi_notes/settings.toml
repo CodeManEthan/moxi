@@ -136,6 +136,14 @@ label = "Most files a start's export judges"
 line = "An export with more files to judge is given to the session as last pushed."
 unit = "files"
 
+[export.auto_land]
+type = "bool"
+default = true
+doc = "After each snapshot pass, land the branches cloud sessions pushed to each export's repo into its notes folder, a row at most once every five minutes. Off: they land only by moxi notes export land."
+read = "use"
+label = "Land notes from cloud sessions"
+line = "On the snapshot cycle, a row at most once every five minutes. Off: only by moxi notes export land."
+
 [handoff.type]
 type = "string"
 default = ""

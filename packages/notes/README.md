@@ -38,7 +38,7 @@ moxi doctor notes
 | `moxi notes dir [PATH] [--json]` | print the notes directory for PATH (default: here); when it has none, say why and exit 1 |
 | `moxi notes handoffs dir [PATH]` | print that notes directory's `handoffs/` folder |
 | `moxi notes handoffs migrate --identifier IDENTIFIER PATH... [--apply]` | preview or apply non-destructive copies of checked legacy chat handoffs under one identifier; use `--all` instead of paths for every checked legacy file |
-| `moxi notes snapshot` | run one snapshot pass now and print repo's line; after a commit, also export each row the commit touched and print their lines |
+| `moxi notes snapshot` | run one snapshot pass now and print repo's line; after a commit, also export each row the commit touched and print their lines; then land what cloud sessions pushed (see "Notes written in a cloud session") |
 | `moxi notes scan [--json]` | what a snapshot would leave out now, with rules and lines; changes nothing; exit 1 when any file would be left out |
 | `moxi notes inbox list [--json]`, `add SLUG`, `rename SLUG NEW` | inbox one-offs: folders of notes for work with no project |
 | `moxi notes setup` | ask setup's questions again and write what they change |
@@ -47,6 +47,8 @@ moxi doctor notes
 | `moxi notes home-paths [--apply] [--json] [--limit N]` | write each path under your home folder as `~` and each session path as its session id; a dry run unless `--apply` |
 | `moxi notes export [NAME ...] [--all] [--no-push] [--json]` | export each named row, every row with `--all`, or with neither the row whose folder is this folder's notes directory; exit 0 when each exported or was clean, 3 when one was refused, 1 when one failed |
 | `moxi notes export list [--json]` | every export row: name, folder, clone, remote, last export, listed, the code repo it serves, and a row's problem |
+| `moxi notes export land NAME [BRANCH] [--apply] [--json]` | land the branches cloud sessions pushed to row NAME's repo, every `notes-cloud/` branch not yet landed or only BRANCH; a dry run unless `--apply`; exit 0 when every file was written or listed as waiting, 3 when refused, 1 when it failed |
+| `moxi notes export waiting [NAME]... [--done PATH] [--json]` | what landing wrote or left for you to look at, per row; `--done PATH` clears one item |
 
 `MOXI_NOTES_DIR`, set by the launcher for one launch, overrides the computed folder for
 that session and for `moxi notes` run in it. Exit codes: 0 done, 1 an error, no notes
@@ -557,6 +559,82 @@ files and otherwise gives the session the export as last pushed.
 Other modules reach the exports through notes' interface 2 (`exports()`, `export_for()`,
 `export()`, `catalogue()`, `MARKER`, `FORMAT`; see `moxi_notes.api`).
 
+### Notes written in a cloud session
+
+A cloud session that writes under an export's `notes/` folder sends it home on a branch
+of the export's repo, and notes lands that branch into the row's notes folder here. What
+notes reads, and what a session's tool must keep to:
+
+- **The branch.** `notes-cloud/<id>`, `<id>` made only of `a-z`, `0-9` and `-` (Moxi's
+  cloud watcher uses the UTC minute and six hex digits, `20261127t0107-3fa2c1`), one per
+  session, holding commits on top of the export's default branch. Only paths under
+  `notes/` land. Landing lists these branches on its own; a branch with any other name is
+  yours and lands only when you name it.
+- **When.** With `export.auto_land` on (the default), every snapshot pass, whether it
+  committed or not, lands each row that has pushed, a row at most once every five
+  minutes. A snapshot pass runs after an agent's turn and on the timer; with no session
+  running here, only the timer runs one, so turn on `snapshot.timer` if notes should land
+  while you're away (`moxi doctor notes` warns while it is off). What landing writes is
+  committed by the next pass, through the gates and the prepare step like any note, and
+  the export after that pass carries it to the export's default branch.
+- **What it writes.** For each file the session changed since the export it started
+  from: when your file here is unchanged since that export, the session's copy is written
+  over it (or the file deleted, when the session deleted it). Unchanged means git would
+  stage exactly the export's blob for it in the notes repo, so a file checked out with
+  CRLF where git converts line endings still reads unchanged; under `action = redact` it
+  also means the redaction gives your file back as it is, so a secret that is only on
+  your disk is never written over. What is written is the session's copy as git would
+  check it out at that path, with your line endings.
+- **Changed here too.** Your file is never overwritten. The session's copy goes beside
+  it as `<stem>.cloud-<id>.<ext>` (`design.md` gives `design.cloud-20261127t0107-3fa2c1.md`;
+  a name with no dot gets `.cloud-<id>` at its end) and waits for you. A later push of
+  the same branch replaces that copy while it still holds what landing wrote; once you
+  have edited it, the next copy goes to `<stem>.cloud-<id>-2.<ext>`, then `-3`. When the
+  session deleted a file you changed here, the file stays and waits as `deleted`.
+- **Paths it won't write in place.** A path inside another project's or row's folder
+  nested in this one, through a link, into a nested repo, or a name this system can't
+  hold goes to `cloud-<id>/<path>` under the row's folder instead, each character the
+  system refuses made `_`, and waits as `moved`.
+- **Two sessions on one file.** Branches land oldest first, by their first commit not yet
+  landed, so the second session's copy meets the first one's landed file and goes beside
+  it.
+- **A branch from somewhere else.** A branch whose commits don't start from this export
+  (its base holds no marker naming the row) is skipped with a line, and not tried again
+  until it moves.
+
+`moxi notes export waiting` lists each item: its kind (`conflict`, `moved`, `deleted`),
+its path, the original's, the branch, the commit and when, and what to do. An item clears
+by itself once you remove its file (merged into the original, or moved where it belongs),
+or, for `deleted`, once the original is gone; `--done PATH` clears one by hand. `moxi
+doctor notes` warns while any item waits.
+
+`moxi notes export land NAME` runs the same landing for one row now, whatever
+`export.auto_land` says and with no five-minute wait. Without `--apply` it fetches the
+branches and prints what it would write, delete, move and list, and changes nothing in
+the notes folder. With `BRANCH` it lands that branch whatever its name, its beside names
+using the branch name lower-cased with each character outside `a-z`, `0-9` and `-` made
+`-`. `--json` prints one object per branch: `branch`, `tip`, `base`, `state`, `written`,
+`deleted`, `waiting` (each with `kind`, `path` and `original`), `left_out` and `line`.
+
+Each landed branch prints `landed <name> from <branch>: <n> written, <d> deleted, <k>
+waiting`; the timer and `moxi notes snapshot` print it after the exports' lines. A fetch
+that fails prints `land <name>: failed: <git's line>` and leaves the doctor record
+`land.<name>`, which the row's next landing that reaches the remote clears. Landing
+fetches into the clone's `refs/moxi-land/` and never checks the clone out or pushes.
+While it writes, a file goes first to `.<name>.moxi-land-<6 hex>.tmp` beside its target;
+a snapshot pass leaves such a file out, and the row's next landing removes one a cut-off
+landing left.
+
+**An export with no row here.** A session can pull an export by its repo or URL. Its
+notes land only on a machine with a row for that repo; where no machine has one, the
+session's branch is the only copy.
+
+**Deleting a landed branch.** Landing never deletes a branch, so branches pile up in the
+export repo and every later clone fetches them. Once `moxi notes export waiting` lists
+nothing from a branch, delete it from the row's clone with `git push origin --delete
+notes-cloud/<id>`. Replacing the repo (see "What stays in an export's history") clears
+them all.
+
 ## Doctor
 
 `moxi doctor notes` shows these rows:
@@ -569,7 +647,7 @@ Other modules reach the exports through notes' interface 2 (`exports()`, `export
 | `filter` | under redact: the driver, its attribute and its interpreter in place, not required | `fail` when one is missing under redact; `warn` for `required = true`, a driver written for another interpreter, or leftovers under leave-out |
 | `allowlist` | both files read, each where secrets accepts it | `fail` on a line that can't be read, or a git dir with no private allowlist; `warn` for a `.secrets-allow-private` at the root |
 | `topics` | with projects: every topic's folder exists and holds no `.git` | `warn` for a missing folder or a `.git` in one; `off` without projects |
-| `exports` | every export row keeps its rules and its clone is on `origin`'s default branch | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"); `off` with no rows |
+| `exports` | every export row keeps its rules and its clone is on `origin`'s default branch; each row's last push and last landing | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"), while a row has waiting items from cloud sessions or its last landing failed, and when `export.auto_land` is on, `snapshot.timer` off and a row has pushed; `off` with no rows |
 
 The fix for each setup row is `moxi notes setup`.
 
@@ -597,6 +675,7 @@ at the next read.
 | `export.include_binaries` | `false` | whether an export takes binary files when its row doesn't say |
 | `export.after_snapshot` | `true` | after a snapshot pass that committed, export each row whose export the commit touched |
 | `export.inline_files` | `500` | the most files an export inside a cloud start judges; a row with more is given as last pushed |
+| `export.auto_land` | `true` | after each snapshot pass, land the branches cloud sessions pushed to each export's repo, a row at most once every five minutes; off, only `moxi notes export land` lands them |
 
 The export rows are notes' `exports` table, which `moxi config notes` lists too (see
 "Exports").

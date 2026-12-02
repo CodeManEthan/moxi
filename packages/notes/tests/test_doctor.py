@@ -301,7 +301,8 @@ def test_exports_names_each_row_and_its_last_push(tmp_path, monkeypatch):
     world(tmp_path)
     found = rows()["exports"]
     assert found.state == "ok" and "1 row: api to " in found.detail
-    assert found.detail.endswith("last pushed never")
+    assert found.detail.endswith("last pushed never, never landed")
+    configure(export__auto_land=False)
     export.run(export_row("api"))
     assert "last pushed never" not in rows()["exports"].detail
 
@@ -339,6 +340,7 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
     assert found.fix == doctor.HISTORY_FIX
     _, fresh = origin_and_clone(tmp_path, "fresh")
     set_row("api", folder="work/api", clone=str(fresh))
+    configure(export__auto_land=False)
     assert rows()["exports"].state == "ok"
 
 

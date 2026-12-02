@@ -13,6 +13,10 @@ read leaves out every file with a hit, each reason naming the allowlist's file a
 The step refuses the whole pass only when it can judge no file: a set that can't run,
 notes' config that can't be read, or a git call that fails.
 
+A landing's temporary file (`.<name>.moxi-land-<six hex digits>.tmp`, `moxi_notes.land`)
+is dropped unread, with the reason `landing's temporary file`, so a pass that runs while
+landing writes never commits one.
+
 It prints nothing, so a quiet pass leaves no record.
 """
 
@@ -26,12 +30,15 @@ def prepare(ctx):
     from moxi_secrets import SetUnavailable
 
     from . import blobs, judge
+    from .land import TEMP_NAME
 
+    temps = sorted(c.path for c in ctx.changes
+                   if TEMP_NAME.match(c.path.rpartition("/")[2]))
     try:
         settings = judge.config()
         common = judge.common_dir(ctx.git)
         allow, problem = judge.allowlist(ctx.root, common)
-        entries = [(c.path, c.blob) for c in ctx.changes if c.blob]
+        entries = [(c.path, c.blob) for c in ctx.changes if c.blob and c.path not in temps]
         found = judge.judge(entries, ctx.git, cap=judge.max_bytes(settings), allow=allow)
     except SetUnavailable as exc:
         return Prepared(refuse=f"a set notes judges with can't run: {exc}")
@@ -40,7 +47,12 @@ def prepare(ctx):
     except blobs.GitError as exc:
         return Prepared(refuse=f"the staged files could not be judged: {exc}")
     tail = f"; judged with no allowances, since {problem}" if problem else ""
-    return Prepared(drop=[(path, judge.words(found[path]) + tail) for path in sorted(found)])
+    return Prepared(drop=[(path, TEMP_REASON) for path in temps]
+                    + [(path, judge.words(found[path]) + tail) for path in sorted(found)])
 
 
-__all__ = ["prepare"]
+#: Why the prepare step drops a landing's temporary file.
+TEMP_REASON = "landing's temporary file"
+
+
+__all__ = ["prepare", "TEMP_REASON"]
