@@ -901,9 +901,7 @@ def remove(job_id: str, *, end: bool = False,
             s for s in queue_store.STATES if s not in queue_store.ENDED),
             state="removed", reason="removed by hand",
             events=[queue_store.NewEvent("removed", detail),
-                    *tick.notices(conn, job, text, f"removed:{job.seq}", end=True)])
-        if new is not None:
-            tick._chain_done(conn, new)
+                    *tick.notices(conn, job, text, f"removed:{job.seq}")])
     finally:
         conn.close()
     if new is None:
