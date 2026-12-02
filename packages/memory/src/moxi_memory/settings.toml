@@ -102,7 +102,7 @@ retired = "renamed: set recall.chat.drop_after_s instead"
 retired = "removed: a chat recall runs the launcher's chat-recall child preset; set model in the launcher's [defaults.child.chat-recall] instead"
 
 [subconscious.trigger]
-retired = "removed: the subconscious is the launcher's child preset child.subconscious, which starts at each of your own prompts; turn it on with --child subconscious or a [seat.NAME.child.subconscious] table"
+retired = "removed: the subconscious is the launcher's child preset child.subconscious, which starts at each of your own prompts; turn it on with --child subconscious or a [seat.NAME.child.subconscious] table, and set its trigger_prompts = \"own-and-deliveries\" for comms deliveries too, as user-and-comms did"
 
 [subconscious.limit_s]
 retired = "removed: set run_limit_s on the subconscious's child preset instead"

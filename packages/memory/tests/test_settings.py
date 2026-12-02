@@ -24,7 +24,7 @@ RETIRED = {
     "subconscious.chat.running_max": "recall.chat.running_max",
     "subconscious.chat.drop_after_s": "recall.chat.drop_after_s",
     "subconscious.chat.model": "[defaults.child.chat-recall]",
-    "subconscious.trigger": "child.subconscious",
+    "subconscious.trigger": 'trigger_prompts = "own-and-deliveries"',
     "subconscious.limit_s": "run_limit_s",
     "subconscious.max_tools": "run_limit_calls",
     "subconscious.max_rounds": "one checked report",

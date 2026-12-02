@@ -676,7 +676,7 @@ A config that still sets a retired key is refused, with what to set instead:
 | `subconscious.scope`, `subconscious.prefetch_hits`, `subconscious.max_points` | `recall.scope`, `recall.prefetch_hits`, `recall.max_points` |
 | `subconscious.chat.enabled`, `subconscious.chat.running_max`, `subconscious.chat.drop_after_s` | `recall.chat.enabled`, `recall.chat.running_max`, `recall.chat.drop_after_s` |
 | `subconscious.chat.model` | `model` in the launcher's `[defaults.child.chat-recall]` |
-| `subconscious.trigger` | the `subconscious` child preset, turned on with `--child subconscious` or a `[seat.NAME.child.subconscious]` table |
+| `subconscious.trigger` | the `subconscious` child preset, turned on with `--child subconscious` or a `[seat.NAME.child.subconscious]` table; for `user-and-comms`, its `trigger_prompts = "own-and-deliveries"` |
 | `subconscious.limit_s`, `subconscious.max_tools` | the preset's `run_limit_s` and `run_limit_calls` |
 | `subconscious.max_rounds` | none: a recall sends one checked report |
 | `subconscious.on_demand_per_prompt` | `moxi launcher child subconscious TOPIC` ("The shipped child preset"), with no cap on asks between prompts |
