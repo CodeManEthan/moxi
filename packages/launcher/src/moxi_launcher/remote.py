@@ -30,7 +30,8 @@ acknowledgement and not by ssh's failure goes to one more session, `<moxi> modul
 with none of them, the far command's last stderr line (`no-answer-there`).
 
 No credential or environment value of this machine goes in a request: it holds the
-typed words, a brief, ids and this machine's host name.
+typed words, a brief, ids, this machine's host name and the asked machine's recorded
+name, which the far side's lines call it by.
 """
 
 from __future__ import annotations
@@ -331,11 +332,15 @@ class Answer:
 
 
 def request(verb: str, words: Sequence[str], *, brief: str | None = None,
-            request_id: str | None = None) -> dict:
-    """The request object `exchange` sends."""
-    return {"v": VERSION, "verb": verb, "words": list(words), "brief": brief,
+            request_id: str | None = None, to: str | None = None) -> dict:
+    """The request object `exchange` sends; `to` is the asked machine's recorded name,
+    which its lines use for it."""
+    sent = {"v": VERSION, "verb": verb, "words": list(words), "brief": brief,
             "request_id": request_id or uuid.uuid4().hex,
             "from": platform.node() or "unknown"}
+    if to:
+        sent["to"] = to
+    return sent
 
 
 def exchange(found, verb: str, words: Sequence[str], *, brief: str | None = None,
@@ -343,7 +348,7 @@ def exchange(found, verb: str, words: Sequence[str], *, brief: str | None = None
     """Ask machine `found` one request and read its answer (see the module's text).
     Raises `NotAnswering`, `AnswerLost`, a diagnosis' refusal, or a version refusal."""
     api = api or machines_api()
-    sent = request(verb, words, brief=brief, request_id=request_id)
+    sent = request(verb, words, brief=brief, request_id=request_id, to=found.name)
     rid = sent["request_id"]
     named = rid if verb == "run" else None
     argv = api.ssh_argv(found, f"{found.moxi} launcher serve", options=KEEPALIVE)

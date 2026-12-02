@@ -73,7 +73,8 @@ def test_a_headless_launch_runs_there_and_its_log_reads_it(rig, capsys, tmp_path
                              str(work), "--brief"]
     assert sent["brief"] == brief.read_text(encoding="utf-8")
     assert sent["request_id"] == "r-remote-1" and sent["v"] == 1 and sent["verb"] == "run"
-    assert set(sent) == {"v", "verb", "words", "brief", "request_id", "from"}
+    assert set(sent) == {"v", "verb", "words", "brief", "request_id", "from", "to"}
+    assert sent["to"] == "box-a"
     words = call["words"]
     assert words[-2:] == ["box-a.host", "moxi launcher serve"]
     assert "ServerAliveInterval=15" in words and "ServerAliveCountMax=4" in words
@@ -247,6 +248,23 @@ def test_a_path_is_judged_against_the_far_system(value, system, ok):
         assert "[remote-path]" in fault[0] and f"({system})" in fault[0]
 
 
+def test_the_far_lines_name_the_machine_as_the_request_calls_it(monkeypatch):
+    from moxi_launcher import api, serve
+
+    monkeypatch.setattr("platform.node", lambda: "host-7")
+    asked = remote.request("run", ["--harness", "codex", "--cwd", "rel", "--brief", "x"],
+                           to="box-a")
+    assert asked["to"] == "box-a" and "to" not in remote.request("log", [])
+    answer = serve.answer_request(serve.read_request(json.dumps(asked).encode()))
+    assert "on box-a (" in answer["err"][0] and "[remote-path]" in answer["err"][0]
+    del asked["to"]
+    answer = serve.answer_request(asked)
+    assert "on host-7 (" in answer["err"][0]
+    assert api.here_name() == "host-7"
+    with pytest.raises(serve.Refused):
+        serve.read_request(json.dumps({**asked, "to": 7}).encode())
+
+
 def test_the_brief_goes_where_the_words_left_its_place():
     from moxi_launcher import serve
 
@@ -261,7 +279,7 @@ def test_the_brief_goes_where_the_words_left_its_place():
 def test_serve_refuses_a_launch_with_no_place_or_a_relative_path(rig, capsys, words, mark):
     there = rig.add("box-a")
     code, _, err = run(capsys, "run", "--machine", "box-a", "--harness", "codex", *words)
-    assert code == 3 and mark in err, err
+    assert code == 3 and mark in err and "on box-a" in err, err
     assert not far_db(there).exists() or far_rows(there) == []
 
 
@@ -286,7 +304,8 @@ def test_the_sign_in_is_read_at_launch_there(rig, capsys, monkeypatch, state, co
                         "--target", "headless", "--cwd", str(there / "w"), "--brief", "x")
     assert got == code, err
     if mark:
-        assert mark in err and "user required: sign in to codex on" in err
+        assert "codex is not signed in on box-a:" in err and mark in err
+        assert "user required: sign in to codex on box-a as" in err
         assert "run codex login there" in err
         assert not far_db(there).exists() or far_rows(there) == []
 

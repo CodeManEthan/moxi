@@ -1308,7 +1308,8 @@ follow it: moxi launcher log --machine win-b
   asked once more what it runs, and the refusal says which (`no-moxi-there`,
   `no-launcher-there`, `launcher-too-old-there`) with its fix.
 - **Nothing of this machine's environment** is sent: the request holds the words, a brief,
-  ids and this machine's host name.
+  ids, this machine's host name and the name your record gives that machine, which
+  its lines call it by.
 
 `show`, `log` and `signins` take `--machine NAME` too and read that machine's. The acts on
 a launched session there (`exit-session`, `relaunch`, `resume`, `fork`, `park`,

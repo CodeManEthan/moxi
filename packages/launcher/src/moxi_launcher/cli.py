@@ -1222,8 +1222,10 @@ def _signins(args: argparse.Namespace, prog: str, *, remote: bool = False) -> in
     harnesses = tuple(dict.fromkeys(args.harness or catalog.HARNESSES))
     if getattr(args, "machine", None) is not None:
         return _signins_on(args, harnesses)
+    from . import api
+
     report = signins_report(harnesses, remote=remote,
-                            where="this machine" if not remote else platform_name())
+                            where="this machine" if not remote else api.here_name())
     if args.json:
         print(json.dumps(report, ensure_ascii=False))
         return codes.OK
@@ -1247,13 +1249,6 @@ def _signins_on(args: argparse.Namespace, harnesses: Sequence[str]) -> int:
     system = SYSTEM_WORDS.get(str(report.get("system")), str(report.get("system")))
     print_signins(report, f"{found.name} ({system})")
     return answer.exit_code
-
-
-def platform_name() -> str:
-    """This machine's host name, as a far side names itself."""
-    import platform
-
-    return platform.node() or "this machine"
 
 
 def _state(args: argparse.Namespace, prog: str) -> int:

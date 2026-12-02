@@ -175,6 +175,7 @@ and the result says that failure, with its exit code.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import dataclasses
 import logging
 import os
@@ -798,11 +799,28 @@ def exit_code(error: BaseException) -> int:
 # -- a launch from another machine --------------------------------------------------------
 
 
+#: The name the asking machine's record gives this one, while a request from it is served.
+_CALLED = contextvars.ContextVar("moxi_launcher_called", default=None)
+
+
 def here_name() -> str:
-    """This machine as a launch from another machine's lines name it: its host name."""
+    """This machine as a launch from another machine's lines name it: the name the asking
+    machine's record gives it while its request is served (`called`), else its host
+    name."""
     import platform
 
-    return platform.node() or "this machine"
+    return _CALLED.get() or platform.node() or "this machine"
+
+
+@contextlib.contextmanager
+def called(name: str | None):
+    """Inside, `here_name` is `name`, the name the asking machine's record gives this one;
+    a None or empty `name` leaves it the host name."""
+    token = _CALLED.set(name or None)
+    try:
+        yield
+    finally:
+        _CALLED.reset(token)
 
 
 def _refuse_remote(resolved) -> None:

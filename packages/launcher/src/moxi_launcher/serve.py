@@ -10,7 +10,9 @@ the request, writes an acknowledgement and one answer, and exits:
   written on the kept descriptor, so a child that inherits standard output (a tmux call,
   a deliverer, the harness) can't write into the answer or hold the session open.
 - **The request**: `{"v": 1, "verb": ..., "words": [...], "brief": <text or null>,
-  "request_id": ..., "from": <the asking machine's host name>}`. A request that is not
+  "request_id": ..., "from": <the asking machine's host name>, "to": <this machine's
+  name in the asking machine's record>}`; the lines name this machine by `to`, by its
+  host name when the request has none (`api.called`). A request that is not
   one JSON object is answered `{"v": 1, "refused": "request", ...}`; a version this
   doesn't speak, `{"v": 1, "refused": "version", "speaks": 1, "sent": n}`, at once.
 - **The acknowledgement**, once the request parses and its version is spoken, before any
@@ -95,9 +97,9 @@ def read_request(data: bytes) -> dict:
                                f"{verb!r}"))
     if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
         raise Refused(_refused("request", "the request's words are not a list of strings"))
-    brief = request.get("brief")
-    if brief is not None and not isinstance(brief, str):
-        raise Refused(_refused("request", "the request's brief is not text"))
+    for field in ("brief", "to"):
+        if request.get(field) is not None and not isinstance(request[field], str):
+            raise Refused(_refused("request", f"the request's {field} is not text"))
     return request
 
 
@@ -126,11 +128,14 @@ def answer_within_s(verb: str, request: Mapping | None = None) -> int:
 
 def answer_request(request: Mapping) -> dict:
     """The answer to a checked request; never raises."""
+    from . import api
+
     verb = request["verb"]
     out: list[str] = []
     err: list[str] = []
     try:
-        code, result = _VERBS[verb](request, out, err)
+        with api.called(request.get("to")):
+            code, result = _VERBS[verb](request, out, err)
     except Exception as exc:  # noqa: BLE001 -- the answer must say what failed, not die
         code, result = codes.ERROR, None
         err.append(f"moxi launcher serve: {verb} failed: {type(exc).__name__}: {exc}")
