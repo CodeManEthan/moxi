@@ -26,7 +26,17 @@ Subscriptions come from two places:
    environment. Their `run[0]` is an absolute path, with no `~`.
 
 Each subscription is checked by `load`. One whose fields do not hold, or whose resolved
-`run[0]` is not an executable file, is refused, and the others are kept.
+`run[0]` is not an executable file, is refused, and the others are kept. Two refusals hold
+on Windows only:
+
+- A subscription with `requires_env`, since a process's environment can't be read there
+  (`env_checkable`): "a process's environment can't be read on this system".
+- One whose resolved `run[0]` is a `.cmd` or `.bat` file (`windows_batch`), since Windows
+  runs a batch file through cmd.exe, which reads `&`, `|`, `%`, `^` and other characters
+  in its words, so a word of `run` would reach a shell the subscription did not name. The
+  check judges the name Windows opens: trailing spaces and dots are removed from its last
+  part, then its ending is compared without case. A subscriber that wants cmd.exe names
+  its full path as `run[0]`, then `/c` and the batch file.
 
 **RULE: the watcher and `moxi cache timers`/`doctor` judge a subscription by the same
 check (`load`) at the same inputs: the installed entry points, the config's tables and
@@ -42,30 +52,33 @@ an upgrade that changes them is read when the watcher restarts.
 **How it fires.** At each tick the watcher hands the timer the clock records it wrote. For
 each live session whose record has a last request and a lifetime, the timer compares the
 session's age with each subscription. On the first tick at or past `at`, then each
-`every` after the last ask, until `until`, it checks `requires_env` against the
-environment the session's process started with (`moxi.proc.process_env`) and starts `run`
-detached. On Linux and macOS that is a session of its own (`setsid`), stdin and stdout on
-`/dev/null`, stderr where the watcher's goes. On Windows it is `moxi.proc.spawn`'s detached
-child, a process outside any job the watcher runs in, with no console, and its stdout and
-stderr go to a file of its own (below). It does not wait. The started process outlives the
-watcher: a stop or restart of the watcher's unit ends the watcher only (`KillMode=process`,
-see `service`), and the asks it started keep running.
+`every` after the last ask, until `until`, it first checks that the session's process is
+still the one Claude listed: `moxi.proc.alive` of the record's `pid` and
+`process_started`. A record with no `process_started` (null, or one an older watcher
+wrote), a process that has ended, or a pid another process has since, starts no ask; the
+watcher's log names it once, and `moxi cache timers` shows it. Then it checks
+`requires_env` against the environment the session's process started with
+(`moxi.proc.process_env`) and starts `run` through `moxi.proc.spawn(..., detached=True)`,
+on every system: a session of its own on Linux and macOS, a process outside any job the
+watcher runs in on Windows, stdin on the null device, and its stdout and stderr in a file
+of its own (below). It does not wait. The started process outlives the watcher: a stop or
+restart of the watcher's unit ends the watcher only (systemd's `KillMode=process`, the
+launch agent's `AbandonProcessGroup`, and on Windows the ask runs outside the gate's job),
+and the asks it started keep running.
 
 **What it says it asks.** `Timer.asking(session, pid)` gives the sorted names of the loaded
 subscriptions whose `requires_env` the session's process meets (one without `requires_env`
-is met), or None before the timer's first `reload`. The watcher writes it into each clock
+is met), or None before the timer's first `reload`. On Windows the subscriptions with
+`requires_env` are refused, so it gives the unconditional ones. The watcher writes it into each clock
 record as `asks` (`records`). The environment is read only while a loaded subscription has
 a `requires_env`, so an install with none reads no process. A read is kept per `(session,
 pid)` while the session stays in the live list, since it is the environment the process
 started with, and the tick's `requires_env` check uses the same kept read. A read that
 gives None is not kept and is made again at the next tick. So the cost is one environment
 read per live session per watcher life, and one per tick for a session whose environment
-can't be read (another user's process, or any process on Windows).
+can't be read (another user's process, or one that has ended).
 
-A process's environment can't be read on Windows (`env_checkable` says so), so there a
-subscription with `requires_env` never asks: the requirement counts as not met, as it
-does for any process whose environment can't be read. It stops
-asking a session when its clock moves (a new request, which opens a new window), when the
+It stops asking a session when its clock moves (a new request, which opens a new window), when the
 session leaves the live list, or when `until` passes. It keeps no memory across a restart:
 after one it asks on the next tick inside a window, and not for a crossing whose window has
 closed. A tick on which the live list could not be read changes nothing.
@@ -77,29 +90,52 @@ runs (`exit` null). Each line holds `at` (when it was asked), `subscriber`, `sou
 `session`, `pid`, `age` (seconds since the last request, at the ask), `last_request`,
 `child` (the started process's id), `exit` (its exit status; minus a signal's number when
 a signal ended it), `ended`, `error` (why it could not be started, or why there is no
-status), and `output` (the file holding a Windows ask's output, else null). Every ask's
-line carries its real exit status, on Windows too (`moxi.proc.status`). Past `LOG_LIMIT`
-bytes the log moves to `timer.jsonl.1`, replacing the one before.
+status), and `output` (the file holding the ask's output, or null). Every ask's line
+carries its real exit status (`moxi.proc.status`). Past `LOG_LIMIT` bytes the log moves to
+`timer.jsonl.1`, replacing the one before. The log is created 0600 in cache's state
+directory, made private (`moxi.files.private_dir`) before the first write.
 
-**A Windows ask's output**, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`: each
-Windows ask writes its stdout and stderr to a file of its own, `<n>` counting the asks this
-watcher has started, so two asks never share one. Three bounds hold the directory small:
+**How an ask ends**, and what each end writes:
+
+- *not started* (its start failed): its line, with why, in the timer log and the watcher's
+  log;
+- *reaped* (the watcher saw it exit): its line with its exit status; then, when its file
+  is not empty, the file's tail in the watcher's log (below);
+- *pending at a clean stop* (`close`, from the watcher's cleanup, while it still runs):
+  its line with `exit` null, naming its file;
+- *left at a forced stop* (the watcher ended with no cleanup: the Windows unit's stop, or
+  a crash): no line. Its own file, made at its start and named for its start time, its
+  number and its subscriber, is its record and holds its output once it ends. The next
+  watcher neither adopts nor logs it.
+
+**An ask's output**, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`: every ask writes
+its stdout and stderr to a file of its own, made before the ask runs, `<n>` counting the
+asks this watcher has started, so two asks never share one. Three bounds hold the
+directory small:
 
 - When the ask is reaped, an empty file is deleted and its line's `output` is null, so
   only asks that wrote something keep a file; a file past `ASK_OUTPUT_LIMIT` (256 KiB)
   keeps its last 256 KiB.
-- Before each Windows ask, the oldest files past the newest `ASK_FILES_KEPT - 1` are
-  deleted, so with the new one `ASK_FILES_KEPT` (32) are kept. A file whose ask is still
-  pending is never deleted, so while more than 31 asks run at once more files are kept. A
-  delete that fails (on Windows, a file an ask from before a watcher restart still holds
-  open) is left and tried again at the next ask.
-- A running ask's file is not capped while it runs, as a POSIX ask's stderr into the
-  watcher's log is not.
+- Before each ask, the oldest files past the newest `ASK_FILES_KEPT - 1` are deleted, so
+  with the new one `ASK_FILES_KEPT` (32) are kept. A file whose ask is still pending is
+  never deleted, so while more than 31 asks run at once more files are kept. A file an
+  earlier watcher's ask left counts like a finished one. A delete that fails (on Windows,
+  a file an ask from before a watcher restart still holds open) is left and tried again
+  at the next ask.
+- A running ask's file is not capped while it runs.
 
 An ask still running when the watcher stops keeps its file, and its line names it. An ask
 that could not be started has its file deleted and `output` null.
 
-Linux and macOS asks keep no file: their stderr goes where the watcher's does.
+**The tail copy.** When the watcher reaps an ask whose file is not empty, after the exit
+is logged and the file cut, it copies the file's last `TAIL_BYTES` (4 KiB) into its own log,
+cut forward to a whole line, each line prefixed with the subscriber's name and the session
+id, then one line naming the file and how many bytes it left out. Bytes that are not UTF-8
+are replaced. So the watcher's log is the one place to read an ask on every system: the
+systemd journal, the launch agent's log file, the core gate's `watch.log`, or stderr in
+the foreground. The timer copies what a subscriber wrote and does not judge it: a
+subscriber writes for an act, the start of a block and a fault, and nothing when it has
+nothing to do, so that log carries what a person should read.
 """
 
 from __future__ import annotations
@@ -107,9 +143,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import ntpath
 import os
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -118,7 +154,7 @@ from importlib import metadata
 from pathlib import Path
 
 from moxi import proc as _proc
-from moxi.files import atomic_write
+from moxi.files import atomic_write, private_dir
 from moxi.paths import Layout, script
 
 from .settings import MODULE
@@ -151,11 +187,21 @@ LOG_LIMIT = 4 * 1024 * 1024
 #: The log's format version.
 LOG_VERSION = 1
 
-#: Where Windows asks' output files go, under cache's state directory beside the log; how
-#: much of an ended ask's file is kept; and how many files are kept (with the new one).
+#: Where asks' output files go, under cache's state directory beside the log; how much of
+#: an ended ask's file is kept; how many files are kept (with the new one); and how much
+#: of a reaped ask's file is copied into the watcher's log.
 ASKS_DIR = "asks"
 ASK_OUTPUT_LIMIT = 256 * 1024
 ASK_FILES_KEPT = 32
+TAIL_BYTES = 4 * 1024
+
+#: Why a subscription with `requires_env` is refused where `env_checkable` is false.
+ENV_REFUSAL = "a process's environment can't be read on this system"
+#: Why a Windows subscription whose `run[0]` is a batch file is refused.
+BATCH_REFUSAL = ("cmd.exe would read this batch file's arguments: name an .exe, or name "
+                 "cmd.exe itself as run[0]")
+#: The endings Windows runs through cmd.exe.
+BATCH_ENDINGS = (".cmd", ".bat")
 _ASK_FILE_RE = re.compile(r"(\d+)-(\d+)-[A-Za-z0-9._-]+\.log")
 
 #: Two reads of a session's last request this close are the same clock. The watcher
@@ -271,9 +317,18 @@ def module_argv0_resolver(scripts: Iterable[str],
     return resolve
 
 
+def windows_batch(path: str) -> bool:
+    """Whether Windows runs the file `path` names as a batch file, through cmd.exe: its last
+    part, with the trailing spaces and dots Windows removes when it opens a file removed,
+    ends `.cmd` or `.bat` in any case. Judged by Windows' rules on every system."""
+    return ntpath.basename(path).rstrip(" .").lower().endswith(BATCH_ENDINGS)
+
+
 def check(raw, *, source: str, resolve: Callable[[str], str]) -> Subscription | Refusal:
     """One subscription as written, checked. `resolve` turns `run[0]` into the path to
-    start, or refuses it (the rule differs between a module's and the config's)."""
+    start, or refuses it (the rule differs between a module's and the config's). On
+    Windows a subscription with `requires_env`, or whose resolved `run[0]` is a batch
+    file, is refused (the module doc)."""
     name = raw.get("name") if isinstance(raw, Mapping) else None
     name = name if isinstance(name, str) else None
     try:
@@ -307,11 +362,15 @@ def check(raw, *, source: str, resolve: Callable[[str], str]) -> Subscription | 
                 raise _Refused(f"requires_env's {var} is {value!r}, not a string "
                                f"(a value, or {ANY!r} for any)")
             pairs.append((var, value))
+        if pairs and not env_checkable():
+            raise _Refused(ENV_REFUSAL)
         run = raw["run"]
         if not isinstance(run, (list, tuple)) or not run \
                 or not all(isinstance(a, str) and "\0" not in a for a in run):
             raise _Refused("run is not a list of strings with run[0] the program")
         argv0 = resolve(run[0])
+        if sys.platform == "win32" and windows_batch(argv0):
+            raise _Refused(BATCH_REFUSAL)
     except _Refused as exc:
         return Refusal(name, source, str(exc))
     return Subscription(name=name, source=source, at=at, run=tuple(run), argv0=argv0,
@@ -408,7 +467,7 @@ def env_checkable() -> bool:
     `requires_env` can be checked: True on Linux and macOS, False on Windows.
 
     It asks the platform, not a process, so it costs no read. Where it is False, a
-    subscription with `requires_env` never asks.
+    subscription with `requires_env` is refused at load (`check`).
     """
     return sys.platform.startswith("linux") or sys.platform == "darwin"
 
@@ -441,15 +500,17 @@ def missing_env(sub: Subscription, env: Mapping[str, str] | None) -> list[str]:
 # --- the log -------------------------------------------------------------------------------
 
 def append_log(path: Path, entry: dict, limit: int = LOG_LIMIT) -> None:
-    """Append one line. Past `limit` bytes the log first moves to `<name>.1`."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Append one line, to a file created 0600 in a private directory. Past `limit` bytes
+    the log first moves to `<name>.1`."""
+    private_dir(path.parent)
     try:
         if path.stat().st_size >= limit:
             os.replace(path, path.with_name(path.name + ".1"))
     except FileNotFoundError:
         pass
     data = (json.dumps(entry) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0),
+                 0o600)
     try:
         os.write(fd, data)
     finally:
@@ -494,7 +555,7 @@ class Track:
 class Pending:
     """A started process not yet reaped, and its log line so far."""
 
-    proc: subprocess.Popen | Detached
+    proc: Detached
     entry: dict = field(default_factory=dict)
 
 
@@ -512,20 +573,19 @@ class Detached:
         return _proc.status(self.pid)
 
 
-def spawn(argv: list[str], output: Path | None = None) -> subprocess.Popen | Detached:
-    """Start `argv` detached, so it outlives the watcher.
+def spawn(argv: list[str], output: Path | None = None) -> Detached:
+    """Start `argv` detached, so it outlives the watcher: `moxi.proc.spawn(...,
+    detached=True)`, a session of its own on Linux and macOS and a process outside any job
+    the watcher runs in on Windows. Its stdin is the null device and its stdout and stderr
+    are appended to `output` (created 0600 before it runs; the null device when None). Its
+    exit status is read by pid through `moxi.proc.status`."""
+    return Detached(_proc.spawn(argv, detached=True, output=output))
 
-    Linux and macOS: its own session, stdin and stdout on /dev/null, stderr where the
-    watcher's goes; the `Popen` is returned, so its exit status is logged. `output` is not
-    used there. Windows: a detached process outside any job the watcher runs in
-    (`moxi.proc.spawn(..., detached=True)`), so a stop of the watcher's job does not end
-    it; its stdout and stderr are appended to `output` (the null device when None), and
-    its exit status is read by pid through `moxi.proc.status`.
-    """
-    if sys.platform == "win32":
-        return Detached(_proc.spawn(argv, detached=True, output=output))
-    return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            start_new_session=True, close_fds=True)
+
+def process_alive(pid: int, started: float) -> bool:
+    """Whether the process `pid` that started at `started` (epoch seconds) still runs:
+    `moxi.proc.alive`, so a pid another process has since never matches."""
+    return _proc.alive(_proc.ProcId(pid, started))
 
 
 def due(sub: Subscription, track: Track | None, rel: float, now: float) -> bool:
@@ -546,15 +606,17 @@ def _clock(record: Mapping) -> tuple[float, float] | None:
 class Timer:
     """The timer's state and its tick. The outside effects can be replaced for tests:
     `config_entries` (the user's tables now), `modules` (the modules' checked
-    subscriptions now: a callable, run at each tick, or a fixed list), `environ` (a
-    process's environment), `spawn` and `log_file`. `spawn` is called with the argv alone,
-    and on Windows with the ask's output file as `output=` too."""
+    subscriptions now: a callable, run at each tick, or a fixed list), `process_env` (a
+    process's environment), `alive` (whether a pid that started at a time still runs),
+    `spawn` and `log_file`. `spawn` is called with the argv and the ask's output file as
+    `output=`, and gives back an object with `pid` and `poll()`."""
 
     def __init__(self, *, config_entries: Callable[[], object] | None = None,
                  modules: Callable[[], Iterable[Subscription | Refusal]]
                  | Iterable[Subscription | Refusal] | None = None,
                  process_env: Callable[[int], Mapping[str, str] | None] = read_process_env,
-                 spawn: Callable[[list[str]], subprocess.Popen | Detached] = spawn,
+                 alive: Callable[[int, float], bool] = process_alive,
+                 spawn: Callable[..., Detached] = spawn,
                  log_file: Path | None = None, now: Callable[[], float] = time.time):
         self.config_entries = config_entries or (lambda: [])
         if modules is None:
@@ -564,6 +626,7 @@ class Timer:
             modules = lambda: fixed                               # noqa: E731
         self.modules = modules
         self.process_env = process_env
+        self.alive = alive
         self.spawn = spawn
         self.log_file = log_path() if log_file is None else Path(log_file)
         self.asks_dir = self.log_file.parent / ASKS_DIR
@@ -577,6 +640,9 @@ class Timer:
         self._unread: set[tuple[str, int]] = set()
         self.pending: list[Pending] = []
         self.asked = 0
+        #: Why each live session whose process can't be confirmed starts no ask, as last
+        #: logged, by session id.
+        self.unverified: dict[str, str] = {}
 
     # -- loading ----------------------------------------------------------------------------
 
@@ -650,6 +716,7 @@ class Timer:
         self.tracks = {k: v for k, v in self.tracks.items() if k[1] in live}
         self.environs = {k: v for k, v in self.environs.items()
                          if k[0] in live and live[k[0]].get("pid") == k[1]}
+        self.unverified = {k: v for k, v in self.unverified.items() if k in live}
         started = []
         for session, record in live.items():
             clock = _clock(record)
@@ -670,6 +737,8 @@ class Timer:
                 pid = record.get("pid")
                 if not isinstance(pid, int) or isinstance(pid, bool):
                     continue
+                if not self._verified(session, record):
+                    continue
                 if sub.requires_env and not env_met(sub, self._process_env(session, pid)):
                     continue
                 if track is None:
@@ -678,29 +747,48 @@ class Timer:
                 started.append(self.ask(sub, session, pid, now, last_request))
         return started
 
+    def _verified(self, session: str, record: Mapping) -> bool:
+        """Whether the session's process is still the one Claude listed, by the record's
+        `pid` and `process_started` (`alive`). One that can't be confirmed is named in the
+        watcher's log once, until the reason changes."""
+        pid, started = record.get("pid"), record.get("process_started")
+        if not isinstance(started, (int, float)) or isinstance(started, bool):
+            why = (f"session {session}: its process {pid} has no start time in its clock "
+                   "record, so it can't be confirmed and no subscription asks about it")
+        elif not self.alive(pid, float(started)):
+            why = (f"session {session}: its process {pid} has ended or its pid now names "
+                   "another process, so no subscription asks about it")
+        else:
+            self.unverified.pop(session, None)
+            return True
+        if self.unverified.get(session) != why:
+            self.unverified[session] = why
+            log.warning("timer: %s", why)
+        return False
+
     def ask(self, sub: Subscription, session: str, pid: int, now: float,
             last_request: float) -> dict:
-        """Start one subscription's run for one session, and do not wait."""
+        """Start one subscription's run for one session, with its output in a file of its
+        own, and do not wait."""
         entry = {"v": LOG_VERSION, "at": now, "subscriber": sub.name, "source": sub.source,
                  "session": session, "pid": pid, "age": round(now - last_request, 3),
                  "last_request": last_request, "child": None, "exit": None, "ended": None,
                  "error": None, "output": None}
         self.asked += 1
         argv = sub.argv(session, pid)
-        output = None
-        if sys.platform == "win32":
-            output = self.asks_dir / f"{int(now * 1000)}-{self.asked}-{sub.name}.log"
-            self.trim_outputs()
+        output = self.asks_dir / f"{int(now * 1000)}-{self.asked}-{sub.name}.log"
         try:
-            proc = self.spawn(argv) if output is None else self.spawn(argv, output=output)
+            private_dir(self.asks_dir)
+            self.trim_outputs()
+            proc = self.spawn(argv, output=output)
         except OSError as exc:
             entry["error"] = f"could not start {sub.argv0}: {exc.strerror or exc}"
-            if output is not None:
-                _remove(output)  # the start may have made it before it failed
+            _remove(output)  # the start may have made it before it failed
+            log.warning("timer: %s for session %s: %s", sub.name, session, entry["error"])
             self._write(entry)
             return entry
         entry["child"] = proc.pid
-        entry["output"] = None if output is None else str(output)
+        entry["output"] = str(output)
         self.pending.append(Pending(proc, entry))
         return entry
 
@@ -721,11 +809,40 @@ class Timer:
             self._end_output(p.entry)
             p.entry["exit"], p.entry["ended"] = code, now
             self._write(p.entry)
+            self._copy_tail(p.entry)
         self.pending = still
 
+    def _copy_tail(self, entry: dict) -> None:
+        """A reaped ask's output into the watcher's log: the file's last `TAIL_BYTES`, cut
+        forward to a whole line, each line prefixed with the subscriber and the session,
+        then one line naming the file and how many bytes it left out. Nothing for an ask
+        with no file (empty, or gone)."""
+        if entry.get("output") is None:
+            return
+        path = Path(entry["output"])
+        try:
+            with open(path, "rb") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, size - TAIL_BYTES))
+                data = fh.read()
+        except OSError as exc:
+            log.warning("timer: cannot read %s: %s", path, exc)
+            return
+        if not data:
+            return
+        start = size - len(data)
+        if start > 0:
+            cut = data.find(b"\n")
+            data = data[cut + 1:] if cut >= 0 else b""
+            start = size - len(data)
+        prefix = f"{entry['subscriber']} {entry['session']}"
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            log.info("%s: %s", prefix, line)
+        log.info("%s: output in %s (%d bytes left out)", prefix, path, start)
+
     def _end_output(self, entry: dict) -> None:
-        """An ended Windows ask's file: deleted when empty (its `output` then null), cut
-        to its last `ASK_OUTPUT_LIMIT` bytes when longer."""
+        """An ended ask's file: deleted when empty (its `output` then null), cut to its
+        last `ASK_OUTPUT_LIMIT` bytes when longer."""
         if entry.get("output") is None:
             return
         path = Path(entry["output"])
@@ -752,8 +869,8 @@ class Timer:
                             ASK_OUTPUT_LIMIT, exc)
 
     def trim_outputs(self) -> None:
-        """Delete the oldest Windows ask files past the newest `ASK_FILES_KEPT - 1`, so
-        with the ask about to start `ASK_FILES_KEPT` are kept. A pending ask's file is never
+        """Delete the oldest ask files past the newest `ASK_FILES_KEPT - 1`, so with the ask
+        about to start `ASK_FILES_KEPT` are kept. A pending ask's file is never
         deleted; one whose delete fails is left for the next ask to try."""
         try:
             names = os.listdir(self.asks_dir)
@@ -767,9 +884,9 @@ class Timer:
                 _remove(self.asks_dir / name)
 
     def close(self, now: float | None = None) -> None:
-        """At the watcher's stop: log the asks whose processes still run, with no status.
-        They are in sessions of their own and keep running; a Windows ask's file is kept
-        and its line names it."""
+        """At the watcher's clean stop: log the asks whose processes still run, with no
+        status. They are detached and keep running; each one's file is kept and its line
+        names it. Its output is never copied into the watcher's log."""
         now = self.now() if now is None else now
         self.reap(now)
         for p in self.pending:
@@ -798,10 +915,25 @@ def _remove(path: Path) -> bool:
 
 # --- what `moxi cache timers` shows -----------------------------------------------------------
 
-def plan(sub: Subscription, record: Mapping, now: float, env, asks: list[dict]) -> dict:
+def process_state(record: Mapping, alive: Callable[[int, float], bool] = process_alive
+                  ) -> str | None:
+    """Why the timer starts no ask about a record's session whatever its windows say, or
+    None when its process is confirmed: `no-start-time` for a record with no
+    `process_started`, `process-gone` for a process that has ended or whose pid names
+    another process now."""
+    pid, started = record.get("pid"), record.get("process_started")
+    if not isinstance(started, (int, float)) or isinstance(started, bool) \
+            or not isinstance(pid, int) or isinstance(pid, bool):
+        return "no-start-time"
+    return None if alive(pid, float(started)) else "process-gone"
+
+
+def plan(sub: Subscription, record: Mapping, now: float, env, asks: list[dict], *,
+         process: str | None = None) -> dict:
     """When a subscription next asks about one session, from the record, the process's
     environment and the logged asks. A display, as the records are: the watcher's own
-    memory decides. `asks` are the log's lines for this subscriber and session."""
+    memory decides. `asks` are the log's lines for this subscriber and session; `process`
+    is `process_state`'s word for the record, which holds every ask."""
     out = {"subscriber": sub.name, "state": None, "next_at": None, "opens_at": None,
            "closes_at": None, "last_ask": None, "missing_env": []}
     clock = _clock(record)
@@ -816,6 +948,9 @@ def plan(sub: Subscription, record: Mapping, now: float, env, asks: list[dict]) 
                 and isinstance(a.get("at"), (int, float))]
     last = max((a["at"] for a in on_clock), default=None)
     out["last_ask"] = last
+    if process is not None:
+        out["state"] = process
+        return out
     if sub.requires_env and not env_met(sub, env):
         out["state"] = "env-not-met"
         out["missing_env"] = missing_env(sub, env)
@@ -842,4 +977,6 @@ __all__ = ["GROUP", "ATTRIBUTE", "CONFIG_KEY", "CONFIG", "FIELDS", "LOG_NAME", "
            "from_modules", "combine", "load", "read_process_env", "env_checkable", "env_met",
            "missing_env", "Detached", "ASKS_DIR", "ASK_OUTPUT_LIMIT", "ASK_FILES_KEPT",
            "append_log", "read_log", "log_path", "spawn", "due", "plan",
-           "resolve_config_argv0", "module_argv0_resolver"]
+           "resolve_config_argv0", "module_argv0_resolver", "TAIL_BYTES", "ENV_REFUSAL",
+           "BATCH_REFUSAL", "BATCH_ENDINGS", "windows_batch", "process_alive",
+           "process_state"]

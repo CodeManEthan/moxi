@@ -10,23 +10,28 @@ launch log, the session through turns and its cache through cache before it does
 An ask early, late, twice or not at all can waste a run or miss one, and never causes an
 act.
 
-- `launcher.recycle-on-expiry`: from the session's cache expiry on, every 120 s, for a
-  session whose launch set `recycle_on_expiry = clear` (the stamp
-  `MOXI_LAUNCHER_RECYCLE_ON_EXPIRY` in its environment), `moxi-launcher-job expiry
-  <session>` clears it once it is idle.
+Each subscription asks about every session cache times, with no filter in front of it:
+**the job decides from the launcher's own launch record** whether the session is one of its
+launches (`target.resolve`) and whether that launch wants the act. An ask about a session
+no launch holds, or whose launch does not want the act, ends quietly at those reads and
+writes nothing. No process's environment is read, so the subscriptions ask the same way on
+Linux, macOS and Windows.
+
+- `launcher.recycle-on-expiry`: from the session's cache expiry on, every 120 s,
+  `moxi-launcher-job expiry <session>`; it clears a session whose launch set
+  `recycle_on_expiry = clear` once it is idle.
 - `launcher.compact-before-expiry`: from 360 s before the session's cache expires until 60 s
-  before, every 60 s, for a session whose launch set `recycle_on_expiry = compact`, the
-  same job compacts it once in an idle stretch while it is idle and its cache still warm.
-  The numbers are the launcher's compact window (`recycle.COMPACT_OPEN_S`, which is
-  keep-warm's `SHUT_S`, and `recycle.COMPACT_SHUT_S`), written here as literals.
+  before, every 60 s, the same job; it compacts a session whose launch set
+  `recycle_on_expiry = compact` once in an idle stretch while it is idle and its cache
+  still warm. The numbers are the launcher's compact window (`recycle.COMPACT_OPEN_S`,
+  which is keep-warm's `SHUT_S`, and `recycle.COMPACT_SHUT_S`), written here as literals.
 
 The ask branches on the launch's own `recycle_on_expiry`, never on which subscription
-asked, and each subscription requires its own value of the stamp.
-- `launcher.keep-warm` (`KEEP_WARM_ENV`): from 900 s before the session's cache expires until
-  360 s before, every 120 s, for every session the launcher started (the stamp
-  `MOXI_LAUNCHER_REQUEST`), `moxi-launcher-job keep-warm <session>` nudges it when
-  keep-warm is on for its launch and it waits on work it handed out. An ask about a launch
-  where keep-warm is off ends at its read of the launch log.
+asked: a `clear` launch asked in the compact window reads its cache `warm` and ends, and a
+`compact` launch asked after the expiry reads it `cold` (or `no-window`) and ends.
+- `launcher.keep-warm`: from 900 s before the session's cache expires until 360 s before,
+  every 120 s, `moxi-launcher-job keep-warm <session>`; it nudges a session whose launch
+  keeps warm (`keepwarm.on`) when it waits on work it handed out.
 """
 
 from __future__ import annotations
@@ -40,13 +45,10 @@ COMPACT_BEFORE_EXPIRY = "launcher.compact-before-expiry"
 
 TIMERS = (
     {"name": "launcher.recycle-on-expiry", "at": 0, "every": 120,
-     "requires_env": {"MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "clear"},
      "run": [JOB, "expiry", "{session}"]},
     {"name": COMPACT_BEFORE_EXPIRY, "at": -360, "until": -60, "every": 60,
-     "requires_env": {"MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "compact"},
      "run": [JOB, "expiry", "{session}"]},
     {"name": KEEP_WARM, "at": -900, "until": -360, "every": 120,
-     "requires_env": {"MOXI_LAUNCHER_REQUEST": "*"},
      "run": [JOB, "keep-warm", "{session}"]},
 )
 

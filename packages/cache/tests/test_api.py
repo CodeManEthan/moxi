@@ -184,9 +184,10 @@ def test_asking_reads_the_config_as_it_is_now(subscribed, own_roots):
     assert api.asking({"MOXI_LAUNCHER_REQUEST": "x"}) == ()
 
 
-def test_asking_is_none_where_an_env_cannot_be_read(subscribed, monkeypatch):
+def test_asking_gives_the_unconditional_names_where_an_env_cannot_be_read(subscribed,
+                                                                           monkeypatch):
     monkeypatch.setattr(timer, "env_checkable", lambda: False)
-    assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor"}) is None
+    assert api.asking({"MOXI_LAUNCHER_REQUEST": "doctor", "V": "on"}) == ("plain",)
 
 
 def test_asking_starts_no_process_and_writes_no_file(subscribed, monkeypatch, tmp_path):

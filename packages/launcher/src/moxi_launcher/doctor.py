@@ -20,14 +20,16 @@ no record, `warn` when that PATH cannot be told or would miss a harness or start
 file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_path`.
 
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
-launched sessions, without which a session launched with keep-warm is not kept warm. It
-reads cache's API (`asking` and `clock_records`) and the launch log, and takes the first of
-these that holds:
+launched sessions, without which a session launched with keep-warm is not kept warm. The
+keep-warm subscription asks about every session cache times and needs nothing of a
+session's environment, so the row is the same on every system. It reads cache's API
+(`asking` and `clock_records`) and the launch log, and takes the first of these that
+holds:
 
 * `warn`: the installed cache has no `asking`, so it is too old to say what its timer
   asks. A restart cures nothing; cache is upgraded first.
-* `off`: a process's environment can't be read on this system, so the timer never asks
-  about a launched session. cache's own row carries the warning.
+* `warn`: `asking` answers null, which only a cache older than the one that asks on every
+  system does where it can't read a process's environment. cache is upgraded first.
 * `warn`: cache refuses the keep-warm subscription; `moxi cache timers` says why.
 * `warn`: a fresh clock record has no `asks`, so the running watcher is older than the
   installed cache. The fix is the restart.
@@ -59,9 +61,6 @@ SHOWN = 8
 KEEP_WARM = "keep-warm.timer"
 #: The queue timer's PATH row name.
 QUEUE_PATH = "queue.path"
-#: The environment a launched session's process is asked about: the request stamp, which
-#: the keep-warm subscription requires to be set to any value.
-LAUNCHED = {"MOXI_LAUNCHER_REQUEST": "doctor"}
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
@@ -357,12 +356,13 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
                    "the installed moxi-cache is older than 0.1.6 and does not say what its "
                    "timer asks, so whether a session launched with keep-warm is kept warm "
                    "is not known; upgrade moxi-cache, then restart its watcher")
-    expected = asking(LAUNCHED)
+    expected = asking({})
     if expected is None:
-        return Row(MODULE, KEEP_WARM, "off",
-                   "a process's environment can't be read on this system, so cache's "
-                   "timer never asks about a launched session and no session launched "
-                   "with keep-warm is kept warm")
+        return Row(MODULE, KEEP_WARM, "warn",
+                   "the installed moxi-cache is older than the launcher's subscriptions "
+                   "and does not ask about sessions on this system, so no session launched "
+                   "with keep-warm is kept warm; upgrade moxi-cache, then restart its "
+                   "watcher")
     if cachetimers.KEEP_WARM not in expected:
         return Row(MODULE, KEEP_WARM, "warn",
                    "cache does not take the launcher's keep-warm subscription, so no "

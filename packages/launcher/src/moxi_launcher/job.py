@@ -1372,6 +1372,67 @@ JOBS: dict[str, type[RelaunchJob]] = {"relaunch": RelaunchJob, "repair": RepairJ
 #: The outcomes a job exits 0 with.
 DONE = ("relaunched", "cleared", "compacted", "nudged")
 
+#: The classes an expiry or keep-warm ask's verdict falls in (`ask_class`).
+ACT, BLOCK, FAULT, QUIET = "act", "block", "fault", "quiet"
+#: The outcomes of an ask that acted, or tried to.
+ACT_OUTCOMES = ("nudged", "cleared", "compacted", "failed", "unconfirmed", "error")
+#: The words an ask with no outcome ends quietly with, each resting on reads that
+#: succeeded and say there is nothing to do now: the launch log and turns (no launch holds
+#: the session), the launch row (its act is off), turns (the session ended), the launch's
+#: runs, cache's read through its loaded API (outside the act's window), and turns' facts,
+#: the quiet read and the work lists, each read whole. The list is closed: a word not on
+#: it, with no outcome, is a fault.
+QUIET_WORDS = frozenset({
+    "not-launched", "off", "not-live", "run-open", "ended-under",
+    "warm", "cold", "fresh", "no-cache", "no-window", "outside", "compacted-already",
+    "busy", "idle", "at-work", "busy-turn", "stale-turn", "rate", "in-flight", "loading"})
+#: The launcher's setting that has an ask write a line at every end.
+QUIET_LINES = "asks.quiet_lines"
+
+
+def ask_class(verdict: Any) -> str:
+    """The class of an ask's verdict: `blocked` is a block, whatever its word; an outcome
+    in `ACT_OUTCOMES` an act; no outcome with a word in `QUIET_WORDS` quiet; anything else
+    a fault, so a read that failed never reads as nothing to do."""
+    if verdict.outcome == "blocked":
+        return BLOCK
+    if verdict.outcome in ACT_OUTCOMES:
+        return ACT
+    if verdict.outcome is None and verdict.word in QUIET_WORDS:
+        return QUIET
+    return FAULT
+
+
+def ask_writes(verdict: Any, *, quiet_lines: Callable[[], bool]) -> bool:
+    """Whether an ask writes its verdict line: an act and a fault always, a block when it
+    started a run rather than folding into the launch's blocked one, and a quiet end
+    never. `quiet_lines` is read only at an end that would write nothing, and true there
+    makes it write."""
+    kind = ask_class(verdict)
+    if kind in (ACT, FAULT) or (kind == BLOCK and not verdict.folded):
+        return True
+    return quiet_lines()
+
+
+def ask_exit(verdict: Any) -> int:
+    """An ask's exit status: 0 for a quiet end and for `nudged`, `cleared` and
+    `compacted`; 1 for every other end, faults included."""
+    return 0 if ask_class(verdict) == QUIET or verdict.outcome in DONE else 1
+
+
+def quiet_lines_on() -> bool:
+    """The launcher's `asks.quiet_lines` as set now; off when the config can't be read."""
+    from moxi.config import ConfigError
+
+    from . import settings
+
+    try:
+        return bool(settings.current()[QUIET_LINES])
+    except (ConfigError, OSError) as exc:
+        log.warning("the launcher's config could not be read for %s: %s", QUIET_LINES,
+                    _words(exc))
+        return False
+
 
 # -- the page's launch ---------------------------------------------------------------------
 
@@ -1625,8 +1686,12 @@ def run(kind: str, run_id: str, *, signals: bool = False, **seams: Any) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """`moxi-launcher-job KIND ARG`: 0 when the run relaunched, cleared, compacted or
-    nudged its session, an ask ended with nothing to do, or the retired `compact` ended
-    its run; 1 for any other end; 2 for bad arguments."""
+    nudged its session, an ask ended quietly (`ask_class`), or the retired `compact` ended
+    its run; 1 for any other end, an ask's faults included; 2 for bad arguments.
+
+    An ask writes its verdict line, `session <id>: <line>`, by `ask_writes`: an act and a
+    fault at every ask, a block when it starts, a quiet end only with `asks.quiet_lines`
+    on. Its log carries warnings and errors only, since each is a fault worth reading."""
     parser = argparse.ArgumentParser(
         prog="moxi-launcher-job",
         description="Internal: run one of the launcher's detached runs, or a launch the "
@@ -1636,7 +1701,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="the run's id; for expiry and keep-warm, the session's id; "
                              "for launch, the request id")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    level = logging.WARNING if args.kind in ASKS else logging.INFO
+    logging.basicConfig(level=level, format="%(asctime)s %(name)s: %(message)s")
     if args.kind == PAGE:
         outcome = run_request(args.arg)
         print(f"launch {args.arg}: {outcome}", flush=True)
@@ -1646,8 +1712,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         asked = recycle.ask_expiry if args.kind == "expiry" else keepwarm.ask
         verdict = asked(args.arg)
-        print(f"session {args.arg}: {verdict.line}", flush=True)
-        return 0 if verdict.outcome is None or verdict.outcome in DONE else 1
+        if ask_writes(verdict, quiet_lines=quiet_lines_on):
+            print(f"session {args.arg}: {verdict.line}", flush=True)
+        return ask_exit(verdict)
     outcome = run(args.kind, args.arg, signals=True)
     print(f"run {args.arg}: {outcome}", flush=True)
     return 0 if outcome in DONE or args.kind == CompactJob.kind else 1
@@ -1664,7 +1731,9 @@ def _words(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-__all__ = ["ACTED", "ACTS", "ASKS", "DONE", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
+__all__ = ["ACT", "ACT_OUTCOMES", "ACTED", "ACTS", "ASKS", "BLOCK", "DONE", "FAULT",
+           "QUIET", "QUIET_LINES", "QUIET_WORDS", "ask_class", "ask_exit", "ask_writes",
+           "quiet_lines_on", "GONE", "JOBS", "KINDS", "LAUNCHED", "LOOK",
            "HOLD_S", "NOT_SETTLED", "OFF_POSTURE_HINT", "PACED", "PACE_HOLD_OFF_S", "PAGE",
            "POLL_S", "REPAIRABLE",
            "SETTLE_S", "TERMINAL", "TRANSIENT", "UNEXPECTED_JOB", "Choice", "CompactJob", "Ended",

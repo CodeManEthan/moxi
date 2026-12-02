@@ -41,7 +41,6 @@ import page_kit
 from page_kit import put, record
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"), reason="cache runs on Linux only"),
               pytest.mark.skipif(not {"launcher", "usage"} <= {found.name for found in modules.scan()},
                                  reason="moxi-launcher and moxi-usage are not both installed")]
 

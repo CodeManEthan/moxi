@@ -40,7 +40,7 @@ the catalog's own:
     condition
              a condition on this system or the launch's harness that must hold for the
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
-             asks about the harness's sessions and can read a session's environment here;
+             asks about the harness's sessions;
              `profile-dir`, the selected harness publishes a profile variable;
              `slots-here`, tmux slots run here; `usage-state-home`, usage publishes its
              state-home variable
@@ -1604,29 +1604,6 @@ def native_windows() -> bool:
     return sys.platform in ("win32", "cygwin")
 
 
-def session_env_readable() -> bool:
-    """Whether cache can read a session's environment on this system, so that its timer
-    can check what a subscription's `requires_env` asks: cache's own `env_checkable()`
-    when its API offers it, else true everywhere but native Windows. Asked of cache once
-    per process; cache answers from the platform alone."""
-    return _session_env_readable()
-
-
-@cache
-def _session_env_readable() -> bool:
-    from moxi import modules
-
-    if modules.available("cache"):
-        found = modules.load("cache")
-        ask = getattr(found.api, "env_checkable", None) if found.ok else None
-        if callable(ask):
-            try:
-                return bool(ask())
-            except Exception:  # noqa: BLE001  (an answer cache can't give is a no)
-                return False
-    return not native_windows()
-
-
 def slots_here() -> bool:
     """Whether tmux slots run here: slots is installed and its `supported()` says so."""
     from . import slots
@@ -1642,13 +1619,12 @@ def slots_here() -> bool:
 
 def _cache_timer(harness: str | None) -> str | None:
     """Words for why cache's timer can't ask about a launch's session, or None when it
-    can: it times only `CACHE_TIMED` harnesses' sessions, and checks a subscription's
-    `requires_env` only where it can read a session's environment."""
+    can: it times only `CACHE_TIMED` harnesses' sessions. Its asks read no session's
+    environment (the job decides from the launch log), so the condition is the same on
+    every system."""
     if harness is not None and harness not in CACHE_TIMED:
         return (f"needs cache to time {harness} sessions, and cache times only "
                 f"{', '.join(CACHE_TIMED)} sessions")
-    if not session_env_readable():
-        return "needs cache to read session environments on this system"
     return None
 
 

@@ -173,3 +173,32 @@ def test_the_store_lives_under_cache_state(own_roots):
     assert path.name == "drift.json" and drift.lock_path().name == "drift.lock"
     assert str(path).startswith(str(own_roots / "state"))
     assert path.parent.name == "cache"
+
+
+def test_a_killed_learner_frees_the_lock_and_names_itself_while_it_holds_it(caplog):
+    """The core lock is freed by the system when its process dies, however it dies; while
+    it lives, a second learner names its pid."""
+    code = ("import sys, time\n"
+            "from moxi_cache import api\n"
+            "s = api.open_store(learn=True)\n"
+            "print('learning' if s.learning else 'reading', flush=True)\n"
+            "time.sleep(60)\n")
+    held = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                            env=dict(os.environ))
+    try:
+        assert held.stdout.readline().strip() == "learning"
+        assert drift.learner_holds_lock() is True
+        with caplog.at_level(logging.WARNING, logger="moxi.cache"):
+            second = api.open_store(learn=True)
+        assert not second.learning
+        assert any(f"process {held.pid} holds its lock" in r.message for r in caplog.records)
+    finally:
+        held.kill()
+        held.wait(timeout=30)
+    assert drift.lock_path().is_file()                 # the file stays, and means nothing
+    assert drift.learner_holds_lock() is False
+    third = api.open_store(learn=True)
+    try:
+        assert third.learning
+    finally:
+        third.close()

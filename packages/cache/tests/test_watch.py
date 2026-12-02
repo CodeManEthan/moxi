@@ -67,7 +67,13 @@ def sessions() -> Path:
     return path
 
 
+def started(pid: int) -> float:
+    """A listed process's start time, as `moxi.proc.identity` would read it."""
+    return 1_700_000_000.0 + pid
+
+
 def make(fake, sessions, **kw) -> watch.Watcher:
+    kw.setdefault("started", started)
     return watch.Watcher(agents=fake.agents, read=fake.read, now=fake.now,
                          session_files_dir=sessions, **kw)
 
@@ -123,6 +129,60 @@ def test_claude_binary_falls_back_to_the_installers_place(tmp_path):
     assert watch.claude_binary(env) == str(exe)
 
 
+def test_claude_binary_takes_path_first(tmp_path):
+    on_path = tmp_path / "path" / "claude"
+    on_path.parent.mkdir()
+    on_path.write_text("#!/bin/sh\n")
+    on_path.chmod(0o755)
+    home = tmp_path / ".local" / "bin" / "claude"
+    home.parent.mkdir(parents=True)
+    home.write_text("#!/bin/sh\n")
+    home.chmod(0o755)
+    assert watch.claude_binary({"PATH": str(on_path.parent)}) == str(on_path)
+
+
+def test_on_windows_the_install_place_is_claude_exe_under_the_profile(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch.sys, "platform", "win32")
+    env = {"USERPROFILE": str(tmp_path)}
+    assert watch.install_place(env) == tmp_path / ".local" / "bin" / "claude.exe"
+    monkeypatch.setattr(watch.sys, "platform", "linux")
+    assert watch.install_place(env) == Path.home() / ".local" / "bin" / "claude"
+
+
+def test_claude_receives_only_its_fixed_words():
+    assert watch.AGENTS_ARGS == ("agents", "--json")
+
+
+def test_a_process_whose_start_can_t_be_read_gets_a_null_start_and_no_asks(sessions):
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, started=lambda pid: None,
+             asking=lambda session, pid: ("launcher.keep-warm",))
+    w.tick()
+    assert (rec(A)["process_started"], rec(A)["asks"]) == (None, [])
+
+
+def test_a_start_time_is_read_once_per_pid(sessions):
+    reads = []
+    fake = Fake([entry(11, A)])
+    w = make(fake, sessions, started=lambda pid: reads.append(pid) or 5.0)
+    w.tick()
+    poke(sessions)
+    w.tick()
+    assert reads == [11]
+    fake.doc = [entry(12, A)]
+    poke(sessions)
+    w.tick()
+    assert reads == [11, 12] and rec(A)["pid"] == 12
+
+
+def test_a_real_process_start_is_read_by_moxi_proc():
+    import os
+
+    from moxi import proc
+
+    assert watch.process_started(os.getpid()) == proc.identity(os.getpid()).started
+
+
 def test_run_agents_with_no_claude(monkeypatch):
     monkeypatch.setattr(watch, "claude_binary", lambda: None)
     with pytest.raises(watch.AgentsUnreadable, match="no claude"):
@@ -156,7 +216,8 @@ def test_a_tick_writes_a_record_for_each_live_session(root, sessions):
     assert a == {"v": 1, "session": A, "harness": "claude", "pid": 11, "kind": "warm",
                  "last_request": pytest.approx(1_800_000_000.0 - 120), "ttl": 3600,
                  "read_at": 1_800_000_000.0, "seen_at": 1_800_000_000.0, "code": None,
-                 "warn_before": 900, "stale_after": 30, "asks": None}
+                 "warn_before": 900, "stale_after": 30, "asks": None,
+                 "process_started": started(11)}
     b = rec(B)
     assert (b["kind"], b["code"], b["last_request"], b["ttl"]) == ("unknown", "no-record",
                                                                    None, None)
@@ -237,7 +298,8 @@ def test_a_fresh_session_with_no_transcript_is_read_once_a_transcript_appears(ro
     def read(harness, session, *, now):
         fake_read.append(session)
         return Clock("fresh")
-    w = watch.Watcher(agents=fake.agents, read=read, now=fake.now, session_files_dir=sessions)
+    w = watch.Watcher(agents=fake.agents, read=read, now=fake.now, session_files_dir=sessions,
+                      started=started)
     w.tick()
     w.tick()
     assert fake_read == [A]
@@ -428,7 +490,8 @@ def test_a_tick_that_raises_still_writes_its_reading(sessions):
         raise RuntimeError("the clock broke")
 
     fake = Fake([entry(11, A)])
-    w = watch.Watcher(agents=fake.agents, read=broken, now=fake.now, session_files_dir=sessions)
+    w = watch.Watcher(agents=fake.agents, read=broken, now=fake.now, session_files_dir=sessions,
+                      started=started)
     with pytest.raises(RuntimeError):
         w.tick()
     assert (reading_file()["tick_at"], reading_file()["listed_at"]) == (fake.t, None)
@@ -672,7 +735,8 @@ def first_tick_records(own_roots, sessions, t) -> dict:
             seen.update({s: rec(s) for s in (A, B)})
             return live
     write_cache_config(own_roots, "[watch]\ntick_s = 1\n")
-    w = Once(agents=lambda: [entry(11, A), entry(12, B)], session_files_dir=sessions)
+    w = Once(agents=lambda: [entry(11, A), entry(12, B)], session_files_dir=sessions,
+             started=started)
     assert watch.run(watcher=w, stop=stop, timer=t) == 0
     return seen
 

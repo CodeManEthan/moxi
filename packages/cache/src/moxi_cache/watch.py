@@ -15,15 +15,19 @@ At each tick (`watch.tick_s`, 10 s by default):
 2. For each live session it finds the transcript through sessions and stats it. When its
    size or modification time changed, or the last read was `unknown`, it reads the clock
    (`api.read`).
-3. It writes `RUNTIME/cache/clock/<session>.json` by atomic replace (`records`), with
-   `seen_at` at this tick whether it read or not, and removes the record of a session that
+3. It writes `RUNTIME/cache/clock/<session>.json` by atomic replace
+   (`moxi.files.atomic_write`, in a private directory: `records`), with `seen_at` at this
+   tick whether it read or not, and `process_started`, the start time of the session's
+   process by `moxi.proc.identity`, read when the session or its pid is first seen (null
+   when it can't be read), and removes the record of a session that
    left the live list. Every record it writes carries `warn_before` (the effective
    `segment.warn_before_s`) and `stale_after` (three times the effective tick), both in
    seconds, from the config as read at this tick, so a config change reaches every record
    within one tick (`records`). The tick that sets `stale_after` is the one the watcher
    then waits, so a fresh record never shows dim. Every record also carries `asks`, the
    timer's subscriptions this watcher will ask about the session (`Timer.asking`), or
-   null while the timer has loaded nothing.
+   null while the timer has loaded nothing; a session whose process has no start time
+   gets an empty list, since the timer asks nothing about it.
 4. After every tick, whatever it wrote, it replaces its reading, `RUNTIME/cache/watch.json`
    (`records`), through `moxi.files.atomic_write`: `tick_at` is this tick, and `listed_at`
    moves to it only at a tick that held the live list and was not halted, one with no live
@@ -46,7 +50,12 @@ from one that stopped. Each log line is written once per change of
 what it says. Codex and OpenCode sessions get no records.
 
 The watcher runs in the foreground (`moxi cache watch`, or this script), or as a unit of
-the system's supervisor, which `moxi install cache` writes.
+the system's supervisor, which `moxi install cache` writes: a systemd user service, a
+launch agent, or a Task Scheduler task under the core's gate. In the foreground SIGTERM
+and SIGINT (Ctrl-C) stop it with its cleanup (`Timer.close`), and so does the systemd or
+launchd unit's stop, which sends SIGTERM. The Windows task's stop ends the gate's job and
+the watcher with it, so no cleanup runs there; the asks it started run outside that job
+and go on.
 """
 
 from __future__ import annotations
@@ -65,8 +74,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import harnesses as harness_table
+from moxi import proc as _proc
 from moxi.config import Config, ConfigError
-from moxi.files import atomic_write
+from moxi.files import atomic_write, private_dir
 from moxi_sessions.api import find
 
 from . import api, records
@@ -131,36 +141,51 @@ def parse_agents(doc) -> list[Live]:
     return live
 
 
+#: The words `run_agents` passes Claude, fixed: no session data reaches its command line,
+#: so a `claude.cmd` that Windows runs through cmd.exe reads nothing a shell would change.
+AGENTS_ARGS = ("agents", "--json")
+
+
+def install_place(env=None) -> Path:
+    """Where Claude Code's own installer puts its program, under the user's home:
+    `~/.local/bin/claude`, and `claude.exe` on Windows. The home is `HOME` (`USERPROFILE`
+    on Windows) in `env`, else `Path.home()`."""
+    env = os.environ if env is None else env
+    windows = sys.platform == "win32"
+    home = env.get("USERPROFILE" if windows else "HOME") or str(Path.home())
+    return Path(home) / ".local" / "bin" / ("claude.exe" if windows else "claude")
+
+
 def claude_binary(env=None) -> str | None:
-    """`claude` on PATH, else at the installer's place, `~/.local/bin/claude`. A user
-    service's PATH often lacks the second."""
+    """`claude` on PATH, else at Claude Code's install place under the home
+    (`install_place`). A user service's PATH often lacks the second."""
     env = os.environ if env is None else env
     found = shutil.which("claude", path=env.get("PATH"))
     if found:
         return found
-    home = env.get("HOME") or str(Path.home())
-    fallback = Path(home) / ".local" / "bin" / "claude"
-    return str(fallback) if os.access(fallback, os.X_OK) else None
+    fallback = install_place(env)
+    return str(fallback) if fallback.is_file() and os.access(fallback, os.X_OK) else None
 
 
 def run_agents(timeout: float = AGENTS_TIMEOUT):
-    """`claude agents --json`, parsed. Raises `AgentsUnreadable`."""
+    """`claude agents --json`, parsed, through `moxi.proc.run`, which ends what it started
+    at the timeout on every system. Raises `AgentsUnreadable`."""
     exe = claude_binary()
     if exe is None:
-        raise AgentsUnreadable("no claude on PATH or at ~/.local/bin/claude")
+        raise AgentsUnreadable(f"no claude on PATH or at Claude Code's install place "
+                               f"({install_place()})")
     try:
-        proc = subprocess.run([exe, "agents", "--json"], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
+        proc = _proc.run([exe, *AGENTS_ARGS], timeout_s=timeout)
     except subprocess.TimeoutExpired:
         raise AgentsUnreadable(f"`claude agents --json` took over {timeout:g}s") from None
     except OSError as exc:
         raise AgentsUnreadable(f"`claude agents --json` could not run ({exc})") from None
     if proc.returncode != 0:
-        detail = (proc.stderr or "").strip().splitlines()
+        detail = (proc.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
         raise AgentsUnreadable(f"`claude agents --json` exited {proc.returncode}"
                                + (f": {detail[-1]}" if detail else ""))
     try:
-        return json.loads(proc.stdout)
+        return json.loads(proc.stdout.decode("utf-8", errors="replace"))
     except ValueError as exc:
         raise AgentsUnreadable(f"`claude agents --json` printed no JSON ({exc})") from None
 
@@ -201,6 +226,16 @@ class Seen:
     clock: Clock | None = None
     read_at: float | None = None
     last_request: float | None = None
+    #: The process's start time by `moxi.proc.identity`, read once for `pid`; None when
+    #: it can't be read.
+    started: float | None = None
+
+
+def process_started(pid: int) -> float | None:
+    """The start time of process `pid` (`moxi.proc.identity`), or None when it can't be
+    read: gone, or not readable by this account."""
+    found = _proc.identity(pid)
+    return None if found is None else found.started
 
 
 def make_record(session: str, seen: Seen, now: float, *, warn_before: float,
@@ -210,21 +245,18 @@ def make_record(session: str, seen: Seen, now: float, *, warn_before: float,
             "kind": clock.kind, "last_request": seen.last_request,
             "ttl": clock.ttl_s, "read_at": seen.read_at, "seen_at": now,
             "code": clock.code, "warn_before": warn_before, "stale_after": stale_after,
-            "asks": None if asks is None else list(asks)}
+            "asks": None if asks is None else list(asks),
+            "process_started": seen.started}
 
 
 def write_record(records_dir: Path, record: dict) -> Path:
-    """Replace one record whole: a reader sees the old file or the new, never part.
-    Raises `ValueError` for a session id the reader would refuse (`records.record_path`),
-    so no id names a path outside `directory`."""
+    """Replace one record whole (`moxi.files.atomic_write`): a reader sees the old file or
+    the new, never part. Raises `ValueError` for a session id the reader would refuse
+    (`records.record_path`), so no id names a path outside `records_dir`."""
     path = records.record_path(record["session"], records_dir)
     if path is None:
         raise ValueError(f"session id {record['session']!r} cannot name a record file")
-    tmp = records_dir / f".{record['session']}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(record, fh)
-        fh.write("\n")
-    os.replace(tmp, path)
+    atomic_write(path, json.dumps(record) + "\n")
     return path
 
 
@@ -234,9 +266,9 @@ class Watcher:
     transcripts are found), `records_dir` (where records go), `session_files_dir` (the folder whose
     changes ask for the list again), `reading` (the reading's file; by default
     `watch.json` beside `records_dir`, which is `records.reading_path()` for the default
-    directory) and `asking` (what the timer asks about a session and its pid, written as
+    directory), `asking` (what the timer asks about a session and its pid, written as
     the record's `asks`; `run` sets it to its timer's `Timer.asking`, and by default it
-    gives None).
+    gives None) and `started` (a pid's start time, `process_started`).
 
     `warn_before` and `stale_after` are what the next tick writes into every record;
     `run` sets them from the config before each tick. They start at the keys' defaults."""
@@ -247,8 +279,10 @@ class Watcher:
                  projects_root: Callable[[], str] | None = None,
                  records_dir: Path | None = None, session_files_dir: Path | None = None,
                  reading: Path | None = None,
-                 asking: Callable[[str, int], Sequence[str] | None] | None = None):
+                 asking: Callable[[str, int], Sequence[str] | None] | None = None,
+                 started: Callable[[int], float | None] = process_started):
         self.agents = agents
+        self.started = started
         self.asking = asking or (lambda session, pid: None)
         self.read = read
         self.now = now
@@ -306,13 +340,15 @@ class Watcher:
         self.ticks += 1
         if self._halted or self.live is None:
             return []
-        self.records_dir.mkdir(parents=True, exist_ok=True)
+        private_dir(self.records_dir.parent)
+        private_dir(self.records_dir)
         current: dict[str, dict] = {}
         for live in self.live:
             seen = self._observe(live, now)
+            asks = self.asking(live.session, live.pid) if seen.started is not None else ()
             record = current[live.session] = make_record(
                 live.session, seen, now, warn_before=self.warn_before,
-                stale_after=self.stale_after, asks=self.asking(live.session, live.pid))
+                stale_after=self.stale_after, asks=asks)
             try:
                 write_record(self.records_dir, record)
                 self.say("write", None)
@@ -391,9 +427,11 @@ class Watcher:
     def _observe(self, live: Live, now: float) -> Seen:
         """Find and stat one session's transcript; read its clock when it changed."""
         seen = self.seen.get(live.session)
-        if seen is None:
-            seen = self.seen[live.session] = Seen(live.pid)
-        seen.pid = live.pid
+        if seen is None or seen.pid != live.pid:
+            started = self.started(live.pid)
+            if seen is None:
+                seen = self.seen[live.session] = Seen(live.pid)
+            seen.pid, seen.started = live.pid, started
         if seen.path is None or not seen.path.is_file():
             try:
                 found = find("claude", live.session, root=self.projects_root())
@@ -495,11 +533,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="moxi-cache-watch: %(message)s")
     stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
+    for name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            signal.signal(sig, lambda *_: stop.set())
     return run(stop=stop)
 
 
 __all__ = ["Watcher", "Live", "Seen", "ShapeError", "AgentsUnreadable", "parse_agents",
-           "run_agents", "claude_binary", "sessions_dir", "sessions_stamp", "make_record",
+           "run_agents", "claude_binary", "install_place", "process_started", "AGENTS_ARGS",
+           "sessions_dir", "sessions_stamp", "make_record",
            "write_record", "run", "main", "AGENTS_EVERY", "AGENTS_TIMEOUT"]

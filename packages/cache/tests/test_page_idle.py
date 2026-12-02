@@ -12,8 +12,6 @@ import pytest
 import page_kit
 from page_kit import put, record, wait_for
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                reason="cache runs on Linux only")
 
 #: The idle time every page server of the test's shell gets, in seconds.
 IDLE_S = 0.5

@@ -242,6 +242,16 @@ label = "What the nudges say, agents still at work"
 line = "For a director with no open hold whose agents are still working; the last one repeats."
 group = "Keep warm"
 
+[asks.quiet_lines]
+type = "bool"
+default = false
+doc = "Write a line for every cache-timer ask, including asks that end with nothing to do and repeats of a lasting block. Off, an ask writes a line only when it acts, when a block starts and when a read it rests on fails. It changes what an ask writes, never what it decides."
+read = "use"
+needs = "cache"
+label = "A line for every cache-timer ask"
+line = "Each keep-warm and expiry ask writes its verdict, quiet ones too, into cache's watcher log: for a proof or a diagnosis, not daily use."
+group = "Keep warm"
+
 [name.template]
 type = "string"
 default = "<date>-<time>-<project>-<agent>"

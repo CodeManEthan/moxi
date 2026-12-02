@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import claude_config, write_cache_config
 
-from moxi_cache import cli, timer, watch
+from moxi_cache import api, cli, timer, watch
 from moxi_cache.timer import Refusal, Subscription, Timer
 from moxi_dev.testing import PROC_WAIT_S
 
@@ -44,10 +44,21 @@ def checked(raw) -> Subscription | Refusal:
     return timer.check(raw, source=timer.CONFIG, resolve=timer.resolve_config_argv0)
 
 
-def record(session=A, pid=4242, *, last_request=T0, ttl=TTL, kind="warm") -> dict:
+#: The start time every recorded process has, unless a test says otherwise.
+STARTED = T0 - 600.0
+
+
+def ALIVE(pid, started):  # noqa: N802 -- a stand-in for moxi.proc.alive, named as a constant
+    """Every recorded process still runs: the stand-in for the identity check where a test
+    is about something else."""
+    return True
+
+
+def record(session=A, pid=4242, *, last_request=T0, ttl=TTL, kind="warm",
+           process_started=STARTED) -> dict:
     return {"v": 1, "session": session, "harness": "claude", "pid": pid, "kind": kind,
             "last_request": last_request, "ttl": ttl, "read_at": T0, "seen_at": T0,
-            "code": None}
+            "code": None, "process_started": process_started}
 
 
 # --- checking ---------------------------------------------------------------------------------
@@ -273,25 +284,34 @@ class Proc:
 
 
 class Spawner:
+    """`moxi.proc.spawn`'s detached start as the timer calls it: the output file is made
+    before the child would run; `writes` is what the child writes into it."""
+
     def __init__(self):
         self.argvs: list[list[str]] = []
+        self.outputs: list[Path] = []
         self.procs: list[Proc] = []
         self.error: OSError | None = None
+        self.writes = b""
 
-    def __call__(self, argv):
+    def __call__(self, argv, *, output):
         if self.error:
             raise self.error
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(self.writes)
         self.argvs.append(argv)
+        self.outputs.append(Path(output))
         proc = Proc(1000 + len(self.procs))
         self.procs.append(proc)
         return proc
 
 
-def make_timer(tmp_path, subs, *, env=None, entries=None):
+def make_timer(tmp_path, subs, *, env=None, entries=None, alive=None):
     spawner = Spawner()
     config = [entries if entries is not None else []]
     t = Timer(config_entries=lambda: config[0], modules=subs,
               process_env=env or (lambda pid: {}), spawn=spawner,
+              alive=alive or (lambda pid, started: True),
               log_file=tmp_path / "state" / "timer.jsonl")
     return t, spawner, config
 
@@ -501,7 +521,7 @@ def test_a_session_that_leaves_the_live_list_has_its_env_forgotten(tmp_path, exe
 def test_a_changed_set_of_subscriptions_changes_the_answer_at_the_next_tick(tmp_path, exe):
     environs = Environs({7: {"V": "on"}})
     subs = [raw_sub(exe, name="r", at=0)]
-    t = Timer(modules=lambda: list(subs), process_env=environs, spawn=Spawner(),
+    t = Timer(alive=ALIVE, modules=lambda: list(subs), process_env=environs, spawn=Spawner(),
               log_file=tmp_path / "timer.jsonl")
     t.tick({A: record(pid=7)}, T0)
     assert t.asking(A, 7) == ("r",)
@@ -629,8 +649,9 @@ def test_the_run_starts_detached_with_no_shell(tmp_path):
     probe.chmod(0o755)
     s = checked({"name": "probe", "at": 0, "run": [str(probe), "{session}", "$HOME", "a b",
                                                    "{pid}"]})
-    t = Timer(config_entries=lambda: [], modules=[s], log_file=tmp_path / "timer.jsonl")
+    t = Timer(alive=ALIVE, config_entries=lambda: [], modules=[s], log_file=tmp_path / "timer.jsonl")
     (entry,) = t.tick({A: record(pid=31)}, T0 + TTL)
+    output = entry["output"]
     deadline = time.time() + PROC_WAIT_S
     while not t.pending == [] and time.time() < deadline:
         time.sleep(0.05)
@@ -639,7 +660,7 @@ def test_the_run_starts_detached_with_no_shell(tmp_path):
     got = json.loads(out.read_text())
     assert got["argv"] == [A, "$HOME", "a b", "31"]
     assert got["sid"] == got["pid"] == entry["child"]       # a session of its own
-    assert got["stdin"] == got["stdout"] == "/dev/null"
+    assert got["stdin"] == "/dev/null" and got["stdout"] == output   # its own file
     (line,) = timer.read_log(tmp_path / "timer.jsonl")
     assert line["exit"] == 0 and line["child"] == entry["child"]
 
@@ -653,7 +674,7 @@ def test_on_windows_an_ask_starts_through_moxi_procs_detached_spawn(tmp_path, ex
     monkeypatch.setattr(proc, "spawn",
                         lambda argv, **kw: started.append((argv, kw)) or 4242)
     monkeypatch.setattr(proc, "status", lambda pid: codes[pid])
-    t = Timer(config_entries=lambda: [], modules=[raw_sub(exe, name="r", at=0)],
+    t = Timer(alive=ALIVE, config_entries=lambda: [], modules=[raw_sub(exe, name="r", at=0)],
               process_env=lambda pid: {}, log_file=tmp_path / "timer.jsonl")
     (entry,) = t.tick({A: record(pid=31)}, T0 + TTL)
     output = tmp_path / "asks" / f"{int((T0 + TTL) * 1000)}-1-r.log"
@@ -680,7 +701,7 @@ def test_a_windows_ask_whose_status_is_no_longer_held_logs_no_exit(tmp_path, exe
         raise LookupError(pid)
 
     monkeypatch.setattr(proc, "status", dropped)
-    t = Timer(config_entries=lambda: [], modules=[raw_sub(exe, name="r", at=0)],
+    t = Timer(alive=ALIVE, config_entries=lambda: [], modules=[raw_sub(exe, name="r", at=0)],
               process_env=lambda pid: {}, log_file=tmp_path / "timer.jsonl")
     t.tick({A: record(pid=31)}, T0 + TTL)
     t.reap(T0 + TTL + 1)
@@ -689,10 +710,12 @@ def test_a_windows_ask_whose_status_is_no_longer_held_logs_no_exit(tmp_path, exe
     assert line["error"] == "its exit status is not known: it was no longer held"
 
 
-def test_a_posix_ask_logs_no_output_file(tmp_path, exe):
+def test_every_ask_names_its_own_file_made_at_its_start(tmp_path, exe):
     t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
     (entry,) = t.tick({A: record()}, T0 + TTL)
-    assert entry["output"] is None and not (tmp_path / "state" / "asks").exists()
+    output = tmp_path / "state" / "asks" / f"{int((T0 + TTL) * 1000)}-1-r.log"
+    assert entry["output"] == str(output) and spawner.outputs == [output]
+    assert output.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a POSIX start of moxi.proc's own")
@@ -733,7 +756,7 @@ def reap_all(t: Timer, timeout: float = 30.0) -> None:
 
 
 def test_a_windows_ask_logs_its_exit_and_keeps_what_it_wrote(tmp_path, as_windows):
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("err", "import sys; sys.stderr.write('it broke\\n'); "
                                      "print('and said so'); sys.exit(3)")])
     (entry,) = t.tick({A: record(pid=31)}, T0 + TTL)
@@ -746,7 +769,7 @@ def test_a_windows_ask_logs_its_exit_and_keeps_what_it_wrote(tmp_path, as_window
 
 
 def test_a_windows_ask_that_writes_nothing_leaves_no_file(tmp_path, as_windows):
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("quiet", "pass")])
     t.tick({A: record(pid=31)}, T0 + TTL)
     reap_all(t)
@@ -757,7 +780,7 @@ def test_a_windows_ask_that_writes_nothing_leaves_no_file(tmp_path, as_windows):
 
 def test_a_windows_asks_file_keeps_its_last_256_kib(tmp_path, as_windows):
     lines = 40_000  # 8 bytes each: 320,000 bytes, past the 262,144 kept
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("loud", "import sys\n"
                                       f"for i in range({lines}): "
                                       "sys.stdout.write('%07d\\n' % i)")])
@@ -785,7 +808,7 @@ def test_a_windows_ask_keeps_the_newest_32_files(tmp_path, as_windows):
     old = _old_files(asks, 32, 1_000_000_000_000)
     other = asks / "notes.txt"            # not an ask's file: never touched
     other.write_text("mine")
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("r", "print('hi')")])
     t.tick({A: record(pid=31)}, T0 + TTL)
     assert not old[0].exists() and all(p.exists() for p in old[1:])
@@ -801,7 +824,7 @@ def test_files_sort_by_time_then_count_not_by_name(tmp_path, as_windows):
     late = asks / "1000000000000-10-old.log"
     for path in (early, late, *_old_files(asks, 30, 1_000_000_000_001)):
         path.write_text("x")
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("r", "pass")])
     t.tick({A: record(pid=31)}, T0 + TTL)
     assert not early.exists() and late.exists()
@@ -812,7 +835,7 @@ def test_a_pending_asks_file_is_never_deleted(tmp_path, as_windows):
     gate = tmp_path / "go"
     wait = (f"import os, time\nwhile not os.path.exists({str(gate)!r}): time.sleep(0.02)\n"
             "print('done')")
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("slow", wait, every=10)])
     now = T0 + TTL
     (first,) = t.tick({A: record(pid=31)}, now)
@@ -840,7 +863,7 @@ def test_a_failed_delete_is_tried_again_at_the_next_ask(tmp_path, as_windows, mo
         return real(path)
 
     monkeypatch.setattr(timer, "_remove", remove)
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("r", "print('x')", every=10)])
     t.tick({A: record(pid=31)}, T0 + TTL)
     assert refused == [old[0]] and old[0].exists()
@@ -854,7 +877,7 @@ def test_a_windows_ask_still_running_at_the_stop_keeps_its_file(tmp_path, as_win
     gate = tmp_path / "go"
     wait = (f"import os, time\nprint('started', flush=True)\n"
             f"while not os.path.exists({str(gate)!r}): time.sleep(0.02)")
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("slow", wait)])
     (entry,) = t.tick({A: record(pid=31)}, T0 + TTL)
     try:
@@ -870,7 +893,7 @@ def test_a_windows_ask_that_cannot_start_leaves_no_file(tmp_path, as_windows):
     def start(argv, output=None):
         return timer.spawn([str(tmp_path / "missing")], output=output)
 
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("r", "pass")], spawn=start)
     (entry,) = t.tick({A: record(pid=31)}, T0 + TTL)
     assert entry["error"].startswith(f"could not start {sys.executable}")
@@ -881,7 +904,7 @@ def test_a_windows_ask_that_cannot_start_leaves_no_file(tmp_path, as_windows):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
 def test_on_windows_a_real_ask_logs_its_exit_and_its_output(tmp_path):
-    t = Timer(config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
+    t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("probe", "import sys; sys.stderr.write('on windows'); "
                                        "sys.exit(3)")])
     (entry,) = t.tick({A: record(pid=31)}, T0 + TTL)
@@ -962,7 +985,7 @@ name = "late"
 at = 0
 run = ["{late}", "{{session}}"]
 """)
-    t = Timer(config_entries=lambda: cli._config_entries()[0], spawn=Spawner(),
+    t = Timer(alive=ALIVE, config_entries=lambda: cli._config_entries()[0], spawn=Spawner(),
               log_file=tmp_path / "timer.jsonl")
 
     def both():
@@ -1007,6 +1030,7 @@ def test_the_watcher_hands_its_records_to_the_timer(tmp_path):
     root.mkdir(parents=True)
     fake = Fake([entry(11, A)])
     w = watch.Watcher(agents=fake.agents, read=fake.read, now=fake.now,
+                      started=lambda pid: STARTED,
                       projects_root=lambda: str(root), records_dir=tmp_path / "clock",
                       session_files_dir=tmp_path / "sessions")
     w.tick()
@@ -1130,8 +1154,12 @@ at = 0
 run = ["~/bin/x"]
 """)
     now = time.time()
-    put_record(record(A, os.getpid(), last_request=now - 100))
-    put_record(record(B, os.getpid(), last_request=now - TTL + 300))
+    from moxi import proc
+
+    started = proc.identity(os.getpid()).started
+    put_record(record(A, os.getpid(), last_request=now - 100, process_started=started))
+    put_record(record(B, os.getpid(), last_request=now - TTL + 300,
+                      process_started=started))
     code, out = run_cli(capsys, "timers")
     assert code == 0
     assert "subscriptions: 2" in out
@@ -1202,11 +1230,10 @@ run = ["bin/verb"]
     assert "timer log: " in out and "(no ask yet)" in out
 
 
-# --- cache's doctor rows ---------------------------------------------------------------------
+# --- the Windows refusals, where cache's own doctor, timers and asking show them ----------------
 
-def test_the_doctor_warns_where_requires_env_cannot_be_checked(own_roots, exe, monkeypatch):
-    from moxi_cache import doctor
-
+def test_on_windows_a_requires_env_subscription_is_refused_everywhere_it_shows(
+        own_roots, exe, monkeypatch, capsys):
     write_cache_config(own_roots, f"""
 [[timer.subscriber]]
 name = "warm"
@@ -1219,16 +1246,248 @@ name = "plain"
 at = 0
 run = ["{exe}"]
 """)
+    monkeypatch.setattr(timer, "from_modules", lambda *a, **kw: [])
+    monkeypatch.setattr(timer, "env_checkable", lambda: False)
+    view = cli.timers_view()
+    assert [s["name"] for s in view["subscriptions"]] == ["plain"]
+    assert view["refused"] == [{"name": "warm", "source": "config",
+                                "reason": timer.ENV_REFUSAL}]
+    assert api.asking({}) == ("plain",) and api.asking({"V": "on"}) == ("plain",)
+    cli.main(["timers"])
+    assert f"warm (config): {timer.ENV_REFUSAL}" in capsys.readouterr().out
+    cli.main(["doctor"])
+    assert f"timer: refused warm (config): {timer.ENV_REFUSAL}" in capsys.readouterr().out
     monkeypatch.setattr(timer, "env_checkable", lambda: True)
-    assert list(doctor.rows()) == []
-    monkeypatch.setattr(timer, "env_checkable", lambda: False)
-    (row,) = doctor.rows()
-    assert (row.module, row.state) == ("cache", "warn")
-    assert row.detail.endswith("never ask: warm") and "requires_env" in row.detail
+    assert api.asking({"V": "on"}) == ("plain", "warm") and api.asking({}) == ("plain",)
 
 
-def test_the_doctor_says_nothing_with_no_subscription_needing_env(own_roots, monkeypatch):
-    from moxi_cache import doctor
+def test_asking_never_answers_null(own_roots, monkeypatch):
+    monkeypatch.setattr(timer, "from_modules", lambda *a, **kw: [])
+    for checkable in (True, False):
+        monkeypatch.setattr(timer, "env_checkable", lambda: checkable)
+        assert api.asking({}) == ()
 
-    monkeypatch.setattr(timer, "env_checkable", lambda: False)
-    assert list(doctor.rows()) == []
+
+# --- the batch refusal on Windows -------------------------------------------------------------
+
+BATCH_NAMES = ["t.cmd", "t.CMD", "t.bat", "t.cmd ", "t.cmd.", "t.CMD . "]
+
+
+@pytest.mark.parametrize("name", BATCH_NAMES)
+def test_windows_judges_a_batch_name_as_windows_opens_it(name):
+    assert timer.windows_batch(name) and timer.windows_batch(f"C:\\tools\\{name}")
+    assert timer.windows_batch(f"/opt/tools/{name}")
+
+
+@pytest.mark.parametrize("name", ["t.exe", "t.cmdx", "cmd.exe", "t.cmd.exe", "bat"])
+def test_a_name_windows_does_not_open_as_a_batch_file_is_not_one(name):
+    assert not timer.windows_batch(name)
+
+
+def executable(tmp_path, name: str) -> Path:
+    path = tmp_path / "bin" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/sh\nexit 0\n")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="names with trailing spaces and dots "
+                    "are made on a POSIX file system here; the Windows CI row checks them "
+                    "on its own")
+@pytest.mark.parametrize("name", BATCH_NAMES)
+def test_on_windows_a_batch_run0_is_refused_at_load_and_elsewhere_accepted(
+        tmp_path, monkeypatch, name):
+    path = executable(tmp_path, name)
+    assert isinstance(checked(sub(path)), Subscription)
+    monkeypatch.setattr(sys, "platform", "win32")
+    got = checked(sub(path))
+    assert isinstance(got, Refusal) and got.reason == timer.BATCH_REFUSAL
+
+
+def test_on_windows_naming_cmd_exe_itself_is_accepted(tmp_path, monkeypatch):
+    cmd = executable(tmp_path, "cmd.exe")
+    batch = executable(tmp_path, "t.cmd")
+    monkeypatch.setattr(sys, "platform", "win32")
+    got = checked(sub(cmd, run=[str(cmd), "/c", str(batch), "{session}"]))
+    assert isinstance(got, Subscription)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own file system; owed to Windows")
+@pytest.mark.parametrize("name", BATCH_NAMES)
+def test_on_windows_s_file_system_every_spelling_of_a_batch_file_is_refused(tmp_path, name):
+    real = tmp_path / "t.cmd"
+    real.write_text("@exit 0\r\n")
+    spelled = str(tmp_path / name)
+    if name.lower().startswith("t.bat"):
+        (tmp_path / "t.bat").write_text("@exit 0\r\n")
+    got = checked(sub(tmp_path, run=[spelled]))
+    assert isinstance(got, Refusal) and got.reason == timer.BATCH_REFUSAL
+
+
+# --- the process identity before an ask --------------------------------------------------------
+
+def test_a_record_with_no_start_time_starts_no_ask_and_says_so_once(tmp_path, exe, caplog):
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0, every=1)])
+    for process_started in (None, "absent"):
+        rec = record(process_started=None)
+        if process_started == "absent":
+            del rec["process_started"]
+        assert t.tick({A: rec}, T0 + TTL) == []
+        assert t.tick({A: rec}, T0 + TTL + 5) == []
+    assert spawner.argvs == []
+    said = [r.getMessage() for r in caplog.records if "no start time" in r.getMessage()]
+    assert len(said) == 1 and A in said[0]
+
+
+def test_a_dead_or_reused_process_starts_no_ask_and_a_live_one_does(tmp_path, exe, caplog):
+    living = {STARTED: False}
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)],
+                               alive=lambda pid, started: living[started])
+    assert t.tick({A: record()}, T0 + TTL) == []
+    assert any("has ended or its pid now names another process" in r.getMessage()
+               for r in caplog.records)
+    living[STARTED] = True
+    (entry,) = t.tick({A: record()}, T0 + TTL + 1)
+    assert entry["subscriber"] == "r" and A not in t.unverified
+
+
+def test_the_timers_view_names_a_process_it_cannot_confirm():
+    assert timer.process_state(record(process_started=None)) == "no-start-time"
+    assert timer.process_state(record(), lambda pid, started: False) == "process-gone"
+    assert timer.process_state(record(), lambda pid, started: True) is None
+    s = checked({"name": "r", "at": 0, "run": [sys.executable]})
+    got = timer.plan(s, record(), T0 + TTL, None, [], process="process-gone")
+    assert got["state"] == "process-gone"
+
+
+@pytest.mark.parametrize("pid_reused", [False, True])
+def test_a_real_process_identity_is_read_by_moxi_proc(pid_reused):
+    from moxi import proc
+
+    me = proc.identity(os.getpid())
+    started = me.started + (100.0 if pid_reused else 0.0)
+    assert timer.process_alive(os.getpid(), started) is not pid_reused
+
+
+# --- the four ends of an ask, and the tail copy ------------------------------------------------
+
+def test_a_start_that_fails_writes_its_line_and_a_log_line_and_keeps_no_file(
+        tmp_path, exe, caplog):
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    spawner.error = PermissionError(13, "Permission denied")
+    (entry,) = t.tick({A: record()}, T0 + TTL)
+    (line,) = timer.read_log(t.log_file)
+    assert line["error"].startswith("could not start") and line["output"] is None
+    assert any("could not start" in r.getMessage() for r in caplog.records)
+    assert list((tmp_path / "state" / "asks").iterdir()) == []
+
+
+def reap_one(t, spawner, writes: bytes, code=0):
+    spawner.writes = writes
+    (entry,) = t.tick({A: record()}, T0 + TTL)
+    spawner.procs[-1].code = code
+    t.reap(T0 + TTL + 1)
+    return timer.read_log(t.log_file)[-1]
+
+
+def copied(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"r {A}: ")]
+
+
+def test_an_empty_file_copies_nothing_and_is_deleted(tmp_path, exe, caplog):
+    caplog.set_level(logging.INFO, logger="moxi.cache")
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    line = reap_one(t, spawner, b"")
+    assert line["output"] is None and copied(caplog) == []
+
+
+def test_a_reaped_ask_s_output_is_copied_with_its_prefix_and_its_file(tmp_path, exe, caplog):
+    caplog.set_level(logging.INFO, logger="moxi.cache")
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    line = reap_one(t, spawner, b"session x: nudged\nsecond \xff line\n", code=1)
+    assert line["exit"] == 1
+    assert copied(caplog) == [f"r {A}: session x: nudged", f"r {A}: second \ufffd line",
+                              f"r {A}: output in {line['output']} (0 bytes left out)"]
+
+
+def test_a_file_over_the_tail_copies_only_its_last_whole_lines(tmp_path, exe, caplog):
+    caplog.set_level(logging.INFO, logger="moxi.cache")
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    lines = [f"line {n:05d} " + "x" * 50 for n in range(200)]
+    data = ("\n".join(lines) + "\n").encode()
+    line = reap_one(t, spawner, data)
+    got = copied(caplog)
+    kept = [g[len(f"r {A}: "):] for g in got[:-1]]
+    assert kept == lines[-len(kept):] and 0 < len(kept) < len(lines)
+    shown = sum(len(k) + 1 for k in kept)
+    assert shown <= timer.TAIL_BYTES
+    assert got[-1] == f"r {A}: output in {line['output']} ({len(data) - shown} bytes left out)"
+
+
+def test_an_ask_pending_at_a_clean_stop_writes_exit_null_and_is_never_copied(
+        tmp_path, exe, caplog):
+    caplog.set_level(logging.INFO, logger="moxi.cache")
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    spawner.writes = b"still writing\n"
+    (entry,) = t.tick({A: record()}, T0 + TTL)
+    t.close(T0 + TTL + 1)
+    (line,) = timer.read_log(t.log_file)
+    assert line["exit"] is None and line["error"] == "still running when the watcher stopped"
+    assert line["output"] == entry["output"] and Path(line["output"]).exists()
+    assert copied(caplog) == []
+
+
+def test_an_ask_left_at_a_forced_stop_writes_no_line_and_its_file_is_counted_later(
+        tmp_path, exe, monkeypatch):
+    t, spawner, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0)])
+    (entry,) = t.tick({A: record()}, T0 + TTL)
+    left = Path(entry["output"])
+    del t                                               # no close: a forced stop
+    assert timer.read_log(tmp_path / "state" / "timer.jsonl") == []
+    left.write_text("it ended after the watcher did\n")
+    monkeypatch.setattr(timer, "ASK_FILES_KEPT", 2)
+    later, spawner2, _ = make_timer(tmp_path, [raw_sub(exe, name="r", at=0, every=1)])
+    later.asked, spawner2.writes = 100, b"done\n"
+    for n in range(3):
+        later.tick({A: record()}, T0 + TTL + 10 * n)
+        for proc_ in spawner2.procs:
+            proc_.code = 0
+        later.reap(T0 + TTL + 10 * n + 1)
+    assert not left.exists()
+    assert all(line["output"] != str(left) for line in timer.read_log(later.log_file))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the probe reads its argv with a POSIX "
+                    "shebang; the Windows CI row runs the .exe variant below")
+def test_each_word_reaches_the_subscriber_unchanged(tmp_path):
+    out = tmp_path / "argv.json"
+    words = ["a b", "&", "|", "%PATH%", "^", '"', "$HOME", ";", "x&whoami"]
+    s = checked({"name": "argv", "at": 0, "run": [
+        sys.executable, "-c",
+        f"import json, sys; json.dump(sys.argv[1:], open({str(out)!r}, 'w'))", *words]})
+    t = Timer(alive=ALIVE, config_entries=lambda: [], modules=[s],
+              log_file=tmp_path / "timer.jsonl")
+    t.tick({A: record()}, T0 + TTL)
+    deadline = time.time() + PROC_WAIT_S
+    while t.pending and time.time() < deadline:
+        time.sleep(0.05)
+        t.reap()
+    assert json.loads(out.read_text()) == words
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only; owed to Windows")
+def test_on_windows_each_word_reaches_an_exe_subscriber_unchanged(tmp_path):
+    out = tmp_path / "argv.json"
+    script = tmp_path / "argv.py"
+    script.write_text(f"import json, sys; json.dump(sys.argv[1:], open({str(out)!r}, 'w'))")
+    words = ["a b", "&", "|", "%PATH%", "^", '"', "$HOME", ";", "x&whoami"]
+    s = checked({"name": "argv", "at": 0, "run": [sys.executable, str(script), *words]})
+    t = Timer(alive=ALIVE, config_entries=lambda: [], modules=[s],
+              log_file=tmp_path / "timer.jsonl")
+    t.tick({A: record()}, T0 + TTL)
+    deadline = time.time() + PROC_WAIT_S
+    while t.pending and time.time() < deadline:
+        time.sleep(0.05)
+        t.reap()
+    assert json.loads(out.read_text()) == words

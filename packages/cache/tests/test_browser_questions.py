@@ -47,9 +47,7 @@ from playwright.sync_api import expect
 import page_kit
 from page_kit import put, record
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(300, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="cache runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(300, method="thread")]
 
 PANEL = "#moxi-panel > moxi-cache-page"
 #: The modules a small install holds beside the core.
