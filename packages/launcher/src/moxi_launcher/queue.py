@@ -606,7 +606,6 @@ def _declaration_ok(conn, declaration: str, preset: str | None, here: str,
     not yet ended holds it. Returns the declared name."""
     from . import api, presets
 
-
     name = None
     if preset is not None:
         kind, _, preset_name = preset.partition(".")
