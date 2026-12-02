@@ -160,6 +160,17 @@ def test_a_scratch_launch_is_left_out(world):
     assert t.session_id
 
 
+def test_a_child_launch_is_left_out_and_counted_with_scratch_and_fork(world):
+    session(world["a"], "child preset work")
+    run()
+    with state.connect() as sc:
+        sc.execute("UPDATE sessions SET kind = ?", (table.CHILD,))
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.sessions == 0 and done.scratch == 1
+    assert not list(world["out"].rglob("*.jsonl"))
+    assert any("1 launched as scratch, fork or child" in line for line in done.lines)
+
+
 def test_the_files_hold_the_rows_and_never_the_roots_path(world):
     t = session(world["a"], "a prompt about widgets")
     run()

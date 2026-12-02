@@ -6,7 +6,7 @@
   of a private repo (config `export.dirs`): the sessions whose working folder was inside
   the project's root, never picked by label, one JSON-lines file per session and an
   `export.json`. A session in a nested project goes to the nearest root; a session with
-  no folder recorded, or launched as scratch or fork, is left out and counted. Every text
+  no folder recorded, or launched as scratch, fork or child, is left out and counted. Every text
   and name it writes is redacted again with `export.sets` (by default `credentials`,
   `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
   stops the export before it writes anything. It refuses a folder that is the project's

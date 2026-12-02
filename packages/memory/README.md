@@ -267,7 +267,8 @@ Which sessions:
   after the worktree is removed.
 - A session in a nested project goes to the nearest root: one inside another root of
   `export.dirs`, or inside a git work tree nested in this root, is left out and counted.
-- A session launched as scratch or fork is left out, as default search leaves it out.
+- A session launched as scratch, fork or child (a child preset's launch) is left out, as
+  default search leaves it out.
 
 What it writes: `sessions/<session id>.jsonl`, one JSON line per stored row (its tier,
 kind, text, time, ids and label; a row's key as a digest, since a key can hold a

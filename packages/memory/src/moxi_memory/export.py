@@ -13,7 +13,8 @@ sessions. Left out, and counted:
 - a session in a nested project: one whose folder is inside another root of
   `export.dirs` that is itself inside this root (the nearest root takes it), or inside a
   git work tree nested in this root;
-- a session launched as `scratch` or `fork`, which default search leaves out too;
+- a session launched as `scratch`, `fork` or `child`, which default search leaves out
+  too;
 - a session whose id can't be a file name as it stands (`SAFE_ID`), or that the
   redaction would change.
 
@@ -71,7 +72,7 @@ EXPORT_LOCK = "export.lock"
 #: How long an export waits for another to finish, in seconds.
 LOCK_WAIT_S = 60.0
 #: The launch kinds an export leaves out, as default search does.
-LEFT_KINDS = (table.SCRATCH, table.FORK)
+LEFT_KINDS = (table.SCRATCH, table.FORK, table.CHILD)
 #: How many characters of a digest a written key keeps.
 KEY_CHARS = 32
 #: The committer spec's name, and the paths it commits.
@@ -100,10 +101,10 @@ class Exported:
     commit or push failed. `root_name` is the root folder's name as written; `to` is the
     export folder. `sessions` counts the sessions in the export, `written` and `removed`
     the session files written and removed, `redactions` the hits redacted. Left out:
-    `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch or
-    fork launches), `unnamed` (an id that can't be a file name). `commit` is repo's line
-    for the commit and push, or None when none ran. `lines` holds every line to show, in
-    order.
+    `no_cwd` (no folder recorded), `nested` (a nested project's), `scratch` (scratch,
+    fork or child launches), `unnamed` (an id that can't be a file name). `commit` is
+    repo's line for the commit and push, or None when none ran. `lines` holds every line
+    to show, in order.
     """
 
     ok: bool
@@ -478,7 +479,7 @@ def _with_lines(done: Exported) -> Exported:
     if done.nested:
         left.append(f"{done.nested} in a nested project")
     if done.scratch:
-        left.append(f"{done.scratch} launched as scratch or fork")
+        left.append(f"{done.scratch} launched as scratch, fork or child")
     if done.unnamed:
         left.append(f"{done.unnamed} whose id can't be a file name")
     if left:
