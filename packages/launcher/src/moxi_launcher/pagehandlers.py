@@ -1,4 +1,4 @@
-"""The handlers of the launcher's page.
+"""The handlers of the launcher's page server.
 
 The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s rows, as
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
@@ -199,7 +199,7 @@ from .resume import sessions as past_sessions
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The detail of a read that failed in a way it did not expect.

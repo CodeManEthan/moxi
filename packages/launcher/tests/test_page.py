@@ -1338,6 +1338,6 @@ def test_the_launcher_works_without_the_ui(tmp_path):
     out = json.loads(done.stdout.strip().splitlines()[-1])
     assert out["code"] == 0 and out["rows"] > 0
     assert out["loaded"] == []
-    assert out["refused"].startswith("the launcher's page needs the ui module")
+    assert out["refused"].startswith("the launcher's page server needs the ui module")
     assert out["findings"] == []
 

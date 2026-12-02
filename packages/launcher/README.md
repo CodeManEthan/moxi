@@ -1603,10 +1603,11 @@ queue's events, newest first.
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
 shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
-shell six pieces: the box on Home that starts a session, the Sessions row under it, the
+shell seven pieces: the box on Home that starts a session, the Sessions row under it, the
 Launches row last of Home's rows, a launched session's state, red when it needs a look, a
-block on the modules view listing each running launched session with its state, and its
-facts on the Projects page.
+block on the modules view listing each running launched session with its state, a block
+there listing the run queue's jobs with their state (see "The run queue"), and its facts on
+the Projects page.
 
 - **Launch** from Home's box (below): the place, a seat or a project preset, the harness
   and model chip, `Options` with every other row of the catalog, and a preview with every

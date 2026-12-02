@@ -1,4 +1,4 @@
-"""The launcher's page: the routes its page server answers, declared as data.
+"""The launcher's page server: the routes it answers, declared as data.
 
     GET  /api/catalog   the rows a launch may set on this install, per harness, as the
                         UI shell's form reads them
@@ -93,7 +93,7 @@ from . import catalog, children, names
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 Out, Field = lb.Out, lb.Field
