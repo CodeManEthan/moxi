@@ -37,6 +37,7 @@ DEFAULTS = {
     "name.templates": {},
     "page.launch_wait_s": 600,
     "park.wait_s": 300,
+    "child.end_grace_s": 15,
     "records.keep_days": 90,
     "declare.rules": [],
     "declare.new_name": "note",
@@ -48,6 +49,7 @@ DEFAULTS = {
     "queue.commands_max": 4,
     "queue.command_wall_clock_s": 14400,
     "queue.wall_clock_cutoffs": 3,
+    "queue.context_handoffs": 3,
     "queue.notify_default": "",
 }
 #: The list settings whose defaults are texts: checked for their count only.
@@ -100,7 +102,7 @@ COMMON = ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Waits": ["ready.wait_s", "first.wait_s", "startup.wait_s",
-              "page.launch_wait_s", "park.wait_s"],
+              "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
                  "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
                  "relaunch.notice_retry_s", "wake_guard.enabled"],
@@ -110,7 +112,8 @@ GROUPS = {
     "Declare": ["declare.rules", "declare.new_name", "declare_guard.enabled"],
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
               "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
-              "queue.wall_clock_cutoffs", "queue.notify_default"],
+              "queue.wall_clock_cutoffs", "queue.context_handoffs",
+              "queue.notify_default"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}

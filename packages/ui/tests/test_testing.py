@@ -1,5 +1,5 @@
 """moxi_ui.testing: the plugin's load, the test shell over the fixture module, the
-contract and width checks in a browser, and the time arrangements a page's times are
+contract, width and clipped-text checks in a browser, and the time arrangements a page's times are
 tested in."""
 
 from __future__ import annotations
@@ -29,19 +29,32 @@ IN_PAGE = pytest.mark.timeout(120, method="thread")
 
 
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
+    # moxi-dev's fence, a plugin of every run here, loads core modules of its own; a run
+    # without this plugin shows them, so what this plugin adds is told apart from them.
     (tmp_path / "test_plain.py").write_text(textwrap.dedent("""
         import sys
 
         def test_plain(request):
-            assert request.config.pluginmanager.has_plugin("moxi_ui")
             loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("moxi_ui", "moxi",
                             "playwright"))
-            assert loaded == ["moxi_ui", "moxi_ui.testing"]
+            has = request.config.pluginmanager.has_plugin("moxi_ui")
+            print("LOADED", has, *loaded)
     """))
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                           str(tmp_path)], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=60)
-    assert done.returncode == 0, done.stdout + done.stderr
+
+    def loaded(*options: str) -> tuple[str, set[str]]:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-s", "-p",
+                               "no:cacheprovider", *options, str(tmp_path)], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        line = next(line for line in done.stdout.splitlines() if "LOADED" in line)
+        _, has, *names = line[line.index("LOADED"):].split()
+        return has, set(names)
+
+    has, with_plugin = loaded()
+    has_not, without = loaded("-p", "no:moxi_ui")
+    assert (has, has_not) == ("True", "False")
+    assert with_plugin - without == {"moxi_ui", "moxi_ui.testing"}
+    assert not {name for name in with_plugin if name.split(".")[0] == "playwright"}
 
 
 @pytest.mark.browser
@@ -392,6 +405,101 @@ def test_the_width_check_names_what_no_scroll_container_inside_the_edge_holds(
         ui_width_check(ui_page)
 
 
+#: Builders the clipped-text cases below put together in the shell's panel, beside the
+#: width cases': a line of text that runs to 600 px, and a layer with a background.
+CLIP_KIT = WIDTH_KIT + """
+const line = (id) => {
+  const made = document.createElement("span");
+  made.id = id;
+  made.style.cssText = "display: inline-block; white-space: nowrap; font: 20px monospace";
+  made.textContent = "x".repeat(50);
+  return made;
+};
+const layer = (id, style) => box(id, "position: absolute; top: 0; left: 0; width: 400px; height: 400px; "
+  + "background: rgb(200, 0, 0); " + style);
+"""
+
+#: Text and controls the clipped-text check passes: whole, or cut on purpose.
+NOT_CLIPPED = {
+    "whole": 'panel.append(box("wrapper", "", line("text")));',
+    "short-ellipsis": """panel.append(box("wrapper", "width: 540px; overflow: hidden; white-space: nowrap; "
+                                           + "text-overflow: ellipsis; font: 20px monospace",
+                                           "x".repeat(50)));""",
+    "below-a-scroll-boxs-fold": """
+      const lines = box("wrapper", "height: 40px; overflow-y: auto");
+      for (let i = 0; i < 10; i += 1) lines.append(box("row" + i, "", "a row of the list " + i));
+      panel.append(lines);""",
+    "visually-hidden": """panel.append(box("wrapper", "position: absolute; width: 1px; height: 1px; "
+                                            + "overflow: hidden", "Only for a screen reader"));""",
+    "under-a-fixed-overlay": """panel.append(box("wrapper", "", line("text")));
+      document.body.append(layer("over", "position: fixed"));""",
+    "under-a-menu": """panel.style.position = "relative";
+      panel.append(box("wrapper", "", line("text")));
+      const menu = layer("over", "");
+      menu.setAttribute("role", "menu");
+      panel.append(menu);""",
+    "under-a-layer-with-no-background": """panel.style.position = "relative";
+      panel.append(box("wrapper", "", line("text")));
+      panel.append(box("over", "position: absolute; top: 0; left: 0; width: 400px; height: 400px"));""",
+}
+
+#: Text and controls the layout cuts off, and what the check says of them.
+CLIPPED = {
+    "hidden": ('panel.append(box("wrapper", "width: 200px; overflow: hidden", line("text")));',
+               r'span#text "x+" is cut off by the overflow of div#wrapper'),
+    "past-a-scroll-boxs-edge": (
+        'panel.append(box("wrapper", "width: 200px; overflow-x: auto", line("text")));',
+        r"span#text .* past the shown edge of the scroll box div#wrapper"),
+    "inside-a-shadow-root": (
+        'panel.append(shadow(box("wrapper", "width: 200px; overflow: clip", line("text"))));',
+        r"div > span#text .* cut off by the overflow of div > div#wrapper"),
+    "long-ellipsis": (
+        """panel.append(box("wrapper", "width: 200px; overflow: hidden; white-space: nowrap; "
+                                     + "text-overflow: ellipsis; font: 20px monospace", "x".repeat(50)));""",
+        r"div#wrapper hides \d+% of .* under an ellipsis of div#wrapper"),
+    "a-control-cut-in-half": (
+        """const button = document.createElement("button");
+        button.id = "act";
+        button.style.cssText = "height: 40px; margin-top: 20px";
+        button.textContent = "Go";
+        panel.append(box("wrapper", "height: 40px; overflow: hidden", button));""",
+        r"button#act .* cut off by the overflow of div#wrapper"),
+    "under-a-layer-of-the-layout": (
+        """panel.style.position = "relative";
+        panel.append(box("wrapper", "", line("text")));
+        panel.append(layer("over", ""));""",
+        r"span#text .* is covered by div#over, placed absolute and no overlay"),
+}
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("case", list(NOT_CLIPPED))
+def test_the_clip_check_passes_whole_text_and_what_is_cut_on_purpose(ui_page, ui_clip_check, case):
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {NOT_CLIPPED[case]} }}")
+    ui_clip_check(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("case", list(CLIPPED))
+def test_the_clip_check_names_what_the_layout_cuts_off(ui_page, ui_clip_check, case):
+    script, named = CLIPPED[case]
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {script} }}")
+    with pytest.raises(AssertionError, match=named):
+        ui_clip_check(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_clip_check_reads_each_width_with_the_band_hidden_and_shown(ui_page, ui_clip_check):
+    read = ui_clip_check(ui_page)
+    states = ["band hidden", "band shown", "band hidden again", "band shown again"]
+    assert [(one["width"], one["band"]) for one in read] == [
+        (width, state) for width in (1280, 1440, 1920, 390) for state in states]
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+
+
 @pytest.mark.browser
 @IN_PAGE
 def test_each_context_is_fresh_from_one_stored_sign_in_and_a_refused_one_signs_in_again(
@@ -513,7 +621,10 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     # Playwright gives no timeout. The plugin ends the browser's processes at the bound.
     import psutil
 
-    stopped = tmp_path / "stopped"
+    # The inner run writes the list into its own basetemp, the folder its fence lets it
+    # write.
+    inner = tmp_path / "inner"
+    stopped = inner / "stopped"
     (tmp_path / "test_stops_answering.py").write_text(textwrap.dedent(f"""
         from types import SimpleNamespace
 
@@ -523,14 +634,14 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
 
         moxi_ui.testing.CALL_S = {_INNER_CALL_S}
 
-        def test_a_page_whose_browser_stops_answering(ui_contexts):
+        def test_a_page_whose_browser_stops_answering(ui_contexts, tmp_path_factory):
             context = ui_contexts(SimpleNamespace(url="http://127.0.0.1:9/"), sign_in=False)
             context.new_page().set_content("<p>here</p>")
             # This process's one child is Playwright's driver; every process under it is
             # the browser's.
             browser = [found for driver in psutil.Process().children()
                        for found in driver.children(recursive=True)]
-            with open({str(stopped)!r}, "w") as fh:
+            with open(tmp_path_factory.getbasetemp() / "stopped", "w") as fh:
                 fh.write("\\n".join(f"{{p.pid}} {{p.create_time()}}" for p in browser))
             for found in browser:
                 found.suspend()
@@ -539,6 +650,7 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
                                "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
                               cwd=tmp_path, capture_output=True, text=True,
                               timeout=_INNER_RUN_S,

@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields, followedOf, formPath,
+  applyFixed, choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields,
+  fixedConflict, fixedField, fixedFormValue, fixedNote, fixedOf, followedOf, formPath,
   HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
   parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, personOnly, presetLines, presetProblems, presetsOf,
-  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf,
+  quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetOf,
 } from "../src/panel.ts";
 
 const T = "2026-10-31T10:01:02.123456Z";
@@ -200,6 +201,69 @@ test("a field shown off, and every field of a refused answer, keeps the catalog'
   assert.equal(refused.target.values.at(-1), "leave out (launches terminal)");
 });
 
+test("a row fixed by the launch target shows its fixed value off, and reverts on another target", () => {
+  const museFields = [
+    field("harness", { type: "enum", default: "muse", values: ["claude", "muse"] }),
+    field("target", { type: "enum", default: "terminal", values: ["terminal", "headless", "slot"] }),
+    field("trust_cwd", { type: "bool", default: "false" }),
+  ];
+  const museForm = parseForm({
+    state: "up", detail: null, harness: "muse", refused: null,
+    rows: [row("harness", "muse", "shipped"), row("target", "terminal", "shipped"), row("trust_cwd", "false", "shipped")],
+    modes: [
+      { target: "terminal", mode: "interactive", fixed: [] },
+      { target: "headless", mode: "exec", fixed: [] },
+      { target: "slot", mode: "interactive", fixed: [{ name: "trust_cwd", value: "true", items: null }] },
+    ],
+  });
+  const base = filledFields(museFields, museForm, NO_PRESET);
+  assert.equal(targetOf(base, {}), "terminal");
+  assert.equal(targetOf(base, { target: "slot" }), "slot");
+  assert.equal(targetOf(base, { target: "leave out (launches terminal)" }), "terminal");
+  assert.deepEqual(fixedOf(museForm.modes, "slot"), [{ name: "trust_cwd", value: "true", items: null }]);
+  assert.deepEqual(fixedOf(museForm.modes, "terminal"), []);
+
+  // In terminal, trust_cwd stays unchecked and open to edit.
+  assert.equal(applyFixed(base, base, museForm, "terminal"), base);
+  // In slot, trust_cwd shows checked and off with why, and sends nothing in values or leave_out.
+  const slotted = applyFixed(base, base, museForm, "slot");
+  const trust = byName(slotted).trust_cwd;
+  assert.equal(trust.value, "true");
+  assert.equal(trust.needs_absent, true);
+  assert.equal(trust.note, fixedNote("slot"));
+  assert.equal(fixedFormValue(base[2], { name: "trust_cwd", value: "true", items: null }), "true");
+  const sent = requestOf(slotted, asShown(slotted), new Set(), new Set());
+  assert.ok(!("trust_cwd" in sent.values) && !sent.leave_out.includes("trust_cwd"));
+  // Switching back to terminal restores the base field.
+  const back = applyFixed(slotted, base, museForm, "terminal");
+  assert.equal(byName(back).trust_cwd.value, "false");
+  assert.equal(byName(back).trust_cwd.needs_absent, false);
+  assert.equal(byName(back).trust_cwd.note, null);
+
+  // [defaults] trust_cwd = false is still shown fixed on for a slot launch.
+  const defaultsForm = parseForm({
+    ...museForm,
+    rows: [row("harness", "muse", "shipped"), row("target", "slot", "shipped"), row("trust_cwd", "false", "defaults")],
+  });
+  const defaultsBase = filledFields(museFields, defaultsForm, NO_PRESET);
+  const defaultsSlot = byName(applyFixed(defaultsBase, defaultsBase, defaultsForm, "slot")).trust_cwd;
+  assert.equal(defaultsSlot.value, "true");
+  assert.equal(defaultsSlot.needs_absent, true);
+
+  // A preset setting trust_cwd = false conflicts with the slot's fixed value, so it stays open with a note.
+  const seatForm = parseForm({
+    ...museForm,
+    rows: [row("harness", "muse", "preset"), row("target", "slot", "preset"), row("trust_cwd", "false", "preset")],
+  });
+  const seatBase = filledFields(museFields, seatForm, { kind: "seat", name: "m" });
+  const fixedEntry = fixedOf(seatForm.modes, "slot")[0];
+  assert.equal(fixedConflict(seatBase[2], seatForm, fixedEntry), true);
+  const seatSlot = fixedField(seatBase[2], seatForm, fixedEntry, "slot");
+  assert.equal(seatSlot.value, "false");
+  assert.equal(seatSlot.needs_absent, false);
+  assert.equal(seatSlot.note, "fixed at true for slot launches; set by the seat m");
+});
+
 // --- the request, from the whole form --------------------------------------------------------
 
 test("each field kind's value goes in values, as the page server reads it", () => {
@@ -333,7 +397,9 @@ test("the presets read by kind, with what each sets", () => {
   assert.deepEqual(presetsOf(presets, "project").map((p) => p.name), ["app", "web"]);
   assert.deepEqual(presetLines(presets.presets[0]), ["model o3", "add_dir /a, /b", "brief (set, not shown here)"]);
   assert.equal(parsePresets({ state: "up", detail: null }), null);
-  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), { state: "error", detail: "x", presets: [], problems: [] });
+  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), {
+    state: "error", detail: "x", presets: [], problems: [], children: [], defaultChildren: [],
+  });
 });
 
 test("only the chosen presets' problems and the file's are shown", () => {

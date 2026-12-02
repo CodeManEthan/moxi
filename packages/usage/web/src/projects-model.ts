@@ -11,7 +11,7 @@
 import type { Table } from "./chart-model.ts";
 import { costWords, DAYS_MAX, rangeBy, rangeDays, rangeLabel, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Range, Sum } from "./cost-model.ts";
-import { addDays, daysFrom, daysOf, isDay, LOCAL, seconds } from "./days.ts";
+import { addDays, daysFrom, daysOf, isDay, seconds } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, ProjectRow, Report, RowSums } from "./feed.ts";
 import { tilde } from "./filter-model.ts";
@@ -44,10 +44,10 @@ export function rangeKeys(range: TabRange, opened: string | null, today: string)
 }
 
 /** A range as a heading names it: `This window`, `Last 30 days`, `All time`, `Oct 10 to Nov 1`. */
-export function rangeTitle(range: TabRange, opened: string | null, today: string): string {
+export function rangeTitle(range: TabRange, opened: string | null, today: string, clock: Clock): string {
   const shown = rangeInForce(range, opened);
   if (shown.kind === "window") return THIS_WINDOW;
-  const words = rangeLabel(shown, today);
+  const words = rangeLabel(shown, today, clock);
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
 }
 
@@ -115,7 +115,7 @@ export function placeKey(row: Pick<ProjectRow, "project" | "cwd">, folders: bool
 /** Whether a range's place charts read a period by day or by month. This window counts
  * its days from the local day it opened on, as `chartSpan` does. */
 export function chartBy(range: TabRange, opened: string | null, today: string,
-                        clock: Clock = LOCAL): "day" | "month" {
+                        clock: Clock ): "day" | "month" {
   const shown = rangeInForce(range, opened);
   if (shown.kind !== "window") return rangeBy(shown, today);
   const at = seconds(opened);
@@ -125,7 +125,7 @@ export function chartBy(range: TabRange, opened: string | null, today: string,
 
 /** A place's chart read: its cost in each period of the tab's range. */
 export function chartPath(row: Pick<ProjectRow, "project" | "cwd">, folders: boolean, range: TabRange,
-                          opened: string | null, today: string, clock: Clock = LOCAL): string | null {
+                          opened: string | null, today: string, clock: Clock ): string | null {
   const key = placeKey(row, folders);
   if (key === null) return null;
   return withQuery("api/daily", [["by", chartBy(range, opened, today, clock)], ...rangeKeys(range, opened, today),
@@ -253,7 +253,7 @@ export function dayCosts(report: Report<DayRow>, days: string[]): number[] {
 
 /** The first and last day a chart range covers; null for all time. */
 export function chartSpan(range: TabRange, opened: string | null, today: string,
-                          clock: Clock = LOCAL): { since: string; until: string } | null {
+                          clock: Clock ): { since: string; until: string } | null {
   const shown = rangeInForce(range, opened);
   if (shown.kind !== "window") return rangeDays(shown, today);
   const at = seconds(opened);
@@ -282,10 +282,10 @@ function chartPeriods(facts: ProjectsFacts, by: "day" | "month", clock: Clock): 
 }
 
 /** The range as a chart figure names it. */
-function chartRangeWords(range: TabRange, opened: string | null, today: string): string {
+function chartRangeWords(range: TabRange, opened: string | null, today: string, clock: Clock): string {
   const shown = rangeInForce(range, opened);
   if (shown.kind === "window") return "this window";
-  const words = rangeLabel(shown, today);
+  const words = rangeLabel(shown, today, clock);
   if (shown.kind === "today" || shown.kind === "all") return words;
   return shown.kind === "custom" ? `from ${words}` : `in the ${words}`;
 }
@@ -293,7 +293,7 @@ function chartRangeWords(range: TabRange, opened: string | null, today: string):
 /** Where the shade over the window's periods starts on a chart of `days`: the day or month
  * the window opened, from 0 to 1; 0 when it opened before the first period; null when it
  * is unknown or opened after the last. */
-export function shadeStart(opened: string | null, days: string[], clock: Clock = LOCAL): number | null {
+export function shadeStart(opened: string | null, days: string[], clock: Clock ): number | null {
   const at = seconds(opened);
   if (at === null || days.length === 0) return null;
   const day = days[0]?.length === 7 ? clock.day(at).slice(0, 7) : clock.day(at);
@@ -304,14 +304,14 @@ export function shadeStart(opened: string | null, days: string[], clock: Clock =
 }
 
 /** The Projects tab at its facts. */
-export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): ProjectsModel {
+export function projectsModel(facts: ProjectsFacts, clock: Clock ): ProjectsModel {
   const { folders, window, table, today } = facts;
   const noun = folders ? "Folders" : "Projects";
   const by = chartBy(facts.range, facts.opened, today, clock);
   const days = chartPeriods(facts, by, clock);
   const inWindow = rangeInForce(facts.range, facts.opened).kind === "window";
   const shadeFrom = inWindow ? null : shadeStart(facts.opened, days, clock);
-  const rangeWords = chartRangeWords(facts.range, facts.opened, today);
+  const rangeWords = chartRangeWords(facts.range, facts.opened, today, clock);
   const windowRows = window === null ? null
     : new Map(window.rows.map((row) => [placeKey(row, folders), row] as const));
   const charts = chartedPlaces(table, folders).map((row): PlaceChart => {
@@ -351,10 +351,10 @@ export function projectsModel(facts: ProjectsFacts, clock: Clock = LOCAL): Proje
     figures = rows.length === 0 ? null : placesTable(table, folders);
   }
   return {
-    chartsHeading: `${noun}, each ${by}, ${rangeTitle(facts.range, facts.opened, today)}`,
+    chartsHeading: `${noun}, each ${by}, ${rangeTitle(facts.range, facts.opened, today, clock)}`,
     chartsNote: shadeFrom === null ? "One scale for all." : "shaded: this window. One scale for all.",
     charts, days, top, shadeFrom, chartsTable,
-    tableHeading: `${rangeTitle(facts.range, facts.opened, today)}, dearest first`,
+    tableHeading: `${rangeTitle(facts.range, facts.opened, today, clock)}, dearest first`,
     column: folders ? "Folder" : "Project", rows, count, figures,
   };
 }

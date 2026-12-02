@@ -2,6 +2,21 @@
 
 ## 0.2.9 (unreleased)
 
+- The band of pages takes room under the top line while it is open, and the page moves
+  down under it. It was a layer over the page, and its lower edge cut through whatever
+  the page showed first, such as the Rounds page's `Go through in order`.
+- `moxi_ui.testing.browser.check_clipped`, the clipped-text check, and its fixture
+  `ui_clip_check`: at 1280, 1440, 1920 and 390 px, with the band of pages hidden, shown,
+  hidden again and shown again, no text or control is cut off by a box that clips it,
+  runs past the page's edge, or sits under a layer of the page's layout. An ellipsis or
+  line clamp that hides a quarter of its text or less, and a deliberate overlay (a
+  dropdown, popover, dialog, sheet or toast), pass.
+
+- The kit's surfaces and tabs draw their edges: cards, the pages band, page-server boxes
+  and the desktop reading pane use `--moxi-border-strong`; rows, list dividers, tags,
+  badges, switches, toasts, inline Markdown code and Settings' pick selects and grid
+  tables draw 1 px `--moxi-border` edges; and each tab is edged top, left and right with
+  the selected tab open onto its view.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
@@ -19,6 +34,10 @@
   `TimeSettings` and `TimeSpan` types in `client.d.ts`. The forms are the core's, held to
   the core's `time_cases.json` by ui's Node test; a zone the browser doesn't know, or none
   on the root, is shown in the browser's own zone.
+- The reachability band, offline page, Phone settings, Health row and Settings save line
+  use those page time forms. `moxi ui status`, the ui doctor rows, `moxi ui gateway
+  devices` and the gateway's plain-text log use the core forms. Stored audit rows and
+  `--json` output keep their UTC stamps.
 - `GET /m/ui/api/times` gives `{"zone", "clock"}` as the shell resolves them now. When
   Settings saves a core `time.*` key it reads the route and sets the root's two
   attributes, so the tab's times follow at their next drawing.

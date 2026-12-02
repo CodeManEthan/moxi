@@ -28,30 +28,34 @@ import os
 import re
 import unicodedata
 
+from moxi import names
+
 from .errors import Refused
 
+#: A kind name's alphabet, which is a key's.
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
-#: The names Windows keeps for devices, with or without an extension.
-DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul",
-                          *(f"com{n}" for n in range(10)),
-                          *(f"lpt{n}" for n in range(10))})
+#: The names Windows keeps for devices, with or without an extension: the core's.
+DEVICE_NAMES = names.DEVICE_NAMES
 
 _KEY_RULE = ("a key holds only letters, digits, '.', '_' and '-', starts with a letter or "
              "a digit and doesn't end with '.'")
 
 
 def check_key(key: object) -> str:
-    """`key` when it is a valid key; else `Refused`, saying which rule it breaks."""
+    """`key` when it is a valid key; else `Refused`, saying which rule it breaks. The rule
+    is the core's portable-name rule (`moxi.names.portable_fault`)."""
     if not isinstance(key, str) or not key:
         raise Refused("a project needs a key", _KEY_RULE)
-    if not _KEY.fullmatch(key) or key.endswith("."):
-        raise Refused(f"{key!r} is not a valid project key", _KEY_RULE)
-    if key.split(".", 1)[0].lower() in DEVICE_NAMES:
-        raise Refused(f"{key!r} is not a valid project key: Windows keeps "
-                      f"{key.split('.', 1)[0]!r} as a device name, with or without an "
-                      "extension", "pick another key")
-    return key
+    fault = names.portable_fault(key)
+    if fault is None:
+        return key
+    stem = key.split(".", 1)[0]
+    # A device-name stem breaks only the device part, so the key breaks that part alone
+    # when its fault is the stem's.
+    if stem.lower() in DEVICE_NAMES and fault == names.portable_fault(stem):
+        raise Refused(f"{key!r} is not a valid project key: {fault}", "pick another key")
+    raise Refused(f"{key!r} is not a valid project key", _KEY_RULE)
 
 
 def absolutize(path: str, cwd: str | None = None) -> str:

@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
-  addBody, addRefused, adoptKind, answerNow, emptyForm, fullPathHint, KIND_ASK, kindToAsk, moreLine, onOffSays, parseUnit,
+  addBody, addRefused, adoptKind, answerNow, atLabel, emptyForm, fullPathHint, KIND_ASK, kindToAsk, moreLine, onOffSays, parseUnit,
   turnOnSays, unitRoute, unitSays, WRAPS_SAYS,
 } from "../src/panel-model.ts";
+
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
+/** `addBody` with the test's formatter. */
+const body = (form, answer = null, asks = false, times = UTC) => addBody(form, answer, asks, times);
 
 /** `/api/unit`'s answer, with `fields` laid over a found service on systemd. */
 const unit = (fields = {}) => ({
@@ -14,53 +20,53 @@ const unit = (fields = {}) => ({
 test("a written row starts off unless he turns it on", () => {
   assert.equal(emptyForm().enable, false);
   const form = { ...emptyForm(), name: "web", command: "/usr/bin/python3 -m http.server" };
-  assert.equal(addBody(form).body.enable, false);
-  assert.equal(addBody({ ...form, enable: true }).body.enable, true);
+  assert.equal(body(form).body.enable, false);
+  assert.equal(body({ ...form, enable: true }).body.enable, true);
 });
 
 test("the add body: a written daemon, a timer every or at, more's fields", () => {
   const form = { ...emptyForm(), name: " web ", command: "/usr/bin/python3 -m http.server", cwd: "/srv", enable: true,
                  health: "/usr/bin/curl -f localhost", project: "alpha", launchesSession: true, doc: "docs" };
-  assert.deepEqual(addBody(form), { body: { name: "web", kind: "daemon", command: "/usr/bin/python3 -m http.server",
+  assert.deepEqual(body(form), { body: { name: "web", kind: "daemon", command: "/usr/bin/python3 -m http.server",
     enable: true, cwd: "/srv", health: "/usr/bin/curl -f localhost", project: "alpha", launches_session: true, doc: "docs" } });
   const every = { ...emptyForm(), name: "backup", kind: "timer", command: "/usr/bin/true", every: "5m" };
-  assert.deepEqual(addBody(every).body, { name: "backup", kind: "timer", command: "/usr/bin/true", enable: false,
+  assert.deepEqual(body(every).body, { name: "backup", kind: "timer", command: "/usr/bin/true", enable: false,
                                           every: "5m" });
   const at = { ...every, schedule: "at", at: "09:00, 17:30", days: ["fri", "mon"] };
-  assert.deepEqual(addBody(at).body, { name: "backup", kind: "timer", command: "/usr/bin/true", enable: false,
+  assert.deepEqual(body(at).body, { name: "backup", kind: "timer", command: "/usr/bin/true", enable: false,
                                        at: ["09:00", "17:30"], days: ["mon", "fri"] });
 });
 
 test("the adopt body: the unit, on or off, and the kind the unit was read as", () => {
   const adopt = { ...emptyForm("adopt"), name: "syncthing", unit: "syncthing.service", adoptOn: "off",
                   command: "/left/from/the/other/way", enable: true };
-  assert.deepEqual(addBody(adopt).body, { name: "syncthing", kind: "daemon", unit: "syncthing.service", enable: false });
+  assert.deepEqual(body(adopt).body, { name: "syncthing", kind: "daemon", unit: "syncthing.service", enable: false });
   // Unread, the name's suffix says; read, the answer's kind does.
   const timer = { ...adopt, unit: "restic.timer", adoptOn: "on" };
-  assert.equal(addBody(timer).body.kind, "timer");
-  assert.equal(addBody(timer, unit({ kind: "timer" })).body.kind, "timer");
-  assert.equal(addBody(timer).body.enable, true);
+  assert.equal(body(timer).body.kind, "timer");
+  assert.equal(body(timer, unit({ kind: "timer" })).body.kind, "timer");
+  assert.equal(body(timer).body.enable, true);
   // Where the system can't tell, the kind chosen goes, and none is picked for him: the add
   // waits until he picks one, even before an answer is in hand.
   const asked = { ...adopt, unit: "com.example.agent", adoptAs: "timer" };
-  assert.equal(addBody(asked, unit({ asks_kind: true, kind: "timer" })).body.kind, "timer");
+  assert.equal(body(asked, unit({ asks_kind: true, kind: "timer" })).body.kind, "timer");
   assert.equal(adoptKind({ ...asked, adoptAs: "daemon" }, unit({ asks_kind: true, kind: "daemon" })), "daemon");
   const unpicked = { ...asked, adoptAs: "" };
-  assert.deepEqual(addBody(unpicked, unit({ asks_kind: true, kind: null })), { missing: KIND_ASK });
-  assert.deepEqual(addBody(unpicked, null, true), { missing: KIND_ASK });
-  assert.equal(addBody({ ...asked, kind: "daemon" }, null, true).body.kind, "timer");
+  assert.deepEqual(body(unpicked, unit({ asks_kind: true, kind: null })), { missing: KIND_ASK });
+  assert.deepEqual(body(unpicked, null, true), { missing: KIND_ASK });
+  assert.equal(body({ ...asked, kind: "daemon" }, null, true).body.kind, "timer");
   // The way add's kind is never the adopted one's.
   assert.equal(adoptKind({ ...unpicked, kind: "timer" }, null, true), null);
 });
 
 test("the panel says what it still needs", () => {
-  assert.match(addBody(emptyForm()).missing, /command/);
-  assert.match(addBody({ ...emptyForm(), command: "/bin/true" }).missing, /name/);
-  assert.match(addBody({ ...emptyForm(), name: "x", kind: "timer", command: "/bin/true" }).missing, /how often/);
-  assert.match(addBody({ ...emptyForm(), name: "x", kind: "timer", command: "/bin/true", schedule: "at" }).missing, /times/);
-  assert.match(addBody({ ...emptyForm("adopt"), name: "x" }).missing, /unit/);
-  assert.match(addBody({ ...emptyForm("adopt"), unit: "a.service" }).missing, /name/);
-  assert.match(addBody({ ...emptyForm("adopt"), name: "x", unit: "a.service" }).missing, /on or off/);
+  assert.match(body(emptyForm()).missing, /command/);
+  assert.match(body({ ...emptyForm(), command: "/bin/true" }).missing, /name/);
+  assert.match(body({ ...emptyForm(), name: "x", kind: "timer", command: "/bin/true" }).missing, /how often/);
+  assert.match(body({ ...emptyForm(), name: "x", kind: "timer", command: "/bin/true", schedule: "at" }).missing, /times/);
+  assert.match(body({ ...emptyForm("adopt"), name: "x" }).missing, /unit/);
+  assert.match(body({ ...emptyForm("adopt"), unit: "a.service" }).missing, /name/);
+  assert.match(body({ ...emptyForm("adopt"), name: "x", unit: "a.service" }).missing, /on or off/);
 });
 
 test("an add that wasn't taken says why, and a lost answer may have been taken", () => {
@@ -130,4 +136,18 @@ test("only the answer for what the field holds now is drawn", () => {
   const first = { unit: "a.service", kind: null, answer: unit({ asks_kind: true, kind: "daemon" }) };
   assert.deepEqual(answerNow(first, form), unit({ asks_kind: true, kind: null }));
   assert.equal(answerNow(first, { ...form, adoptAs: "daemon" }), null);
+});
+
+test("the At field takes times of day in either clock and says them in the shown clock", () => {
+  const twelve = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const at = { ...emptyForm(), name: "backup", kind: "timer", command: "/usr/bin/true", schedule: "at",
+               at: "5:30 PM, 9:00,7:05am" };
+  for (const times of [UTC, twelve]) assert.deepEqual(body(at, null, false, times).body.at, ["17:30", "09:00", "07:05"]);
+  assert.equal(body({ ...at, at: "noon" }, null, false, twelve).missing,
+               "noon is not a time of day; give times such as 9:00 AM, 5:30 PM.");
+  assert.equal(body({ ...at, at: "25:00" }).missing, "25:00 is not a time of day; give times such as 09:00, 17:30.");
+  assert.equal(body({ ...at, at: " , " }, null, false, twelve).missing, "Give the times it runs at, such as 9:00 AM, 5:30 PM.");
+  assert.equal(atLabel(twelve), "At, times such as 9:00 AM, 5:30 PM");
+  assert.equal(atLabel(UTC, false), "At, times such as 09:00, 17:30, machine time");
+  noRawTimes(atLabel(twelve), "12-hour");
 });

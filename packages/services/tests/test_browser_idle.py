@@ -42,12 +42,12 @@ def wait_for(check, seconds: float, what: str) -> None:
 
 
 def test_the_server_exits_when_idle_with_its_poller_running_and_forgets_its_jobs(
-        ui_shells, ui_contexts, tmp_path):
+        ui_shells, ui_contexts, ui_times, tmp_path):
     units = {"written": {"web": {"kind": "daemon", "enabled": True, "active": True}}}
     shell = ui_shells(site=[str(fake_site(tmp_path / "units", units))],
                       child_args=["--idle-s", str(IDLE_S)])
     seed(shell, written("web"))
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     page.goto("/m/services/")
     panel = page.locator("#moxi-panel > moxi-services-page")
     item = panel.locator('.item[data-id="services/web"]')
@@ -59,7 +59,8 @@ def test_the_server_exits_when_idle_with_its_poller_running_and_forgets_its_jobs
             item.get_by_role("button", name="Open web", exact=True).click()
             item.locator('[data-part="foot"]').get_by_role("button", name="Stop web", exact=True).click()
     key = sent.value.post_data_json["job"]
-    expect(item.locator('[data-line="fact"]')).to_contain_text("stopped by hand")
+    expect(item.locator('[data-line="fact"]')).to_contain_text("stopped by hand at ")
+    ui_times.check(panel)
     row = shell.wait_server("services", "running")
     pid = row["pid"]
     # Open, the page's stream holds the server past its idle time.

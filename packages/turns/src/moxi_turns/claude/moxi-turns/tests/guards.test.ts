@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV as ROOT, world } from './world'
 import type { World } from './world'
-import { GUARDS_ONLY, NO_TOOL_LIST_DENY, toolListDeny, toolListStamped, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
+import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -913,12 +913,21 @@ describe('a headless session', () => {
   const NESTED = entry('turns.no-nested-agents', { calls: ['Agent', 'Task'], who: 'agents', judge: false, deny: 'no subagents of subagents', on_error: 'deny' })
   const QUESTION = entry('turns.question-mode', { calls: ['AskUserQuestion'], wants: ['prompts'], on_error: 'deny', deadline_ms: 3000 })
 
-  test('spawns the endpoint guards-only and reads the record', async ($: E, on) => {
+  test('spawns the endpoint headless and reads the record', async ($: E, on) => {
     const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
     await headless($)
-    expect(GUARDS_ONLY).toBe('--guards-only')
-    expect(w.spawned).toEqual([[...ROOT, GUARDS_ONLY]])
+    expect(HEADLESS).toBe('--headless')
+    expect(w.spawned).toEqual([[...ROOT, HEADLESS]])
     expect(w.reads).toContain(RECORD)
+  })
+
+  test('a headless session reports its turn start and end', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await headless($)
+    await w.hello({ guards: [] })
+    await turnStart($, 't1')
+    await turnEnd($, 't1')
+    expect(w.kinds()).toEqual(['session', 'turn.start', 'turn.complete'])
   })
 
   test('a call a removal entry covers is judged, and a subagent\'s Agent call meets no-nested-agents', async ($: E, on) => {
@@ -1062,5 +1071,81 @@ describe('the tool-list stand-in', () => {
     await w.line({ op: 'guards', table: [listEntry], guards_ok: true, stand_in: ['tool_list'] })
     expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_TOOL_LIST_DENY })
     expect(ran(w)).toEqual([])
+  })
+})
+
+describe('the run-limit stand-in', () => {
+  const limitEntry = entry('turns.run-limit', { calls: ['*'], on_error: 'deny', deadline_ms: 1000 })
+  const listEntry = entry('turns.tool-list', { calls: ['*'], on_error: 'deny', deadline_ms: 1000 })
+  const reportTools = '{"list":["read","command:moxi turns report"]}'
+
+  test('an unstamped session is never refused unless stand_in names run_limit', () => {
+    expect(runLimitDeny(false, false, [], false)).toBeNull()
+    expect(runLimitDeny(false, true, [], true)).toBe(NO_RUN_LIMIT_DENY)
+  })
+
+  test('a stamped session is refused with no table, a table without the guard, or its stand-in named', () => {
+    const table = parseTable([limitEntry]) ?? []
+    expect(runLimitDeny(true, false, table, false)).toBe(NO_RUN_LIMIT_DENY)
+    expect(runLimitDeny(true, true, [], false)).toBe(NO_RUN_LIMIT_DENY)
+    expect(runLimitDeny(true, true, table, true)).toBe(NO_RUN_LIMIT_DENY)
+    expect(runLimitDeny(true, true, table, false)).toBeNull()
+  })
+
+  test('only a listed safe single-quoted report command bypasses the run-limit stand-in', () => {
+    expect(toolsListReport(reportTools)).toBe(true)
+    expect(toolsListReport('{"list":["read"]}')).toBe(false)
+    expect(toolsListReport('{"list":["write","command:moxi turns report"]}')).toBe(false)
+    expect(toolsListReport('not json')).toBe(false)
+    expect(isReportCommand('Bash', { command: "moxi turns report 'done\nline 2'" })).toBe(true)
+    expect(isReportCommand('Bash', { command: "  moxi turns report 'ok'  " })).toBe(true)
+    expect(isReportCommand('Bash', { command: "moxi turns report 'ok'; rm x" })).toBe(false)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "$(touch x)"' })).toBe(false)
+    expect(isReportCommand('Bash', { command: "moxi turns report 'ok' extra" })).toBe(false)
+    expect(isReportCommand('Bash', { command: "moxi turns report 'ok'", run_in_background: true })).toBe(false)
+    expect(isReportCommand('Bash', { command: "moxi turns report 'ok'", timeout: 5000 })).toBe(false)
+    expect(isReportCommand('Bash', { command: 'ls' })).toBe(false)
+    expect(isReportCommand('Read', { command: "moxi turns report 'ok'" })).toBe(false)
+    expect(runLimitDeny(true, true, [], false, 'Bash', { command: "moxi turns report 'done'" }, true)).toBeNull()
+    expect(runLimitDeny(true, true, [], false, 'Bash', { command: "moxi turns report 'done'" }, false)).toBe(NO_RUN_LIMIT_DENY)
+    expect(runLimitDeny(true, true, [], false, 'Bash', { command: "moxi turns report 'done'; ls" }, true)).toBe(NO_RUN_LIMIT_DENY)
+  })
+
+  test('a stamped session refuses calls before its table, after endpoint startup failure, and when the table lacks the guard', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await start($)
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    await w.hello({ guards: [entry('t.other', { calls: ['Write'] })] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r2', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    await w.line({ op: 'guards', table: [limitEntry], guards_ok: true, stand_in: ['run_limit'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r3', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a stamped headless session whose endpoint fails to start refuses calls at once', async ($: E, on) => {
+    const w = world(on, { endpointJson: null, env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: false })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('a stamped headless session whose endpoint exits before its first line refuses calls', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: false })
+    await w.end()
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(ran(w)).toEqual([])
+  })
+
+  test('when turns.run-limit is missing, a reporting child can still run its listed report command and nothing else', async ($: E, on) => {
+    const w = world(on, { env: { MOXI_TURNS_TOOLS: reportTools, MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
+    await start($)
+    await w.hello({ guards: [listEntry], guards_ok: true, stand_in: ['run_limit'] })
+    expect(await $.tool.call({ tool: 'Read', tool_use_id: 'r1', file_path: '/a' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(await $.tool.call({ tool: 'Bash', tool_use_id: 'b1', command: 'ls' })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect(await $.tool.call({ tool: 'Bash', tool_use_id: 'b2', command: "moxi turns report 'done'; rm -rf /" })).toEqual({ deny: NO_RUN_LIMIT_DENY })
+    expect((await $.tool.call({ tool: 'Bash', tool_use_id: 'b3', command: "moxi turns report 'done'" })).deny).toBeUndefined()
+    expect(ran(w)).toEqual(['Bash'])
+    expect(asks(w).map(b => b.guards)).toEqual([['turns.tool-list']])
   })
 })

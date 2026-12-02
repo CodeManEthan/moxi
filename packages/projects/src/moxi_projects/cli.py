@@ -49,6 +49,7 @@ import sys
 from collections.abc import Sequence
 
 from moxi import exit as codes
+from moxi import times
 
 from . import acts, api
 from .api import DEFAULT_KIND, Kinds, Project, ProjectsError, Question
@@ -357,7 +358,7 @@ def _print(project: Project, *, as_json: bool, out) -> None:
              ("associated", " ".join(project.associated) or "none")]
     if project.notes_root is not None:
         lines.append(("notes root", project.notes_root))
-    lines.append(("created", project.created))
+    lines.append(("created", times.moment(project.created)))
     print(project.key, file=out)
     for label, value in lines:
         print(f"  {label:<11} {value}", file=out)

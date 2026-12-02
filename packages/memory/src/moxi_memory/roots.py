@@ -60,6 +60,7 @@ class Root:
 
     path: str
     is_archive: bool = False
+    held_in: str = "live"
     in_config: bool = True
     run_at: float | None = None
     answered: bool = False
@@ -73,6 +74,12 @@ class Root:
     retry: tuple[str, ...] = field(default_factory=tuple)
     missed_rebuild_at: float | None = None
     held_entries_at: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.is_archive and self.held_in == "live":
+            self.held_in = "archive"
+        else:
+            self.is_archive = self.held_in == "archive"
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
@@ -163,7 +170,10 @@ def lines(records) -> list[str]:
     out = []
     for harness, recs in sorted(records.items()):
         for rec in recs:
-            where = f"{harness} {'archive folder' if rec.is_archive else 'root'} {rec.path}"
+            kind_label = ("archive folder" if rec.held_in == "archive"
+                          else "root" if rec.held_in == "live"
+                          else f"{rec.held_in} root")
+            where = f"{harness} {kind_label} {rec.path}"
             if not rec.in_config:
                 out.append(f"{where}: walked before, and sessions' config no longer "
                              "names it; its sessions leave at the next rebuild unless "

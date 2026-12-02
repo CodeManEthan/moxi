@@ -27,6 +27,7 @@ from browser_kit import MARKS, fake_site, seed, slots_said, written
 
 WAIT_MS = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_MS
 _phone = pytest.importorskip("moxi_ui.testing.phone", reason="ui is not installed")
+_times = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
 press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
 PhoneBridge, gateway_shell, pair_page, ORIGIN = (_phone.PhoneBridge, _phone.gateway_shell,
                                                  _phone.pair_page, _phone.ORIGIN)
@@ -53,10 +54,18 @@ THREE = tuple({"number": n, "state": "occupied", "idle": False, "label": label}
               for n, label in ((1, "kestrel-web"), (3, "planner"), (4, "builder-1")))
 
 
+@pytest.fixture(scope="module", params=["12-hour", "24-hour"])
+def ui_times(request):
+    """One of the two time arrangements, for the module: each has a gateway of its own,
+    since the acts' tests change their rows for good. The phone opens its own context."""
+    return _times.TimeArrangement(request.param)
+
+
 @pytest.fixture(scope="module")
-def gw(tmp_path_factory):
+def gw(tmp_path_factory, ui_times):
     """A gateway-mode shell whose services page server acts on the fake supervisor, his
-    rows seeded, the bridge to it, and where the fake slots API's answer is kept."""
+    rows seeded, the bridge to it, and where the fake slots API's answer is kept; one for
+    each time arrangement."""
     base = tmp_path_factory.mktemp("services-units")
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fake_site(base, UNITS)])
     try:
@@ -74,20 +83,27 @@ def gw(tmp_path_factory):
 
 
 @pytest.fixture
-def phone(gw, ui_browser):
-    """A phone paired with the gateway's shell; its browser closed at the test's end.
+def phone(gw, ui_browser, ui_times):
+    """A phone paired with the gateway's shell, in one of the two time arrangements (its
+    rows carry times); its browser closed at the test's end, after a check that the
+    services page's text holds no time the formatter didn't write under the root's clock.
     Chromium is launched per bridge, since its SPKI flag is a launch argument. Its
     service worker is blocked, so the shell's document comes from the network, where
     `acts_on` serves it; `acts_on` fetches it with Playwright's own client, which takes
     no SPKI flag, so the context ignores certificate errors on every engine."""
     shell, bridge, _ = gw
+    ui_times.apply(shell)
     browser = bridge.launch(ui_browser.browser_type)
     try:
         context = browser.new_context(**PhoneBridge.context_args(ui_browser.browser_type.name,
                                                                  ignore_https_errors=True),
-                                      service_workers="block")
+                                      service_workers="block", **ui_times.context_args)
         context.set_default_timeout(WAIT_MS)
-        yield pair_page(context, shell)
+        page = pair_page(context, shell)
+        yield page
+        panel = page.locator("moxi-services-page")
+        if panel.count():
+            ui_times.check(panel)
     finally:
         browser.close()
 
