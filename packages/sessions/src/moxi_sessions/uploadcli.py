@@ -154,7 +154,7 @@ def _remove(args: Any, prog: str) -> int:
         return 2
     try:
         removed = remove_upload(held[0].harness, args.session, app=held[0].app)
-    except LookupError as exc:
+    except (LookupError, OSError) as exc:
         print(f"{prog} uploads remove: {exc}", file=sys.stderr)
         return 1
     print(f"removed {removed.harness} session {removed.id} from the upload store; its rows "

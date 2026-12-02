@@ -55,9 +55,10 @@ from moxi import files
 from moxi.paths import Layout
 
 from . import claude, codex
+from .builtin_formats import BUILT_IN
 from .formats import (MAIN, SUBAGENT, WORKFLOW, Budget, FileSession, Member, OpenCodeSession,
-                      PastBudget, READ, REFUSE, SKIP, STORED_GROUP, first_line, installed,
-                      route)
+                      PastBudget, READ, READ_ERRORS, REFUSE, SKIP, STORED_GROUP, first_line,
+                      installed, route, unread)
 from .shape import CLAUDE, CODEX, OPENCODE
 from .source import (ARCHIVE, CLOUD, COWORK, LIVE, UPLOADED, WORKFLOW_DIR, HarnessRoot,
                      Source, upload_root, uploads_dir)
@@ -100,6 +101,9 @@ WHY_NO_TIME = "names no time"
 WHY_KEPT = "the stored copy is as new or newer"
 WHY_ID = "its id isn't one its harness's reader takes"
 WHY_NOT_SESSION = "handed back something that isn't a session"
+WHY_FORMAT_FAILED = "its format failed on it"
+WHY_BAD_ZIP = "a zip that can't be read"
+WHY_NOT_STORED = "couldn't be copied in or put in place"
 
 #: An OpenCode session, message and part id the store takes.
 _OPENCODE_SESSION = re.compile(r"^ses_[A-Za-z0-9_-]+$")
@@ -142,6 +146,8 @@ class MemberResult:
     skipped: bool = False
     refused: str | None = None
     reasons: list[str] = field(default_factory=list)
+    #: The fixed text the record keeps for `refused` when that is a format's own words.
+    kept: str | None = None
 
     def add(self, outcome: str, why: str | None = None) -> None:
         self.counts[outcome] = self.counts.get(outcome, 0) + 1
@@ -266,7 +272,7 @@ class _Gather:
         try:
             st = path.stat()
         except OSError as exc:
-            self._refuse(name, f"can't be read: {exc.strerror or exc}")
+            self._refuse(name, unread(exc))
             return
         if path.is_dir():
             self._walk_dir(path)
@@ -292,7 +298,7 @@ class _Gather:
             try:
                 size = path.stat().st_size
             except OSError as exc:
-                self._refuse(name, f"can't be read: {exc.strerror or exc}")
+                self._refuse(name, unread(exc))
                 continue
             if size > self.max_file_bytes:
                 self._refuse(name, WHY_BIG)
@@ -305,8 +311,8 @@ class _Gather:
         try:
             archive = self.stack.enter_context(zipfile.ZipFile(path))
             infos = archive.infolist()
-        except (OSError, zipfile.BadZipFile) as exc:
-            self._refuse(name, f"a zip that can't be read: {first_line(exc)}")
+        except READ_ERRORS as exc:
+            self._refuse(name, unread(exc, WHY_BAD_ZIP))
             return
         for info in infos:
             if info.is_dir():
@@ -828,8 +834,14 @@ def _run(gather: _Gather, fmts: Sequence[Any],
             mine.refused = WHY_BUDGET
             past = True
             continue
+        except READ_ERRORS as exc:
+            mine.refused = unread(exc)
+            continue
         except Exception as exc:  # noqa: BLE001 - a format that raises fails its member only
             mine.refused = first_line(exc)
+            if not any(fmt is ours for ours in BUILT_IN):
+                # An installed format's own words are shown, never recorded.
+                mine.kept = WHY_FORMAT_FAILED
             continue
         bad = next((s for s in got if not isinstance(s, (FileSession, OpenCodeSession))
                     or (isinstance(s, FileSession) and s.harness not in (CLAUDE, CODEX))),
@@ -851,6 +863,12 @@ def _run(gather: _Gather, fmts: Sequence[Any],
             except PastBudget:
                 past = True
                 outcome, why = REFUSED, WHY_BUDGET
+            except (*READ_ERRORS, sqlite3.Error) as exc:
+                # One session's copy or move failed (a damaged zip member, a file another
+                # process holds): it alone is refused, and the others go on.
+                why = (unread(exc, WHY_NOT_STORED) if isinstance(exc, READ_ERRORS)
+                       else WHY_NOT_STORED)
+                outcome = REFUSED
         _count(result, by_position, group, outcome, why)
         if outcome in (ADDED, UPDATED):
             stored.append((group, time.time(), own))
@@ -959,7 +977,7 @@ def _check_file(group: _Group, role: str, path: Path) -> str | None:
     try:
         scan = _scan(path, group.harness)
     except OSError as exc:
-        return f"can't be read: {exc.strerror or exc}"
+        return unread(exc)
     if group.harness == CLAUDE:
         if scan.session_id is None or scan.session_id.lower() != group.id.lower():
             return "its lines name another session than it is stored as"
@@ -1144,8 +1162,8 @@ def _upload_entry(result: UploadResult, at: float) -> dict[str, Any]:
     if len(result.members) <= KEPT_FILE_COUNTS:
         entry["files"] = [{"n": m.position, "format": m.format, "counts": dict(m.counts),
                            "skipped": m.skipped, "refused": 1 if m.refused else 0,
-                           "reasons": sorted(set(m.reasons) | ({m.refused} if m.refused
-                                                              else set()))}
+                           "reasons": sorted(set(m.reasons) | ({m.kept or m.refused}
+                                                              if m.refused else set()))}
                           for m in result.members]
     return entry
 
@@ -1237,7 +1255,10 @@ def _float(value: Any) -> float | None:
 def remove_upload(harness: str, session: str, *, app: str | None = None) -> StoredSession:
     """Remove one stored session's files (or its OpenCode rows) and its record entry,
     under the uploads lock. Removes no folder. Its rows stay in memory's index until
-    `moxi memory reindex`. Raises LookupError when the store holds no such session."""
+    `moxi memory reindex`. Raises LookupError when the store holds no such session, and
+    OSError, once the record says what is left, when a file can't be removed (another
+    process holds it open on Windows)."""
+    failed: OSError | None = None
     with held():
         found = next((s for s in uploads(harness) if s.id == session
                       and (app is None or s.app == app)), None)
@@ -1256,13 +1277,19 @@ def remove_upload(harness: str, session: str, *, app: str | None = None) -> Stor
                 conn.close()
         else:
             for path in _stored_files(harness, session):
-                with contextlib.suppress(FileNotFoundError):
+                try:
                     path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    failed = failed or exc
 
         def update(record: dict[str, Any]) -> None:
             record["sessions"] = _merged(record, store_sessions(), {})
 
         _write_record(update)
+    if failed is not None:
+        raise OSError(unread(failed, "a stored file of it couldn't be removed"))
     return found
 
 

@@ -469,7 +469,8 @@ ids that pass the harness reader's tests, never from an uploaded file's name, an
 reader reads each file whole before it is put in place. The store and its record
 (`uploads.json` in sessions' state folder) are private to you. The record holds ids,
 formats, times, sizes and counts, never a session's text, an uploaded file's name or a
-member's path. Nothing of an upload is kept but its sessions: the files given are read
+member's path; an installed format's own words for a member it failed on are shown, not
+recorded. Nothing of an upload is kept but its sessions: the files given are read
 where they are and nothing is written beside them. One upload runs at a time
 (`uploads.lock`); a second says it is waiting.
 
@@ -484,13 +485,15 @@ the export's `time.updated`). Each session of an upload is:
 | `unchanged` | stored at the same time with the same bytes |
 | `kept` | stored as new or newer, or at the same time with other bytes |
 | `here` | the live root or a Cowork root holds it at all, or an archive folder as new or newer: not stored |
-| `refused` | it can't be stored: it names no time, its id or a name disagrees, its reader can't read it |
+| `refused` | it can't be stored: it names no time, its id or a name disagrees, its reader can't read it, or a file of it couldn't be copied in or put in place (a damaged zip member, a file another process holds); the other sessions go on |
 
 An upload never deletes: a newer copy keeps every stored file it doesn't bring (a later
 transcript without its subagent folder keeps the stored subagent files), and an OpenCode
 export keeps the stored rows it doesn't bring. Only `moxi sessions uploads remove` removes
 a stored session, files and rows only, never a folder; its rows stay in memory's search
-until `moxi memory reindex`. An archive folder that doesn't answer is named ("not compared
+until `moxi memory reindex`. A stored file it can't remove (another process holds it open
+on Windows) is named, the record is written again from what the store still holds, and
+it exits 1. An archive folder that doesn't answer is named ("not compared
 with ...") and the session stored.
 
 **Limits.** `uploads.max_file_mib` (2048) is the largest file an upload takes, a zip

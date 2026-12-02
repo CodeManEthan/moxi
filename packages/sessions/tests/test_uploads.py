@@ -405,6 +405,78 @@ def test_an_app_or_id_with_a_path_character_never_reaches_a_path():
         _target("codex", THREAD, f"rollout-2026-10-30T10-00-00-{SID}.jsonl")
 
 
+
+# --- a failure fails one session ------------------------------------------------------------
+
+def _zip_of(path: Path, src: Path) -> Path:
+    """Every file under `src` in a stored (not deflated) zip, so its bytes can be damaged."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        for item in sorted(src.rglob("*")):
+            if item.is_file():
+                zf.write(item, item.relative_to(src).as_posix())
+    return path
+
+
+def _damage(path: Path, mark: bytes) -> None:
+    data = bytearray(path.read_bytes())
+    at = data.rindex(mark)
+    data[at] = ord(mark[:1].upper())
+    path.write_bytes(bytes(data))
+
+
+@pytest.mark.parametrize("turns", [2, 400], ids=["within-its-head", "past-its-head"])
+def test_a_damaged_zip_member_fails_alone_and_the_others_are_stored(places, tmp_path,
+                                                                     monkeypatch, turns):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import HEAD_BYTES
+
+    heard = []
+    monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
+    bad = _transcript(places.export, SID, turns=turns)
+    assert (bad.path.stat().st_size > 2 * HEAD_BYTES) == (turns > 2)
+    _transcript(places.export, SID2)
+    bundle = _zip_of(tmp_path / "bundle.zip", places.export)
+    _damage(bundle, f"answer {turns - 1}".encode())
+    result = _upload(bundle)
+    assert not result.ok
+    assert [(s.id, s.outcome) for s in result.sessions if s.outcome != "refused"] == [
+        (SID2, "added")]
+    whys = [m.refused for m in result.members if m.refused] + [
+        s.why for s in result.sessions if s.outcome == "refused"]
+    assert whys and all(why.endswith("its bytes are damaged") for why in whys)
+    assert not (_store() / "claude" / "sessions" / f"{SID}.jsonl").exists()
+    assert not list((_store() / ".staging").iterdir())
+    assert [s.id for s in uploads.uploads()] == [SID2]
+    assert heard == [{"claude": [SID2]}]
+
+
+def test_a_file_that_cant_be_put_in_place_fails_its_session_alone(places, monkeypatch):
+    from moxi import files
+    from moxi_sessions import uploads
+
+    heard = []
+    monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
+    real = files.replace
+
+    def held_open(src, dst, *args, **kw):
+        if SID in str(dst):
+            raise PermissionError(13, "Permission denied", str(dst))
+        return real(src, dst, *args, **kw)
+
+    _transcript(places.export, SID)
+    _transcript(places.export, SID2)
+    monkeypatch.setattr(files, "replace", held_open)
+    result = _upload(places.export)
+    assert {(s.id, s.outcome, s.why) for s in result.sessions} == {
+        (SID, "refused", "couldn't be copied in or put in place: Permission denied"),
+        (SID2, "added", None)}
+    assert not list((_store() / ".staging").iterdir())
+    record = uploads.read_record()
+    assert [s["id"] for s in record["sessions"]] == [SID2]
+    assert record["uploads"][-1]["counts"]["refused"] == 1
+    assert heard == [{"claude": [SID2]}]
+
+
 # --- the record ------------------------------------------------------------------------------
 
 def test_the_record_keeps_counts_and_no_names(places):
@@ -445,6 +517,54 @@ def test_the_record_keeps_the_last_twenty_uploads(places):
     assert len(read_record()["uploads"]) == KEPT_UPLOADS
 
 
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0,
+                    reason="mode 000 keeps out only a user that isn't root, on POSIX")
+def test_the_record_keeps_no_path_of_a_zip_it_cant_open(places, tmp_path):
+    from moxi_sessions.uploads import record_path
+
+    _transcript(places.export)
+    bundle = _zip_of(tmp_path / "private-name.zip", places.export)
+    bundle.chmod(0)
+    try:
+        result = _upload(bundle)
+    finally:
+        bundle.chmod(0o600)
+    assert [m.refused for m in result.members] == [
+        "a zip that can't be read: Permission denied"]
+    text = record_path().read_text()
+    assert "private-name" not in text and str(tmp_path) not in text
+    assert "a zip that can't be read: Permission denied" in text
+
+
+def test_an_installed_formats_own_words_are_shown_and_never_recorded(places, monkeypatch):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import installed
+    from moxi_sessions.uploads import record_path
+
+    class Raises:
+        name = "raises"
+        doc = "fails with the member's name in its words"
+
+        def claims(self, member):
+            return member.base_name == "x.data"
+
+        def read(self, member):
+            raise ValueError(f"can't parse /home/someone/private/{member.name}\nmore")
+
+    ep = SimpleNamespace(name="raises", load=lambda: Raises())
+    monkeypatch.setattr(uploads, "installed", lambda: installed(entries=[ep]))
+    (places.export).mkdir(parents=True)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export / "x.data")
+    assert [m.refused for m in result.members] == [
+        "can't parse /home/someone/private/x.data"]
+    text = record_path().read_text()
+    assert "private" not in text and "x.data" not in text
+    assert json.loads(text)["uploads"][-1]["files"][0]["reasons"] == [
+        "its format failed on it"]
+
+
 # --- removing --------------------------------------------------------------------------------
 
 def test_removing_a_session_removes_its_files_and_never_a_dir(places):
@@ -460,6 +580,29 @@ def test_removing_a_session_removes_its_files_and_never_a_dir(places):
     assert uploads() == ()
     with pytest.raises(LookupError):
         remove_upload("claude", SID)
+
+
+
+def test_a_stored_file_that_cant_be_removed_is_named_and_the_record_follows_the_store(
+        places, monkeypatch, capsys):
+    from moxi_sessions.cli import main
+    from moxi_sessions.uploads import read_record
+
+    _transcript(places.export, subagent="abc123")
+    _upload(places.export)
+    real = Path.unlink
+
+    def held_open(self, *args, **kw):
+        if self.name == f"{SID}.jsonl":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, "unlink", held_open)
+    assert main(["uploads", "remove", SID]) == 1
+    assert capsys.readouterr().err.endswith(
+        "a stored file of it couldn't be removed: Permission denied\n")
+    [entry] = read_record()["sessions"]
+    assert entry["files"] and not any("subagents" in f for f in entry["files"])
 
 
 def test_removing_an_opencode_session_removes_its_rows(places, tmp_path):

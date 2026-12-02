@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import io
 import re
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
@@ -177,6 +179,19 @@ def first_line(exc: BaseException) -> str:
     return text.splitlines()[0] if text else type(exc).__name__
 
 
+#: What reading a member's bytes can raise: the OS's errors, and a zip member's damaged
+#: bytes (a bad CRC, a broken deflate stream, a member cut short).
+READ_ERRORS = (OSError, EOFError, zipfile.BadZipFile, zlib.error)
+
+
+def unread(exc: BaseException, what: str = "can't be read") -> str:
+    """Why a member can't be read, in words that name no file or path: `what`, then the
+    OS's reason for an OS error or that its bytes are damaged for any other."""
+    if isinstance(exc, OSError):
+        return f"{what}: {exc.strerror}" if exc.strerror else what
+    return f"{what}: its bytes are damaged"
+
+
 # --- the formats installed ------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -294,8 +309,8 @@ def route(members: Sequence[Member], fmts: Sequence[Any], *,
             member.head  # noqa: B018 - read once here, so a failure refuses the member
         except PastBudget:
             raise
-        except OSError as exc:
-            out[member.position] = Route(REFUSE, why=f"can't be read: {exc.strerror or exc}")
+        except READ_ERRORS as exc:
+            out[member.position] = Route(REFUSE, why=unread(exc))
             continue
         chosen_fmt = None
         for fmt in fmts:
@@ -325,4 +340,5 @@ def iter_lines(data: bytes, *, whole: bool) -> Iterator[bytes]:
 __all__ = ["GROUP", "STORED_GROUP", "HEAD_BYTES", "NAME_RE", "MAIN", "SUBAGENT", "WORKFLOW",
            "PastBudget", "Budget", "Member", "Pick", "FileSession", "OpenCodeSession",
            "MemberSession", "Installed", "installed", "formats", "Route", "route", "READ",
-           "SKIP", "REFUSE", "not_readable", "first_line", "iter_lines"]
+           "SKIP", "REFUSE", "not_readable", "first_line", "READ_ERRORS", "unread",
+           "iter_lines"]
