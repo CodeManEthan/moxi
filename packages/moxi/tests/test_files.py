@@ -1219,10 +1219,10 @@ def test_is_private_reads_an_owned_path_with_no_group_or_other_bits(tmp_path):
     target.write_text("x")
     os.chmod(target, 0o600)
     assert files.is_private(target)
-    folder = tmp_path / "d"
-    folder.mkdir()
-    os.chmod(folder, 0o700)
-    assert files.is_private(folder)
+    target_dir = tmp_path / "d"
+    target_dir.mkdir()
+    os.chmod(target_dir, 0o700)
+    assert files.is_private(target_dir)
 
 
 @POSIX

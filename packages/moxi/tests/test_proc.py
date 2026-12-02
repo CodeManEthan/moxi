@@ -680,7 +680,7 @@ def test_handle_waits_and_reports_the_end_of_a_real_child(tmp_path):
     child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
     try:
         ident = proc.identity(child.pid)
-        with proc.Handle.open(child.pid, ident.started) as handle:
+        with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
             if sys.platform != "win32":
                 assert handle.fileno() >= 0
             assert not handle.ended()
@@ -751,7 +751,7 @@ def test_handle_taken_after_fork_on_macos_waits_on_the_process():
     if forked == 0:  # the waiting process: the handle is taken here, after the fork
         try:
             os.close(read_end)
-            with proc.Handle.open(child.pid, ident.started) as handle:
+            with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
                 os.write(write_end, b"ready")
                 os.close(write_end)
                 os._exit(0 if handle.wait(30) and handle.ended() else 1)
