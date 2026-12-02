@@ -18,7 +18,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_slots import fields, lock
 
-from moxi_rounds import check_line, checking
+from moxi_rounds import check_line, checking, write
 
 PY = sys.executable
 
@@ -158,7 +158,7 @@ def test_hold_writes_expect_mib_when_known(fenced):
 
 def test_update_holder_from_two_threads_keeps_every_field(fenced):
     path = lock()
-    check_line.write_holder(path, {**check_line.me(), "round": "proj-a/mine"})
+    check_line.write_holder(path, {**check_line.me(), write.ROUND: "proj-a/mine"})
     me = proc.identity(os.getpid())
     start = threading.Barrier(2)
 

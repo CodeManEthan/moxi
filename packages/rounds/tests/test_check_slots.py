@@ -18,7 +18,7 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_rounds import check_line, checking
+from moxi_rounds import check_line, checking, write
 from moxi_rounds.cli import main
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and environments")
@@ -115,6 +115,74 @@ def test_with_every_place_held_a_run_waits_and_reads_no_memory():
     found = check_line.decide(100, [held(1, 100), held(2, 100)], [], at_once=2,
                               need_mib=0, available=never)
     assert (found.k, found.reason) == (None, "held")
+
+
+def growing(k: int, *, expect_mib: int | None = None, use_mib: int | None = None,
+            orphan: bool = False) -> check_line.Held:
+    """A held place whose run declares 7168 MiB, with what its record says it is
+    expected to reach and uses now."""
+    record = {write.ROUND: f"r{k}", "stage": "B1", "memory_mib": 7168,
+              **({} if expect_mib is None else {"expect_mib": expect_mib}),
+              **({} if use_mib is None else {"use_mib": use_mib})}
+    return check_line.Held(k, record, orphan=orphan)
+
+
+@pytest.mark.parametrize("holders, have, kept, admitted", [
+    # expected 8000, using 2000: 6000 kept; 10000 + 6000 is the line
+    ([growing(1, expect_mib=8000, use_mib=2000)], 16000, 6000, True),
+    ([growing(1, expect_mib=8000, use_mib=2000)], 15999, 6000, False),
+    # no expected peak: need_mib stands in
+    ([growing(1, use_mib=4000)], 16000, 6000, True),
+    ([growing(1)], 19999, 10000, False),
+    # an orphan's use counts 0
+    ([growing(1, expect_mib=8000, use_mib=7000, orphan=True)], 17999, 8000, False),
+    # a run above its expected peak keeps nothing
+    ([growing(1, expect_mib=3000, use_mib=5000)], 10000, 0, True),
+    # two places held: both kept
+    ([growing(1, expect_mib=8000, use_mib=2000), growing(2, expect_mib=5000, use_mib=4000)],
+     17000, 7000, True),
+])
+def test_reserving_takes_each_holders_growth_off_the_available_memory(
+        holders, have, kept, admitted):
+    found = check_line.decide(7168, holders, [len(holders) + 1], at_once=len(holders) + 1,
+                              need_mib=10000, available=lambda: have, reserve_growth=True)
+    assert found.reserved_mib == kept
+    assert (found.k is not None) is admitted
+    assert (found.available_mib, found.need_mib) == (have, 10000)
+
+
+@pytest.mark.parametrize("need_mib, reserve_growth", [(10000, False), (0, True)])
+def test_with_reserving_off_or_the_sum_the_decision_is_unchanged(need_mib, reserve_growth):
+    holders = [growing(1, expect_mib=8000, use_mib=2000)]
+    found = check_line.decide(7168, holders, [2], at_once=2, need_mib=need_mib,
+                              available=lambda: 14336, reserve_growth=reserve_growth)
+    assert found.reserved_mib is None
+    assert (found.k, found.need_mib) == (2, need_mib or 14336)
+
+
+def test_the_lines_name_the_room_kept_while_reserving(fenced, holder):
+    other = hold(holder, 1, memory_mib=7168)
+    record = check_line.read_holder(lock())
+    check_line.holder_file(lock()).write_text(json.dumps({
+        **record, "expect_mib": 8000, "use_mib": 1800}), encoding="utf-8")
+
+    words = refused(memory_mib=7168, at_once=2, need_mib=10240, reserve_growth=True,
+                    available=lambda: 12800)
+    assert words.endswith("; 12.5G available, 6.1G kept for the running checks to grow, "
+                          "10.0G needed")
+
+    reads = iter([12800, 12800])
+    said: list[str] = []
+    with check_line.slot(lock(), fields(), memory_mib=7168, at_once=2, need_mib=10240,
+                         reserve_growth=True, say=said.append,
+                         available=lambda: next(reads, 17305)) as taken:
+        assert taken.decision.reserved_mib == 6200
+    assert said[0] == ("check lock 2 of 2 is free; waiting for memory: 12.5G available, "
+                       "6.1G kept for the running checks to grow, a second check needs "
+                       "10.0G (yours 7.0G, proj-a/other B1's 7.0G); read every 0.5 s")
+    assert said[1].endswith(" s, beside proj-a/other B1 (16.9G available, 6.1G kept for "
+                            "growth, 10.0G needed)")
+    other.stdin.close()
 
 
 # -- the places --------------------------------------------------------------------------

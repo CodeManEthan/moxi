@@ -76,8 +76,10 @@ appended, or refused, too. The place's lock is the process's, so the system free
 dies, and the command does not inherit it. Runs take places in the order they asked for
 them: each takes a ticket in the lock's line and tries only once no live ticket is ahead
 of it. A run starts beside others only when its command's table (the check, or
-`ci.local`) and every holder declare `memory_mib` and the free memory covers the need;
-a command step of the user's own declares none, so it runs only alone. The run that holds
+`ci.local`) and every holder declare `memory_mib` and the free memory covers the need
+(with `check_lock.reserve_growth`, less the room each running check may still grow
+into, from the peaks its repo and step reached before); a command step of the user's
+own declares none, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
 place, its `memory_mib` and its command's tag and first process, which the doctor's
 check lock row reads. The command runs with that tag (`moxi.proc.run`'s `tag`,
@@ -88,7 +90,8 @@ reason changes, then where it got in; with `wait=False` (`--no-wait`) it takes a
 only when no ticket waits and one can be taken now, and is refused at once otherwise,
 naming the holders, the number waiting and, when memory is short, the reading and the
 need, with nothing run or recorded. The record of a run names its place (`check_lock`)
-and, for one started beside others, the reading and the need it met. A wait that a tip
+and, for one started beside others, the reading and the need it met, and the room it
+kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
 moved during is caught by step 3. A waiting run reads `check_lock.at_once`, `need_mib`
 and `reserve_growth` again at every poll (`LockLimits`, which loads rounds' settings
 only when the file has changed), so an edit reaches runs already waiting; while the
@@ -758,11 +761,14 @@ class LockLimits:
 def lock_fields(taken: check_line.Taken) -> dict:
     """What a run's record says of the check lock's place it held: `check_lock`, and for
     a run started beside others the `available_mib` and `need_mib` read when it took
-    it."""
+    it, with the room it kept for the running checks to grow (`reserved_mib`) when it
+    reserved it."""
     found: dict = {"check_lock": taken.k}
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
                      need_mib=taken.decision.need_mib)
+        if taken.decision.reserved_mib is not None:
+            found["reserved_mib"] = taken.decision.reserved_mib
     return found
 
 

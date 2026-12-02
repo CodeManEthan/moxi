@@ -2,6 +2,14 @@
 
 ## 0.1.6 (unreleased)
 
+- `check_lock.reserve_growth` (off by default) keeps room for running checks to grow:
+  a run starts beside others only when the available memory, less what each running
+  check is still expected to grow by, covers `check_lock.need_mib`. The holder of a
+  place samples its run's process-tree memory every 2 seconds into its holder record,
+  and remembers each run's peak in `check.peaks.json` by repo and step; a running check
+  is expected to reach the highest of its last 20 peaks, or `need_mib` with fewer than
+  5. The waiting, got and refusal lines, the doctor's row and `check.ran`
+  (`reserved_mib`) name the room kept.
 - A run waiting for the machine's check lock reads `check_lock.at_once` and `need_mib`
   again at every poll, here, on a lane's far side and in the lander's local run, so an
   edit to rounds' settings reaches runs already waiting. Before, each kept the figures

@@ -39,9 +39,12 @@ when its lock can't be taken, or when its holder record names a run that still l
 though the rounds process that took it is gone (an orphan, `run_alive`). With no place
 held the run takes the first at once and reads no memory. With some held, fewer than
 `at_once`, it starts beside them only when it and every held place declare
-`memory_mib` and the available memory, read then, covers the need (`admit`): the
-`need_mib` given when above 0, else its own `memory_mib` plus theirs. Then it takes the
-lowest free place from 1 to `at_once`. Every held place counts, whatever `at_once` says
+`memory_mib` and the available memory, read then, covers the need (`decide`): the
+`need_mib` given when above 0, else its own `memory_mib` plus theirs. With
+`reserve_growth` and `need_mib` above 0, the room each held place's run may still grow
+into comes off the available memory first (`growth_mib`): what it is expected to reach
+(its record's `expect_mib`, else `need_mib`) less what it uses now (its `use_mib`, else
+0, and 0 for an orphan's). Then it takes the lowest free place from 1 to `at_once`. Every held place counts, whatever `at_once` says
 now, so lowering it starts nothing beside a running check. A lock file is never removed.
 
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
@@ -879,10 +882,23 @@ class Held:
     record: Mapping | None
     orphan: bool = False
 
+    def _whole(self, key: str) -> int | None:
+        found = None if self.record is None else self.record.get(key)
+        return found if isinstance(found, int) and not isinstance(found, bool) else None
+
     @property
     def memory_mib(self) -> int | None:
-        found = None if self.record is None else self.record.get("memory_mib")
-        return found if isinstance(found, int) and not isinstance(found, bool) else None
+        return self._whole("memory_mib")
+
+    @property
+    def expect_mib(self) -> int | None:
+        """What its run is expected to reach, as its record says; None when unknown."""
+        return self._whole("expect_mib")
+
+    @property
+    def use_mib(self) -> int | None:
+        """What its run used at its last sample, as its record says; None when unread."""
+        return self._whole("use_mib")
 
     @property
     def name(self) -> str:
@@ -897,22 +913,36 @@ class Decision:
     """What the first in line does at one poll: take place `k`, or wait (`k` None), and
     why (`reason`: `alone`, `beside`, `held` when every place it may take is held,
     `memory`, `unknown` when a holder declares no memory_mib, `own` when the run declares
-    none); the places `held`; and the memory reading and need, when read."""
+    none); the places `held`; the memory reading and need, when read; and the room kept
+    for the running checks to grow (`reserved_mib`), when reserving."""
 
     k: int | None
     reason: str
     held: tuple[Held, ...] = ()
     available_mib: int | None = None
     need_mib: int | None = None
+    reserved_mib: int | None = None
+
+
+def growth_mib(one: Held, need_mib: int) -> int:
+    """The room a held place's run may still grow into: what it is expected to reach
+    (its `expect_mib`, else `need_mib`) less what it uses now (its `use_mib`, else 0; 0
+    for an orphan's, whose samples have stopped), never below 0."""
+    expect = one.expect_mib if one.expect_mib is not None else need_mib
+    use = 0 if one.orphan else (one.use_mib or 0)
+    return max(0, expect - use)
 
 
 def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: int,
-           need_mib: int, available: Callable[[], int]) -> Decision:
+           need_mib: int, available: Callable[[], int],
+           reserve_growth: bool = False) -> Decision:
     """Whether the first in line takes a place now, from the places `held` and `free`
     (the free ones from 1 to `at_once`). Alone it takes the first, reading no memory.
     Beside others, fewer than `at_once` held, it takes the lowest free one when it and
     every held place declare memory_mib and `available()` is at least the need:
-    `need_mib` when above 0, else its own memory_mib plus every held place's."""
+    `need_mib` when above 0, else its own memory_mib plus every held place's. With
+    `reserve_growth` and `need_mib` above 0, the room each held place's run may still
+    grow into (`growth_mib`) comes off the available memory first."""
     held_t = tuple(held)
     if not held:
         return Decision(1, "alone")
@@ -923,10 +953,12 @@ def decide(own_mib: int | None, held: list[Held], free: list[int], *, at_once: i
     if any(one.memory_mib is None for one in held):
         return Decision(None, "unknown", held_t)
     need = need_mib if need_mib > 0 else own_mib + sum(one.memory_mib for one in held)
+    kept = (sum(growth_mib(one, need_mib) for one in held)
+            if reserve_growth and need_mib > 0 else None)
     found = available()
-    if found < need:
-        return Decision(None, "memory", held_t, found, need)
-    return Decision(min(free), "beside", held_t, found, need)
+    if found - (kept or 0) < need:
+        return Decision(None, "memory", held_t, found, need, kept)
+    return Decision(min(free), "beside", held_t, found, need, kept)
 
 
 @dataclass(frozen=True)
@@ -996,7 +1028,8 @@ def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, limits: Limi
     with ExitStack() as tried:
         held, free = _look(lock_path, tried, at_once=limits.at_once)
         decision = decide(own_mib, held, sorted(free), at_once=limits.at_once,
-                          need_mib=limits.need_mib, available=available)
+                          need_mib=limits.need_mib, available=available,
+                          reserve_growth=limits.reserve_growth)
         if decision.k is not None:
             stack.enter_context(free.pop(decision.k).pop_all())
     return decision
@@ -1052,9 +1085,11 @@ def _why_words(decision: Decision, *, at_once: int, own_mib: int | None = None) 
         figures = [] if own_mib is None else [f"yours {gib(own_mib)}"]
         figures += [f"{one.name}'s {gib(one.memory_mib)}" for one in decision.held]
         mine = ", ".join(figures)
-        return (f"{place}; waiting for memory: {gib(decision.available_mib)} available, a "
-                f"second check needs {gib(decision.need_mib)} ({mine}); read every "
-                f"{LINE_POLL_S:g} s")
+        kept = ("" if decision.reserved_mib is None else
+                f"{gib(decision.reserved_mib)} kept for the running checks to grow, ")
+        return (f"{place}; waiting for memory: {gib(decision.available_mib)} available, "
+                f"{kept}a second check needs {gib(decision.need_mib)} ({mine}); read "
+                f"every {LINE_POLL_S:g} s")
     if decision.reason == "unknown":
         who = next(one for one in decision.held if one.memory_mib is None)
         return (f"{place}, but {who.name} runs with no memory_mib, so nothing starts "
@@ -1090,6 +1125,13 @@ class FiguresSaid:
         return [f"rounds' settings read again: {_figures_words(limits)}"]
 
 
+def memory_words(decision: Decision) -> str:
+    """The reading, the room kept for growth when reserving, and the need, in words."""
+    kept = ("" if decision.reserved_mib is None else
+            f"{gib(decision.reserved_mib)} kept for the running checks to grow, ")
+    return f"{gib(decision.available_mib)} available, {kept}{gib(decision.need_mib)} needed"
+
+
 def _orphan_words(one: Held) -> str:
     record = one.record or {}
     return (f"check lock {one.k}'s holder (pid {record.get('pid')}) is gone but its run "
@@ -1103,8 +1145,11 @@ def _got_words(taken: Taken, waited_s: float) -> str:
     decision = taken.decision
     if decision.reason != "beside":
         return f"{where}, alone"
+    kept = ("" if decision.reserved_mib is None
+            else f"{gib(decision.reserved_mib)} kept for growth, ")
     return (f"{where}, beside {', '.join(one.name for one in decision.held)} "
-            f"({gib(decision.available_mib)} available, {gib(decision.need_mib)} needed)")
+            f"({gib(decision.available_mib)} available, {kept}"
+            f"{gib(decision.need_mib)} needed)")
 
 
 def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: int) -> str:
@@ -1118,8 +1163,7 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
     words = (f"another check holds or waits for the machine's check lock {lock_path}: "
              f"held by {who}; {waiting} waiting")
     if decision is not None and decision.reason == "memory":
-        words += (f"; {gib(decision.available_mib)} available, "
-                  f"{gib(decision.need_mib)} needed")
+        words += f"; {memory_words(decision)}"
     elif decision is not None and decision.reason in ("own", "unknown"):
         words += "; " + _why_words(decision, at_once=at_once)
     return words
@@ -1350,7 +1394,8 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PEAKS_FILE",
            "PEAK_RUNS", "PEAK_MIN_RUNS", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
-           "orphan", "new_tag", "available_mib", "Limits", "Held", "Decision", "decide", "Taken",
+           "orphan", "new_tag", "available_mib", "Limits", "Held", "Decision", "growth_mib",
+           "decide", "memory_words", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
            "changing", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
