@@ -130,10 +130,12 @@ def roots(harnesses, out: TextIO, env: Mapping[str, str] | None = None) -> int:
             _say(out, f"{name}: its folders can't be read: {exc}")
             continue
         for listing in listings:
-            where = (f"archive folder {listing.root}" if listing.is_archive
-                     else listing.root)
+            held_in = getattr(listing, "held_in", "archive" if listing.is_archive else "live")
+            where = (f"archive folder {listing.root}" if held_in == "archive"
+                     else listing.root if held_in == "live"
+                     else f"{held_in} root {listing.root}")
             if not listing.ok:
-                if listing.is_archive:
+                if held_in == "archive":
                     _say(out, f"{name}: {where} doesn't answer: {listing.reason}")
                 else:
                     _say(out, f"{name}: no sessions found ({listing.root}: "
@@ -150,7 +152,7 @@ def roots(harnesses, out: TextIO, env: Mapping[str, str] | None = None) -> int:
                                                or imported(header)):
                         continue
                     if header is not None and _outside_turns(header) \
-                            and not listing.is_archive:
+                            and held_in == "live":
                         outside += 1
                 if harness == "opencode" and header is not None:
                     if getattr(header, "parent", None) not in (None, api.UNKNOWN):

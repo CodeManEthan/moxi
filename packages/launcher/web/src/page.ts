@@ -34,11 +34,11 @@ import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { Launches, Refusal, States } from "./feed.ts";
 import { copyView, PREVIEW_STYLES, previewView } from "./preview.ts";
 import {
-  choiceKey, choiceOf, dropsShown, chosenPreset, emptyGroups, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS,
+  applyFixed, choiceKey, choiceOf, dropsShown, chosenPreset, emptyGroups, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS,
   followedOf, formPath, HARNESS, keepLabel, launchBody, launchBodyForPreview, launchesView, NO_PRESET, olderPath,
   outcomeOf,
   parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, pastView, presetLines, presetProblems,
-  presetsOf, refusalLine, requestOf, resumeBody, slotMadeWords,
+  presetsOf, refusalLine, requestOf, resumeBody, slotMadeWords, targetOf,
 } from "./panel.ts";
 import "./queue.ts";
 import type {
@@ -162,6 +162,7 @@ export class LauncherPage extends LitElement {
   /** Counts the form elements drawn: a new preset choice draws a new one. */
   #element = 0;
   #harness = "";
+  #baseFields: FieldDescriptor[] = [];
   #fields: FieldDescriptor[] = [];
   #drawn: FieldDescriptor[] | null = null;
   #withheld = new Set<string>();
@@ -262,7 +263,7 @@ export class LauncherPage extends LitElement {
     if (fresh) {
       this.#filled = null;
       this.#formFailure = null;
-      this.#refill();
+      this.#refill(true);
       this.requestUpdate();
     }
     const result = await api("launcher", formPath(this.#choice, harness));
@@ -282,15 +283,23 @@ export class LauncherPage extends LitElement {
     if (fresh) this.#element += 1;
     this.#filled = form;
     this.#harness = form.harness;
-    this.#refill();
+    this.#refill(fresh);
     this.requestUpdate();
   }
 
   /** The form's fields from the catalog and the `/api/form` answer, a new array each time;
    * the form keeps what the user left in each row that stays. */
-  #refill(): void {
+  #refill(fresh = false): void {
     const catalog = this.#catalog?.value ?? null;
-    this.#fields = this.#filled === null ? [] : filledFields(fieldsFor(catalog, this.#harness), this.#filled, this.#choice);
+    if (this.#filled === null) {
+      this.#baseFields = [];
+      this.#fields = [];
+      return;
+    }
+    const base = filledFields(fieldsFor(catalog, this.#harness), this.#filled, this.#choice);
+    this.#baseFields = base;
+    const now = fresh ? {} : (this.#form()?.values() ?? {});
+    this.#fields = applyFixed(base, base, this.#filled, targetOf(base, now));
   }
 
   #launchesRead(): void {
@@ -342,8 +351,15 @@ export class LauncherPage extends LitElement {
     this.#settle(now);
   }
 
-  /** Applies the group rule to what the form holds now and works out the request again. */
+  /** Applies target-fixed values and the group rule to what the form holds now and works
+   * out the request again. */
   #settle(now: Record<string, FormValue>): void {
+    const fixed = applyFixed(this.#fields, this.#baseFields, this.#filled, targetOf(this.#fields, now));
+    if (fixed !== this.#fields) {
+      this.#fields = fixed;
+      this.requestUpdate();
+      return;
+    }
     const grouped = emptyGroups(this.#fields, now, this.#withheld, this.#keep);
     const keepChanged = grouped.keep.size !== this.#keep.size;
     this.#keep = grouped.keep;

@@ -45,7 +45,7 @@ const CSS = `
 :host([open]) .list { padding-right: 20px; }
 :host([open]) .pane {
   display: block; position: sticky; top: 0; max-height: 100vh; min-width: 0; overflow: auto;
-  padding: 20px 28px 48px; border-left: 1px solid var(--moxi-border); background: var(--moxi-bg-raised);
+  padding: 20px 28px 48px; border-left: 1px solid var(--moxi-border-strong); background: var(--moxi-bg-raised);
   color: var(--moxi-text); overflow-wrap: anywhere;
 }
 .pane:focus { outline: none; }

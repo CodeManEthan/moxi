@@ -55,7 +55,7 @@ export function where(pathname: string): { module: string; route: string; window
 
 let bandShown = false;
 
-/** Whether the shell's band of pages is open over the page, which then takes no list
+/** Whether the shell's band of pages is open above the page, which then takes no list
  * key: Escape closes the band alone. */
 export function isBandOpen(): boolean {
   return bandShown;

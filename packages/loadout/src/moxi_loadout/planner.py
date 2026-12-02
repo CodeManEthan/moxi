@@ -45,7 +45,11 @@ nobody has placed it, install places it as the module and takes it over
 States: `ok`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source`, `off`.
 A step the placer refused for a path in the way reads `blocked`, one whose path git tracks
 `would-commit`, both by the step's cause, never its reason. A target git would commit
-because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`).
+because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`). A placement
+of loadout's edited where it stands (its copy edited, or a file saved over its link) that
+holds what its source holds now, as it does once `copy-back` copied the edit into the
+folder (`moxi_loadout.copyback`), reads `stale`: install moves it aside under
+`displaced/`, as `--replace` would, and places the item again.
 """
 
 from __future__ import annotations
@@ -131,6 +135,10 @@ class Want:
     adoptable: bool = False
     commit: str | None = None   # why git would commit its target, when it would
     ignores: bool = False   # git would commit it, and install covers it with its ignore file
+    #: loadout's placement here was edited where it stands, and holds what the source holds
+    #: (copy-back copied the edit into the source, or both were edited alike): `stale`,
+    #: and install places it again.
+    same_as_source: bool = False
 
     @property
     def scope(self) -> str:
@@ -700,12 +708,52 @@ def run(plan: Plan, *, git_seconds: float | None = None) -> Plan:
             want.step = step
     plan.removals = [s for s in steps[len(items):] if s.action == "remove"]
     adoptable = _adoptable(plan)
+    states: dict[str, str] | None = None
     for want in plan.wants:
-        if want.step is not None and want.step.action == "refuse" \
-                and want.step.cause == "owner" and str(want.step.target) in adoptable:
+        step = want.step
+        if step is not None and step.action == "refuse" \
+                and step.cause == "owner" and str(step.target) in adoptable:
             want.adoptable = True
+        if step is not None and step.action == "refuse" and step.cause == "occupant" \
+                and want.item is not None and not want.module and want.kind != GLOBAL_KIND:
+            if states is None:
+                states = placed_states()
+            want.same_as_source = edited(str(step.target), step.form, states) \
+                and _holds_source(step.target, want.item.source)
         plan.notes.extend(want.notes)
     return plan
+
+
+def placed_states() -> dict[str, str]:
+    """The core placer's state of each placement of loadout's, by target."""
+    from moxi import place
+
+    return {str(p.path): p.state for p in place.status(OWNER)}
+
+
+def edited(target: str | None, form: str | None, states: dict[str, str]) -> bool:
+    """Whether loadout's placement at `target`, made as `form`, was edited where it
+    stands, as the placer reads it (`modified` in `states`, `placed_states`' answer): its
+    own copy edited, or a file or folder saved over its link. A link pointing elsewhere
+    is not."""
+    from moxi.place import FORMS
+
+    if target is None or form not in FORMS or states.get(target) != "modified":
+        return False
+    if form == "copy":
+        return True
+    return not (os.path.islink(target) or os.path.isjunction(target))
+
+
+def _holds_source(target, source) -> bool:
+    """Whether what stands at `target` holds what `source` holds, by `copyback.same`; a
+    tree that can't be read doesn't."""
+    from moxi_loadout import copyback
+
+    try:
+        return copyback.same(target, source)
+    except OSError:
+        return False
 
 
 def _adoptable(plan: Plan) -> set[str]:
@@ -745,6 +793,9 @@ def state_of(want: Want) -> tuple[str, str, int]:
     if want.generated is not None and want.generated[2] == "modified":
         return ("modified", f"{want.generated[0]} was edited by hand; edit the source, "
                 f"or install --replace {want.kind}:{want.name}@{want.harness}", REFUSED)
+    if want.same_as_source:
+        return ("stale", f"{step.target} was edited, and holds what its source holds; "
+                "install places it again", ERROR)
     pending = want.generated is not None and want.generated[2] != "same"
     if pending and step.action == "refuse" and step.cause == "source":
         return "missing", "", ERROR
@@ -778,7 +829,8 @@ def places(want: Want, *, forced: bool = False) -> bool:
         return True
     if step.action == "keep":
         return step.reason != HELD_IN_PLACE
-    return forced and step.action == "refuse" and step.cause == "occupant"
+    return (forced or want.same_as_source) and step.action == "refuse" \
+        and step.cause == "occupant"
 
 
 def replaceable(want: Want) -> bool:
@@ -848,4 +900,4 @@ def exit_code(codes: Iterable[int]) -> int:
 __all__ = ["OWNER", "STATES", "FINE", "CAUSES", "Resolution", "resolve_key", "Want", "Row", "Plan",
            "Scope", "build", "run", "state_of", "row", "removal_row", "rows", "sourced_rows",
            "exit_code",
-           "places", "replaceable", "target_of"]
+           "places", "replaceable", "target_of", "placed_states", "edited"]

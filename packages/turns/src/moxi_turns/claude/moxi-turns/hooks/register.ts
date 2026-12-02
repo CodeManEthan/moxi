@@ -24,9 +24,8 @@
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
 //            `guards` is the guard table (below); `floors` the after-tool rows (below).
-//            A headless session's endpoint (`--guards-only`) sends only `op`, `leg`,
-//            `mod_sock`, `endpoint_version`, `pid`, `guards`, `guards_ok` and `stand_in`,
-//            and no other line.
+//            A headless session's endpoint (`--headless`) sends the same lines; its
+//            table never holds question mode.
 //   guards   {op, table, guards_ok, stand_in}   the guard table again, at each ready; it
 //            replaces the one held
 //   floors   {op, rows}    every after-tool row's floor, at each change; replaces the map
@@ -77,7 +76,8 @@
 //              fork.released  {delivery}  the checked completion hook returned
 //              fork.lost      {delivery, reason}  reason starts `denied` or `gone`
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
-//                a ready adds `transcript_path` (the hook input's); a prompt adds `text` (the
+//                a ready adds `transcript_path` (the hook input's), and `late: true` for
+//                the late ready (below); a prompt adds `text` (the
 //                hook input's `prompt`), `origin` (below) and `opens`, true when no
 //                main-loop turn is open as the hook runs (false: it joins the running turn)
 //   /ask/stop    {turn_id, session_id, stop_hook_active, task_types, crons}
@@ -183,17 +183,16 @@
 // session.start says nobody is at the prompt (`isInteractive` false). The runner decides
 // at its first session.start and keeps that for the module load; until then the session
 // is not headless. A missing or non-boolean `isInteractive` counts as interactive, with one
-// log line naming what it carried. A headless run spawns its endpoint with `--guards-only`
-// after the command, reads the record, and judges tool calls and permission asks by the
-// table as an interactive session does (the guards, below); it reports the session line
-// and, when `MOXI_TURNS_RUN_LIMIT` is stamped, main-loop `turn.start` and `turn.complete`
-// bounds, returns at once from every other hook, writes no mod.sock path and takes no
-// ready.
+// log line naming what it carried. A headless run spawns the full endpoint with
+// `--headless` after the command and runs every hook as an interactive session does: its
+// listeners, its Stop and a reporting child's check run. Only nobody is there to answer a
+// question: its table never holds question mode, and a call the pre-table rule refuses
+// waits for the endpoint's first line (the guards, below).
 // A main classic.SessionStart that runs before the decision holds for it, at most 1 s. The
 // hold ends in one step: decided (the decision came first) or ran out (the bound came
 // first, and that step records the SessionStart's source, session id and transcript path
-// as missed). After a decided hold SessionStart goes on as on any start: headless passes,
-// else it spawns if need be, waits for the first line and makes the ready ask. A hold that
+// as missed). After a decided hold SessionStart goes on as on any start: it spawns if need
+// be, waits for the first line and makes the ready ask. A hold that
 // ran out passes with no context, whatever the decision is by then. A subagent's
 // SessionStart never holds.
 // The switch at the hold's entry (`SDK_SKIPS_HOLD`, on): before it holds, SessionStart
@@ -205,12 +204,13 @@
 // The ordering rule: exactly one ready ask for each main SessionStart before the decision.
 // The hold's end and the decision each run in one step with no await, and the decision
 // takes `missed` in its step: if the hold ran out first, session.start makes the ready (the
-// late ready); if the decision came first, SessionStart makes it. A not-interactive
-// decision drops what it took and makes none.
+// late ready); if the decision came first, SessionStart makes it, headless or not.
 // The late ready: session.start, once it has spawned the endpoint, makes the missed
 // SessionStart's ready with that SessionStart's facts and checks (no wait and no ask once
-// the endpoint has ended, at most 2 s for the first line) before calling `next`. The
-// answer's context has nowhere to go; the runner drops it and logs that it did.
+// the endpoint has ended, at most 2 s for the first line) before calling `next`. Its ask
+// carries `late: true`, so the endpoint keeps a reporting child's duty line for the first
+// prompt's context. The rest of the answer's context has nowhere to go; the runner drops
+// it and logs that it did.
 //
 // The guards: the runner matches every tool call against the table the endpoint sent, in
 // its own process, and only a call a judge entry covers leaves it. An entry is
@@ -345,7 +345,8 @@
 // against.
 //
 // The fork: on a `fork` line the runner spawns a fork of the main loop with
-// `$.agent.spawn({subagentType: 'fork', prompt: WARM_UP, description: 'subconscious'})`.
+// `$.agent.spawn({subagentType: 'fork', prompt: WARM_UP, description})`, where
+// `description` is the line's `name`, or the subagent type when the line names none.
 // The warm-up asks for one word and says the task follows, so the task runs as the fork's
 // first resumed round: Claude Code announces a resumed round's answer to the main loop,
 // and not the first answer of a fork a plugin spawned. A spawn answered `{deny}`, one
@@ -423,7 +424,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.10'
+const MOD_VERSION = '0.3.12'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -443,8 +444,6 @@ const LEG = 6
 const PLUGIN = 'moxi-turns'
 /** A fork's first round: one word, then its task comes as the first resumed round. */
 export const WARM_UP = 'Answer with only the word READY. Your real task comes in the next message.'
-/** What the session's agent list calls a fork the runner spawned. */
-const FORK_DESCRIPTION = 'subconscious'
 /** How long the runner waits for a fork's warm-up to complete. */
 const WARM_UP_WAIT_MS = 30_000
 /** How long the runner waits for a fork's round to complete when its line sets no bound. */
@@ -490,7 +489,7 @@ const REPORT_COMMAND_RE = /^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+'[^']*'[ \t]*
 const TOOL_KINDS = new Set(['read', 'search', 'edit'])
 export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
 /** The argument a headless session's endpoint is spawned with, after its command. */
-export const GUARDS_ONLY = '--guards-only'
+export const HEADLESS = '--headless'
 /** Question mode's table id: a headless session drops it from any table that holds it. */
 const QUESTION_MODE_ID = 'turns.question-mode'
 /** Every fact on: what stands in for a record that is missing or can't be used. */
@@ -769,7 +768,7 @@ async function contextAsk($: Dollar, body: Json, boundMs: number): Promise<Json 
 
 /** Keeps one hook's time and sends the samples a minute after the first of a batch. */
 function sample($: Dollar, event: string, ms: number): void {
-  if (ended || headless === true || !Number.isFinite(ms) || ms < 0) return
+  if (ended || !Number.isFinite(ms) || ms < 0) return
   if (samples.length >= HOOK_TIMES_MAX) samples.shift()
   samples.push({ event, ms: Math.round(ms * 1000) / 1000 })
   if (samplesArmed) return
@@ -1270,12 +1269,13 @@ export function roundWaitMs(value: unknown): number {
  *  own turn.complete for the round. */
 export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[]; model?: string } = {}): Promise<void> {
   const lostBefore = (reason: string) => engine.report('fork.lost', { delivery, reason })
-  const description = opts.name !== undefined && opts.name !== '' ? opts.name : FORK_DESCRIPTION
+  const subagentType = opts.fresh === true ? 'general-purpose' : 'fork'
+  const description = opts.name !== undefined && opts.name !== '' ? opts.name : subagentType
   let agentId: string | undefined
   try {
     const r = opts.fresh === true
-      ? await engine.spawn({ subagentType: 'general-purpose', prompt: text, description, ...(opts.model ? { model: opts.model } : {}) })
-      : await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description })
+      ? await engine.spawn({ subagentType, prompt: text, description, ...(opts.model ? { model: opts.model } : {}) })
+      : await engine.spawn({ subagentType, prompt: WARM_UP, description })
     if (r.deny !== undefined) return lostBefore(`denied: ${r.deny}`)
     agentId = r.agentId
   } catch (err) {
@@ -1574,9 +1574,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
     void pump($)
-    // The gate needs the path only for the runner's own prompts, which a headless session
-    // never submits.
-    if (headless !== true) void writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
+    void writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
     return
   }
   if (hello === undefined) return
@@ -1740,8 +1738,8 @@ async function spawn($: Dollar): Promise<void> {
     endpointEnded($, 'no endpoint command')
     return
   }
-  // A headless session's endpoint serves the guards alone.
-  const argv = headless === true ? [...command, GUARDS_ONLY] : command
+  // A headless session's endpoint leaves question mode out of its table.
+  const argv = headless === true ? [...command, HEADLESS] : command
   void (async () => {
     let buf = ''
     try {
@@ -1780,7 +1778,7 @@ function takeDecision($: Dollar, isInteractive: unknown): ReadyFacts | null {
     const carried = isInteractive === undefined ? 'nothing' : JSON.stringify(isInteractive)
     log($, `session.start carried no boolean isInteractive (${carried}); the session counts as interactive`)
   }
-  if (headless) log($, 'session.start says the session is not interactive: a guards-only endpoint, and every hook but the guards passes')
+  if (headless) log($, 'session.start says the session is not interactive: a headless endpoint, with no question mode')
   return took
 }
 
@@ -1864,7 +1862,7 @@ async function keepRecord($: Dollar, facts: ReadyFacts): Promise<void> {
 /** The ready: keep its transcript path, wait at most 2 s for the first line (not when the endpoint has ended), write
  *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
-async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | null> {
+async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json | undefined | null> {
   await keepRecord($, facts)
   if (hello === undefined && !ended) await Promise.race([helloP, after($, HELLO_WAIT_MS)])
   if (hello === undefined || ended) return null
@@ -1873,13 +1871,15 @@ async function ready($: Dollar, facts: ReadyFacts): Promise<Json | undefined | n
   await writeSock($).catch(err => log($, `the mod.sock path was not written: ${String(err)}`))
   // A new session's context is not known until its first reading.
   contextTokens = null
-  return contextAsk($, { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }, hello.listenWaitMs + MARGIN_MS)
+  const body: Json = { event: 'ready', source: facts.source ?? null, session_id: facts.session_id, transcript_path: facts.transcript_path || null }
+  if (late) body.late = true
+  return contextAsk($, body, hello.listenWaitMs + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
- *  answer's context has nowhere to go and is dropped. */
+ *  ask says it is late; the answer's context has nowhere to go and is dropped. */
 async function lateReady($: Dollar, facts: ReadyFacts): Promise<void> {
-  if ((await ready($, facts)) === null) return
+  if ((await ready($, facts, true)) === null) return
   log($, `the ready context was dropped: SessionStart ran out its ${DECIDE_WAIT_MS / 1000} s hold before session.start`)
 }
 
@@ -2029,9 +2029,8 @@ let toolsStamped = false
 /** Whether `MOXI_TURNS_TOOLS` is a valid tool list naming `command:moxi turns report`. */
 let reportCommandListed = false
 /** Whether this session's launch stamped a run limit (`MOXI_TURNS_RUN_LIMIT`), read once
- *  at the first session.start. A stamped headless session reports its turn bounds to the
- *  guards-only endpoint so the guard can count from the turn's start, and a stamped
- *  session fails closed until its table holds `turns.run-limit`. */
+ *  at the first session.start. A stamped session fails closed until its table holds
+ *  `turns.run-limit`. */
 let runLimitStamped = false
 
 /** Whether `value`, the stamp's read, stamps a tool list: text that is not blank. */
@@ -2454,8 +2453,8 @@ export const register: Register = on => {
       await spawn($)
       await reading
       // Claude Code awaits the first session.start before the first prompt, so the late
-      // ready lands before turn one. A headless session makes no ready.
-      if (took !== null && headless !== true) await lateReady($, took)
+      // ready lands before turn one.
+      if (took !== null) await lateReady($, took)
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'session.start', hook)
@@ -2475,7 +2474,6 @@ export const register: Register = on => {
         // A hold that ran out passes with no context, whatever the decision is by now.
         if ((await hold($, facts, { skip })) === 'ran-out') return behind(hook, performance.now(), await next(e))
       }
-      if (headless === true) return behind(hook, performance.now(), await next(e))
       if (!spawned) await spawn($)
       const answer = await ready($, facts)
       return withContext(behind(hook, performance.now(), await next(e)), answer?.context)
@@ -2487,7 +2485,7 @@ export const register: Register = on => {
   on('classic.UserPromptSubmit', async ($, e, next) => {
     const hook = watch()
     try {
-      if (e.agent_id !== undefined || headless === true || hello === undefined || ended) return behind(hook, performance.now(), await next(e))
+      if (e.agent_id !== undefined || hello === undefined || ended) return behind(hook, performance.now(), await next(e))
       const w = win
       // turns' own entry hook: the bound is raised by this ask's bound while it runs.
       if (w !== null && turnOpen === null) arm($, w, IDLE_FAIL_MS + hello.promptWaitMs + MARGIN_MS)
@@ -2504,13 +2502,9 @@ export const register: Register = on => {
     try {
       // Only the main loop opens a turn: a subagent's or teammate's start (`agentId`)
       // leaves the open turn and its prompts as they are.
-      if (e.agentId === undefined && headless !== true) openList(e.text)
-      if (e.agentId !== undefined || ended || (headless === true && !runLimitStamped)) return behind(hook, performance.now(), await next(e))
+      if (e.agentId === undefined) openList(e.text)
+      if (e.agentId !== undefined || ended) return behind(hook, performance.now(), await next(e))
       turnOpen = e.turnId
-      if (headless === true) {
-        await reportAndWait($, 'turn.start', { turn_id: e.turnId })
-        return behind(hook, performance.now(), await next(e))
-      }
       steers = []
       if (pointed !== null && pointed.turnId === null) pointed.turnId = e.turnId
       stopTimer(win)
@@ -2534,12 +2528,8 @@ export const register: Register = on => {
         if (gate !== undefined) return behind(hook, performance.now(), await checkedForkTurn(gate, () => next(e)))
         return behind(hook, performance.now(), await next(e))
       }
-      if (ended || (headless === true && !runLimitStamped)) return behind(hook, performance.now(), await next(e))
+      if (ended) return behind(hook, performance.now(), await next(e))
       turnOpen = null
-      if (headless === true) {
-        await reportAndWait($, 'turn.complete', { turn_id: e.turnId, reason: e.reason, is_aborted: e.isAborted, answer: e.answer })
-        return behind(hook, performance.now(), await next(e))
-      }
       const mine = steers
       steers = []
       for (const delivery of await heldSteers($, mine)) {
@@ -2574,7 +2564,7 @@ export const register: Register = on => {
     const hook = watch()
     try {
       noteTasks(e.background_tasks)
-      if (e.agent_id !== undefined || headless === true || hello === undefined || ended) return behind(hook, performance.now(), await next(e))
+      if (e.agent_id !== undefined || hello === undefined || ended) return behind(hook, performance.now(), await next(e))
       const facts = {
         turn_id: turnOpen,
         session_id: e.session_id,
@@ -2611,7 +2601,7 @@ export const register: Register = on => {
         log($, 'the notice of a checked child fork is dropped: its report is placed by the endpoint')
         return { drop: 'moxi-turns: a checked child fork notice' }
       }
-      if (headless === true || e.isMeta === true) return behind(hook, performance.now(), await next(e))
+      if (e.isMeta === true) return behind(hook, performance.now(), await next(e))
       const p: Seen = { origin: typeof kind === 'string' ? kind : null, text: e.text, turnId: e.turnId ?? null, inFlight: true }
       waiting.push(p)
       if (p.turnId !== null && p.turnId === turnOpen) turnPrompts.push(p)
@@ -2666,8 +2656,6 @@ export const register: Register = on => {
       }
       const r = behind(hook, performance.now(), await next(e))
       if (own) return r
-      // A headless session asks no after-tool row; the guards' lines still go.
-      if (headless === true) return withLines(r, lines)
       return withLines(r, [...lines, ...(forks ? [] : await afterTool($, hook, e as Json, r))])
     } finally {
       if (!own) {
@@ -2720,11 +2708,9 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     const hook = watch()
     try {
-      if (headless !== true) {
-        const reading = e as unknown as Json
-        noteContext(reading)
-        if (e.changed.includes('context') || e.changed.includes('rateLimits')) postUsage($, reading)
-      }
+      const reading = e as unknown as Json
+      noteContext(reading)
+      if (e.changed.includes('context') || e.changed.includes('rateLimits')) postUsage($, reading)
       return behind(hook, performance.now(), await next(e))
     } finally {
       timeHook($, 'session.measure', hook)

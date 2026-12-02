@@ -114,6 +114,7 @@ class Found:
     failed: bool | None
     snippet: str
     every_word: bool
+    held_in: str = "live"
 
 
 @dataclass
@@ -143,6 +144,7 @@ class _Candidate:
     writer: str | None
     failed: bool | None
     text: str
+    held_in: str = "live"
 
 
 @dataclass(frozen=True)
@@ -252,21 +254,23 @@ def _filters(query: Query, *, table: str, with_state: bool,
 def _candidates(conn, expr: str, filters: Mapping[str, search._Filters]):
     """Every candidate holding `expr`, rows and tails together, newest first."""
     parts, params = [], []
+    held = "coalesce(r.held_in, 'live')" if index.has_held_in(conn) else "'live'"
     for table, filt in filters.items():
         fts = f"{table}_fts"
         if table == "rows":
-            cols = "r.agent_id, r.label, r.time, r.kind, r.writer, NULL"
+            cols = f"r.agent_id, r.label, r.time, r.kind, r.writer, NULL, {held}"
         else:
-            cols = f"NULL, r.label, r.time, '{search.RESULT}', NULL, r.failed"
+            cols = f"NULL, r.label, r.time, '{search.RESULT}', NULL, r.failed, {held}"
         parts.append(f"SELECT '{table}', r.id, r.harness, r.session_id, {cols}, r.text "
                      f"FROM {fts} JOIN {table} AS r ON r.id = {fts}.rowid "
                      f"WHERE {fts} MATCH ? AND {filt.where()}")
         params += [expr, *filt.params]
     sql = " UNION ALL ".join(parts) + " ORDER BY 7 DESC, 1 DESC, 2 DESC"
-    for (table, rid, harness, sid, agent, label, at, kind, writer, failed,
+    for (table, rid, harness, sid, agent, label, at, kind, writer, failed, held_in,
          text) in conn.execute(sql, params):
         yield _Candidate(table, rid, harness, sid, agent, label, at, kind, writer,
-                         None if failed is None else bool(failed), text or "")
+                         None if failed is None else bool(failed), text or "",
+                         str(held_in or "live"))
 
 
 def _count(conn, filters: Mapping[str, search._Filters], hidden: _Hidden) -> int:
@@ -384,7 +388,8 @@ class _Walk:
             out.append((key, Found(harness=cand.harness, session_id=cand.session_id,
                                    agent_id=cand.agent_id, time=cand.time, label=cand.label,
                                    kind=cand.kind, writer=cand.writer, failed=cand.failed,
-                                   snippet=got.snippet, every_word=every_word)))
+                                   snippet=got.snippet, every_word=every_word,
+                                   held_in=cand.held_in)))
         return out
 
     def ranked(self, probe: _Probe) -> tuple[list[Found], bool]:

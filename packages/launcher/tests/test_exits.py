@@ -348,27 +348,21 @@ def test_a_person_at_the_pane_holds(conn):
     assert (result.data["outcome"], result.run.word) == ("held", "person")
 
 
-def mark_recall_fork(conn, monkeypatch):
-    stamp = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
-    conn.execute("UPDATE launches SET env_json = ?, fork_of = ? WHERE request_id = 'r1'",
-                 (json.dumps({stamp: "recall-1"}), OTHER))
-    memory = SimpleNamespace(ok=True, api=SimpleNamespace(SUBCONSCIOUS_FORK_ENV=stamp))
-    load = fork.moxi_modules.load
-    monkeypatch.setattr(fork.moxi_modules, "load",
-                        lambda name, *a, **k: memory if name == "memory" else load(
-                            name, *a, **k))
+def mark_callers_child(conn):
+    conn.execute("UPDATE launches SET child = 'chat-recall' WHERE request_id = 'r1'")
+    conn.commit()
 
 
-def test_recent_client_activity_does_not_hold_a_recall_fork(conn, monkeypatch):
-    mark_recall_fork(conn, monkeypatch)
+def test_recent_client_activity_does_not_hold_a_callers_child(conn):
+    mark_callers_child(conn)
     pane = SimpleNamespace(pane_id="%9", pane_in_mode=False,
                            client_activity=time.time() - 5, pane_activity=None)
     result = go(conn, slots_api=FakeSlots(ended=True, pane=pane))
     assert result.data["outcome"] == "exited"
 
 
-def test_an_open_turn_still_holds_a_recall_fork(conn, monkeypatch):
-    mark_recall_fork(conn, monkeypatch)
+def test_an_open_turn_still_holds_a_callers_child(conn):
+    mark_callers_child(conn)
     session = FakeSession(facts_seq=[facts(turn_open=True)])
     result = go(conn, session=session)
     assert (result.data["outcome"], result.run.word) == ("held", "turn")

@@ -63,7 +63,7 @@ def _interface():
 class Memory:
     """The provider's state for one connector process. `gate` opens each call's
     redaction; `searcher` keyword arguments (`sessions`, `clock`) go to
-    `search_memory`'s work and `recaller` ones (`budget_s`, `spawn`) to `recall`'s (a
+    `search_memory`'s work and `recaller` ones (`budget_s`, `launcher`) to `recall`'s (a
     test hands in its own)."""
 
     def __init__(self, api, *, gate: Gate | None = None,

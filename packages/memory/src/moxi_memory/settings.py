@@ -7,9 +7,7 @@ again whenever it changed, so an edit takes effect at the next read.
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `harnesses`
 names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.sets`
-names at least one set, `subconscious.limit_s` is 1 to `LIMIT_S_MAX` (so a round's bound,
-`limit_s` plus 30 s, stays inside turns' longest timer), the counts in `FLOORS` are at
-least their floor, `subconscious.fork_commands` names no empty command, and the chat
+names at least one set, the counts in `FLOORS` are at least their floor, and the chat
 recall's counts lie in their ranges (`RANGES`).
 
 memory reads no environment variable of its own. Its folders move with the core's root
@@ -32,16 +30,12 @@ SCHEMA_RESOURCE = "settings.toml"
 
 #: The harnesses memory can index, by sessions' names for them.
 HARNESSES = ("claude", "codex", "opencode")
-#: The longest `subconscious.limit_s` the check takes, in seconds.
-LIMIT_S_MAX = 3600
 #: The least each of these counts may be.
-FLOORS = {"subconscious.limit_s": 1, "subconscious.max_tools": 1,
-          "subconscious.max_rounds": 1, "subconscious.on_demand_per_prompt": 0,
-          "recall.max_points": 1, "recall.prefetch_hits": 0}
+FLOORS = {"recall.max_points": 1, "recall.prefetch_hits": 0}
 
 #: The inclusive range each of the chat recall's counts may take.
-RANGES = {"subconscious.chat.running_max": (1, 5),
-          "subconscious.chat.drop_after_s": (60, 86400)}
+RANGES = {"recall.chat.running_max": (1, 5),
+          "recall.chat.drop_after_s": (60, 86400)}
 
 _schema: Schema | None = None
 
@@ -90,18 +84,10 @@ def _check(settings, file) -> None:
         if settings[key] < floor:
             raise ConfigError(file, key, f"is {settings[key]}, below {floor}",
                               f"give a whole number of {floor} or more")
-    if settings["subconscious.limit_s"] > LIMIT_S_MAX:
-        raise ConfigError(file, "subconscious.limit_s",
-                          f"is {settings['subconscious.limit_s']}, above {LIMIT_S_MAX}",
-                          f"give a number of seconds from 1 to {LIMIT_S_MAX}, such as 60")
     for key, (low, high) in RANGES.items():
         if not low <= settings[key] <= high:
             raise ConfigError(file, key, f"is {settings[key]}, outside {low} to {high}",
                               f"give a whole number from {low} to {high}")
-    commands = settings["subconscious.fork_commands"]
-    if any(not c.split() for c in commands):
-        raise ConfigError(file, "subconscious.fork_commands", "holds an empty command",
-                          "give each command as its program and words, such as grep")
 
 
 def layout():
@@ -122,5 +108,5 @@ def cache_dir(env: Mapping[str, str] | None = None) -> Path:
     return layout().cache_dir(env)
 
 
-__all__ = ["MODULE", "HARNESSES", "LIMIT_S_MAX", "FLOORS", "RANGES", "schema", "read", "check_text",
+__all__ = ["MODULE", "HARNESSES", "FLOORS", "RANGES", "schema", "read", "check_text",
            "layout", "state_dir", "cache_dir"]

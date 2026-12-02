@@ -2737,9 +2737,7 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
     run_tick(usage)
     settled = find("j")
     assert settled.state == "done"
-    from moxi_launcher import api
-
-    monkeypatch.setattr(api, "end_headless", lambda *a, **kw: pytest.fail("ended again"))
+    monkeypatch.setattr(queue, "end_tree", lambda *a, **kw: pytest.fail("ended again"))
     conn = store.connect()
     try:
         assert queue.end_run(conn, stale) == "its run had already ended"

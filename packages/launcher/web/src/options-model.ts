@@ -322,7 +322,7 @@ export function drawnField(field: PanelField, value: FormValue): FieldDescriptor
   if (picksOnly(field)) {
     out.type = "enum";
     out.values = ["", ...offered];
-  } else if (offered.length > 0 && !isListField(field) && field.optional_value !== true) {
+  } else if (offered.length > 0 && !isListField(field) && field.optional_value !== true && field.needs_absent !== true) {
     const line = `Offered: ${offered.join(", ")}`;
     out.note = said(field.note) !== "" ? `${field.note}; ${line}` : line;
   }
@@ -380,11 +380,13 @@ export function withOption(options: Readonly<Record<string, FormValue>>, field: 
 }
 
 /** The values set in the panel whose rows the panel still draws, as after another
- * harness's form is read or the button is set to launch in a place of another `mode`. */
+ * harness's form is read or the button is set to launch in a place of another `mode`,
+ * less any row whose value the launch target fixes (`fixed`). */
 export function keptOptions(options: Readonly<Record<string, FormValue>>,
-                            fields: readonly PanelField[], mode?: Mode): Record<string, FormValue> {
+                            fields: readonly PanelField[], mode?: Mode,
+                            fixed: ReadonlySet<string> = new Set()): Record<string, FormValue> {
   const names = new Set(panelFields(fields, mode).map((field) => field.name));
-  return Object.fromEntries(Object.entries(options).filter(([name]) => names.has(name)));
+  return Object.fromEntries(Object.entries(options).filter(([name]) => names.has(name) && !fixed.has(name)));
 }
 
 // --- what was changed ----------------------------------------------------------------------

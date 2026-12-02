@@ -1,0 +1,268 @@
+"""A child launched by a caller (`launch_child`) and its report read back through turns
+(`wait_report`)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+from moxi import proc
+
+from moxi_launcher import api, caller, children, first, presets, store
+
+turns = first.turns_api(quiet=True)
+if turns is None:
+    pytest.skip("turns is not installed", allow_module_level=True)
+
+REPORT_ENV = turns.REPORT_ENV
+PARENT_SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+CHILD_SID = "9a8b7c6d-1111-4222-8333-444455556666"
+
+#: A chat recall as memory ships it: a fresh headless child with the caller's prompt as
+#: its context, reporting to its caller.
+RECALL = """
+[child.recall]
+start = "fresh"
+context = "prompt"
+target = ["headless"]
+brief = "Find what the chat needs."
+hold_cap_s = 90
+lifetime = "until-report"
+
+[child.recall.report]
+to = "caller"
+tries = 2
+nothing_found = "NOTHING"
+"""
+
+
+def write(text: str) -> Path:
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    return file
+
+
+def every(_name: str) -> bool:
+    return True
+
+
+class Launched:
+    """`api.launch`, recorded: answers a started launch, or `exit_code` and `reason`."""
+
+    def __init__(self, exit_code=0, reason=None, error=None):
+        self.exit_code, self.reason, self.error = exit_code, reason, error
+        self.requests: list = []
+
+    def __call__(self, request, env=None):
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return api.LaunchResult(request_id=request.request_id, harness="claude",
+                                target=request.typed["target"],
+                                state="started" if not self.exit_code else "failed",
+                                exit_code=self.exit_code, session_id=CHILD_SID,
+                                reason=self.reason)
+
+
+def launch(name="recall", **kw):
+    launched = kw.pop("launch", None) or Launched()
+    got = caller.launch_child(name, text=kw.pop("text", "what did we pick for the cache?"),
+                              cwd="/work", launch=launched, available=every, **kw)
+    return got, launched
+
+
+def test_a_fresh_caller_child_launches_headless_with_its_duty_and_context():
+    write(RECALL)
+    got, launched = launch()
+    [request] = launched.requests
+    assert got.invocation and got.end is None and got.request_id == request.request_id
+    assert request.typed["target"] == "headless" and request.cwd == "/work"
+    assert request.typed["brief"] == ("Context from the session that started you:\n"
+                                      "what did we pick for the cache?\n\n"
+                                      "Find what the chat needs.")
+    assert request.wall_clock_s == 90
+    mark = request.child
+    assert (mark.of, mark.name, mark.lifetime) == ("", "recall", "until-report")
+    duty = json.loads(mark.stamps[REPORT_ENV])
+    assert (duty["target"], duty["parent"], duty["invocation"]) == (
+        "caller", None, got.invocation)
+    assert (duty["tries"], duty["nothing_found"]) == (2, "NOTHING")
+
+
+def test_defaults_change_a_callers_child_and_turn_it_on_for_no_launch():
+    write(RECALL + '\n[defaults.child.recall]\nmodel = "haiku"\nhold_cap_s = 30\n')
+    got, launched = launch()
+    [request] = launched.requests
+    assert request.typed["model"] == "haiku" and request.wall_clock_s == 30
+    assert got.end is None
+    plain = presets.resolve(presets.Request(cwd="/work"), presets=presets.read(),
+                            available=every)
+    assert plain.children == ()
+
+
+def test_a_caller_childs_row_reads_kind_child_with_no_parent(tmp_path):
+    with contextlib.closing(store.connect()) as conn:
+        row = store.insert(conn, request_id="r1", by="memory", harness="claude",
+                           target="headless", cwd="/work", values={}, argv=["claude"],
+                           env={}, posture="operator", session_id=CHILD_SID,
+                           child_of=None, child="recall",
+                           lifetime="until-report").row
+    assert row.kind == "child" and row.child_of is None
+
+
+@pytest.mark.parametrize("start, to, lifetime", [
+    ("fork", "caller", "until-report"), ("fresh", "parent", "until-report"),
+    ("fresh", "caller", "with-parent")])
+def test_a_child_that_needs_a_parent_is_refused_with_none(start, to, lifetime):
+    write(f'[child.recall]\nstart = "{start}"\ntarget = ["headless"]\nbrief = "b"\n'
+          f'lifetime = "{lifetime}"\n'
+          f'[child.recall.report]\nto = "{to}"\n')
+    code = "child-no-parent"
+    launched = Launched()
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(launch=launched)
+    assert caught.value.code == code and launched.requests == [], caught.value.problem
+
+
+def test_a_child_reporting_to_its_parent_is_refused_with_a_parent_too():
+    write(RECALL.replace('to = "caller"', 'to = "parent"'))
+    with contextlib.closing(store.connect()) as conn:
+        store.insert(conn, request_id="p1", by="someone", harness="claude", target="slot",
+                     cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                     session_id=PARENT_SID, identity="lead")
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(parent=PARENT_SID)
+    assert caught.value.code == "child-key" and "caller or nowhere" in caught.value.problem
+
+
+def test_an_unknown_child_is_refused():
+    write(RECALL)
+    with pytest.raises(children.ChildRefused) as caught:
+        launch("nothing")
+    assert caught.value.code == "unknown-child"
+
+
+def test_a_declining_brief_ends_declined_with_nothing_launched(monkeypatch):
+    write(RECALL)
+    monkeypatch.setattr(children, "build_brief",
+                        lambda child, facts: children.Brief(children.DECLINED))
+    got, launched = launch()
+    assert (got.end, got.exit_code, got.invocation is not None) == ("declined", 0, True)
+    assert launched.requests == []
+
+
+def test_the_brief_builder_is_given_the_callers_text(monkeypatch):
+    write(RECALL)
+    seen = []
+    monkeypatch.setattr(children, "build_brief", lambda child, facts: seen.append(
+        facts) or children.Brief(children.BUILT, "built"))
+    launch(text="the chat's prompt")
+    [facts] = seen
+    assert (facts.prompt, facts.caller_text, facts.session) == (
+        "the chat's prompt", "the chat's prompt", None)
+
+
+@pytest.mark.parametrize("launched", [
+    Launched(error=api.Refusal("target", "no room here", "wait")),
+    Launched(exit_code=1, reason="the harness did not start"),
+])
+def test_a_refused_or_failed_launch_ends_launch_failed(launched):
+    write(RECALL)
+    got, _ = launch(launch=launched)
+    assert got.end == "launch-failed" and got.exit_code == 1 and got.invocation
+
+
+# -- wait_report ----------------------------------------------------------------------------
+
+
+class FakeTurns:
+    """turns' kept ends of a caller's child, by invocation."""
+
+    REPORT_ENV = REPORT_ENV
+    Duty = turns.Duty
+
+    def __init__(self, kept=None):
+        self.kept = dict(kept or {})
+        self.acks: list = []
+
+    def kept_report(self, invocation, *, session_id):
+        return self.kept.get((invocation, session_id))
+
+    def ack(self, invocation, *, session_id):
+        self.acks.append((invocation, session_id))
+        return self.kept.pop((invocation, session_id), None) is not None
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def child_row(*, request_id="c1", invocation="inv-1", target="caller", pid=None):
+    duty = json.dumps({"invocation": invocation, "child": "recall", "target": target,
+                       "parent": None})
+    with contextlib.closing(store.connect()) as conn:
+        row = store.insert(conn, request_id=request_id, by="memory", harness="claude",
+                           target="headless", cwd="/work", values={}, argv=["claude"],
+                           env={REPORT_ENV: duty}, posture="operator",
+                           session_id=CHILD_SID, child="recall",
+                           lifetime="until-report").row
+        if pid is not None:
+            ident = proc.identity(pid)
+            store.set_state(conn, request_id, "started", pid=pid,
+                            pid_started=ident.started)
+    return row
+
+
+def wait(fake, request_id="c1", timeout_s=5.0):
+    clock = Clock()
+    return caller.wait_report(request_id, timeout_s=timeout_s, turns=fake, clock=clock,
+                              sleep=clock.sleep)
+
+
+@pytest.mark.parametrize("end, text", [("passed", "found it"), ("nothing-found", None),
+                                       ("failed", None), ("child-gone", None)])
+def test_a_kept_end_is_read_and_acked(end, text):
+    child_row(pid=os.getpid())
+    fake = FakeTurns({("inv-1", CHILD_SID): {"end": end, "reason": None, "text": text,
+                                             "child": "recall", "settled_at": "t"}})
+    got = wait(fake)
+    assert (got.outcome, got.text, got.invocation, got.request_id) == (
+        end, text, "inv-1", "c1")
+    assert fake.acks == [("inv-1", CHILD_SID)]
+    assert wait(fake).outcome == "pending"
+
+
+def test_a_child_still_running_at_the_timeout_is_pending():
+    child_row(pid=os.getpid())
+    got = wait(FakeTurns(), timeout_s=1.0)
+    assert got.outcome == "pending" and got.invocation == "inv-1"
+
+
+def test_a_launch_ended_with_no_kept_end_is_child_gone():
+    child_row()
+    with contextlib.closing(store.connect()) as conn:
+        store.set_state(conn, "c1", "failed", reason="spawn-failed")
+    assert wait(FakeTurns()).outcome == "child-gone"
+
+
+@pytest.mark.parametrize("target", ["parent", None])
+def test_a_launch_no_callers_child_is_refused(target):
+    child_row(target=target or "")
+    with pytest.raises(caller.NotACallerChild):
+        wait(FakeTurns())
+
+
+def test_an_unknown_launch_is_refused():
+    with pytest.raises(caller.NotACallerChild):
+        wait(FakeTurns(), request_id="nothing")

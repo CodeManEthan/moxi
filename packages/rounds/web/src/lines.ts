@@ -169,15 +169,20 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
   })}</div>`;
 }
 
-/** The styles of the lines, the labels over them and the board that scrolls them. The
+/** The styles of the lines, the labels over them and the board that holds them. The
  * board's grid has five columns: name, stage, rail, where it is and age. Every child of
- * the grid spans it as a `subgrid` row, so a line's cells sit in the board's columns. */
+ * the grid spans it as a `subgrid` row, so a line's cells sit in the board's columns.
+ * The name, stage and where-it-is columns share the board's width: each is as wide as its
+ * longest entry when they all fit, and otherwise narrower, down to its widest unbroken
+ * part, its longest entries then wrapping inside their lines. The board scrolls sideways
+ * only when even that is wider than it. */
 export const LINE_STYLES = css`
   /* The board's rail cells are 2 px narrower than a rail's own, so the full flow's board fits a
      desk-width page; its widest column label, commission, still clears its neighbours. */
   .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 54px; }
-  .inner { min-width: max-content; display: grid;
-           grid-template-columns: max-content max-content max-content minmax(max-content, 1fr) max-content; }
+  .inner { min-width: min-content; display: grid;
+           grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
+                                  minmax(min-content, max-content) minmax(max-content, 1fr); }
   .inner > * { grid-column: 1 / -1; }
   .labels, .line, .fold { display: grid; grid-template-columns: subgrid; align-items: center; }
   /* A round's box: its lines and folds, each a row of the board's grid inside it. */
@@ -190,30 +195,35 @@ export const LINE_STYLES = css`
             color: var(--moxi-text-dim); border-bottom: 1px solid var(--moxi-border); height: 26px; }
   .labels .cols { display: flex; }
   .labels .col { width: var(--moxi-rail-cell); text-align: center; flex: none; white-space: nowrap; }
-  .stagecell { box-sizing: border-box; padding: 0 4px; display: flex; gap: 6px; align-items: center;
-               white-space: nowrap; }
+  /* A cell's parts wrap onto a second row, each whole, when its column is narrower than
+     its text: the project under the round's name, the branch under the stage id. */
+  .stagecell { box-sizing: border-box; padding: 0 4px; display: flex; flex-wrap: wrap; gap: 0 6px;
+               align-items: center; align-content: center; white-space: nowrap; }
   .name { position: sticky; left: 0; z-index: 1; background: inherit; white-space: nowrap; padding: 0 8px 0 4px;
-          align-self: stretch; display: flex; align-items: center; }
+          align-self: stretch; display: flex; flex-wrap: wrap; column-gap: 6px; align-items: center;
+          align-content: center; }
   .labels .name { background: var(--moxi-bg); }
-  /* Where it is and the age take the width of their text and no more, so the full flow's
-     board fits a desk-width page; the rail's last half cell already sets where it is apart. */
-  .phrase { white-space: nowrap; padding-left: 6px; }
-  .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px; }
+  /* Where it is wraps between its codes, never inside one; the age takes the room left, at
+     the board's right edge. The rail's last half cell already sets where it is apart. */
+  .phrase { padding-left: 6px; }
+  .phrase .code { white-space: nowrap; }
+  .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px; white-space: nowrap; }
   /* A long name or branch on two lines: two 13 px lines inside the line's height. */
   .two { display: inline-flex; flex-direction: column; font-size: 13px; line-height: 16px; text-align: left; }
-  /* A board line is 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over its rail)
-     stays 5 px clear of the step words under the rail of the line above. */
-  .line { height: var(--board-line); background: var(--moxi-bg); --moxi-rail-bg: var(--moxi-bg); }
+  /* A board line is at least 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over
+     its rail) stays 5 px clear of the step words under the rail of the line above. A cell wrapped
+     onto more rows than the line holds makes the line taller. */
+  .line { min-height: var(--board-line); background: var(--moxi-bg); --moxi-rail-bg: var(--moxi-bg); }
   .line:hover { background: var(--moxi-bg-hover); --moxi-rail-bg: var(--moxi-bg-hover); }
   .line.open { background: var(--moxi-accent-soft); --moxi-rail-bg: var(--moxi-accent-soft); }
   .line .name button { font-size: 15px; }
-  .line .project { color: var(--moxi-text-dim); margin-left: 6px; }
+  .line .project { color: var(--moxi-text-dim); }
   moxi-ui-rail { flex: none; }
   .line .stagecell { font-size: 13px; }
-  .buildlink, .buildplain { display: inline-flex; gap: 6px; align-items: center; color: inherit; }
+  .buildlink, .buildplain { display: inline-flex; flex-wrap: wrap; gap: 0 6px; align-items: center; color: inherit; }
   .buildlink { text-decoration: underline; text-decoration-color: var(--moxi-text-dim); text-underline-offset: 2px; }
   .stagecell .stage { color: var(--moxi-text-dim); }
-  .cardlink { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; }
+  .cardlink { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; text-align: left; }
   .more { background: none; border: 0; padding: 0 2px; cursor: pointer; color: var(--moxi-text-dim); }
   .w-yours { font-weight: 600; }
   .w-bad { font-weight: 600; color: var(--moxi-state-failed); }

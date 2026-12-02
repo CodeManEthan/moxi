@@ -1,7 +1,8 @@
 """`moxi-turns-endpoint` as a process: its first line, its caller socket once it has the
 session id, and its life: it ends on its own SIGTERM, an EPIPE on its stdout
 or a change of parent, never on anything the runner says, and a hangup or an interrupt
-from a terminal does not end it. With `--guards-only` it serves the guards alone."""
+from a terminal does not end it. With `--headless` it is the same endpoint, its guards
+run nobody watching."""
 
 from __future__ import annotations
 
@@ -153,14 +154,17 @@ def test_a_broken_config_sends_one_failed_line(spawn, turns_env):
     assert p.wait(timeout=PROC_WAIT_S) == 2
 
 
-def test_guards_only_serves_the_guards_and_no_caller(spawn, turns_env):
+@pytest.mark.parametrize("flag", ["--headless", "--guards-only"])
+def test_headless_is_the_full_endpoint_with_its_guards_unwatched(spawn, turns_env, flag):
     from moxi_turns.guards import seen
 
     write_config(turns_env, "[guards]\nremoval = true\nquestion_mode = true\n")
-    p = spawn([*ENDPOINT, "--guards-only"])
+    p = spawn([*ENDPOINT, flag])
     first = _first(p)
     assert first["op"] == "hello" and first["pid"] == p.pid
+    assert "prompt_wait_ms" in first and "floors" in first
     # The child loads every installed module's guards; turns' are what this test sets.
+    # Nobody is there to answer a question, so question mode is left out.
     assert [e["id"] for e in first["guards"] if e["id"].startswith("turns.")] == [
         "turns.removal"]
     assert first["guards_ok"] is True and first["stand_in"] == []
@@ -171,18 +175,16 @@ def test_guards_only_serves_the_guards_and_no_caller(spawn, turns_env):
         "call": {"tool": "Bash", "input": {"command": "cd /tmp/x && rm -rf *"}},
         "guards": ["turns.removal"]})
     assert answer["ok"] and answer["deny"]
-    time.sleep(0.2)
-    assert turns.find(session_id="s-g") is None
+    # A caller finds it as any session.
+    assert _until(lambda: turns.find(session_id="s-g") is not None)
     p.send_signal(signal.SIGTERM)
     assert p.wait(timeout=PROC_WAIT_S) == 0
     assert not os.path.exists(os.path.dirname(first["mod_sock"]))
 
 
-def test_guards_only_with_a_broken_config_still_sends_its_table(spawn, turns_env):
-    write_config(turns_env, "[stop_handler]\nwait_ms = 'soon'\n[guards\n")
-    p = spawn([*ENDPOINT, "--guards-only"])
+def test_headless_with_a_broken_config_sends_one_failed_line(spawn, turns_env):
+    write_config(turns_env, "[stop_handler]\nwait_ms = 'soon'\n")
+    p = spawn([*ENDPOINT, "--headless"])
     first = _first(p)
-    assert first["op"] == "hello"
-    assert not [e for e in first["guards"] if e["id"].startswith("turns.")]
-    assert first["guards_ok"] is False
-    assert first["stand_in"] == ["removal", "no_nested_agents", "ask_step"]
+    assert first["op"] == "failed" and first["leg"] == leg.LEG and first["error"]
+    assert p.wait(timeout=PROC_WAIT_S) == 2

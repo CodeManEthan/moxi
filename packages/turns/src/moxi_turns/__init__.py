@@ -50,6 +50,11 @@ out of the harness. This package is turns' whole public API, the announcement's
     v = turns.wait_ref(ref, *, session_id, until="ended", timeout_s=None)
     turns.ack(ref, *, session_id)    # the same for a caller holding no Delivery, on the
                                      # live endpoint or turns' state folder
+    r = turns.kept_report(invocation, *, session_id)   # {end, reason, text, child,
+                              # settled_at} | None: the end a child reporting to its
+                              # caller kept for invocation, text the report when it
+                              # passed; None while none is kept; ack(invocation, ...)
+                              # removes it
 
     r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout_s=None,
                   stop_shells=False)              # Ran(new_session_id, shells) | Refused | Failed
@@ -144,7 +149,8 @@ from __future__ import annotations
 #: Each public name and the submodule that holds it.
 _WHERE = {
     "codex": "codex",
-    **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "Session",
+    **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report",
+                     "Session",
                      "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError"),
                     "client"),
     **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
@@ -176,7 +182,7 @@ _WHERE = {
 }
 
 __all__ = [
-    "find", "sessions", "wait_ready", "wait_ref", "ack", "codex", "codex_host_available", "opencode",
+    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex", "codex_host_available", "opencode",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
     "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",

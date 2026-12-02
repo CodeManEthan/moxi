@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { ROOT_ARGV as ROOT, world } from './world'
 import type { World } from './world'
-import { GUARDS_ONLY, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
+import { HEADLESS, NO_RUN_LIMIT_DENY, NO_TOOL_LIST_DENY, isReportCommand, runLimitDeny, toolListDeny, toolListStamped, toolsListReport, NO_TABLE_ASK_DENY, NO_TABLE_DENY, NO_TABLE_NESTED_DENY, NO_TABLE_REMOVAL_DENY, catchRefuses, catchRefusesAsk, coverAskDeny, coverDeny, decide, globRegex, noTableAskDeny, noTableDeny, noTableRefuses, parseLastTable, parseStandIn, parseTable } from '../hooks/register'
 import TABLE from './guard-cases'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -913,15 +913,15 @@ describe('a headless session', () => {
   const NESTED = entry('turns.no-nested-agents', { calls: ['Agent', 'Task'], who: 'agents', judge: false, deny: 'no subagents of subagents', on_error: 'deny' })
   const QUESTION = entry('turns.question-mode', { calls: ['AskUserQuestion'], wants: ['prompts'], on_error: 'deny', deadline_ms: 3000 })
 
-  test('spawns the endpoint guards-only and reads the record', async ($: E, on) => {
+  test('spawns the endpoint headless and reads the record', async ($: E, on) => {
     const w = world(on, { env: { MOXI_TURNS_GUARDS_SEEN: RECORD }, files: { [RECORD]: record({}) } })
     await headless($)
-    expect(GUARDS_ONLY).toBe('--guards-only')
-    expect(w.spawned).toEqual([[...ROOT, GUARDS_ONLY]])
+    expect(HEADLESS).toBe('--headless')
+    expect(w.spawned).toEqual([[...ROOT, HEADLESS]])
     expect(w.reads).toContain(RECORD)
   })
 
-  test('a stamped run limit reports a headless turn start and end', async ($: E, on) => {
+  test('a headless session reports its turn start and end', async ($: E, on) => {
     const w = world(on, { env: { MOXI_TURNS_RUN_LIMIT: '{"s":60,"calls":8}' } })
     await headless($)
     await w.hello({ guards: [] })

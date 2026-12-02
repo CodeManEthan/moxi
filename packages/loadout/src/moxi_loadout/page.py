@@ -28,6 +28,8 @@
     POST /api/replace     `moxi loadout install --replace ID [--user | --project P]`, as
                           the job the page names (202)
     POST /api/global-remove  `moxi loadout global remove`, as the job the page names (202)
+    POST /api/copy-back   `moxi loadout copy-back ID [--user | --project P]`, as the job the
+                          page names (202)
 
 **An act from the page does what the same verb does in the user's terminal, or refuses
 before writing.** Every act starts a page job (`moxi_loadout.pagejob`), which runs the
@@ -36,8 +38,8 @@ job's status path, `/api/job?job=<id>`. The page server's threads never install.
 reads run here, take no lock and bound every git call as the doctor does.
 
 `global mode off` is the same command as `global remove`, so the page reaches it only
-through `/api/global-remove`. That act and `/api/replace` carry a `job`, the id the page
-mints for each press, so a repeat of the press finds the job it started.
+through `/api/global-remove`. That act, `/api/replace` and `/api/copy-back` carry a `job`,
+the id the page mints for each press, so a repeat of the press finds the job it started.
 
 Every value that can hold a path carries a mark: a file or a target is `path`, and a
 sentence, a section's name or an item's source that can name a path is `redact`. Only the
@@ -414,6 +416,7 @@ PAGE = lb.Page(
              {"replace": lb.Field("string", max=PATH_MAX), "user": _USER, "project": _SECTION,
               "job": _JOB}),
         _act("/api/global-remove", "global_remove", {"job": _JOB}),
+        _act("/api/copy-back", "copy_back", {**_ID_BODY, "job": _JOB}),
     ),
 )
 

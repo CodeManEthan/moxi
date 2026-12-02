@@ -390,6 +390,7 @@ def test_each_hit_carries_its_fields_and_no_marks(db, clock):
     result, _ = search({"words": "deploy", "subagents": True})
     (hit,) = result.structured["hits"]
     assert hit == {"session": "s-9", "agent": "a-1", "harness": "codex",
+                   "held_in": "live",
                    "at": "2023-11-15T03:43:20+05:30",
                    "at_shown": moxi_times.moment(1_700_000_000.0),
                    "project": "widgets", "kind": "user", "writer": "unknown",

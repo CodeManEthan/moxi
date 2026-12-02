@@ -2,7 +2,8 @@
 
 The page server never runs an install on its own threads. Each act that writes the
 manifest or installs (`add`, `remove`, `enable`, `disable`, `global mode`, `global remove`,
-`install`) starts a process of its own, the runner:
+`install`), and `copy-back`, which writes into the loadout folder, starts a process of its
+own, the runner:
 
     python -P -m moxi_loadout.pagejob <job> <verb> [<argument>...]
 
@@ -63,8 +64,8 @@ JOBS = "jobs"
 KEEP_SECONDS = 24 * 3600
 #: How long a record with no pid yet reads as running, in seconds.
 START_GRACE = 10.0
-#: The verbs a page job runs: each that writes the manifest or installs.
-VERBS = frozenset({"install", "add", "remove", "enable", "disable", "global"})
+#: The verbs a page job runs: each that writes the manifest or installs, and `copy-back`.
+VERBS = frozenset({"install", "add", "remove", "enable", "disable", "global", "copy-back"})
 #: The line of a job that stopped before it wrote its end.
 INTERRUPTED = ("the job stopped before it finished (the browser shell stopped, the "
                "process was killed, or the machine restarted); run it again")

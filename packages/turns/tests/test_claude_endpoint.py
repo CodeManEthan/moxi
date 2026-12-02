@@ -495,7 +495,7 @@ def test_agents_judges_the_waiting_subagents_beside_the_ready_transcript(claude,
     s = turns.find(session_id="s-1")
     runner.agent_list = [
         {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"},
-        {"id": "fork", "type": "fork", "description": "subconscious", "status": "waiting"},
+        {"id": "fork", "type": "fork", "description": "recall", "status": "waiting"},
         {"id": "new", "type": "general-purpose", "description": "d", "status": "running"}]
     a = s.agents()                               # no transcript path yet: none judged
     assert [e.state for e in a.entries] == ["waiting", "waiting", "running"]
@@ -633,6 +633,19 @@ def test_context_asks_reach_the_listeners_and_a_clear_follows_the_id(claude):
     assert turns.find(session_id="s-2").dir == ep.dir
     assert [(type(e).__name__, e.source) for e in drain(events)] == [
         ("Ready", "startup"), ("Ready", "clear")]
+
+
+def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, monkeypatch):
+    from moxi_turns import report as turns_report
+
+    duty = turns_report.Duty(child="recall", parent=None, invocation="i7", target="caller")
+    monkeypatch.setenv(turns_report.REPORT_ENV, duty.stamp())
+    _, runner = claude()
+    late = runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                          "session_id": "s-1", "late": True})
+    assert "moxi turns report" not in (late.get("context") or "")
+    prompt = runner.post(leg.PATH_CONTEXT, {"event": "prompt", "text": "find it"})
+    assert "moxi turns report" in prompt["context"]
 
 
 def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):

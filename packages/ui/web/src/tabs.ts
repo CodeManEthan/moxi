@@ -38,18 +38,19 @@ const TAB_CSS = `
 .cell.gap::before { content: ""; position: absolute; left: -5px; top: 25%; bottom: 25%; width: 1px;
                     background: var(--moxi-border); }
 .tab { position: relative; display: flex; align-items: center; min-width: 0; flex: 1 1 auto; padding: 0 12px;
-       font-size: 14px; white-space: nowrap; color: var(--moxi-text-dim); cursor: pointer; border-radius: 4px 4px 0 0;
+       border: 1px solid var(--moxi-border); border-bottom: 0; border-radius: 4px 4px 0 0;
+       font-size: 14px; white-space: nowrap; color: var(--moxi-text-dim); cursor: pointer;
        outline: none; user-select: none; }
-:host([closable]) .tab { padding-right: 2px; font-size: var(--moxi-font-size-sm); }
+:host([closable]) .tab { padding-right: 32px; font-size: var(--moxi-font-size-sm); }
 .tab:hover { color: var(--moxi-text); }
 .tab:focus-visible { box-shadow: inset 0 0 0 2px var(--moxi-accent); }
-.tab[aria-selected="true"] { color: var(--moxi-text); font-weight: 600; }
+.tab[aria-selected="true"] { background: var(--moxi-bg); color: var(--moxi-text); font-weight: 600; }
 .cell.selected::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px;
                         border-radius: 2px; background: var(--moxi-accent); pointer-events: none; }
 .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.x { flex: none; align-self: center; display: inline-grid; place-items: center; width: 20px; height: 20px;
-     margin: 0 6px 0 4px; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit; font-size: 15px;
-     line-height: 1; color: var(--moxi-text-faint); cursor: pointer; }
+.x { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: inline-grid; place-items: center;
+     width: 20px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; font: inherit;
+     font-size: 15px; line-height: 1; color: var(--moxi-text-faint); cursor: pointer; }
 .x:hover { background: var(--moxi-bg-hover); color: var(--moxi-text); }
 .x:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 0; }
 [hidden] { display: none; }
@@ -60,7 +61,7 @@ const STRIP_CSS = `
 :host([hidden]) { display: none; }
 *, *::before, *::after { box-sizing: border-box; }
 .strip { display: flex; align-items: stretch; height: var(--moxi-tabs-height, 40px);
-         border-bottom: 1px solid var(--moxi-border); }
+         background: linear-gradient(var(--moxi-border), var(--moxi-border)) bottom / 100% 1px no-repeat; }
 .list { display: flex; align-items: stretch; flex: 0 1 auto; min-width: 0; gap: 2px; overflow-x: auto;
         overflow-y: hidden; scrollbar-width: thin; }
 /* Where tabs are scrolled out of sight, the edge on that side fades. A mask reads only

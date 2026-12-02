@@ -7,6 +7,11 @@ the harness appends complete lines, with the keeping `moxi_sessions.catalog` alr
 least recently read dropped. Claude Code keeps output in a separate temporary file,
 so the catalog copies an ended shell's tail into `shell-tails.jsonl` on the first read that
 can see it. Codex writes an ended shell's output into the rollout and needs no copy.
+
+A Cowork `audit.jsonl` reads as a transcript does, as the sessions reader maps it: a
+result's `tool_use_result` is its `toolUseResult`, a line with no `timestamp` takes its
+`_audit_timestamp`, and each subagent read from the log (by its `parent_tool_use_id`) is
+read and kept apart from the main session under `<path>#<agent id>`.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ from urllib.parse import unquote, urlparse
 from moxi import files
 from moxi.paths import Layout
 
-from . import catalog, claude, find as finding
+from . import catalog, claude, cowork, find as finding
 from .shape import CLAUDE, CODEX, OPENCODE
 from .source import Source
 
@@ -640,6 +645,28 @@ def _read_output(path_text: str | None, shell_id: str) -> tuple[str, bool, float
     return text, cut or start > 0, st.st_mtime_ns / 1_000_000_000
 
 
+def _key(source: Source) -> str:
+    """Where a source's read is kept: its path, or `<path>#<agent id>` for a subagent
+    read from a Cowork audit log, which shares the log's path."""
+    if source.agent_id is not None and cowork.is_audit_source(source):
+        return f"{source.path}#{source.agent_id}"
+    return source.path
+
+
+def _audit_entry(entry: dict[str, Any], agent_id: str | None) -> dict[str, Any] | None:
+    """An audit log line as its transcript line, or None when it belongs to another
+    agent: the main session takes lines with no `parent_tool_use_id`, a subagent those
+    naming its id."""
+    parent = entry.get("parent_tool_use_id")
+    if (parent if isinstance(parent, str) and parent else None) != agent_id:
+        return None
+    if "tool_use_result" in entry:
+        entry["toolUseResult"] = entry["tool_use_result"]
+    if claude.parse_timestamp(entry.get("timestamp")) is None:
+        entry["timestamp"] = entry.get("_audit_timestamp")
+    return entry
+
+
 class ShellCatalog:
     """Incremental shell reads and the kept Claude Code tails for one page process."""
 
@@ -654,13 +681,15 @@ class ShellCatalog:
         if source.harness == CODEX and source.path.endswith(".zst"):
             raise ValueError("compressed rollout")
         path = source.path
+        audit = cowork.is_audit_source(source)
+        key = _key(source)
         with open(path, "rb") as fh:
             st = os.fstat(fh.fileno())
             end = st.st_size
             stamp = (st.st_dev, st.st_ino, end, st.st_mtime_ns)
-            kept = self._kept.get(path)
+            kept = self._kept.get(key)
             if kept is not None and kept.stamp == stamp:
-                self._kept.move_to_end(path)
+                self._kept.move_to_end(key)
                 return kept.scan
             scan = None
             offset = 0
@@ -682,14 +711,16 @@ class ShellCatalog:
                 offset += len(line)
                 before = catalog._behind(before, line)
                 entry = claude.parse_line(line)
+                if entry is not None and audit:
+                    entry = _audit_entry(entry, source.agent_id)
                 if entry is not None:
                     scan.feed(entry)
             digest = catalog._digest(before)
         self.source_reads += 1
         self.source_bytes += offset - start
-        self._kept[path] = _Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset,
-                                 digest, scan)
-        self._kept.move_to_end(path)
+        self._kept[key] = _Kept(st.st_dev, st.st_ino, end, st.st_mtime_ns, offset,
+                                digest, scan)
+        self._kept.move_to_end(key)
         while len(self._kept) > catalog.OPENED_MAX:
             self._kept.popitem(last=False)
         return scan
@@ -767,9 +798,9 @@ class ShellCatalog:
             seen: set[str] = set()
             while queue:
                 item = queue.pop(0)
-                if item.path in seen:
+                if _key(item) in seen:
                     continue
-                seen.add(item.path)
+                seen.add(_key(item))
                 try:
                     scan = self._scan(item)
                 except (OSError, ValueError):
@@ -786,7 +817,7 @@ class ShellCatalog:
                 queue.extend(entry.source for entry in listing.entries)
                 if item.harness == CLAUDE:
                     # Claude Code's root listing already holds every nested agent.
-                    queue = [queued for queued in queue if queued.path not in seen]
+                    queue = [queued for queued in queue if _key(queued) not in seen]
             return ShellRead(tuple(entries), complete=complete)
 
 

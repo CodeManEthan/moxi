@@ -48,8 +48,8 @@ the bypass-prompt guard) are judged harder than the rest:
 
 - an entry of the three whose judge does not import has not loaded, so its break refuses
   the call whatever its `on_error`;
-- a runner made with `watched` false (a run nobody watches: the guards-only endpoint, a
-  Codex host with no window, the guards-only ping) gives the three's entries
+- a runner made with `watched` false (a run nobody watches: a headless Claude Code
+  endpoint, a Codex host with no window, the guards-only ping) gives the three's entries
   `on_error = "deny"`, so a judge that doesn't answer in time refuses the call.
 
 Such a runner also leaves question mode's entry out of its table:

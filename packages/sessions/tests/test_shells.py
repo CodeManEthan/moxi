@@ -20,6 +20,7 @@ from moxi_sessions.source import Source
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout
 from moxi_sessions.testing.claude import START as CLAUDE_START
 from moxi_sessions.testing.codex import START as CODEX_START
+from moxi_sessions.testing.cowork import CoworkAudit
 
 TASK = "ab33686742c5f21aa"
 PROCESS = "4242"
@@ -146,6 +147,56 @@ def test_claude_reads_subagent_shells_and_marks_the_agent(tmp_path):
         Source(CLAUDE, str(t.path), t.session_id))
     assert answer.complete and len(answer.entries) == 1
     assert answer.entries[0]["agent"] == "agent-a"
+
+
+def _audit_start(a: CoworkAudit, output: Path, task: str, *,
+                 agent: str | None = None, at: float | None = None) -> None:
+    [call] = a.assistant("running it", at=at, parent_tool_use_id=agent, tool_uses=[
+        ("Bash", {"command": "uv run pytest", "description": "Run tests",
+                  "run_in_background": True})])
+    a.tool_result(call, f"Command running in background with ID: {task}. Output is "
+                        f"being written to: {output}.",
+                  parent_tool_use_id=agent,
+                  tool_use_result={"backgroundTaskId": task, "stdout": "", "stderr": ""})
+
+
+def test_cowork_audit_log_shells_read_its_result_key_and_line_times(tmp_path):
+    output = tmp_path / f"{TASK}.output"
+    output.write_text("running\n", encoding="utf-8")
+    a = CoworkAudit(tmp_path / "cowork")
+    a.init()
+    a.user("go")
+    started = 1_700_000_100.0
+    _audit_start(a, output, TASK, at=started)
+    path = a.write()
+
+    answer = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl")).read_session(
+        Source(CLAUDE, str(path), a.session_id))
+    assert answer.complete
+    [shell] = answer.entries
+    assert (shell["id"], shell["agent"], shell["status"]) == (TASK, None, "open")
+    assert shell["command"] == "uv run pytest"
+    assert shell["started_at"] == started
+    assert shell["tail"] == "running\n"
+
+
+def test_cowork_audit_subagent_shells_are_read_apart_from_the_main_session(tmp_path):
+    a = CoworkAudit(tmp_path / "cowork")
+    a.init()
+    a.user("go")
+    [task_call] = a.assistant("asking a helper", tool_uses=[("Task", {"prompt": "test"})])
+    a.user("test", parent_tool_use_id=task_call, use_desktop_id=False)
+    _audit_start(a, tmp_path / "child.output", "child", agent=task_call)
+    _audit_start(a, tmp_path / "main.output", "main")
+    path = a.write()
+
+    catalog = ShellCatalog(store=ShellTailStore(tmp_path / "tails.jsonl"))
+    answer = catalog.read_session(Source(CLAUDE, str(path), a.session_id))
+    assert answer.complete
+    assert sorted((e["id"], e["agent"]) for e in answer.entries) == [
+        ("child", task_call), ("main", None)]
+    again = catalog.read_session(Source(CLAUDE, str(path), a.session_id))
+    assert again.entries == answer.entries
 
 
 def test_tail_is_last_bytes_from_a_line_and_replaces_bad_utf8():

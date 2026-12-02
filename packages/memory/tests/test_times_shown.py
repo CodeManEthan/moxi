@@ -97,7 +97,6 @@ def test_the_doctor_says_an_unfinished_rebuild_in_the_settings(far, monkeypatch)
     clock_name, text = far
     for name in ("comms", "launcher", "notes"):
         monkeypatch.setattr(links, name, lambda: links.Link(links.NONE, reason="no"))
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [])
     ingest.run("walk", launcher=links.Link(links.NONE), then=lambda args: None)
     conn = state.connect()
     try:
@@ -179,7 +178,7 @@ def recalls_today(monkeypatch, now: float) -> tuple[str, float]:
     from moxi_memory.connector import recall
 
     cut = []
-    monkeypatch.setattr(recall, "_settings", lambda env: {"subconscious.chat.enabled": False})
+    monkeypatch.setattr(recall, "_settings", lambda env: {"recall.chat.enabled": False})
     monkeypatch.setattr(recall_chat, "started_since", lambda at: cut.append(at) or 2)
     text = recall.status_row({}, now=now)[2]
     return text, cut[0]

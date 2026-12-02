@@ -53,6 +53,11 @@ parent session that launched it as a child (`moxi_launcher.children`), `launches
 the name it runs under, and `launches.lifetime`, when it ends; all three null on every
 other row and on every row made before version 8.
 
+Schema version 9 adds `queue_bases`, the run queue's fork-base registry
+(`queue_store`): one row per base build, keyed by rotation entry, work and the
+repository's canonical Git common directory, with the generation it was built for, why
+it was built, its state (`building`, `ready`, `failed`) and the base job and session.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -408,9 +413,32 @@ ALTER TABLE launches ADD COLUMN lifetime TEXT;
 CREATE INDEX launches_child_of ON launches(child_of);
 """
 
+SCHEMA_9 = """
+CREATE TABLE queue_bases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9)
 
 
 class TooLarge(store.StoreError):
@@ -547,14 +575,15 @@ class LaunchRow:
     def kind(self) -> str:
         """The launch's kind, the first of `KINDS` that holds: `fork` for a launch that
         forked another session (`fork_of` set), since it copies that session's whole
-        transcript; `child` for a fresh child launch (`child_of` set and no `fork_of`);
+        transcript; `child` for a fresh child launch (`child_of` set, or the `child` name
+        alone for a child a caller launched with no parent, and no `fork_of`);
         `scratch` when it works in a scratch folder, whatever its preset;
         `seat` for a seat preset; `project` when it names a project, by a project preset
         or a project key; else `one-off`. Scratch comes before the presets so that a seat
         launched in a scratch folder, as a test tool does, reads as scratch."""
         if self.fork_of:
             return "fork"
-        if self.child_of:
+        if self.child_of or self.child:
             return "child"
         if self.values.get("scratch"):
             return "scratch"

@@ -85,6 +85,15 @@ label = "Park waits for each session to be quiet"
 group = "Waits"
 unit = "seconds"
 
+[child.end_grace_s]
+type = "int"
+default = 15
+doc = "How long a child session still in its turn gets to end after it is asked to, before its process tree is ended, in seconds."
+read = "use"
+label = "A child still in its turn gets"
+group = "Waits"
+unit = "seconds"
+
 [runs.keep_days]
 type = "int"
 default = 30
