@@ -55,7 +55,8 @@ runs, and its harness store column is `command`.
 the newest ended one. An id no job holds is kept unbound and read again at each tick.
 `--again JOB` copies an ended job's brief and settings, its harness list in its order
 included, and lays the flags given over them (a `--harness` given replaces the whole
-list); its `after` bindings, declaration and walk rank are not copied.
+list); its `after` bindings, declaration, walk rank and fork-base build (a base
+job's `base`) are not copied.
 
 `move_first` gives waiting, held or continuing jobs ranks that put them ahead of the
 other jobs in their walk group, in the order named. With `clear`, it removes their ranks
@@ -100,8 +101,9 @@ COMMAND_TAKES_NO = {
 #: The settings not built yet, by their flag.
 NOT_YET = {"run_limit_s": "--run-limit-s",
            "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
-#: Settings an `--again` copy leaves behind: they belong to the job they were given to.
-NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from")
+#: Settings an `--again` copy leaves behind: they belong to the job they were given to
+#: (`base` to the fork-base build a base job ran for).
+NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from", "base")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The names Windows keeps for devices: no file or folder may be one of them, with or
 #: without an extension, in any case.

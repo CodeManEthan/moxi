@@ -458,6 +458,22 @@ def test_a_base_job_walks_at_the_place_of_the_job_that_made_it(world):
         find("a").seq]
 
 
+def test_an_again_copy_of_a_base_job_is_an_ordinary_job(world):
+    world.write()
+    for job_id in "abcdef":
+        world.add(job_id)
+    run()
+    base = base_job()
+    finish(base, "left")
+    run(T0 + timedelta(seconds=60))
+    assert find(base.job_id).state == "failed"
+    said = queue.add(queue.Asked(again=base.job_id, job_id="again",
+                                 caller_cwd=str(world.root)))
+    copy = find(said.data["job"]["job_id"])
+    assert "base" not in copy.settings and copy.cwd == str(world.repo)
+    assert copy.work == "check" and copy.settings.get("again_of") == base.job_id
+
+
 def test_a_base_job_never_continues(world):
     world.write()
     for job_id in "abcdef":
