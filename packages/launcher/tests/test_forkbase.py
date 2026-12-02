@@ -210,9 +210,10 @@ def test_a_table_reads_with_its_defaults(world):
 
 @pytest.mark.parametrize(("over", "key", "code"), [
     ({"work": "draft"}, "fork_base[0].work", "fork-base-work"),
-    ({"ref": "refs/heads/nowhere"}, "fork_base[0].ref", "fork-base-ref"),
-    ({"brief_file": "/no/such/brief.md"}, "fork_base[0].brief_file", "bad-value"),
-    ({"inputs": ["/no/such/input.md"]}, "fork_base[0].inputs", "bad-value"),
+    ({"ref": "-x"}, "fork_base[0].ref", "bad-value"),
+    ({"repo": "relative/repo"}, "fork_base[0].repo", "bad-value"),
+    ({"brief_file": "brief.md"}, "fork_base[0].brief_file", "bad-value"),
+    ({"inputs": ["input.md"]}, "fork_base[0].inputs", "bad-value"),
     ({"max_age_s": 0}, "fork_base[0].max_age_s", "bad-value"),
     ({"min_jobs": 1}, "fork_base[0].min_jobs", "bad-value"),
     ({"min_jobs": 21}, "fork_base[0].min_jobs", "bad-value"),
@@ -223,7 +224,47 @@ def test_each_bad_table_value_is_refused(world, over, key, code):
     world.write(table=world.table(**over))
     found = presets.read()
     problems = rotation.check_entry(rotation.entries(found)[0], found)
-    assert [(p.key, p.code) for p in problems] == [(key, code)]
+    assert [(p.key, p.code, p.level) for p in problems] == [(key, code, presets.ERROR)]
+
+
+@pytest.mark.parametrize(("over", "key", "code"), [
+    ({"ref": "refs/heads/nowhere"}, "fork_base[0].ref", "fork-base-ref"),
+    ({"repo": "/no/such/repo"}, "fork_base[0].repo", rotation.UNREADABLE),
+    ({"brief_file": "/no/such/brief.md"}, "fork_base[0].brief_file", rotation.UNREADABLE),
+    ({"inputs": ["/no/such/input.md"]}, "fork_base[0].inputs", rotation.UNREADABLE),
+])
+def test_a_table_whose_files_or_ref_cant_be_read_now_is_a_warning(world, over, key, code):
+    world.write(table=world.table(**over))
+    found = presets.read()
+    problems = rotation.check_entry(rotation.entries(found)[0], found)
+    assert [(p.key, p.code, p.level) for p in problems] == [(key, code, presets.WARNING)]
+    assert "start fresh" in problems[0].problem
+
+
+@pytest.mark.parametrize("lost", ["input", "brief", "repo", "ref"])
+def test_a_table_that_cant_be_read_at_tick_time_sends_only_its_jobs_fresh(world, lost):
+    world.write()
+    for job_id in "abcdef":
+        world.add(job_id)
+    world.add("other", work="build")  # a work no table serves
+    if lost == "input":
+        world.rule.unlink()
+    elif lost == "brief":
+        world.brief_file.unlink()
+    elif lost == "repo":
+        world.write(table=world.table(repo=str(world.root / "gone")))
+    else:
+        world.write(table=world.table(ref="refs/heads/gone"))
+    done = run()
+    assert base_job() is None
+    other = find("other")
+    assert other.state == "running" and "fresh_because" not in other.last_run
+    a = find("a")
+    assert a.state == "running" and a.entry == "c1"
+    [why] = a.last_run["fresh_because"]
+    assert why and why != "another repository"
+    assert any(line.startswith("fork base c1/check in ") and why in line
+               for line in done.lines)
 
 
 def test_only_an_in_rotation_claude_headless_entry_takes_a_table(world):

@@ -1528,7 +1528,10 @@ Only an in-rotation Claude entry with the `headless` target takes a table
 must be one the entry accepts; `repo` a readable folder, the base's own place; `brief_file`
 and each input readable files; `ref` a ref that names a commit in `repo`
 (`fork-base-ref`); `max_age_s` a positive number of seconds; `min_jobs` 2 to 20 (default
-6); `builds_per_day` 1 to 96 (default 8). The brief holds only the reading and setup
+6); `builds_per_day` 1 to 96 (default 8). A table written wrong refuses its entry. A
+folder, file or ref that can't be read now (moved, removed, or a git read that fails) is
+a warning (`fork-base-unreadable`, `fork-base-ref`): the entry keeps its work, the
+table's jobs start fresh naming why, and the tick's output says so. The brief holds only the reading and setup
 common to every job of that work; the queue appends the inputs to read and the ask to
 write `state: done`.
 

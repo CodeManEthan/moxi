@@ -36,7 +36,9 @@ in any 24 hours, 1 to 96, default 8). Only an in-rotation Claude entry with the
 builds and serves the bases.
 
 `check(presets)` checks every entry and `check_entry` one; each problem is a
-`presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work.
+`presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work;
+a fork-base table whose files or ref can't be read now is a warning, and its jobs start
+fresh naming why.
 `save` and `remove` write one entry through the presets file's locked writer, keeping
 every other byte; `moxi launcher presets set|remove rotation NAME` runs them.
 
@@ -75,6 +77,9 @@ BUILDS_PER_DAY = (1, 96)
 BUILDS_PER_DAY_DEFAULT = 8
 #: How long a fork-base table's `ref` may take to resolve, in seconds.
 REF_WAIT_S = 10.0
+#: The warning code of a fork-base table's `repo`, `brief_file` or input that can't be
+#: read now.
+UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
 LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
 #: The targets a queued run may take.
@@ -353,12 +358,15 @@ def check_entry(item: Entry, found: presets.Presets, *,
 
 
 def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
-    """The problems of `item`'s fork-base tables: not a list of tables, an unknown key,
-    an entry that is not an in-rotation Claude entry with the headless target
-    (`fork-base-entry`), a work the entry does not accept, a `repo`, `brief_file` or
-    input that is not a readable folder or file, a `ref` that does not resolve in `repo`
-    (`fork-base-ref`), a number out of range, and a second table for one repository and
-    work (`fork-base-twice`)."""
+    """The problems of `item`'s fork-base tables. Errors, which refuse the entry: not a
+    list of tables, an unknown key, an entry that is not an in-rotation Claude entry with
+    the headless target (`fork-base-entry`), a work the entry does not accept, a `repo`,
+    `brief_file` or input that is not an absolute path, a `ref` that is no ref's name, a
+    number out of range, and a second table for one repository and work
+    (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
+    jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
+    or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
+    (`fork-base-ref`)."""
     where, value = item.where, item.values.get("fork_base")
     out: list[Problem] = []
     if not isinstance(value, list) or not all(isinstance(b, Mapping) for b in value):
@@ -372,8 +380,13 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
     seen: dict[tuple[str, str], int] = {}
     for n, table in enumerate(value):
         def bad(key: str, problem: str, hint: str, code: str = "bad-value",
-                n: int = n) -> None:
-            out.append(Problem(where, f"fork_base[{n}].{key}", problem, hint, code))
+                n: int = n, level: str = ERROR) -> None:
+            out.append(Problem(where, f"fork_base[{n}].{key}", problem, hint, code,
+                               level))
+
+        def gone(key: str, problem: str, hint: str, code: str = UNREADABLE) -> None:
+            bad(key, problem + "; the table's jobs start fresh until it is",
+                hint, code, level=WARNING)
 
         for key in table:
             if key not in FORK_BASE_KEYS:
@@ -386,30 +399,40 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
             bad("work", f"the entry does not accept the work {work!r}",
                 "add it to the entry's accepts", "fork-base-work")
         repo = table.get("repo")
-        repo_ok = isinstance(repo, str) and os.path.isabs(repo) and os.path.isdir(repo) \
-            and os.access(repo, os.R_OK)
-        if not repo_ok:
-            bad("repo", f"repo is {repo!r}, not a readable folder's absolute path",
+        repo_ok = False
+        if not _absolute(repo):
+            bad("repo", f"repo is {repo!r}, not a folder's absolute path",
                 "name a worktree of the repository the base reads")
-        for key in ("brief_file",):
-            if not _readable_file(table.get(key)):
-                bad(key, f"{key} is {table.get(key)!r}, not a readable file's absolute "
-                    "path", "name the base's own brief")
+        elif not (os.path.isdir(repo) and os.access(repo, os.R_OK)):
+            gone("repo", f"repo {repo} is not a readable folder",
+                 "name a worktree of the repository the base reads")
+        else:
+            repo_ok = True
+        brief_file = table.get("brief_file")
+        if not _absolute(brief_file):
+            bad("brief_file", f"brief_file is {brief_file!r}, not a file's absolute path",
+                "name the base's own brief")
+        elif not _readable_file(brief_file):
+            gone("brief_file", f"brief_file {brief_file} is not a readable file",
+                 "name the base's own brief")
         inputs = table.get("inputs", [])
         if not isinstance(inputs, list):
             bad("inputs", f"inputs is {inputs!r}, not a list of files",
                 "write inputs = [\"/absolute/file\"]")
         else:
             for path in inputs:
-                if not _readable_file(path):
-                    bad("inputs", f"input {path!r} is not a readable file's absolute path",
+                if not _absolute(path):
+                    bad("inputs", f"input {path!r} is not a file's absolute path",
                         "name each file the base reads by its absolute path")
+                elif not _readable_file(path):
+                    gone("inputs", f"input {path} is not a readable file",
+                         "name each file the base reads by its absolute path")
         ref = table.get("ref")
         if not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
             bad("ref", f"ref is {ref!r}", "name a ref such as refs/heads/main")
         elif repo_ok and ref_commit(str(repo), ref) is None:
-            bad("ref", f"ref {ref} does not name a commit in {repo}",
-                "name a ref the repository has", "fork-base-ref")
+            gone("ref", f"ref {ref} does not name a commit in {repo}",
+                 "name a ref the repository has", "fork-base-ref")
         age = table.get("max_age_s")
         if not _whole(age) or age <= 0:
             bad("max_age_s", f"max_age_s is {age!r}, not a positive whole number of "
@@ -431,6 +454,10 @@ def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
                     "fork-base-twice")
             seen.setdefault(key, n)
     return out
+
+
+def _absolute(path: object) -> bool:
+    return isinstance(path, str) and os.path.isabs(path)
 
 
 def _readable_file(path: object) -> bool:
@@ -685,7 +712,8 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
 
 
 __all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS", "KEYS",
-           "LIMIT_KEYS", "MIN_JOBS", "MIN_JOBS_DEFAULT", "REF_WAIT_S", "ForkBase",
+           "LIMIT_KEYS", "MIN_JOBS", "MIN_JOBS_DEFAULT", "REF_WAIT_S", "UNREADABLE",
+           "ForkBase",
            "fork_base", "fork_base_problems", "ref_commit", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
            "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",

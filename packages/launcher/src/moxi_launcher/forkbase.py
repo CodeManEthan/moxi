@@ -254,10 +254,14 @@ class Bases:
         return self._unavailable  # type: ignore[return-value]
 
     def table_now(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
-        """The table's key and generation now, or why it can't be read."""
+        """The table's key and generation now, or why it can't be read, said once a tick
+        on the tick's lines."""
         mark = (item.name, table.work)
         if mark not in self._tables:
-            self._tables[mark] = self._read_table(item, table)
+            now = self._tables[mark] = self._read_table(item, table)
+            if isinstance(now, str):
+                self.tick.lines.append(f"fork base {item.name}/{table.work} in "
+                                       f"{table.repo}: {now}; its jobs start fresh")
         return self._tables[mark]
 
     def _read_table(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
