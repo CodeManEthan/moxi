@@ -2,6 +2,23 @@
 
 ## 0.1.5 (unreleased)
 
+- A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
+  refused `not-yet`: a later firing hands the running child its brief through turns as
+  its next turn, carrying the firing's invocation when the child reports to its parent,
+  and the child's report duty moves to it when that turn starts; a child that reports to
+  no one takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched
+  anew. `launch_child` refuses one with no parent (`child-no-parent`). A subagent child
+  ends with its round, so one left at `with-parent` is refused `not-yet`: it sets
+  `lifetime = "until-report"`.
+- A session's start context names each child on for its launch with `trigger = "none"`,
+  a line apiece, with `moxi launcher child NAME "<text>"`, the command that starts it.
+- `fork.recall_fork` is removed: a launch that carries memory's old recall fork stamp is
+  an ordinary launch to park, restore, crash discovery and exit. A caller's child
+  launched with no parent counts as a child session there (`fork.child_launch` reads its
+  `child` mark as well as `child_of`): park leaves it alone, restore drops its entry and
+  crash discovery settles its slot. Park's line for a child reads `a child session, which
+  the launcher ends; left alone`.
+
 - Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
@@ -14,9 +31,14 @@
   runs only this way; a fork, or a child that reports to a parent, is refused with no
   parent. Its `[defaults.child.NAME]` turns it on for no launch and changes only the
   keys `launch_child` launches it with.
+- Interface 5 adds `alive(session_id)`: whether a session still runs, True or False for
+  the launch that holds the id (the newest that resumed it), read from the launch log and
+  the process table, and None when no launch holds it.
 - A child preset's `headless` target is built: a session child runs in the first place
   of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
-  run and headless elsewhere. A headless child is ended through its process tree.
+  run and headless elsewhere. A headless child that claimed its turns endpoint gets
+  `child.end_grace_s` to end on its own before its process tree is ended; one that never
+  claimed it is ended through its process tree at once.
 - The launcher ends a process tree with the core's `moxi.proc.end_tree`; its own copy is
   gone.
 - Interface 4's headless resume and end are removed: `continue_headless`, `run_log`,
@@ -37,6 +59,11 @@
   not expand the tilde.
 - The doctor warns when a launcher catalog has no harness-table row with a program or
   tool mark, and the shipped catalogs are checked against the core's built-in rows.
+- The `subconscious` and `subconscious_route` rows are retired: memory's subconscious is
+  its child preset (`--child subconscious`). Setting either row is refused with that
+  hint, and a stored launch with one replays without it. A launch no longer stamps
+  `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
+  is gone, since nothing of the launcher needs memory now.
 
 ## 0.1.4 (unreleased)
 

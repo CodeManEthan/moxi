@@ -157,10 +157,8 @@ _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: the page's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
-#: `not-yet`, naming the value.
-NOT_YET: Mapping[str, frozenset] = MappingProxyType({
-    "lifetime": frozenset({"with-parent"}),
-})
+#: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
+NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
 #: A child's name, as comms' sender form takes a word: lower-case letters and digits,
 #: starting with a letter.
 NAME_FORM = re.compile(r"[a-z][a-z0-9]*")
@@ -587,6 +585,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         if settings[key] in values_not_yet:
             refuse("not-yet", f"{key} = {settings[key]!r} is not built yet",
                    _hint_leave_out(name))
+    if not reads_refused("route", "lifetime") and settings["route"] == "subagent" \
+            and settings["lifetime"] == "with-parent":
+        refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
+               "route, whose child ends with its round",
+               "set lifetime = \"until-report\", or route = \"session\"")
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":
         refuse("child-needs", f"child.{name} runs as a subagent, and {harness} offers "

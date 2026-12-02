@@ -101,7 +101,7 @@ describe('the fork', () => {
     const s = stand()
     const done = s.fork()
     await s.settle()
-    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'subconscious' }])
+    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'fork' }])
     expect(s.reports).toEqual([{ kind: 'fork.started', delivery: 'd1', agent_id: 'f1' }])
     expect(s.sends).toEqual([])
     expect(heldFork(s.forks, 'f1')).toBe(true)
@@ -402,8 +402,8 @@ describe('the fork line through the runner', () => {
     await start($)
     await w.hello()
     w.spawnAnswer = { deny: 'too many agents' }
-    await w.line({ op: 'fork', delivery: 'd1', text: 'recall' })
-    expect(w.spawns).toEqual([{ tool: 'Agent', subagent_type: 'fork', prompt: WARM_UP, description: 'subconscious', run_in_background: true }])
+    await w.line({ op: 'fork', delivery: 'd1', text: 'recall', name: 'recall' })
+    expect(w.spawns).toEqual([{ tool: 'Agent', subagent_type: 'fork', prompt: WARM_UP, description: 'recall', run_in_background: true }])
     expect(forkReports(w)).toEqual([{ kind: 'fork.lost', delivery: 'd1', reason: 'denied: too many agents' }])
   })
 
@@ -530,6 +530,22 @@ describe('a child fork', () => {
     await s.end('f1', 'two points')
     await done
     expect(s.reports.at(-1)).toMatchObject({ kind: 'fork.done', answer: 'two points' })
+  })
+
+  test('a request that names nothing labels the agent with its subagent type', async () => {
+    const s = stand()
+    const forked = s.forkOpts('d1', 'recall', { name: '' })
+    await s.settle()
+    expect(s.spawns).toEqual([{ subagentType: 'fork', prompt: WARM_UP, description: 'fork' }])
+    await s.end('f1', 'READY')
+    await s.end('f1', 'two points')
+    await forked
+    const t = stand()
+    const fresh = t.forkOpts('d2', 'fresh task', { fresh: true })
+    await t.settle()
+    expect(t.spawns).toEqual([{ subagentType: 'general-purpose', prompt: 'fresh task', description: 'general-purpose' }])
+    await t.end('f1', 'fresh answer')
+    await fresh
   })
 
   test('a fresh subagent spawns a general subagent with its task and no warm-up', async () => {

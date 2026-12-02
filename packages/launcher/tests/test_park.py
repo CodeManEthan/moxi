@@ -23,8 +23,6 @@ from moxi_launcher.relaunch import Result
 TESTS = Path(__file__).resolve().parent
 SID3 = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 SID5 = "6a1d4b2f-8a54-4d9f-8f1b-2e3c4d5e6f70"
-#: memory's fork stamp, which a recall's slot fork carries.
-FORK_ENV = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
 SETTINGS = {"park.wait_s": 300, "relaunch.person_s": 120, "relaunch.dialog_s": 60}
 
 
@@ -226,16 +224,25 @@ def test_runs_the_launcher_did_not_launch_and_sessions_outside_slots_are_listed(
                             "nothing to park")
 
 
-def test_a_recalls_slot_fork_is_neither_reserved_nor_exited(conn, rig):
+def test_a_callers_child_with_no_parent_is_neither_reserved_nor_exited(conn, rig):
     launch_row(conn, "r3", SID3)
-    launch_row(conn, "f5", SID5, slot="5", env={FORK_ENV: "recall-1"})
-    rig.plan(slots={"3": running("r3"), "5": running("f5")})
+    launch_row(conn, "c5", SID5, slot="5", child="chat-recall", lifetime="until-report")
+    rig.plan(slots={"3": running("r3"), "5": running("c5")})
     exits = Exits(rig)
     result = go(conn, exits)
     assert result.exit_code == 0 and exits.calls == [SID3]
     assert [c["slot"] for c in rig.calls("hold")] == [3]
     assert [e.slot for e in store.open_entries(conn)] == [3]
-    assert f"slot 5: {SID5}: {park.RECALL_FORK}" in result.lines
+    assert f"slot 5: {SID5}: {park.CHILD}" in result.lines
+
+
+def test_a_launch_with_memorys_old_fork_stamp_is_parked_as_any_other(conn, rig):
+    launch_row(conn, "f5", SID5, slot="5", env={"MOXI_MEMORY_SUBCONSCIOUS_FORK": "r-1"})
+    rig.plan(slots={"5": running("f5")})
+    exits = Exits(rig)
+    result = go(conn, exits)
+    assert result.exit_code == 0 and exits.calls == [SID5]
+    assert [e.slot for e in store.open_entries(conn)] == [5]
 
 
 def test_a_child_sessions_slot_is_neither_reserved_nor_exited(conn, rig):

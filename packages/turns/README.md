@@ -361,6 +361,12 @@ registers in `moxi.turns.report_routes` (comms, for a session child), all before
 goes through. A report that is exactly the nothing-found text is accepted and only
 logged.
 
+A child that lives with its parent owes one report per firing. A later firing is handed
+in as a turn of its own carrying its invocation id (`Session.deliver(text,
+invocation=...)`): the endpoint puts the duty line ahead of the brief, and when that turn
+starts the duty moves to the new invocation, with a fresh check and tries. The grant is
+the launch's, so the same sending name posts each report.
+
 A child may report to its caller instead (the stamp's target `caller`, with no parent
 needed): a module that launched it with no session of its own. Then nothing travels: the
 child's endpoint keeps the invocation itself and, before the stop goes through, writes its

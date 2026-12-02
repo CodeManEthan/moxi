@@ -359,8 +359,8 @@ to stop rings, set comms' `ring_chat` to false.
 
 ### memory's `recall`
 
-memory's `connector` extra also serves `recall`, a chat's subconscious, which is not a
-read tool. While memory's `subconscious.chat.enabled` is on (it is off by default), each
+memory's `connector` extra also serves `recall`, a chat's recall, which is not a
+read tool. While memory's `recall.chat.enabled` is on (it is off by default), each
 call with words starts an agent on your machine that spends tokens on your account: the
 launcher's `chat-recall` child preset, which memory ships, launched headless through the
 launcher with the chat's words and context as its context. It reads your notes folders

@@ -169,7 +169,7 @@ def test_adding_a_rule_error_beside_a_bad_key_is_refused():
     assert text() == original
     with pytest.raises(presets.Unsaved):
         presets.save_child(presets.ChildTable.definition("a"),
-                           {"lifetime": "with-parent"},
+                           {"context": "prompt"},
                            available=every)
     assert text() == original
 
@@ -185,7 +185,7 @@ def test_adding_a_rule_error_beside_a_missing_from_is_refused():
     assert text() == original
     with pytest.raises(presets.Unsaved):
         presets.save_child(presets.ChildTable.definition("a"),
-                           {"lifetime": "with-parent"},
+                           {"context": "prompt"},
                            available=every)
     assert text() == original
 
@@ -514,7 +514,7 @@ def test_generated_child_fields_mark_not_yet_values_and_hide_from_on_attachments
     lifetime = next(field for field in fields["definition_fields"]
                     if field["name"] == "lifetime")
     assert context["not_yet"] == []
-    assert lifetime["not_yet"] == ["with-parent"]
+    assert lifetime["not_yet"] == []
     assert "from" not in {field["name"] for field in fields["attachment_fields"]}
     assert {field["name"] for field in fields["report_fields"]} >= {"to", "references"}
 

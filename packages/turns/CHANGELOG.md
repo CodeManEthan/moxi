@@ -2,6 +2,14 @@
 
 ## 0.2.11 (unreleased)
 
+- Claude's runner labels a fork in the agent list with the name its request gives, and
+  with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
+  names none, where it said `subconscious`. The runner is 0.3.12.
+- A reporting child that lives with its parent takes each later brief as a turn of its
+  own: `deliver` takes `invocation`, the endpoint puts the duty line ahead of the text,
+  and the child's report duty moves to that invocation when its turn starts, with a
+  fresh check and tries. An earlier invocation still open then ends `failed`.
+
 - A reporting child is told that its report is checked when it stops: the duty line says
   so, and `moxi turns report` answers `report held: the check runs when you stop. Stop
   now.` in place of `held for check`, which children read as a failure and resent.

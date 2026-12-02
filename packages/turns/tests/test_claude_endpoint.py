@@ -495,7 +495,7 @@ def test_agents_judges_the_waiting_subagents_beside_the_ready_transcript(claude,
     s = turns.find(session_id="s-1")
     runner.agent_list = [
         {"id": "old", "type": "general-purpose", "description": "d", "status": "waiting"},
-        {"id": "fork", "type": "fork", "description": "subconscious", "status": "waiting"},
+        {"id": "fork", "type": "fork", "description": "recall", "status": "waiting"},
         {"id": "new", "type": "general-purpose", "description": "d", "status": "running"}]
     a = s.agents()                               # no transcript path yet: none judged
     assert [e.state for e in a.entries] == ["waiting", "waiting", "running"]

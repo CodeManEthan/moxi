@@ -407,7 +407,7 @@ Params are an object; a missing optional param takes its default. In short:
 | `facts` | `{}` | `<facts>` |
 | `agents` | `{}` | `<agents>` |
 | `shells` | `{}` | `{entries, complete, at}` |
-| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?}` | `{delivery, ref, result?}` |
+| `deliver` | `{text, ref?, only_if_idle?, if_turn_number?, refuse_draft?, refuse_agents?, keep?, invocation?}` | `{delivery, ref, result?}` |
 | `steer` | `{text, ref?}` | `{delivery, ref, result?}` |
 | `fork` | `{text, by, ref?, keep?, round_timeout_ms?, name?, fresh?, report?}` | `{delivery, ref, result?}` |
 | `fork.continue` | `{delivery, text, ref?, keep?, round_timeout_ms?}` | `{delivery, ref, result?}` |
@@ -490,7 +490,13 @@ or null), `refuse_draft` and `refuse_agents` (booleans), all three valid only be
 `only_if_idle: true`; `by` (a non-empty string, or null), the module that asked; `senders`
 (a list of non-empty strings, default empty), the names the text speaks for; `keep`
 (boolean, default false; true needs a `ref` and the `keep` capability): the delivery's end
-is kept until the caller acks its `ref` (see `ack`).
+is kept until the caller acks its `ref` (see `ack`); `invocation` (an invocation id), on a
+session stamped with a report duty (`MOXI_TURNS_REPORT`): the text is a later brief of a
+child that lives with its parent, for the firing that minted the id. The endpoint puts the
+child's duty line ahead of the text, and when the turn the delivery opens starts (its
+prompt, or its tie), the duty moves to that invocation, with a fresh candidate and tries;
+an earlier invocation still open then ends `failed`. A session with no report duty refuses
+it as invalid params.
 
 `by` and `senders` change nothing about how the delivery goes in. The endpoint hands them
 to the session's `prompt` listeners on the prompt the delivery raises, as `delivery_by`
@@ -548,7 +554,8 @@ required); `ref`; `keep`, as `deliver`'s; `round_timeout_ms`, a number of millis
 0 and at most 2147483647 (about 24.8 days, the longest timer a runner keeps), or null: how
 long the harness's half waits for the fork's answer to its task before the fork reads
 `lost` `gone`. Absent or null, the harness's half waits its own default (120 s on Claude
-Code). `name` labels the agent in the session's agent list; `fresh` starts a subagent
+Code). `name` labels the agent in the session's agent list (absent, Claude Code's runner
+labels it with its subagent type); `fresh` starts a subagent
 with no context instead of a fork; `report`, a child fork's check (`invocation`,
 `fields`, `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`),
 makes the endpoint check each round's answer before it is returned, a refusal going
