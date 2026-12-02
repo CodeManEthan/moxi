@@ -664,7 +664,7 @@ def test_the_recipients_own_turn_hands_it_over_and_handled_settles_it(rig):
     assert payload["message_id"] == mid and payload["held"] is True
     assert held_of(rig) == {mid}, "the row stays until the adapter names it handled"
     line = frame_line(payload)
-    assert re.search(r"\[held\] sent (\w{3} \d{2} )?\d{2}:\d{2}", line), line
+    assert re.search(r"\[held\] sent .+, waited", line), line
     reviewer.on_turn_boundary()                 # the idle flush injects it
     assert "when you are next" in reviewer.injected[-1]
     send_turn(reviewer, handled=[mid])

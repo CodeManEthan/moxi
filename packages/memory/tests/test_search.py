@@ -460,14 +460,15 @@ def test_a_scratch_session_is_found_only_with_scratch_in_every_tier():
     assert {h.tier for h in api.search("ocelot", scratch=True).hits} == {1}
 
 
-def test_a_fork_session_is_found_only_with_forks_in_every_tier():
+@pytest.mark.parametrize("kind", ["fork", "child"])
+def test_a_fork_or_child_session_is_found_only_with_forks_in_every_tier(kind):
     t = claude(1)
     t.user("quokka prompt")
     call = t.request().tool_use("Bash", {"command": "ls"})
     t.tool_result(call, "quokka output")
     t.assistant("quokka answer")
     t.write()
-    run(kinds={t.session_id: "fork"}, config=config(**{"index.include_subagents": True}))
+    run(kinds={t.session_id: kind}, config=config(**{"index.include_subagents": True}))
     assert api.search("quokka", results=True).hits == ()
     assert api.search("quokka", results=True).rows == 0
     assert api.search("quokka", results=True, scratch=True).hits == ()

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import { setHarnessNames } from "../src/harness-names.ts";
 import {
   agentsLines, BOX_NOT_KNOWN, COPY_ID, detailsLine, EMPTY_BOX, LABELS, NOT_KNOWN, nowLine, openedOf, promptBoxLine,
@@ -10,12 +12,10 @@ import { DRAFT_NOT_SENT } from "../src/rows-model.ts";
 
 setHarnessNames({ claude: "Claude Code", codex: "Codex", opencode: "OpenCode" });
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  seconds: (at) => new Date(at * 1000).toISOString().slice(11, 19),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-18";
+/** Noon on `TODAY`, UTC: the moment the times are worded against. */
+const NOW = Date.parse(`${TODAY}T12:00:00Z`) / 1000;
 const at = (hhmmss, day = TODAY) => Date.parse(`${day}T${hhmmss.length === 5 ? `${hhmmss}:00` : hhmmss}Z`) / 1000;
 
 const ID = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -32,14 +32,14 @@ const agent = (extra) => ({ id: "a1", kind: "subagent", state: "running", final:
                             description: null, parent_id: null, ...extra });
 
 test("Now: working and idle, with and without a since-time, and turn 0 left off", () => {
-  assert.equal(nowLine(session({ facts: facts({ turn_open: true, turn_started_at: at("18:52") }) }), TODAY, UTC),
+  assert.equal(nowLine(session({ facts: facts({ turn_open: true, turn_started_at: at("18:52") }) }), NOW, UTC),
                "working on turn 4 since 18:52");
-  assert.equal(nowLine(session({ facts: facts({ turn_open: true }) }), TODAY, UTC), "working on turn 4");
-  assert.equal(nowLine(session({ ended_at: at("17:35") }), TODAY, UTC), "idle since 17:35 · turn 4");
-  assert.equal(nowLine(session(), TODAY, UTC), "idle · turn 4");
-  assert.equal(nowLine(session({ facts: facts({ turn_number: 0 }) }), TODAY, UTC), "idle since 08:20");
-  assert.equal(nowLine(session({ facts: facts({ turn_number: 0, ready: null }) }), TODAY, UTC), "idle");
-  assert.equal(nowLine(session({ facts: null }), TODAY, UTC), null);
+  assert.equal(nowLine(session({ facts: facts({ turn_open: true }) }), NOW, UTC), "working on turn 4");
+  assert.equal(nowLine(session({ ended_at: at("17:35") }), NOW, UTC), "idle since 17:35 · turn 4");
+  assert.equal(nowLine(session(), NOW, UTC), "idle · turn 4");
+  assert.equal(nowLine(session({ facts: facts({ turn_number: 0 }) }), NOW, UTC), "idle since 08:20");
+  assert.equal(nowLine(session({ facts: facts({ turn_number: 0, ready: null }) }), NOW, UTC), "idle");
+  assert.equal(nowLine(session({ facts: null }), NOW, UTC), null);
 });
 
 test("Agents: each entry with busy in the text colour, and not known when the list is not whole", () => {
@@ -74,7 +74,7 @@ test("Prompt box: draft not sent, empty, or not known for each draft case, only 
   ];
   for (const [name, read, words] of cases) {
     assert.equal(promptBoxLine(session({ facts: read })), words, name);
-    const opened = JSON.stringify(openedOf(session({ facts: read }), "/home/u", TODAY, UTC));
+    const opened = JSON.stringify(openedOf(session({ facts: read }), "/home/u", NOW, UTC));
     assert.doesNotMatch(opened, /"may hold a draft"/, name);
   }
   assert.equal(BOX_NOT_KNOWN, "not known · it could not be read, so it may hold a draft");
@@ -83,9 +83,9 @@ test("Prompt box: draft not sent, empty, or not known for each draft case, only 
 });
 
 test("Session: the harness, the start and the folder in ~ form", () => {
-  assert.equal(sessionLine(session(), "/home/u", TODAY, UTC), "Claude Code · started today 08:20 · ~/work/kestrel-web");
-  assert.equal(sessionLine(session({ harness: "", started: null, cwd: null }), "/home/u", TODAY, UTC), "unknown harness");
-  assert.equal(sessionLine(session({ harness: "codex" }), null, TODAY, UTC),
+  assert.equal(sessionLine(session(), "/home/u", NOW, UTC), "Claude Code · started today 08:20 · ~/work/kestrel-web");
+  assert.equal(sessionLine(session({ harness: "", started: null, cwd: null }), "/home/u", NOW, UTC), "unknown harness");
+  assert.equal(sessionLine(session({ harness: "codex" }), null, NOW, UTC),
                "Codex · started today 08:20 · /home/u/work/kestrel-web");
   assert.equal(tildeForm("/home/u", "/home/u/"), "~");
   assert.equal(tildeForm("/home/user/x", "/home/u"), "/home/user/x");
@@ -93,24 +93,35 @@ test("Session: the harness, the start and the folder in ~ form", () => {
 });
 
 test("Details: pid, the ready part in each case, the runner only when it differs, can't read since", () => {
-  assert.equal(detailsLine(session(), TODAY, UTC), "pid 4321 · ready since 08:20, from startup · turns 0.2.4 · runner 0.1.0");
-  assert.equal(detailsLine(session({ mod_version: "0.2.4" }), TODAY, UTC), "pid 4321 · ready since 08:20, from startup · turns 0.2.4");
-  const ready = (r) => detailsLine(session({ pid: null, mod_version: null, facts: facts({ ready: r }) }), TODAY, UTC);
+  assert.equal(detailsLine(session(), NOW, UTC), "pid 4321 · ready since 08:20, from startup · turns 0.2.4 · runner 0.1.0");
+  assert.equal(detailsLine(session({ mod_version: "0.2.4" }), NOW, UTC), "pid 4321 · ready since 08:20, from startup · turns 0.2.4");
+  const ready = (r) => detailsLine(session({ pid: null, mod_version: null, facts: facts({ ready: r }) }), NOW, UTC);
   assert.equal(ready({ source: null, session_id: ID, at: at("08:20") }), "ready since 08:20 · turns 0.2.4");
   assert.equal(ready({ source: "resume", session_id: ID, at: null }), "ready, from resume · turns 0.2.4");
   assert.equal(ready({ source: null, session_id: ID, at: null }), "ready · turns 0.2.4");
   assert.equal(ready(null), "turns 0.2.4");
-  assert.equal(detailsLine(session({ unread_since: at("19:09:58") }), TODAY, UTC),
+  assert.equal(detailsLine(session({ unread_since: at("19:09:58") }), NOW, UTC),
                "pid 4321 · ready since 08:20, from startup · turns 0.2.4 · runner 0.1.0 · can't read since 19:09:58");
-  assert.match(detailsLine(session({ unread_since: at("23:00:01", "2026-11-17") }), TODAY, UTC),
+  assert.match(detailsLine(session({ unread_since: at("23:00:01", "2026-11-17") }), NOW, UTC),
                /can't read since yesterday 23:00:01$/);
-  assert.doesNotMatch(detailsLine(session(), TODAY, UTC), /can't read/);
+  assert.doesNotMatch(detailsLine(session(), NOW, UTC), /can't read/);
+});
+
+test("the opened row's times are the formatter's zone and clock, not the process's", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const opened = openedOf(session({ unread_since: at("10:09:58"), facts: facts({ turn_open: true, turn_started_at: at("09:52") }) }),
+                          "/home/u", NOW, kolkata);
+  assert.equal(opened.now, "working on turn 4 since 3:22 PM");
+  assert.equal(opened.session, "Claude Code · started today 1:50 PM · ~/work/kestrel-web");
+  assert.equal(opened.details, "pid 4321 · ready since 1:50 PM, from startup · turns 0.2.4 · runner 0.1.0 · "
+                               + "can't read since 3:39:58 PM");
+  for (const text of [opened.now, opened.session, opened.details]) noRawTimes(text, "12-hour");
 });
 
 test("Copy id copies the session id, and is absent while there is none", () => {
-  assert.equal(openedOf(session(), "/home/u", TODAY, UTC).copyId, ID);
-  assert.equal(openedOf(session({ session_id: null }), "/home/u", TODAY, UTC).copyId, null);
-  assert.equal(openedOf(session({ session_id: "" }), "/home/u", TODAY, UTC).copyId, null);
+  assert.equal(openedOf(session(), "/home/u", NOW, UTC).copyId, ID);
+  assert.equal(openedOf(session({ session_id: null }), "/home/u", NOW, UTC).copyId, null);
+  assert.equal(openedOf(session({ session_id: "" }), "/home/u", NOW, UTC).copyId, null);
 });
 
 test("the opened row's labels and its copy act", () => {

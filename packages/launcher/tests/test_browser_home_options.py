@@ -680,6 +680,46 @@ def test_a_row_drawn_for_one_places_mode_is_gone_once_the_button_launches_in_ano
     expect(panel.get_by_label("Remote Control", exact=True)).not_to_be_checked()
 
 
+def test_a_muse_slot_launch_shows_trust_cwd_fixed_in_the_options_panel(fake, ui_page):
+    piece = home_at(ui_page, 1400)
+    expect(piece.locator(".go")).to_have_text("Launch in slot 2")
+    chip = piece.locator(".chip")
+    chip.click()
+    piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="muse").click()
+    expect(chip).to_have_text(re.compile(r"^muse · "))
+    ui_page.keyboard.press("Escape")
+    panel = open_options(piece)
+    # In a slot, the closed Access group summarizes the target-fixed trust flag as on.
+    expect(group(panel, "access").locator(".sum")).to_contain_text("Trust the launch folder on")
+    expect(piece.locator(".opt")).to_have_text("Options")
+    expect(changed_line(piece)).to_have_count(0)
+    group(panel, "access").click()
+    reach = panel.locator('button[data-sub="access/Reach"]')
+    expect(reach.locator(".sum")).to_contain_text("Trust the launch folder on")
+    reach.click()
+    trust_row = panel.locator('[data-row="trust_cwd"]')
+    trust = trust_row.get_by_label("Trust the launch folder", exact=True)
+    expect(trust).to_be_checked()
+    expect(trust).to_be_disabled()
+    expect(trust_row.locator(".off-line")).to_have_text("fixed for slot launches")
+    # Switching to terminal returns trust_cwd to its default (off) and makes it editable.
+    piece.locator(".more").click()
+    piece.locator('[data-menu="run"] button[data-run="Your terminal"]').click()
+    expect(trust).not_to_be_checked()
+    expect(trust).not_to_be_disabled()
+    expect(trust_row.locator(".off-line")).to_have_count(0)
+    trust.check()
+    expect(changed_line(piece).locator("b")).to_have_text(["Trust the launch folder"])
+    # Switching back to slot drops the manual edit and shows the fixed value again.
+    piece.locator(".more").click()
+    piece.locator('[data-menu="run"] button[data-run="Slot 2"]').click()
+    expect(changed_line(piece)).to_have_count(0)
+    expect(piece.locator(".opt")).to_have_text("Options")
+    expect(trust).to_be_checked()
+    expect(trust).to_be_disabled()
+    expect(trust_row.locator(".off-line")).to_have_text("fixed for slot launches")
+
+
 def test_a_tool_denied_launches_with_the_defaults_scoped_rule_beside_it(fake, ui_page, ui_shell, harness):
     file = presets.path(env=ui_shell.env)
     file.parent.mkdir(parents=True, exist_ok=True)

@@ -72,7 +72,14 @@ def _set_port(port):
 # --- the rows from recorded data ----------------------------------------------------------
 
 
-def test_the_rows_with_the_shell_up_come_from_its_servers_data():
+@pytest.mark.parametrize(("clock", "crashed"), [
+    ("12-hour", "2027-01-15 1:20 PM"),
+    ("24-hour", "2027-01-15 13:20"),
+])
+def test_the_rows_with_the_shell_up_come_from_its_servers_data(clock, crashed):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
     found = _running([
         _server("fine"),
         _server("heavy", sample={"pid": 101, "rss": 200 * 1024**2, "cpu_s": 0.1, "fds": 9}),
@@ -87,7 +94,8 @@ def test_the_rows_with_the_shell_up_come_from_its_servers_data():
     by = {row.name: row for row in rows}
     assert "/logs/shell.log" in by["page:broken"].detail and "exited 3" in by["page:broken"].detail
     assert "RSS 200 MB over its 120M" in by["page:heavy"].detail
-    assert "crashed at" in by["page:crashy"].detail
+    assert f"crashed at {crashed}" in by["page:crashy"].detail
+    assert_no_raw_times(by["page:crashy"].detail, clock)
     assert "1 streams" in by["page:fine"].detail
 
 
@@ -133,7 +141,14 @@ def test_a_shell_listening_off_its_port_setting_is_a_warn(runtime):
     assert doctor.shell_rows(_running([], port=8460))[0].state == "ok"
 
 
-def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime):
+@pytest.mark.parametrize(("clock", "last_exit"), [
+    ("12-hour", "2027-01-15 1:29 PM"),
+    ("24-hour", "2027-01-15 13:29"),
+])
+def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime, clock, last_exit):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
     path = Layout("ui").state_dir() / SERVERS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"format": SERVERS_FORMAT, "modules": {
@@ -144,7 +159,10 @@ def test_with_the_shell_down_the_page_rows_come_from_servers_json(runtime):
     }}))
     rows = doctor.page_rows(health.Probe("down"), now=NOW)
     assert _states(rows) == {"page:broken": "fail", "page:calm": "off", "page:crashy": "warn"}
-    assert "shell.log" in {row.name: row for row in rows}["page:broken"].detail
+    by = {row.name: row for row in rows}
+    assert "shell.log" in by["page:broken"].detail
+    assert f"last exit 0 at {last_exit}" in by["page:calm"].detail
+    assert_no_raw_times("\n".join(row.detail or "" for row in rows), clock)
     # A missing file is no rows.
     path.unlink()
     assert doctor.page_rows(health.Probe("down"), now=NOW) == []

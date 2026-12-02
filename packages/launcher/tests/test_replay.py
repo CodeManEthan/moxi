@@ -161,6 +161,37 @@ def test_a_codex_resume_under_the_host_passes_the_thread_id():
     assert got.argv[-2:] == ("--resume", "thread-7")
 
 
+def test_every_replay_keeps_a_recorded_stable_prefix_layout(
+        work, harness, monkeypatch):
+    monkeypatch.setattr(targets, "_spawn", lambda *args, **kwargs: 999999)
+    flag = "--exclude-dynamic-system-prompt-sections"
+    api.launch(LaunchRequest(
+        typed={"target": "headless", "brief": "Start it.", "posture": "go"},
+        cwd=str(work),
+        request_id="r1", session_id=SID, actor="ann", append_flags=(flag,),
+        stable_prefix=True))
+    original = row("r1")
+    handoff = work / "handoff.md"
+    handoff.write_text("state: left\n\nContinue.\n")
+    requests = (
+        ReplayRequest(original, resume_of="r1", request_id="r2", actor="ann",
+                      brief="Resume it."),
+        ReplayRequest(original, relaunch_of="r1", request_id="r3", actor="ann",
+                      handoff=str(handoff), posture="relaunched"),
+        ReplayRequest(original, fork_of=SID, target="headless", request_id="r4",
+                      actor="ann", brief="Fork it."),
+    )
+    for replay in requests:
+        composition = api.preview(replay)
+        first_turn = composition.prompt or composition.first or ""
+        assert flag in composition.argv
+        assert "project cwd:" not in composition.prompt_file.text
+        assert "session id:" not in composition.prompt_file.text
+        assert "start posture:" not in composition.prompt_file.text
+        assert "project cwd:" in first_turn
+        assert "session id:" in first_turn
+
+
 @pytest.mark.parametrize("fields, words", [
     ({"mode": "interactive"}, "only turns' Codex host resumes"),
     ({"mode": "host", "host": "/bin/h", "modules": frozenset({"turns", "comms"}),

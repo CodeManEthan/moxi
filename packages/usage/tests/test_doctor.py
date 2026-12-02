@@ -343,7 +343,8 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     run_pass()
     found = row("index", now=NOW + 3 * 3600)
     assert found.state == "ok"
-    assert found.detail.startswith("last pass 2026-10-30 22:40 UTC (3h ago): ")
+    assert found.detail.startswith("last pass 2026-10-30 ")
+    assert " (3h ago): " in found.detail and " UTC " not in found.detail
     assert "1 request in 1 file over 3 lanes, 0 copies counted once" in found.detail
 
 

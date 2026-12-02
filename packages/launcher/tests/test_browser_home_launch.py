@@ -9,7 +9,8 @@ a launch from Home starts no real session: a slot launch ends in the fake's `sta
 headless one runs the fake harness, and a terminal launch is only ever copied. Each test
 writes the fake's script before it opens Home. A test that holds a launch in the fake's
 `start` waits for that start to end before it returns, since the start saves the script
-it read and would write over the next test's.
+it read and would write over the next test's; for the same reason, after each test the
+module waits until every launch job its shell started is past its start.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
-from moxi_launcher import presets, store
+from moxi_launcher import presets, store, targets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
@@ -73,8 +74,22 @@ def fake(module_fake):
 
 @pytest.fixture(autouse=True)
 def own_dir(ui_shell):
-    """Home opens on a folder of the test's own, so it fills nothing from another test's launch."""
-    return kit.fresh_place(ui_shell)
+    """Home opens on a folder of the test's own, so it fills nothing from another test's
+    launch. After the test, every launch job the module's shell started is past its start:
+    a start still to come saves the fake's script when it ends, over the next test's."""
+    yield kit.fresh_place(ui_shell)
+    wait_for(lambda: past_start(ui_shell), PROC_WAIT_S, what="the test's launch starts to end")
+
+
+def past_start(shell) -> bool:
+    """Whether every launch job `shell`'s page server started that is still running (its
+    request file is there) has its row, past `spawning`: the job made and started its
+    slot then. A job that ended took its request file with it."""
+    pending = [path.name.removesuffix(targets.REQUEST_FILE)
+               for path in targets.runs_dir(shell.env).glob(f"*{targets.REQUEST_FILE}")]
+    with kit.launch_log(shell) as conn:
+        rows = [store.get(conn, request) for request in pending]
+    return all(row is not None and row.state != "spawning" for row in rows)
 
 
 def said(piece, line: str):
@@ -100,6 +115,13 @@ def press(page, piece) -> dict:
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
         piece.locator(".go").click()
     return json.loads(sent.value.post_data)
+
+
+def started(shell, request: str) -> bool:
+    """Whether the launch `request` has its row and the row reads started."""
+    with kit.launch_log(shell) as conn:
+        row = store.get(conn, request)
+    return row is not None and row.state == "started"
 
 
 def placed(fake, number: int) -> bool:
@@ -585,7 +607,12 @@ def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake
     box = piece.locator("textarea")
     box.fill(BRIEF)
     go = piece.locator(".go")
-    go.click()
+    with ui_page.expect_response(lambda answer: answer.url.endswith(LAUNCH)) as answered:
+        go.click()
+    # The launch's own row, by the id its 202 names. A detached job writes that row, late
+    # on a loaded machine, and slot 2 reading occupied in the fake's script doesn't say it
+    # is there: an earlier test's late job saves that script too.
+    request = re.fullmatch(r".*\?request=([\w-]+)", answered.value.json()["status"])[1]
     expect(said(piece, "starting")).to_have_text("Starting in slot 2…")
     expect(go).to_be_disabled()
     expect(go).to_have_text("Starting…")
@@ -596,14 +623,13 @@ def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake
     expect(box).to_have_value(BRIEF)
     expect(go).to_be_enabled()
     expect(go).to_have_text("Launch in slot 2")
-    wait_for(lambda: placed(fake, 2), PROC_WAIT_S, what="the held start to end")
+    wait_for(lambda: started(ui_shell, request), PROC_WAIT_S, what="the held start to end")
     # The watch is over: the row starting later changes nothing on Home.
     ui_page.clock.fast_forward("00:10")
     expect(said(piece, "stopped")).to_have_text(STOPPED)
     expect(said(piece, "started")).to_have_count(0)
     # The line names Home's Launches list, and the name opens the launch's row there, in
     # place: Home is not drawn again, so the box keeps what it holds.
-    request = kit.newest_launch(ui_shell).request_id
     said(piece, "stopped").get_by_role("link", name="Launches").click()
     expect(ui_page).to_have_url(re.compile(f"/m/ui/#launch-{request}$"))
     launches = ui_page.locator("#moxi-panel moxi-ui-home .entry[data-row='launcher.launches'] "

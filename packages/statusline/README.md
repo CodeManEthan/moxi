@@ -149,8 +149,10 @@ Every key is read at each render; `moxi config statusline` shows them.
   setting when there was none. When Claude Code's line is no longer Moxi's (you set
   another since), it refuses with one line; `--force` puts the saved line back over it.
 - `moxi statusline status [--json]` says whether Claude Code's line is Moxi's, its
-  command, the line kept to put back, the items shown and which show nothing, modules
-  named like a base field, and a project's own status line in the current folder.
+  command, the line kept to put back and when (in the core's `time.zone` and
+  `time.clock`; `--json` gives the UTC stamp), the items shown and which show nothing,
+  modules named like a base field, and a project's own status line in the current
+  folder.
 - `moxi statusline pieces` prints the commands that add Moxi's pieces to a status line
   of your own, one per installed module with a segment, cache's timer first:
 

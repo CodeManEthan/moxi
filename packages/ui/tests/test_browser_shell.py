@@ -564,7 +564,7 @@ def test_twelve_names_wrap_onto_a_second_row_at_900_px_and_no_name_splits(ui_pag
     assert {min(box["left"] for box in seen["boxes"] if box["top"] == top) for top in rows} == {32}
 
 
-def test_with_three_pages_the_band_is_one_row_over_the_page_with_its_groups_apart(
+def test_with_three_pages_the_band_is_one_row_above_the_page_with_its_groups_apart(
         ui_shells, fixture_site, ui_contexts):
     # A small install: the shell's own two pages and the fixture's.
     others = [found.name for found in modules.scan()
@@ -586,10 +586,12 @@ def test_with_three_pages_the_band_is_one_row_over_the_page_with_its_groups_apar
     assert fixture["left"] - home["right"] == pytest.approx(44, abs=0.5)
     assert last["left"] - fixture["right"] == pytest.approx(20, abs=0.5)
     expect(band.locator("[data-group]")).to_have_count(2)
-    # The band lies over the page: it starts at the top edge, the top line stays in
-    # sight, and nothing below moves.
-    assert band.bounding_box()["y"] == 0
-    assert panel.bounding_box()["y"] == closed
+    # The band takes room under the top line, which stays in sight, and the page moves
+    # down by its height, so none of the page is under it.
+    top = page.locator(".moxi-top").bounding_box()
+    shown = band.bounding_box()
+    assert shown["y"] == pytest.approx(top["y"] + top["height"], abs=0.5)
+    assert panel.bounding_box()["y"] == pytest.approx(closed + shown["height"], abs=0.5)
     expect(page.locator(".moxi-brand")).to_be_visible()
     expect(page.locator("#moxi-settings")).to_be_visible()
     page.locator(".moxi-brand").click(trial=True)

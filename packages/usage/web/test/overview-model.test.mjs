@@ -7,11 +7,9 @@ import {
   PROJECT_MARKS, projectReport, readingsPath, resetMarks, unpricedLooks,
 } from "../src/overview-model.ts";
 import { modelSeries, OTHER_KEY, OTHER_MODELS } from "../src/chart-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const TODAY = "2026-11-20";
 const NOW = at("2026-11-20T06:09:00Z");
@@ -226,6 +224,14 @@ test("a needs-a-look row for each model with tokens and no price", () => {
   assert.match(looks[0].rest, /^ has no price: 1\.20M tokens in the last 30 days count as \$0/);
   assert.match(looks[1].rest, /^ has no price: Its tokens in the last 30 days/);
   assert.deepEqual(unpricedLooks(null), []);
+});
+
+test("each needs-a-look row offers `Price it` for its model, but the one of requests that named none", () => {
+  const models = report([sumsOf({ model: "local-7b", unpriced_tokens: 900, provenance: [] }),
+                         sumsOf({ model: null, unpriced_tokens: 40, provenance: [] })],
+                        { unpriced_models: ["local-7b", "unknown model"] });
+  assert.deepEqual(unpricedLooks(models).map((look) => [look.lead, look.price]),
+                   [["local-7b", "local-7b"], ["unknown model", null]]);
 });
 
 const rate = (output, cost, complete = true) => ({ output, cost, complete });

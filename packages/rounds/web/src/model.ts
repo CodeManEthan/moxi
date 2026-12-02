@@ -9,34 +9,11 @@
 
 import type {
   Answered, Board, Cell, Closed, Column, Entry, Happened, Job, Line, PhrasePart, Prepared, Recent, RecordValue, Round,
-  Since, Unreadable,
+  Since, StartedIn, Unreadable, Worker,
 } from "./feed.ts";
+import type { TimeAt, Times } from "/m/ui/client.js";
 
 // --- times ---------------------------------------------------------------------------------
-
-/** How the page reads a moment (epoch seconds): its time of day as shown, and its day. */
-export interface Clock {
-  /** The hour and minute. */
-  time(at: number): string;
-  /** The day, `YYYY-MM-DD`. */
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. */
-export const LOCAL: Clock = {
-  time: (at) => {
-    const d = new Date(at * 1000);
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  },
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** An ISO time as epoch seconds; null when there is none or it can't be read. */
 export function epoch(iso: string | null | undefined): number | null {
@@ -45,19 +22,22 @@ export function epoch(iso: string | null | undefined): number | null {
   return Number.isNaN(ms) ? null : ms / 1000;
 }
 
-/** A day (`YYYY-MM-DD`) as `Nov 3`. */
-export function dateWord(day: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  return match ? `${MONTHS[Number(match[2]) - 1]} ${Number(match[3])}` : day;
+/** A UTC moment that falls within `day` in the shown zone. */
+export function momentOnDay(day: string, clock: Times): string {
+  const first = `${day}T00:00:00Z`;
+  return clock.day(first) === day ? first : `${day}T23:59:59Z`;
 }
 
 /** A moment: its clock time today (`11:40`), else its date and time (`Nov 3 11:40`); `-`
  * when there is none. */
-export function timeWord(iso: string | null | undefined, today: string, clock: Clock = LOCAL): string {
-  const at = epoch(iso);
-  if (at === null) return "-";
-  const day = clock.day(at);
-  return day === today ? clock.time(at) : `${dateWord(day)} ${clock.time(at)}`;
+export function timeWord(at: TimeAt | null | undefined, today: string, clock: Times): string {
+  if (at === null || at === undefined || at === "") return "-";
+  return clock.near(at, { now: momentOnDay(today, clock) });
+}
+
+/** A record pointer as shown to a person, kept whole so it still names its record. */
+export function pointerWord(pointer: string): string {
+  return pointer;
 }
 
 /** How long ago a moment was: `7m` under an hour, `7h` under two days, else `2d`. */
@@ -138,18 +118,124 @@ export function cellLabel(column: Column, stage: string | null, slug: string, ce
 
 /** A mark's attributes for one cell; every key is set, null for an attribute left off. */
 export function markAttributes(column: Column, stage: string | null, slug: string, cell: Cell | null,
-                               { open = false, quiet = false }: { open?: boolean; quiet?: boolean } = {})
+                               { open = false, quiet = false, motion = null as Motion }:
+                               { open?: boolean; quiet?: boolean; motion?: Motion } = {})
   : Record<string, string | null> {
   const flag = (on: boolean): string | null => (on ? "" : null);
   if (cell === null) {
     return { state: null, word: null, count: null, label: null, key: null, settled: null, here: null,
-             open: null, quiet: null, wide: null };
+             open: null, quiet: null, wide: null, moving: null, stalled: null };
   }
   return {
     state: cell.state, word: cell.word, count: cell.count ? String(cell.count) : null,
     label: cellLabel(column, stage, slug, cell), key: markKey(column.id, stage),
     settled: flag(cell.settled), here: flag(cell.here), open: flag(open), quiet: flag(quiet), wide: null,
+    moving: flag(motion === "moving"), stalled: flag(motion === "stalled"),
   };
+}
+
+// --- workers and live sessions -------------------------------------------------------------
+
+export type Motion = "moving" | "stalled" | null;
+
+/** The part of turns' `/api/sessions` row used to judge one worker. */
+export interface LiveSession {
+  harness: string;
+  session_id: string | null;
+  facts: { turn_open: boolean } | null;
+  agents: { entries: { id: string; kind: string; state: string; final: boolean | null }[];
+            complete: boolean } | null;
+  read_error: string | null;
+}
+
+/** The part of comms' live roster row used to find a round lead. */
+export interface RosterSession {
+  qualified: string;
+  live: boolean;
+  harness: string | null;
+  session: string | null;
+}
+
+const BUSY_STATES = new Set(["pending", "running", "waiting"]);
+const SESSION_HARNESSES = new Set(["claude", "codex", "opencode"]);
+
+const isBusyAgent = (agent: { state: string; final: boolean | null }): boolean =>
+  agent.final !== true && BUSY_STATES.has(agent.state);
+
+/** The Sessions page route for a worker or a build's start. */
+export function sessionRoute(place: Pick<StartedIn, "harness" | "session" | "agent" | "known"> | null | undefined)
+  : string | null {
+  if (!place?.harness || !SESSION_HARNESSES.has(place.harness) || !place.session) return null;
+  const parts = place.known && place.agent
+    ? place.harness === "claude" ? [place.harness, place.session, place.agent] : [place.harness, place.agent]
+    : [place.harness, place.session];
+  return parts.map(encodeURIComponent).join("/");
+}
+
+/** The Sessions page address in words, without URL escaping. */
+export function sessionWords(place: Pick<StartedIn, "harness" | "session" | "agent" | "known">): string {
+  const route = sessionRoute(place);
+  return route === null ? "no session seen" : decodeURIComponent(route);
+}
+
+/** The worker whose claim currently holds `role`, or null. */
+export function currentWorker(workers: readonly Worker[], role: string | null): Worker | null {
+  return role === null ? null : workers.find((one) => one.role === role && one.ended === null) ?? null;
+}
+
+/** One known worker's live reading from turns. */
+export function liveMotion(worker: Worker | null, sessions: readonly LiveSession[]): Motion {
+  if (worker === null || !worker.known || !worker.harness || !worker.session) return null;
+  const found = sessions.filter((one) => one.harness === worker.harness && one.session_id === worker.session);
+  if (found.length !== 1 || found[0].read_error !== null) return null;
+  const live = found[0];
+  if (worker.agent !== null) {
+    if (live.agents === null) return null;
+    const agent = live.agents.entries.find((one) => one.id === worker.agent);
+    if (agent) return isBusyAgent(agent) ? "moving" : "stalled";
+    return live.agents.complete ? "stalled" : null;
+  }
+  if (live.facts === null) return null;
+  if (live.facts.turn_open) return "moving";
+  if (worker.harness !== "codex" || live.agents === null || !live.agents.complete) return null;
+  return live.agents.entries.some(isBusyAgent) ? null : "stalled";
+}
+
+/** Motion for one board line. Round-only cells never carry it. */
+export function lineMotion(line: Line, columns: readonly Column[], sessions: readonly LiveSession[]): Motion {
+  const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
+  if (position < 0) return null;
+  return liveMotion(currentWorker(line.workers, line.cells[position]?.by ?? null), sessions);
+}
+
+/** Motion for one recent-build card. */
+export function recentMotion(entry: Recent, sessions: readonly LiveSession[]): Motion {
+  const position = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
+  const cell = position < 0 ? null : entry.cells[position] ?? null;
+  return cell?.state === "owed" ? liveMotion(currentWorker(entry.workers, cell.by), sessions) : null;
+}
+
+/** The worker whose session heads a build's link. */
+export function headingWorker(workers: readonly Worker[]): Worker | null {
+  return workers.find((one) => one.ended?.why !== "superseded" && one.ended?.why !== "yielded") ?? null;
+}
+
+export interface SessionLink { route: string; title: string }
+
+/** A round's lead session while live, else the session that started its newest build. */
+export function roundSession(round: Round, roster: readonly RosterSession[]): SessionLink | null {
+  const lead = round.lead?.name;
+  const live = lead ? roster.find((one) => one.qualified === lead && one.live) : null;
+  if (live?.harness && live.session) {
+    const route = sessionRoute({ harness: live.harness, session: live.session, agent: null, known: false });
+    if (route) return { route, title: `${lead}'s live session` };
+  }
+  const route = sessionRoute(round.started_in);
+  if (route === null) return null;
+  const line = round.lines.find((one) => one.stage && one.started_in?.at === round.started_in?.at
+    && one.started_in?.session === round.started_in?.session);
+  return { route, title: line?.stage ? `the session that started ${line.stage}`
+                                    : "the session that started the newest build" };
 }
 
 /** The cell a line holds at a column; null where it has none. */
@@ -354,9 +440,8 @@ export function closedFoldText(closed: readonly Closed[]): string {
 }
 
 /** A closed round's words: `closed Nov 20`, with how it ended when that wasn't a close. */
-export function closedWords(one: Closed, clock: Clock = LOCAL): string {
-  const at = epoch(one.ended_at);
-  const when = at === null ? "closed" : `closed ${dateWord(clock.day(at))}`;
+export function closedWords(one: Closed, clock: Times): string {
+  const when = one.ended_at ? `closed ${clock.date(one.ended_at)}` : "closed";
   return one.how && one.how !== "closed" ? `${when}, ${one.how}` : when;
 }
 
@@ -607,8 +692,8 @@ export function itemMarker(item: Pick<Item, "kind" | "round">): { round: string;
 
 /** A piece of a popover's line: text, in mono for a command, path or commit; `tone`
  * for a done or failed word or a dim one; `keepsBreaks` for text whose line breaks are
- * kept, such as the operator's words; `open` an address it opens; `session` a Live
- * sessions row it links to. */
+ * kept, such as the operator's words; `open` an address it opens; `session` a Sessions
+ * page route it links to. */
 export interface Piece {
   text: string;
   mono?: boolean;
@@ -641,9 +726,9 @@ export interface Context {
   today: string;
   home: string | null;
   now: number | null;
-  clock?: Clock;
-  /** A Live sessions row whose folder is this worktree, when exactly one is. */
-  sessionAt?: (worktree: string) => string | null;
+  clock: Times;
+  /** Whether the Sessions page is installed, so session addresses are links. */
+  hasSessions?: boolean;
   /** The kind of one of the operator's items in a round, by its id. */
   kindOf?: (round: string, id: string) => ItemKind | null;
 }
@@ -745,25 +830,41 @@ function verdictRows(verdict: NonNullable<RecordValue["verdicts"]>[number], ctx:
 
 const SEVERITY_ORDER = ["blocker", "major", "minor", "note"];
 
-function factRow(fact: { key: string; value: string }, ctx: Context, facts: readonly { key: string; value: string }[])
-  : Row {
+function factRow(fact: { key: string; value: string }, ctx: Context): Row {
   const mono = ["worktree", "branch", "target", "head"].includes(fact.key);
-  const value: Piece = { text: fact.key === "worktree" ? tildePath(fact.value, ctx.home) : fact.value, mono };
-  if (fact.key === "builder" && ctx.sessionAt) {
-    const worktree = facts.find((one) => one.key === "worktree")?.value;
-    const session = worktree ? ctx.sessionAt(worktree) : null;
-    if (session) value.session = session;
-  }
+  const text = ["opened", "commissioned"].includes(fact.key)
+    ? timeWord(fact.value, ctx.today, ctx.clock)
+    : fact.key === "worktree" ? tildePath(fact.value, ctx.home) : fact.value;
+  const value: Piece = { text, mono };
   return [{ text: `${fact.key} `, tone: "dim" }, value];
 }
 
-/** A step record's sections, in the record's order: facts, CI, checks run, verdicts, open
- * findings, drift, finish gates, decisions, the operator's items, settled questions,
- * fixes owed, what the close waits for, the next step, and what happened. */
+function placePiece(place: StartedIn, ctx: Context): Piece {
+  const route = sessionRoute(place);
+  return { text: sessionWords(place), mono: true, session: ctx.hasSessions ? route ?? undefined : undefined };
+}
+
+/** Where a build started and where its workers worked, for a stage-step record. */
+export function workerSections(record: RecordValue, ctx: Context): Section[] {
+  const made: Section[] = [];
+  if (record.started_in) made.push(section("Started in", [[placePiece(record.started_in, ctx)]]));
+  if (record.workers?.length) {
+    made.push(section("Worked on in", record.workers.map((worker): Row => [
+      { text: `${worker.role} `, tone: "strong" }, placePiece(worker, ctx),
+      ...(worker.ended ? [{ text: `; ended: ${worker.ended.why}`, tone: "dim" as const }] : []),
+    ])));
+  }
+  return made;
+}
+
+/** A step record's sections, in the record's order: build sessions, facts, CI, checks
+ * run, verdicts, open findings, drift, finish gates, decisions, the operator's items,
+ * settled questions, fixes owed, what the close waits for, the next step, and what
+ * happened. */
 export function stepSections(record: RecordValue, ctx: Context): Section[] {
-  const made: (Section | null)[] = [];
+  const made: (Section | null)[] = [...workerSections(record, ctx)];
   const round = record.round ?? "";
-  if (record.facts?.length) made.push(section(null, record.facts.map((one) => factRow(one, ctx, record.facts!))));
+  if (record.facts?.length) made.push(section(null, record.facts.map((one) => factRow(one, ctx))));
   if (record.ci) made.push(ciSection(record.ci, ctx));
   if (record.runs?.length) made.push(runsSection(record.runs, ctx));
   if (record.verdicts?.length) {
@@ -992,7 +1093,11 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   let passage: ItemView["passage"] = null;
   if (kind === "question") {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
-    if (item.replied) lines.push(`You replied (${item.replied.record}); not yet paired.`);
+    if (item.replied) {
+      const record = item.replied.record
+        ? pointerWord(item.replied.record) : "no pointer";
+      lines.push(`You replied (${record}); not yet paired.`);
+    }
     const since = sinceWords(item.since);
     if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
@@ -1010,7 +1115,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     lines.push(`${from}.`, HOLDS_CLOSE);
   } else if (ruling) {
     lines.push(...rulingWords(ruling.said, ruling.answers));
-    if (ruling.record) lines.push(`Recorded ${ruling.record}.`);
+    if (ruling.record) lines.push(`Recorded ${pointerWord(ruling.record)}.`);
     if (ruling.at) lines.push(`Ruled ${timeWord(ruling.at, ctx.today, ctx.clock)}.`);
     const newer = record.replaced_by;
     if (newer) {
@@ -1089,7 +1194,7 @@ export const PARKED_HEAD = "Parked questions";
 
 /** A parked question's line: `Parked by C3 at 11:40`, with `until <what>` when it waits
  * for something; empty when the record holds no parking. */
-export function parkingWords(record: RecordValue, today: string, clock: Clock = LOCAL): string {
+export function parkingWords(record: RecordValue, today: string, clock: Times): string {
   const ruling = record.ruling;
   if (!ruling || record.item?.state !== "parked") return "";
   const at = ruling.at ? ` at ${timeWord(ruling.at, today, clock)}` : "";
@@ -1122,7 +1227,7 @@ export interface DropFacts {
 
 /** The drop's confirm, in the drop's own terms: what ends, what it removes if nothing
  * would be lost, what it removes from the remote, what it keeps and what it records. */
-export function dropLines(facts: DropFacts, today: string, home: string | null, clock: Clock = LOCAL)
+export function dropLines(facts: DropFacts, today: string, home: string | null, clock: Times)
   : { head: string; rows: string[] }[] {
   const when = facts.at ? timeWord(facts.at, today, clock) : "at a time not on record";
   const made = [{ head: "Ends", rows: [
@@ -1149,11 +1254,12 @@ export function dropReceipt(receipt: { state: string; reason?: string | null; re
                                        refs?: string[]; unscanned?: string[];
                                        message?: { to: string | null; at: string | null; id: string | null } | null;
                                        not_told?: string | null; to?: string | null },
-                            today: string, home: string | null, clock: Clock = LOCAL): string[] {
+                            today: string, home: string | null, clock: Times): string[] {
   if (receipt.state !== "recorded" && receipt.state !== "recorded-not-told") {
     return [receipt.reason ?? "The drop was refused."];
   }
-  const made = ["Dropped.", ...(receipt.record ? [`Recorded with ${receipt.record}`] : [])];
+  const made = ["Dropped.", ...(receipt.record
+    ? [`Recorded with ${pointerWord(receipt.record)}`] : [])];
   for (const one of receipt.removed ?? []) made.push(`Removed ${tildePath(one, home)}`);
   for (const one of receipt.kept ?? []) made.push(`Kept ${tildePath(one.path, home)}: ${one.why ?? "it fails the removal rule"}`);
   for (const one of receipt.refs ?? []) made.push(`Ref ${one}`);
@@ -1290,12 +1396,11 @@ export const OPEN_ROUNDS = "Open rounds";
 /** The foot: `Read 11:40`, the parked questions, and the last read's failure while the
  * board shown is an older one. */
 export function footWords(board: Board | null, readAt: number | null, failed: string | null, today: string,
-                          clock: Clock = LOCAL): string[] {
+                          clock: Times): string[] {
   const made: string[] = [];
   if (readAt !== null) {
-    const at = new Date(readAt * 1000).toISOString();
-    made.push(failed ? `Read ${timeWord(at, today, clock)}; the last read failed: ${failed}`
-                     : `Read ${timeWord(at, today, clock)}`);
+    made.push(failed ? `Read ${timeWord(readAt, today, clock)}; the last read failed: ${failed}`
+                     : `Read ${timeWord(readAt, today, clock)}`);
   }
   const parked = board ? parkedWords(board) : null;
   if (parked) made.push(parked);
@@ -1319,22 +1424,6 @@ export function popoverWidth(address: Address | null): number {
                          && ["question", "decision"].includes(address.item.kind))) ? POP_WIDE : POP_WIDTH;
 }
 
-// --- Live sessions -------------------------------------------------------------------------
-
-/** A folder compared as written: `~` expanded and no trailing slash. */
-export function folderKey(path: string, home: string | null): string {
-  const full = home && (path === "~" || path.startsWith("~/")) ? `${home.replace(/\/+$/, "")}${path.slice(1)}` : path;
-  return full.length > 1 ? full.replace(/\/+$/, "") : full;
-}
-
-/** The Live sessions row whose folder is `worktree`, when exactly one is; else null. */
-export function sessionAt(worktree: string, sessions: readonly { key: string; cwd: string | null }[],
-                          home: string | null): string | null {
-  const want = folderKey(worktree, home);
-  const found = sessions.filter((one) => one.cwd !== null && folderKey(one.cwd, home) === want);
-  return found.length === 1 ? found[0].key : null;
-}
-
 // --- the phone -----------------------------------------------------------------------------
 
 /** The width at and under which the page is the phone layout, in px. */
@@ -1346,11 +1435,13 @@ export const SHEET_BUILDS = 3;
 /** The phone sheet's vertical rail: the round line's steps, then up to three builds in
  * flight, each step a row named `check of B1`, with `here` only on the step the round is
  * at. */
-export function sheetMarks(round: Round, columns: readonly Column[]): { attributes: Record<string, string | null> }[] {
+export function sheetMarks(round: Round, columns: readonly Column[], sessions: readonly LiveSession[] = [])
+  : { attributes: Record<string, string | null> }[] {
   const lines = [round.lines[0], ...round.lines.filter((line) => line.kind === "build").slice(0, SHEET_BUILDS)];
   const at = round.step;
   const made = [];
   for (const [n, line] of lines.entries()) {
+    const motion = lineMotion(line, columns, sessions);
     for (const [i, column] of columns.entries()) {
       if (n > 0 && column.part !== "stage") continue;
       const cell = line.cells[i] ?? null;
@@ -1359,6 +1450,8 @@ export function sheetMarks(round: Round, columns: readonly Column[]): { attribut
       const isHere = n === 0 && at !== null && at.step === column.id
         && (column.part !== "stage" || at.stage === stage);
       made.push({ attributes: { ...markAttributes(column, stage, round.slug, { ...cell, here: isHere }, { quiet: true }),
+                                moving: motion === "moving" && stage !== null && cell.here && cell.state === "owed" ? "" : null,
+                                stalled: motion === "stalled" && stage !== null && cell.here && cell.state === "owed" ? "" : null,
                                 label: stepName(column, stage) } });
     }
   }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 import { inTurn, turnWord } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
 import {
@@ -10,10 +11,7 @@ import {
   removedIndex, removedLine, removeStep, sessionRoute,
 } from "../src/opened-model.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const NOW = at("2026-11-15T19:30:00Z");
 const HOME = "/home/me";
@@ -431,7 +429,7 @@ test("the empty sentence joins what each report gathers, in order", () => {
 
 const folders = (order, rows, extra = {}) => readReport({ version: 1, order, folders: rows, ...extra }, [], null).report;
 const group = (reports, over = {}) => folderGroup(reports, { home: HOME, now: NOW, hasProjects: true, showAll: false,
-                                                             roots: [], clock: UTC, ...over });
+                                                             roots: [], times: UTC, ...over });
 
 test("a folder row shows only once a report gives it an at", () => {
   const usage = folders(40, [{ folder: `${HOME}/code/finch-scripts`, parts: [{ text: "$0.82" }] }]);

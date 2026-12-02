@@ -2,6 +2,10 @@
 
 ## 0.1.8 (unreleased)
 
+- Every time cache shows now follows the core time zone and clock settings: the timers
+  and watcher lines, a Codex lifetime's lowered date, and the page's times and day words.
+  The page uses ui's shared formatter and needs moxi-ui 0.2.9 or later.
+
 - The page names session harnesses from the core harness table.
 - The watcher resolves Claude Code's folder through the core harness table. On Windows it
   follows `USERPROFILE` when `HOME` is absent, and a configured

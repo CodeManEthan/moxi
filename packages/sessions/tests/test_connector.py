@@ -234,7 +234,7 @@ def test_a_row_carries_its_kind_times_redacted_name_and_last_path_part(clock):
     assert first["changed"].endswith("+05:30")
     assert first["changed_shown"] == moxi_times.moment(ROW["changed"])
     assert second["started"] is None
-    assert set(first) == {"session", "harness", "kind", "started", "changed", "name",
+    assert set(first) == {"session", "harness", "held_in", "kind", "started", "changed", "name",
                           "changed_shown", "folder"}
     assert result.structured["source"].startswith("From your session list")
     assert result.structured["unscanned"] == 0

@@ -62,12 +62,16 @@ def row(rid: str) -> store.LaunchRow:
     return found
 
 
-def parent(work: Path, **typed) -> api.LaunchResult:
+def parent(work: Path, *, stable_prefix: bool | None = None,
+           append_flags: tuple[str, ...] = (), wall_clock_s: int | None = None,
+           **typed) -> api.LaunchResult:
     """A launch to fork: a named session with a model, a brief, a posture and options."""
     typed = {"model": "opus", "effort": "high", "name": "lead", "posture": "go",
              "brief": "Start the build.", "add_dir": [str(work)], **typed}
-    return api.launch(LaunchRequest(typed=typed, cwd=str(work), request_id="r1",
-                                    session_id=SID, actor="ann"))
+    return api.launch(LaunchRequest(
+        typed=typed, cwd=str(work), request_id="r1", session_id=SID, actor="ann",
+        stable_prefix=stable_prefix, append_flags=append_flags,
+        wall_clock_s=wall_clock_s))
 
 
 # -- the values -----------------------------------------------------------------------
@@ -189,19 +193,91 @@ def test_a_child_fork_takes_its_mark_rows_name_stamps_and_brief(work, harness, n
     assert fork.child_launch(new) and not fork.child_launch(row("r1"))
 
 
-def test_a_plain_fork_takes_none_of_the_sessions_children(work, harness, no_exec):
-    parent(work)
+def _with_children(children):
     conn = store.connect()
     try:
-        stored = {**row("r1").values, "children": [{"preset": "sub"}]}
+        stored = {**row("r1").values, "children": children}
         conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
                      (json.dumps(stored),))
         conn.commit()
     finally:
         conn.close()
+
+
+def test_a_fork_made_by_hand_keeps_the_sessions_children(work, harness, no_exec):
+    parent(work)
+    _with_children([{"preset": "sub"}])
     fork.fork(SID, request_id="r2")
     new = row("r2")
-    assert "children" not in new.values and new.child_of is None
+    assert new.values["children"] == [{"preset": "sub"}] and new.child_of is None
+
+
+@pytest.fixture
+def comms_free(monkeypatch):
+    """comms' identity check calls every name free; the names it was asked about. A launch
+    with a comms name composes comms' wrapper, so comms must be installed."""
+    if not moxi_modules.available("comms"):
+        pytest.skip("comms is not installed")
+    asked = []
+
+    def identity_state(name, scope=None):
+        asked.append((name, scope))
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None)
+
+    monkeypatch.setattr(api, "_comms_api",
+                        lambda: SimpleNamespace(identity_state=identity_state))
+    return asked
+
+
+def test_a_fork_made_by_hand_takes_a_comms_name_of_its_own_so_its_helpers_start(
+        work, harness, no_exec, comms_free):
+    from moxi_launcher import listen_children
+
+    parent(work, identity="builder", scope="acme")
+    _with_children([{"preset": "sub"}])
+    fork.fork(SID, request_id="r2")
+    fork.fork(SID, request_id="r3")
+    first, second = row("r2"), row("r3")
+    assert first.identity.startswith("builder-fork-") and first.scope == "acme"
+    assert second.identity.startswith("builder-fork-")
+    assert len({row("r1").identity, first.identity, second.identity}) == 3
+    assert (first.identity, "acme") in comms_free
+    helper = {"preset": "sub", "route": "session", "target": ["headless"],
+              "report": {"to": "parent"}}
+    assert listen_children.trigger_problem(helper, row("r1")) is None
+    assert listen_children.trigger_problem(helper, first) is None
+    assert listen_children.granted_names(first, ["sub"]) \
+        != listen_children.granted_names(row("r1"), ["sub"])
+
+
+def test_a_child_fork_takes_no_comms_name_of_its_own(work, harness, no_exec, comms_free):
+    parent(work, identity="builder", scope="acme")
+    mark = api.ChildMark(of=SID, name="sub", lifetime="until-report",
+                         session_name="sub-lead", rows={}, stamps={})
+    fork.start(SID, request_id="r2", child=mark, brief="Find it.")
+    assert not row("r2").identity
+
+
+def test_a_fork_comms_wrapper_cant_run_takes_no_name_with_a_warning(
+        work, harness, no_exec, comms_free, monkeypatch):
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(targets, "_spawn", lambda argv, **kw: 999999)
+    monkeypatch.setattr(presets, "comms_headless", lambda comms: ())
+    parent(work, identity="builder", scope="acme")
+    warned = []
+    result = fork.fork(SID, target="headless", request_id="r2", brief="Check it.",
+                       warn=warned.append)
+    assert result.exit_code == 0 and not row("r2").identity
+    assert any("comms name builder-fork-r2 is not taken" in line for line in warned)
+
+
+def test_a_fork_of_a_session_with_no_comms_name_takes_none(work, harness, no_exec,
+                                                           comms_free):
+    parent(work)
+    fork.fork(SID, request_id="r2")
+    assert not row("r2").identity
 
 
 def test_a_fork_of_a_row_recorded_with_compact_and_limit_at_composes(work, harness,
@@ -246,7 +322,6 @@ def test_a_resume_of_a_fork_is_a_fork(work, harness, no_exec):
 
 
 @pytest.mark.parametrize("given, code", [
-    ({"target": "headless"}, "bad-value"),
     ({"target": "terminal", "slot": "2"}, "bad-value"),
 ])
 def test_a_fork_in_a_target_it_cant_take_is_refused(work, harness, no_exec, given, code):
@@ -259,6 +334,53 @@ def test_a_fork_in_a_target_it_cant_take_is_refused(work, harness, no_exec, give
         assert store.get(conn, "r2") is None
     finally:
         conn.close()
+
+
+def test_a_headless_claude_fork_takes_its_own_prompt_files_warning_and_bound(
+        work, harness, monkeypatch):
+    spawned = []
+
+    def spawn(argv, **kw):
+        spawned.append({"argv": list(argv), **kw})
+        return 999999
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    parent(work, target="headless", wall_clock_s=30)
+    handoff = work / "handoff.md"
+    result = fork.fork(
+        SID, target="headless", request_id="r2", brief="Check it.",
+        handoff_to=str(handoff), warn_at="2x", wall_clock_s=90)
+    assert result.exit_code == 0
+    launched = row("r2")
+    assert launched.target == "headless" and launched.fork_of == SID
+    assert launched.values["wall_clock_s"] == 90
+    assert launched.values["handoff_to"] == str(handoff)
+    assert launched.values["warn_at"] == "2x"
+    assert "Check it." in " ".join(spawned[-1]["argv"])
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_a_public_headless_fork_matches_its_parents_prompt_layout(
+        work, harness, monkeypatch, supported):
+    spawned = []
+
+    def spawn(argv, **kwargs):
+        spawned.append(list(argv))
+        return 999999
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    flag = "--exclude-dynamic-system-prompt-sections"
+    parent(work, target="headless", stable_prefix=supported,
+           append_flags=(flag,) if supported else ())
+    fork.fork(SID, target="headless", request_id="r2", brief="Check it.")
+    launched = row("r2")
+    argv = spawned[-1]
+    prompt_path = Path(argv[argv.index("--append-system-prompt-file") + 1])
+    system_prompt = prompt_path.read_text()
+    assert launched.values[api.STABLE_PREFIX] is supported
+    assert (flag in argv) is supported
+    assert ("project cwd:" not in system_prompt) is supported
+    assert ("project cwd:" in " ".join(argv)) is supported
 
 
 def test_a_session_no_launch_holds_is_refused(work, harness, no_exec):
@@ -388,7 +510,7 @@ def test_a_resume_of_a_pinned_fork_runs_its_rows_own_model(work, harness, no_exe
 
 # -- stamps and interface 3 ----------------------------------------------------------------
 
-FORK_ENV = "MOXI_MEMORY_SUBCONSCIOUS_FORK"
+FORK_ENV = "MOXI_MEMORY_EXAMPLE"
 
 
 @pytest.fixture
@@ -401,7 +523,7 @@ def memory_lists(monkeypatch):
 
     real_installed, real_load = modules.installed, modules.load
     fake = SimpleNamespace(ok=True, state=modules.PRESENT,
-                           session_env={FORK_ENV: "a subconscious fork"})
+                           session_env={FORK_ENV: "an example stamp"})
     monkeypatch.setattr(modules, "installed", lambda: [
         *(e for e in real_installed() if e.name != "memory"),
         SimpleNamespace(name="memory")])
@@ -424,18 +546,6 @@ def test_the_api_forks_with_stamps(work, harness, no_exec, memory_lists):
     assert no_exec[-1]["env"][FORK_ENV] == "recall-1"
     assert (row("r2").fork_of, row("r2").kind) == (SID, "fork")
     assert row("r2").env[FORK_ENV] == "recall-1"
-
-
-def test_a_recalls_fork_is_known_by_memorys_stamp_in_its_recorded_env(work, harness,
-                                                                      no_exec, monkeypatch):
-    parent(work)
-    fork.fork(SID, request_id="r2", stamps={FORK_ENV: "recall-1"})
-    assert fork.recall_fork(row("r2")) and not fork.recall_fork(row("r1"))
-    assert not fork.recall_fork(None)
-    real = moxi_modules.load
-    monkeypatch.setattr(moxi_modules, "load", lambda name, **kw: (
-        SimpleNamespace(ok=False, api=None) if name == "memory" else real(name, **kw)))
-    assert not fork.recall_fork(row("r2"))
 
 
 @pytest.mark.parametrize("name, said", [
@@ -508,6 +618,21 @@ def test_a_codex_fork_with_an_older_turns_is_refused_with_nothing_written(
     with pytest.raises(catalog.Refused, match="needs moxi-turns 0.2.6") as raised:
         fork.fork("thread-7", request_id="r2")
     assert raised.value.code == "not-yet" and row_absent("r2")
+
+
+def test_a_headless_codex_fork_is_refused_before_writing(work, harness, no_exec):
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by="ann", harness="codex", target="terminal",
+                     cwd=str(work), values={"harness": "codex", "cwd": str(work),
+                                            "mode": "host"},
+                     argv=["host"], env={}, posture="", session_id=None)
+        store.learn_session(conn, "r1", "thread-7", "startup")
+    finally:
+        conn.close()
+    with pytest.raises(api.ReuseRefused) as raised:
+        fork.fork("thread-7", request_id="r2", target="headless", brief="Check it.")
+    assert raised.value.code == "headless-fork-claude-only" and row_absent("r2")
 
 
 def row_absent(rid: str) -> bool:

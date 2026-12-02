@@ -715,6 +715,18 @@ def test_two_launches_of_one_seat_share_their_prompt_file_up_to_the_launch_lines
     assert one[:tail].endswith("You plan.\n\n")
 
 
+def test_a_stable_prefix_moves_launch_facts_into_the_first_turn():
+    got = claude.compose(
+        claude_values(target="headless", posture="go"),
+        ctx(brief="Check it.", stable_prefix=True))
+    assert "project cwd:" not in got.prompt_file.text
+    assert "session id:" not in got.prompt_file.text
+    assert "start posture:" not in got.prompt_file.text
+    assert "project cwd:   /work" in got.prompt
+    assert f"session id:    {SID}" in got.prompt
+    assert "start posture: go" in got.prompt
+
+
 def test_the_codex_listener_loads_no_composer_until_it_holds_a_launch():
     # turns imports the listener at the first start of every session, Claude's too, so
     # its import leaves the composer and the presets for the launch it holds.

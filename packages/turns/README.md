@@ -33,6 +33,12 @@ fork asked with `keep` has its end kept in turns' state folder until the caller 
 turns removes none by age. Each kept delivery needs a `ref` of its own: turns refuses a
 `keep` under a `ref` whose kept end is not acked yet.
 
+For a Codex session, `Session.shells()` reads the live endpoint's running terminal tails.
+Each entry is a process id, its newest output (at most 4096 bytes, beginning at a line),
+whether older output was cut, and the time of its newest output. The host keeps at most
+64 tails in memory and drops each when its command ends; `complete` is false if the cap
+dropped one. Claude Code and OpenCode endpoints do not offer this capability.
+
 Each session turns can reach has an endpoint with a Unix socket and a ledger of the
 session's turns (a small process of its own for a Claude Code session, and part of the
 host turns runs for a Codex or OpenCode session), so whether a session is idle and whether
@@ -84,11 +90,12 @@ install with no setup run, and many can start at once.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-three, each off until you turn it on. `moxi install turns` asks about each at a terminal,
-suggesting the removal guard on (`[Y/n]`, so pressing Enter turns it on) and the
-no-nested-agents guard and question mode off (`[y/N]`); with no one at the keyboard it
-asks nothing and each stays off. Afterwards set its switch, for example `moxi config set turns guards.removal
-true`:
+five. Three have switches and are off until you turn one on; the other two run only in a
+session whose launch stamps their limit. `moxi install turns` asks about the three with
+switches at a terminal, suggesting the removal guard on (`[Y/n]`, so pressing Enter
+turns it on) and the no-nested-agents guard and question mode off (`[y/N]`); with no one
+at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
+example `moxi config set turns guards.removal true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
   shell command that Claude Code's own dangerous-removal check would stop for your
@@ -129,6 +136,14 @@ true`:
   shell form, or says that there are none. It fails closed: a broken judge refuses, and
   a stamped session whose guard table lacks it refuses every call. Codex's column is
   written but not yet live, so a tool list on Codex is refused at launch.
+
+- **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code
+  session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
+  `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; calls count as
+  they are admitted. At either bound every later call is refused with `run limit reached
+  (<calls> calls, <seconds> s): finish now`. A new turn starts both again. A reporting
+  child's listed `moxi turns report` shell command remains available after the bound.
+  The guard fails closed when its stamp or turn start cannot be read.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -212,12 +227,12 @@ the table decides, except where a guard that is on didn't load: the runner then 
 what that guard covers by the same rules and reasons.
 
 A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
-Code says the session isn't interactive) is guarded too. The runner starts the endpoint
-with `--guards-only`, which loads the guards that are on, sends the table and answers the
-runner's guard questions, and does nothing else: no other module hears of the session, it
-gets no start context, and no caller can find it. With nobody watching, question mode is
-left out, and the removal, no-nested-agents and ask-step guards refuse a call when they
-can't check it in time. Such a run's first call often comes at once, so a call the rules
+Code says the session isn't interactive) runs the full endpoint too, started with
+`--headless`: its listeners hear the session, a caller finds it as any other, its Stop is
+asked, and a reporting child's check runs there. In a `claude -p` run the start context
+comes too late to reach the agent, so a reporting child's duty line goes with its first
+prompt. With nobody watching, question mode is left out, and the removal,
+no-nested-agents and ask-step guards refuse a call when they can't check it in time. Such a run's first call often comes at once, so a call the rules
 above would refuse waits up to 2 s for the endpoint's table before it is refused. A guard
 turned on during the run reaches the next run. An Agent SDK run is guarded only where its
 Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
@@ -287,10 +302,17 @@ answer within 10 s, exits without an answer or can't start, the plugin
 refuses a shell command with an `rm` word and a subagent's `task` or `subagent` call by the record of
 the last table, as the Claude Code runner does before its table, and lets every other call
 run. It reads the ping's command and the record's path from `moxi-turns-guards.json`
-beside it (`moxi_turns.opencode_plugin.write_settings`). It uses only the runtime's own
-modules. It is one default export with the id `moxi.turns.guards`, which OpenCode 1 loads
-through its `server` and OpenCode 2 through its `setup`, so an OpenCode 2 run is guarded
-as an OpenCode 1 run is; turns' OpenCode host itself starts OpenCode 1 only.
+beside it (`moxi_turns.opencode_plugin.write_settings`). Before throwing either refusal,
+it writes one JSON line under `STATE/turns/hook-results/opencode`, in a file named for
+that session. The line carries the session and call ids, tool, refusal text and its full
+byte count; text is cut at 8,000 characters. A session file rolls at 128 KiB and keeps one
+older generation. Once a day, in the background, the plugin keeps the harness folder
+under 64 MiB by removing the least recently written sessions first. The settings file
+also names that folder; an older one without it still refuses calls but writes no results.
+The plugin uses only the runtime's own modules. It is one default export with the id
+`moxi.turns.guards`, which OpenCode 1 loads through its `server` and OpenCode 2 through
+its `setup`, so an OpenCode 2 run is guarded as an OpenCode 1 run is; turns' OpenCode
+host itself starts OpenCode 1 only.
 
 `moxi install turns` places that plugin and its settings file in your OpenCode plugin
 folder, `opencode/plugins` under `XDG_CONFIG_HOME`, else under `~/.config`
@@ -328,20 +350,61 @@ and sends the report itself:
     moxi turns report --file report.md
 
 The command hands the text to the session's own endpoint, which holds it for the check
-(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
-it must hold (lines starting `<field>:`) and the references that must point to something
-real (`path`: a backticked path, relative to the child's folder; a module can register
-more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
-reason, up to `tries` times; after that the stop goes through and the report fails,
-loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
-through the report route a module registers in `moxi.turns.report_routes` (comms, for a
-session child), all before the stop goes through. A report that is exactly the
-nothing-found text is accepted and only logged.
+and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
+and the references that must point to something real (`path`: a backticked path, relative
+to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
+A failing report refuses the stop with the reason, up to `tries` times; after that the
+stop goes through and the report fails, loudly. A passing one is announced to the
+parent's endpoint and, once it answers, posted through the report route a module
+registers in `moxi.turns.report_routes` (comms, for a session child), all before the stop
+goes through. A report that is exactly the nothing-found text is accepted and only
+logged.
+
+A child that lives with its parent owes one report per firing. A later firing is handed
+in as a turn of its own carrying its invocation id (`Session.deliver(text,
+invocation=...)`): the endpoint puts the duty line ahead of the brief, and when that turn
+starts the duty moves to the new invocation, with a fresh check and tries. The grant is
+the launch's, so the same sending name posts each report.
+
+A child may report to its caller instead (the stamp's target `caller`, with no parent
+needed): a module that launched it with no session of its own. Then nothing travels: the
+child's endpoint keeps the invocation itself and, before the stop goes through, writes its
+end to turns' state folder under the invocation's id: `passed` with the report's text,
+`nothing-found` or `failed` with none, and `child-gone` when the endpoint ends owing it.
+The caller reads it with `turns.kept_report(invocation, session_id=...)`, after the
+session has ended too, and removes it with `turns.ack(invocation, session_id=...)`.
 
     moxi turns reports [SESSION] [--json]
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
-`undeliverable`, `late`, `parent-gone`), with the stops each took.
+`undeliverable`, `late`, `parent-gone`, and `child-gone` for a caller's), with the stops
+each took.
+
+A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
+prompt goes on at once; `timed`, it waits up to its seconds and a later report is
+placed by its timing; and `until-report`, it waits for the report. Where a report
+reads is its `delivery`: `with-prompt` rides the prompt it held for, and a report that
+arrives after that prompt has gone is a late report, which its `late_report` sends
+`at-once` into the running turn (or as a turn of its own), keeps for the session's
+next prompt, or logs only; `while-running` slips it into the running turn as it
+arrives. A nothing-found answer a child delivers (`deliver_nothing_found`) travels
+like any report; with it off, it is only logged.
+
+A child may run as a subagent in its parent's session: the fork request takes a
+`name` for the agent list and may start fresh, with no context; a fresh fork may
+carry a model (`Session.fork(model=)`), which its subagent spawn runs on. A fork request may
+carry a tool list (`Session.fork(tools=)`): turns' tool-list guard enforces it on
+that fork's agent id, refusing every call the list does not admit, while the main
+loop keeps its own list. That list holds while the fork's agent runs: a round that
+reads lost, or a cancel whose stop fails, leaves it in place until the agent's own
+round ends. Its round's answer
+is its report: the endpoint checks it at the round's end, before the answer is
+returned, sends a refusal back as the next round's text while tries remain, and
+places an accepted answer by its invocation; the runner drops the engine's own
+notice of that round, so the agent reads it once. A prompt listener row may ask for
+the session's recent turns with its `recent_turns` option; turns reads them live
+from the harness and puts them on the prompt's event.
 
 ## Settings
 
@@ -368,8 +431,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory", "fleet"]`; setting it replaces the
-  whole list. Add `turns` to the list to give each session its own id at every start,
+  Default `["launcher", "comms", "notes", "memory", "machines", "fleet"]`; setting it
+  replaces the whole list. Add `turns` to the list to give each session its own id at every start,
   resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
@@ -449,6 +512,10 @@ the panel.
   Code session with text in its prompt box. A problem row says its lead and reason
   instead (`Its link to Moxi has trouble`, `Moxi can't read its live state`, then why,
   such as `the session did not answer in time`). A row with nothing to say is one line.
+- **Times.** Every time on the panel is in the core's time zone and clock (`moxi config
+  set moxi time.zone ...`, `time.clock`), through ui's shared formatter: `09:40` or
+  `9:40 AM` today, `yesterday`, `tomorrow` or a weekday within six days either side, else
+  the date (`Nov 3 09:40`, or `2025-11-03 09:40` in another year).
 - **The opened row.** `Open` opens one row at a time and writes `session/<key>` to the
   address, so a link opens that row and Back leaves the page; the address survives a
   `/clear`. The opened row adds a line each for `Now` (`working on turn 4 since 09:40`),
@@ -480,7 +547,7 @@ the panel.
   the page server reads every session again within 30 s.
 - **Reading.** The list follows the shell's push channel as sessions start, turn and end,
   is read again when the tab is shown, and is redrawn once a minute for its day words.
-  A Claude Code run with no window (headless) has no caller socket and is not listed.
+  A Claude Code run with no window (headless) has a caller socket too and is listed.
 
 ### The sessions route
 
@@ -506,6 +573,24 @@ session. Besides its harness, ids, folder and state, an entry carries:
   closed during the read`, `the session is ending`, `it speaks another version of turns`,
   `it refused the read`, `its answer could not be read`, or `the read failed`. While only
   the watch is down it says the session is read on a timer.
+
+### The shell tails route
+
+`/m/turns/api/shells` takes `harness` and `session`. For the current id of a live Codex
+endpoint that offers `shells`, it answers `{entries, complete}` with the endpoint's
+in-memory running terminal tails. Each entry is `{id, tail, tail_cut, tail_at}`; `tail` is
+marked `redact`. A different harness, an old or missing session id, an endpoint without
+the capability, or a failed read answers `{entries: [], complete: true}`. This is a
+read-only route and is not exposed through the phone gateway.
+
+### The hook results route
+
+`/m/turns/api/hooks?harness=opencode&session_id=ID&since=SECONDS` reads the kept results
+for one OpenCode session, oldest first, from its older generation and then its current
+file. `since` is optional and keeps results after that wall-clock time. An unknown harness,
+an empty id or a session with no kept result answers an empty `records` list. The route is
+a desk-only read and is not exposed to phone reads. Only each record's `text` field is
+marked `redact`.
 
 ### On the Projects page
 

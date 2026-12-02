@@ -123,6 +123,15 @@ def nothing_written(rid: str = "r1") -> bool:
     return row(rid) is None and not targets.runs_dir().exists()
 
 
+def test_a_fresh_launch_records_its_resolved_children():
+    child = SimpleNamespace(as_json=lambda: {"preset": "reviewer", "trigger": "prompt-submit"})
+    resolved = SimpleNamespace(children=(child,), sources={}, model_pin=None)
+
+    got = api._recorded(LaunchRequest(), resolved, {"harness": "claude"})
+
+    assert got["children"] == [{"preset": "reviewer", "trigger": "prompt-submit"}]
+
+
 # -- this terminal, end to end, in a process of its own ------------------------------------
 
 
@@ -687,7 +696,7 @@ def test_a_replay_keeps_the_children_its_source_launch_recorded(
     assert row("r2").values["children"] == original.values["children"]
 
 
-def test_a_fork_drops_the_children_its_source_launch_recorded(
+def test_a_fork_made_by_hand_keeps_the_children_its_source_launch_recorded(
         work, harness, no_exec, child_presets):
     asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
                           session_id=SID, actor="ann", children=("probe",))
@@ -695,7 +704,7 @@ def test_a_fork_drops_the_children_its_source_launch_recorded(
     original = row()
     api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
                              actor="ann"))
-    assert "children" not in row("r2").values
+    assert row("r2").values["children"] == original.values["children"]
 
 
 @pytest.mark.parametrize("reason, code", [

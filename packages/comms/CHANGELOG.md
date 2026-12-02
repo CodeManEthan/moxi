@@ -47,6 +47,12 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- Every time comms shows follows the core's time zone and clock settings: the CLI's
+  history and wrapper rows, the held and frame lines, the lowering and listener
+  notices, mail status and the teller's words, and the page's times, which now go
+  through ui's shared formatter (moxi-ui 0.2.9 or later). Days on the page are cut
+  in the shown zone. The MCP history rows keep ISO UTC, as ruled.
+
 - Mail status names a session's harness from the core harness table. Its Claude adapter
   now reads `Claude Code`, matching the product's display name.
 

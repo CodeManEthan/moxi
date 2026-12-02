@@ -18,7 +18,7 @@ from moxi import proc
 from moxi_dev.testing import wait_for
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import api, catalog, headless, live, store, targets, waiter
+from moxi_launcher import api, catalog, live, queue, store, targets, waiter
 from moxi_launcher.api import LaunchRequest
 
 REAL_UNDER_WAITER = targets._under_waiter
@@ -88,7 +88,7 @@ def test_the_tree_ender_ends_the_harness_and_the_waiter_writes_the_end(conn, tmp
         wait_for(lambda: store.get(conn, "r1").state == "started", timeout=30)
         row = store.get(conn, "r1")
         assert live.alive(row)
-        headless.end_tree(proc.ProcId(row.pid, row.pid_started))
+        proc.end_tree(proc.ProcId(row.pid, row.pid_started))
         wait_for(lambda: bool(done), timeout=30)
     finally:
         runner.join(timeout=30)
@@ -142,7 +142,7 @@ def test_a_headless_launch_runs_under_its_waiter_and_its_row_is_the_harness(
         assert held["pid"] not in (row.pid, os.getpid())
         assert proc.alive(proc.ProcId(held["pid"], held["started"]))
         assert [r.request_id for r in api.running()] == ["r1"]
-        assert api.end_headless("r1").outcome == "ended"
+        assert queue.end_tree(row) == "ended"
         wait_for(lambda: events(conn), timeout=30)
         [event] = events(conn)
         assert event.detail["signal"] in (signal.SIGTERM, signal.SIGKILL)
@@ -246,7 +246,7 @@ def test_a_run_under_its_bound_and_a_launch_with_none_are_not_touched(tmp_path, 
 def test_the_bound_goes_in_a_fresh_launchs_values_and_never_a_replays():
     from types import SimpleNamespace
 
-    resolved = SimpleNamespace(sources={}, model_pin=None)
+    resolved = SimpleNamespace(sources={}, model_pin=None, children=())
     fresh = api._recorded(LaunchRequest(wall_clock_s=900), resolved, {"cwd": "x"})
     assert fresh[waiter.BOUND] == 900
     assert waiter.BOUND not in api._recorded(LaunchRequest(), resolved, {"cwd": "x"})

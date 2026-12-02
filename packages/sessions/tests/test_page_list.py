@@ -198,7 +198,7 @@ def every_leaf() -> dict[str, str | None]:
 
 #: Within one row: the string leaves that are an id, a word of a fixed set or a model's
 #: name, and so carry no mark; the ones a person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "model", "activity.who", "project"}
+ROW_PLAIN = {"harness", "session", "held_in", "model", "activity.who", "project"}
 ROW_REDACT = {"name", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.
@@ -663,6 +663,81 @@ def test_the_start_hooks_of_a_session_with_no_turn_yet_grow_with_it(roots):
                                                          ("not yet", "refused")]
 
 
+def test_codex_start_hooks_grow_after_task_started_until_the_first_response(roots):
+    r = CodexRollout(roots["codex"], thread_id=tid(5))
+    r.turn()
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.user("the first prompt", kinds=["user.text"])
+    r.event("item_completed", item={"type": "UserMessage", "id": "user-1"})
+    r.write()
+    cat = relisting()
+    query = f"harness=codex&session={tid(5)}"
+
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == [
+        "the start context"]
+
+    r.user("prompt context", role="developer", kinds=["hooks.additional_context"])
+    r.reasoning()
+    r.flush()
+
+    hooks = read("/api/session", query)["start_hooks"]
+
+    assert [(h["event"], h["label"], h["outcome"], h["text"]) for h in hooks] == [
+        (None, None, "added", "the start context"),
+        (None, None, "added", "prompt context"),
+    ]
+    assert all(h["truncated"] is False and h["unknown"] == [] for h in hooks)
+
+    done = cat.start_reads
+    r.user("turn context", role="developer", kinds=["hooks.additional_context"])
+    r.flush()
+    assert read("/api/session", query)["start_hooks"] == hooks
+    assert cat.start_reads == done
+
+
+def test_codex_start_hooks_stop_at_an_aborted_first_turn(roots):
+    r = CodexRollout(roots["codex"], thread_id=tid(6))
+    r.turn()
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.user("the first prompt", kinds=["user.text"])
+    r.event("turn_aborted", turn_id=r.turn_id, reason="interrupted")
+    r.turn()
+    r.user("the next turn's context", role="developer",
+           kinds=["hooks.additional_context"])
+    r.reasoning()
+    r.write()
+    relisting()
+    query = f"harness=codex&session={tid(6)}"
+
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == [
+        "the start context"]
+
+
+def test_codex_start_hooks_take_the_first_turn_from_its_start_alone(roots):
+    # A thread may open with a turn context of its own before the first turn starts.
+    # One whose text names a hook mark is decoded, yet it opens no turn of the read's.
+    r = CodexRollout(roots["codex"], thread_id=tid(7))
+    r.turn_context(turn_id="auto-compact-0",
+                   developer_instructions="A hook's context is hooks.additional_context.")
+    r.write()
+    relisting()
+    query = f"harness=codex&session={tid(7)}"
+
+    assert read("/api/session", query)["start_hooks"] == []
+
+    r.turn()
+    r.user("the start context", role="developer", kinds=["hooks.additional_context"])
+    r.user("the first prompt", kinds=["user.text"])
+    r.reasoning()
+    r.flush()
+
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == [
+        "the start context"]
+    relisting()                          # the whole rollout, read from its start
+    assert [h["text"] for h in read("/api/session", query)["start_hooks"]] == [
+        "the start context"]
+
+
 def test_an_opened_session_with_nothing_read_is_nulls(roots):
     seeded = seed(roots)
 
@@ -677,7 +752,7 @@ def test_an_opened_session_with_nothing_read_is_nulls(roots):
     assert codex["reply"] == {"at": codex["reply"]["at"], "text": "Done.",
                               "truncated": False}
     assert codex["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
-    assert codex["prompts"] is None and codex["start_hooks"] is None
+    assert codex["prompts"] is None and codex["start_hooks"] == []
 
     opencode = read("/api/session", f"harness=opencode&session={seeded['opencode']}")
     assert opencode["reply"] is None and opencode["size"] is None

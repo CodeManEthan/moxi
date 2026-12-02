@@ -15,7 +15,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import tomllib
@@ -105,30 +104,6 @@ def _all_groups():
     return out
 
 
-def hooks_list(program: str, cwd: Path, flags=()) -> list[dict]:
-    """`hooks/list` from `program`'s own app-server, started with `flags`."""
-    from moxi_turns.codex_appserver import AppServer, listen_argv
-    from moxi_turns.codex_ws import AppServerClient
-
-    server_dir = Path(tempfile.mkdtemp(prefix="cx"))
-    sock = server_dir / "a.sock"
-    server = AppServer(sock, argv=listen_argv(sock, program) + list(flags))
-    ws = None
-    try:
-        server.start()
-        assert server.wait_for_socket(timeout=30)
-        ws = AppServerClient(sock, timeout=30)
-        ws.connect()
-        ws.initialize()
-        result = ws.call("hooks/list", {"cwds": [str(cwd)]})
-    finally:
-        if ws is not None:
-            ws.close()
-        server.stop()
-        shutil.rmtree(server_dir, ignore_errors=True)
-    return [h for entry in result.get("data") or [] for h in entry.get("hooks") or []]
-
-
 def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
     """`hooks/list` through an app-server's cross-platform standard input protocol."""
     proc = subprocess.Popen(
@@ -190,7 +165,7 @@ def hooks_list_stdio(program: str, cwd: Path, flags=()) -> list[dict]:
 
 
 def real_trust(tmp_path) -> dict[str, str]:
-    listed = {h["key"]: h["trustStatus"] for h in hooks_list(REAL_CODEX, tmp_path)}
+    listed = {h["key"]: h["trustStatus"] for h in hooks_list_stdio(REAL_CODEX, tmp_path)}
     out = {}
     for path, groups in _all_groups():
         for i, g in enumerate(groups):

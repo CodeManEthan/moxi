@@ -1539,3 +1539,56 @@ def test_writable_reads_mode_bits_elsewhere(tmp_path):
         assert files.writable(locked) is (os.geteuid() == 0)
     finally:
         locked.chmod(0o700)
+
+
+def test_replace_on_windows_tries_again_until_the_target_is_let_go(tmp_path, monkeypatch):
+    """A replace refused twice, then allowed, succeeds."""
+    src, dst = tmp_path / "new", tmp_path / "old"
+    src.write_text("new")
+    dst.write_text("old")
+    real = os.replace
+    tries = []
+
+    def held(a, b):
+        tries.append(1)
+        if len(tries) <= 2:
+            raise PermissionError(13, "in use", str(b))
+        real(a, b)
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "POLL", 0.001)
+    monkeypatch.setattr(files.os, "replace", held)
+    files.replace(src, dst)
+    assert len(tries) == 3
+    assert dst.read_text() == "new"
+
+
+def test_replace_on_windows_gives_up_after_its_retry_time(tmp_path, monkeypatch):
+    clock = iter(range(100))
+    tries = []
+
+    def held(a, b):
+        tries.append(1)
+        raise PermissionError(13, "in use", str(b))
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(files, "POLL", 0)
+    monkeypatch.setattr(files.time, "monotonic", lambda: next(clock) * 0.3)
+    monkeypatch.setattr(files.os, "replace", held)
+    with pytest.raises(PermissionError):
+        files.replace(tmp_path / "a", tmp_path / "b")
+    assert 2 <= len(tries) <= 5
+
+
+def test_replace_elsewhere_is_os_replace_with_no_retry(tmp_path, monkeypatch):
+    tries = []
+
+    def held(a, b):
+        tries.append(1)
+        raise PermissionError(13, "in use", str(b))
+
+    monkeypatch.setattr(files, "_WINDOWS", False)
+    monkeypatch.setattr(files.os, "replace", held)
+    with pytest.raises(PermissionError):
+        files.replace(tmp_path / "a", tmp_path / "b")
+    assert tries == [1]

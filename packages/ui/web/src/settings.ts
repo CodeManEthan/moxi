@@ -43,7 +43,7 @@ import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
-import { api, components, holdLeave, installed, setAddress, setTheme } from "/m/ui/client.js";
+import { api, components, holdLeave, installed, setAddress, setTheme, times } from "/m/ui/client.js";
 import type { SwitchChange, ThemeMode } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
@@ -130,6 +130,7 @@ const STYLES = css`
   .mods .error { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); margin-top: 10px; }
   .pane { min-width: 0; padding-top: 5px; }
   .set { padding: 7px 0; }
+  .set + .set { border-top: 1px solid var(--moxi-border); }
   .l1 { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; min-height: 28px;
         font-size: 14px; line-height: 20px; column-gap: 14px; row-gap: 4px; }
   .lb { min-width: 0; overflow-wrap: anywhere; }
@@ -149,9 +150,9 @@ const STYLES = css`
   .fld:disabled, button:disabled { opacity: 0.6; cursor: not-allowed; }
   select.fld { text-align: left; }
   .pick { position: relative; display: inline-flex; align-items: center; }
-  .pick select.fld { appearance: none; border-color: transparent; padding: 3px 18px 3px 9px; text-align: right;
+  .pick select.fld { appearance: none; padding: 3px 20px 3px 9px; text-align: right;
                      text-align-last: right; cursor: pointer; }
-  .pick .caret { position: absolute; right: 2px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
+  .pick .caret { position: absolute; right: 6px; font-size: 12px; line-height: 1; color: var(--moxi-text-dim);
                  pointer-events: none; }
   .unit { color: var(--moxi-text-dim); font-size: 13px; }
   .sw { display: inline-block; position: relative; width: 26px; height: 14px; padding: 0; border-radius: 7px;
@@ -164,12 +165,16 @@ const STYLES = css`
   .tok { padding: 4px 7px; border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius); }
   .wide { display: block; border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); padding: 5px 9px;
           font-size: 13px; line-height: 18px; margin: 3px 0 2px; overflow-wrap: anywhere; }
-  .entries { display: grid; gap: 2px; padding: 2px 0 2px 16px; }
+  .entries { display: grid; gap: 0; padding: 2px 0 2px 16px; }
   .entry { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; column-gap: 14px;
-           font-size: 14px; line-height: 20px; min-height: 26px; }
+           font-size: 14px; line-height: 20px; min-height: 26px; padding: 3px 0; }
+  .entries .entry + .entry { border-top: 1px solid var(--moxi-border); }
   .entry .l2 { flex-basis: 100%; }
-  .table { display: grid; column-gap: 8px; row-gap: 6px; align-items: center; font-size: 13px; line-height: 18px;
+  .table { display: grid; column-gap: 8px; row-gap: 0; align-items: center; font-size: 13px; line-height: 18px;
            padding: 4px 0; overflow-x: auto; }
+  .table .trow { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center;
+                 padding: 3px 0; }
+  .table .trow:not(:last-child) { border-bottom: 1px solid var(--moxi-border); }
   .table .h { color: var(--moxi-text-dim); }
   .table .fld { font-size: 13px; padding: 3px 8px; min-width: 0; width: 100%; }
   .subh { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); border-top: 1px solid var(--moxi-border);
@@ -214,6 +219,7 @@ const STYLES = css`
                  font-size: 13px; line-height: 18px; resize: vertical; }
   .items { display: grid; gap: 4px; margin: 3px 0 2px; }
   .items .item { display: flex; align-items: center; gap: 8px; }
+  .items .item + .item { border-top: 1px solid var(--moxi-border); padding-top: 4px; }
   .items .fld { flex: 1 1 auto; min-width: 0; font-size: 13px; }
   .save { position: sticky; bottom: 0; z-index: 1; display: flex; flex-wrap: wrap; justify-content: space-between;
           align-items: center; gap: 8px 18px; border-top: 1px solid var(--moxi-border); margin-top: 6px; padding: 12px 0;
@@ -599,11 +605,12 @@ export class UiSettings extends LitElement {
     const answer = await api("ui", "api/settings/save", this.#held.pending.body(module, keys));
     const data = answer.data;
     let results: SaveResult[] | null = null;
+    let at = Date.now() / 1000;
     if (answer.status === 200 && Array.isArray(data?.results)) {
       results = data.results as SaveResult[];
       this.#held.pending.answer(module, keys, results);
-      const at = typeof data.saved_at === "number" ? data.saved_at : Date.now() / 1000;
-      this.#held.said.set(module, answerWords(keys, results, clockOf(at)));
+      if (typeof data.saved_at === "number") at = data.saved_at;
+      this.#held.said.set(module, answerWords(keys, results, clockOf(at, times)));
     } else {
       this.#held.said.set(module, transportWords(answer.status));
     }
@@ -615,7 +622,8 @@ export class UiSettings extends LitElement {
       this.#applyTheme();
     }
     if (module === CORE && results?.some((result) => saved(result) && TIME_KEYS.includes(result.key))) {
-      await this.#applyTimes();
+      // The save line was worded before the root took the new zone and clock: word it again.
+      if (await this.#applyTimes()) this.#held.said.set(module, answerWords(keys, results, clockOf(at, times)));
     }
     this.#syncHold();
     this.requestUpdate();
@@ -641,14 +649,15 @@ export class UiSettings extends LitElement {
 
   /** The shell document's zone and clock as the shell resolves them now, so this tab's
    * times follow a saved `time.*` at its next redraw. Another tab follows when it next
-   * loads. An answer that isn't one leaves the root as it is. */
-  async #applyTimes(): Promise<void> {
+   * loads. An answer that isn't one leaves the root as it is; true when the root took it. */
+  async #applyTimes(): Promise<boolean> {
     const answer = await api("ui", "api/times");
     const zone = checkedZone(answer.data?.zone);
     const clock = checkedClock(answer.data?.clock);
-    if (answer.status !== 200 || zone === null || clock === null) return;
+    if (answer.status !== 200 || zone === null || clock === null) return false;
     document.documentElement.dataset.timeZone = zone;
     document.documentElement.dataset.clock = clock;
+    return true;
   }
 
   /** The confirm's button: saves what it confirmed, then leaves when `Save and leave` asked. */
@@ -1188,14 +1197,14 @@ export class UiSettings extends LitElement {
         const columns = `repeat(${control.columns.length}, minmax(0, 1fr)) auto`;
         return html`<div class="table" role="table" aria-label=${row.label}
             ${ref((el) => (el as HTMLElement | undefined)?.style.setProperty("grid-template-columns", columns))}>
-          ${control.columns.map((column) => html`<span class="h" role="columnheader">${column}</span>`)}<span></span>
-          ${control.rows.map((item, i) => html`${control.columns.map((column) => html`<input class="fld" type="text"
+          <div class="trow" role="row">${control.columns.map((column) => html`<span class="h" role="columnheader">${column}</span>`)}<span></span></div>
+          ${control.rows.map((item, i) => html`<div class="trow" role="row">${control.columns.map((column) => html`<input class="fld" type="text"
               aria-label=${`${column}, row ${i + 1}`} data-cell=${`${i}.${column}`} ?disabled=${locked}
               .value=${live(this.#typedOr(`${module}/${row.name}/${i}.${column}`, parse(i, column), item[column],
                 cellText(item[column])))}
               @input=${(event: Event) => cell(i, column, (event.target as HTMLInputElement).value)}>`)}
             <button type="button" class="link dim" data-act="remove" ?disabled=${locked}
-              @click=${() => this.#edit(module, key, items.filter((_, j) => j !== i))}>Remove</button>`)}
+              @click=${() => this.#edit(module, key, items.filter((_, j) => j !== i))}>Remove</button></div>`)}
         </div>`;
       }
       case "switches":

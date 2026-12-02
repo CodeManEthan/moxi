@@ -53,7 +53,7 @@ ASSIGNED = {
     ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
-    ("lifecycle", "Memory"): {"subconscious", "subconscious_route"},
+    ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
     ("config", "Layers"): {"profile", "config"},
     ("config", "Roots"): {"profile_dir", "usage_state_home"},
     ("config", "Pass-through"): {"extra_flags"},
@@ -66,6 +66,7 @@ NOT_CARRIED = {"cwd", "project", "scratch", "inbox", "brief", "brief_file", "han
                "target", "slot", "name"}
 LABELS = {
     "tool_limit": "Tool limit", "tool_limit_list": "Tool list",
+    "run_limit_s": "Run limit (seconds)", "run_limit_calls": "Run limit (calls)",
     "harness": "Harness", "model": "Model", "effort": "Effort / reasoning",
     "max_budget_usd": "Budget (USD)",
     "cwd": "Folder", "project": "Project", "scratch": "Scratch folder", "inbox": "Inbox folder",
@@ -80,8 +81,7 @@ LABELS = {
     "name": "Session name", "notes_dir": "Notes folder", "warn_at": "Warn at context mark",
     "keep_warm": "Keep warm", "recycle_on_expiry": "Recycle on cache expiry",
     "recycle_at_limit": "Recycle at limit", "stop_at": "Stop mark",
-    "headless_exit": "Headless exit", "subconscious": "Subconscious",
-    "subconscious_route": "Subconscious route", "lead_fleet": "Fleet lead",
+    "headless_exit": "Headless exit", "lead_fleet": "Fleet lead",
     "agent": "Agent role", "tools": "Built-in tool set", "allowed_tools": "Allowed tools",
     "disallowed_tools": "Disallowed tools", "permission_mode": "Permission mode",
     "add_dir": "Extra folders", "remote_control": "Remote Control",

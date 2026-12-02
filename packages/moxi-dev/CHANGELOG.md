@@ -58,6 +58,27 @@
   run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
   inside a run's loop (pytester's) no longer clears the harness homes the outer fence
   points, so the outer run's environment is as it was when the inner run ends.
+- Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
+  run is fenced even without a package conftest. Explicit package plugin declarations
+  remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
+  arms before other function fixtures and keeps its own environment patcher; the public
+  `fence` fixture only returns its value. The fence and run-level clear preserve the
+  core's `MOXI_REAL_PLACES` for children.
+- The test fence reads which audit events write, and where, through the core's
+  `moxi.writes`; its policy is unchanged. The contract check counts `writes` among the
+  core modules another module may import.
+- On Windows the test kit's idle gate is the `systimes` gauge: `GetSystemTimes`' busy
+  rise less the CPU time of the session's own Job Object. `moxi-dev timed` starts each
+  pytest session inside its own named Job Object and passes its name in
+  `MOXI_TEST_TIMED_JOB`.
+- `moxi-dev timed schedule` and `unschedule` work on Windows: one Task Scheduler task
+  per account, registered through the core's `moxi.units.register_task` at normal
+  priority for 08:00 to 11:00, with the run directory under LocalAppData. The tick
+  holds the run lock for the whole tick and the run proves it with a token in
+  `MOXI_TEST_TIMED_LOCK_TOKEN`; the tick runs its run inside a Job Object, refuses
+  below-normal priority, and writes its lines to `tick.log` when it has no console.
+  These use the core's Job Object and task calls first shipped for `moxi>=0.1.11`.
+
 - `moxi-dev timed show` names a machine's newest tick and each result's run in the
   core's time settings (`time.zone`, `time.clock`) through `moxi.times`; the records
   and `--json` keep their UTC stamps.
@@ -167,8 +188,9 @@
   `.moxi-dev/run/<package>.stacks/`, which the line names.
 - The test kit writes each process's stacks at a set time when `MOXI_TEST_STACKS` and
   `MOXI_TEST_STACKS_AT` name a directory and a time (`arm_stacks`), a process that
-  saw a failed or errored test too: the kit arms the dump again after pytest's
-  faulthandler plugin cancels it.
+  saw a failed or errored test too. A thread of the kit's own writes them holding the
+  GIL: faulthandler's own timer read the frames without it and, on CPython 3.12, could
+  crash the run's processes with SIGSEGV at the stacks time.
 - The run ends with the check: a check stopped by SIGTERM or SIGHUP (Ctrl-Break on
   Windows) ends the run's tree as Ctrl-C does, and exits 128 plus the signal's number
   (a signal the check was started ignoring, as `nohup` leaves SIGHUP, stays ignored);

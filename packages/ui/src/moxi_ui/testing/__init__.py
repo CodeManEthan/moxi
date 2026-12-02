@@ -88,6 +88,12 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     `check(page, *, module=None, name="page", attrs=None, route="", width=360)`: the
     document has no horizontal scroll at 360 CSS px, with the module's panel open or its
     component placed (see `moxi_ui.testing.browser.check_width`).
+`ui_clip_check`
+    `check(page, *, module=None, route="", widths=CLIP_WIDTHS, height=900,
+    toggle_band=True, ellipsis_share=ELLIPSIS_SHARE)`: no text or control is cut off by
+    the layout at 1280, 1440, 1920 and 390 CSS px, with the shell's band of pages hidden,
+    shown, hidden again and shown again; a deliberate overlay covering content is no cut
+    (see `moxi_ui.testing.browser.check_clipped`).
 `ui_press`
     `press(locator, *, wait_ms=WAIT_MS, **click_args)`: clicks `locator` once it is
     visible and no read that decides its page's layout is out, which `client.js` marks
@@ -446,9 +452,12 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     when the test failed.
 
     When `context_args` names `color_scheme`, the signed-in page also takes it through
-    `page.emulate_media`, which holds across its later navigations: in Firefox a
-    context's scheme never reaches a document the shell serves, as each is sent with
-    `Cross-Origin-Opener-Policy: same-origin`. A page a test opens itself takes
+    `page.emulate_media`, which holds across its later navigations to documents the shell
+    serves: in Firefox a context's scheme never reaches a document the shell serves, as
+    each is sent with `Cross-Origin-Opener-Policy: same-origin`. Firefox drops it when
+    the page moves to a document sent without that header (one a test routes itself), so
+    the test calls `page.emulate_media(color_scheme=...)` again after that navigation, as
+    `test_browser_borders.py` does for `/pair`. A page a test opens itself takes
     `page.emulate_media(color_scheme=...)` after its first navigation, as
     `test_browser_settings.py` does."""
     opened: list[Any] = []
@@ -622,3 +631,11 @@ def ui_width_check() -> Callable[..., Any]:
     from .browser import check_width
 
     return check_width
+
+
+@pytest.fixture
+def ui_clip_check() -> Callable[..., Any]:
+    """The clipped-text check (`browser.check_clipped`)."""
+    from .browser import check_clipped
+
+    return check_clipped

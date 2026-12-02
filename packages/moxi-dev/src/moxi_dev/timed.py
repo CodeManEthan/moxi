@@ -20,7 +20,12 @@ run exits 2 before measuring. In order:
    "another timed run is measuring in this clone" and exits 2. A tick that changed the
    tree first holds the lock on a descriptor its run inherits and names it in
    `MOXI_TEST_TIMED_LOCK_FD`; the run locks that descriptor, and exits 2 when it isn't
-   open on this tree's lock file.
+   open on this tree's lock file. On Windows a lock can't be handed to a child, so the
+   tick holds it (byte 0, `msvcrt.locking`) for the whole tick, writes a holder line at
+   offset 1, a fresh 32-hex-character token, and names the token in
+   `MOXI_TEST_TIMED_LOCK_TOKEN`. Given it, the run takes no lock of its own: it goes on
+   only when the lock is held and the holder line is its token, and exits 2 when the lock
+   is free or the line differs. `MOXI_TEST_TIMED_LOCK_FD` on Windows exits 2.
 2. With `--scheduled`: when this machine's record for the commit has a `collected` list
    and every test on it is settled at this run's factor (`moxi_dev.timed_record.counts`),
    print `already measured` and exit 0.
@@ -37,7 +42,14 @@ run exits 2 before measuring. In order:
    `MOXI_TEST_TEMP=ram` reaches the sessions as `disk`, the verb says so on one line,
    and a value the kit would refuse exits 2. Browser packages take the check's browser
    handling. Each session writes its `durations.json` under `.moxi-dev/timed-run/`. A
-   session that collects no test is a package with no timed test.
+   session that collects no test is a package with no timed test. On Windows each
+   session starts inside a Job Object of its own, `Local\\moxi-dev-timed-<pid>-<n>`
+   (`<n>` its place in the run), made to end what it holds when closed: it is created
+   suspended, put in the job and only then resumed (`moxi._win.Job.start`), so every
+   process of the session is in the job from its first instruction, and the job's name
+   reaches the kit in `MOXI_TEST_TIMED_JOB` (`moxi_dev.testing`, The gauge). The job is
+   closed when the session ends. A job that can't be made, or a session that can't be
+   started in it, exits 2 and starts no later session.
 5. Read each session's tests, their `timed` entries and the gate's figures, and keep the
    record (`moxi_dev.timed_record`) unless `--no-record` or the tree has changes of its
    own.
@@ -74,7 +86,8 @@ from moxi import paths
 from . import check, temp, timed_record
 from .durations import fcntl, msvcrt
 from .testing import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
-                      TIMED_LOCK_FD_ENV, TIMED_SLACK_ENV)
+                      TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
+                      TIMED_SLACK_ENV)
 
 ENV_DIR = Path(".moxi-dev") / f"timed-env-{check.PYTHON}"
 RUN_DIR = Path(".moxi-dev") / "timed-run"
@@ -85,6 +98,19 @@ RUN_LOCK = ".run-lock"
 DEFAULT_WAIT_S = 300.0
 DEFAULT_LINE = 2.0
 SUBVERBS = ("show", "take", "schedule", "unschedule")
+#: Whether this is Windows, where each pytest session starts inside its own Job Object
+#: (module doc, step 4); tests replace it.
+WINDOWS = os.name == "nt"
+#: The start of a session's Job Object name, before `<pid>-<n>`.
+SESSION_JOB = "Local\\moxi-dev-timed-"
+
+
+def session_job(name: str) -> Any:
+    """A new Job Object named `name` that ends every process it holds when it is closed;
+    `OSError` (`FileExistsError` for a name in use) when it can't be made. Tests replace
+    it."""
+    from moxi import _win
+    return _win.Job(name=name, kill_on_close=True)
 
 
 class TimedError(Exception):
@@ -153,11 +179,68 @@ def find_tree(start: Path) -> Tree:
                 lock_path=root / TREE_TIMED_DIR / RUN_LOCK, record_dir=None, has_git=False)
 
 
-def lock_run(lock_path: Path, env: Mapping[str, str]) -> int:
+def _try_lock(fd: int) -> bool:
+    """Lock the run lock open on `fd` without waiting: whether it was free. Without
+    `fcntl` or `msvcrt` there is no lock, and it reads as free."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    """Let go of the run lock `_try_lock` took on `fd`."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
+def _holder_line(fd: int) -> str:
+    """The run lock's holder line, read from offset 1, without its line break (a
+    carriage return a text-mode write left is not part of the token)."""
+    os.lseek(fd, 1, os.SEEK_SET)
+    return os.read(fd, 64).decode("ascii", "replace").partition("\n")[0].rstrip("\r")
+
+
+def _held_by_tick(lock_path: Path, token: str) -> None:
+    """Go on only when the run lock is held and its holder line is `token` (module doc,
+    step 1); TimedError otherwise. The lock is left as it was found."""
+    try:
+        fd = os.open(lock_path, os.O_RDWR)
+    except OSError as exc:
+        raise TimedError(f"{TIMED_LOCK_TOKEN_ENV} is set, but no tick holds the run lock "
+                         f"({exc})") from exc
+    try:
+        if _try_lock(fd):
+            _unlock(fd)
+            raise TimedError(f"{TIMED_LOCK_TOKEN_ENV} is set, but no tick holds the run lock")
+        if _holder_line(fd) != token:
+            raise TimedError("the run lock is held, but not by the tick that started this run")
+    finally:
+        os.close(fd)
+
+
+def lock_run(lock_path: Path, env: Mapping[str, str]) -> int | None:
     """Hold the run lock without waiting (module doc, step 1); the descriptor, which stays
-    open for the run. TimedError when it is held or the handed descriptor is wrong."""
+    open for the run, or None when a tick's token proves it holds the lock for the run.
+    TimedError when it is held, the handed descriptor is wrong, or the token isn't the
+    holder's."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     given = env.get(TIMED_LOCK_FD_ENV, "").strip()
+    token = env.get(TIMED_LOCK_TOKEN_ENV, "").strip()
+    if given and WINDOWS:
+        raise TimedError(f"{TIMED_LOCK_FD_ENV} can't hand on the run lock on Windows; a "
+                         f"tick there names its lock's token in {TIMED_LOCK_TOKEN_ENV}")
+    if token and not given:
+        _held_by_tick(lock_path, token)
+        return None
     if given:
         try:
             fd = int(given)
@@ -169,16 +252,10 @@ def lock_run(lock_path: Path, env: Mapping[str, str]) -> int:
             raise TimedError(f"{TIMED_LOCK_FD_ENV}={given} is not open on {lock_path}")
     else:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elif msvcrt is not None:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-    except OSError as exc:
+    if not _try_lock(fd):
         if not given:
             os.close(fd)
-        raise TimedError("another timed run is measuring in this clone") from exc
+        raise TimedError("another timed run is measuring in this clone")
     return fd
 
 
@@ -423,7 +500,8 @@ class _Run:
         work = self.tree.root / RUN_DIR
         work.mkdir(parents=True, exist_ok=True)
         suite_env = {key: value for key, value in base.items()
-                     if key not in (*check.SUITE_DROPPED_ENV, TIMED_LOCK_FD_ENV)}
+                     if key not in (*check.SUITE_DROPPED_ENV, TIMED_LOCK_FD_ENV,
+                                    TIMED_LOCK_TOKEN_ENV, TIMED_JOB_ENV)}
         suite_env = {**suite_env, "VIRTUAL_ENV": str(venv),
                      "PATH": os.pathsep.join(filter(None, [str(check.venv_bin(venv)),
                                                            base.get("PATH")]))}
@@ -435,12 +513,12 @@ class _Run:
         plans, _ = check.browser_plans(chosen, venv, suite_env, self.probe, "timed")
         python = str(check.venv_program(venv, "python"))
         out = {}
-        for package in chosen:
+        for place, package in enumerate(chosen, start=1):
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
             args, extra = plans.get(package.dir, ((), {}))
-            code = self.run([python, "-m", "pytest", "-n", "0", *args], package.path,
-                            {**suite_env, **extra, DURATIONS_ENV: str(where)})
+            code = self.session(package, place, [python, "-m", "pytest", "-n", "0", *args],
+                                {**suite_env, **extra, DURATIONS_ENV: str(where)})
             body = _read_json(where)
             tests = body.get("tests") if isinstance(body.get("tests"), dict) else None
             if code == check.NO_TESTS and not tests:
@@ -448,6 +526,28 @@ class _Run:
             gate = body.get("gate") if isinstance(body.get("gate"), dict) else None
             out[package.dir] = (code, tests, gate)
         return out
+
+    def session(self, package: check.Package, place: int, cmd: Sequence[str],
+                env: Mapping[str, str]) -> int:
+        """Run one package's pytest session and return its exit code; on Windows inside
+        a Job Object of its own (module doc, step 4)."""
+        if not WINDOWS:
+            return self.run(cmd, package.path, env)
+        name = f"{SESSION_JOB}{os.getpid()}-{place}"
+        why = f"the pytest session of {package.dir} couldn't be put in its job"
+        try:
+            job = session_job(name)
+        except OSError as exc:
+            raise TimedError(f"{why}: {exc}") from exc
+        try:
+            try:
+                child = job.start(list(cmd), cwd=package.path,
+                                  env={**env, TIMED_JOB_ENV: name})
+            except OSError as exc:
+                raise TimedError(f"{why}: {exc}") from exc
+            return child.wait()
+        finally:
+            job.close()
 
 
 def _read_json(path: Path) -> dict:

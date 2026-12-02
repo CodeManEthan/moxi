@@ -25,6 +25,32 @@
   slashes are dropped as they are for a POSIX folder, and `find` matches its last part.
 - `read --around` takes any time to the end of year 9999 on Windows too, whose `gmtime`
   stops at year 3000. The time a read prints is computed the same way.
+- Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
+  `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
+  listings, list/opened/facts/connector rows and `read --json` headers, no resume command
+  off `live`, local-only folder lists for non-live roots, `session_of(harness, root,
+  path)`, and `find`/`sources` reading a handed-in root by its kind (interface 8).
+- Claude Desktop local Cowork session pickup (`cowork.enabled`, default false, asked at
+  install; `cowork.desktop_dirs` override; per-system Desktop folder discovery checked on
+  Linux): reads each `local_*` session from its Claude Code transcript where present, else
+  from its `audit.jsonl` stream-json log (including inline subagents by
+  `parent_tool_use_id`), without opening metadata, `outputs` or `uploads`. Adds the
+  `cowork` doctor row, Cowork root counts in `moxi sessions root`, Cowork marks and
+  no-Resume handling on the sessions page, and text-only Cowork coverage in the
+  transcript-read guard with per-harness refusal flags.
+- A new `skill_load` record names the skill mechanisms Claude Code, Codex and OpenCode
+  record, with each harness's stable id, folder, outcome, turn and agent. Reads return it
+  only when `kinds` names it. Interface 8 adds `SkillLoad` and
+  `SKILL_LOAD_VERSION`; the version starts at 1 so a caller that stores loads can reread
+  old transcripts when the mapping changes.
+- The page server's new `/api/shells` read gives a Claude Code or Codex session's
+  background shells, including those started by its subagents or spawned threads: the
+  command, start and end, status, exit code and last 4 KiB of output. It reads each
+  harness's own records incrementally. An ended Claude Code shell's tail is copied on the
+  first read into private `shell-tails.jsonl`, capped at 4 MB with one older generation;
+  Codex keeps its tail in the rollout. The module declares that store, doctor reports its
+  size, and the retention note names it. OpenCode answers with no entries. A Cowork
+  session read from its `audit.jsonl` gives its shells and its inline subagents' shells.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
@@ -89,14 +115,18 @@
 - `Keep warm` is gone from the running group: a waiting session nothing keeps warm is a
   plain warning with `Open` alone, and keep-warm is set at launch. The page no longer
   posts to launcher's `/api/keep-warm`.
-- A new record kind, `hook`, reads what Claude Code records of its hooks: text a hook
-  added, a Stop hook's block, a denied permission request, and a tool call a hook
-  refused, whose error result stays a `tool_result` too. `moxi sessions read` prints
-  each as `Hook added` or `Hook refused` with its label and text. Readers that ask for
-  their own kinds get the same records as before.
+- A new record kind, `hook`, reads what Claude Code and Codex record of their hooks.
+  Claude Code supplies added text, Stop blocks, denied permissions and refused tool
+  calls. Codex supplies hook-context developer messages, Stop prompts and call outputs
+  marked by its fixed PreToolUse refusal words; a refused call's result stays a
+  `tool_result` too, and a paginated history's duplicate completed Stop item is skipped.
+  `moxi sessions read` prints each as `Hook added` or `Hook refused` with its label and
+  text. A Codex session's opening hook context in its first turn, through its first
+  model response, is included in `start_hooks`.
+  Readers that ask for their own kinds get the same records as before.
 - The page's routes carry facts its next page draws: `/api/window` rows carry `writer`;
   `/api/session` carries `prompts` (the messages a person wrote) and `start_hooks` (the
-  hook records before the first turn); `/api/subagents` entries carry `started`,
+  opening hook records); `/api/subagents` entries carry `started`,
   `last_at` and `ended`; and `/api/list`, `/api/more` and `/api/folders` take a
   `project` filter, refused without projects. The count, the start hooks and the
   subagents' ends are kept per transcript and read on as it grows.

@@ -439,6 +439,46 @@ def open_home(page: Any) -> Any:
     return piece
 
 
+def hold_next_presets_read(page: Any) -> None:
+    """Hold the page's next presets read until `release_presets_read`, and mark the turn after
+    its answer is read."""
+    page.evaluate("""
+        () => {
+          const fetchNow = window.fetch.bind(window);
+          let release;
+          const gate = new Promise(resolve => { release = resolve; });
+          window.__releasePresetsRead = release;
+          window.__presetsReadSettled = false;
+          let held = false;
+          window.fetch = async (input, init) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            if (!held && request.method === "GET"
+                && new URL(request.url, location.href).pathname.endsWith("/m/launcher/api/presets")) {
+              held = true;
+              await gate;
+              const answer = await fetchNow(input, init);
+              return {
+                status: answer.status,
+                headers: answer.headers,
+                text: async () => {
+                  const body = await answer.text();
+                  setTimeout(() => { window.__presetsReadSettled = true; }, 0);
+                  return body;
+                },
+              };
+            }
+            return fetchNow(input, init);
+          };
+        }
+    """)
+
+
+def release_presets_read(page: Any) -> None:
+    """Release the read `hold_next_presets_read` holds, and wait until its answer is taken."""
+    page.evaluate("() => window.__releasePresetsRead()")
+    page.wait_for_function("() => window.__presetsReadSettled === true")
+
+
 # --- Home's Sessions row ------------------------------------------------------------------
 
 

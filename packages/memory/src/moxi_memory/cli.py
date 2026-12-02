@@ -5,9 +5,6 @@
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
-    moxi memory subconscious list [--session ID] [--json]
-    moxi memory subconscious recall TOPIC [--json]
-    moxi memory subconscious discard RECALL_ID
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -34,8 +31,6 @@ is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it ke
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists.
 
-`subconscious` holds the subconscious's verbs (`moxi_memory.recall_cli`).
-
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
 what the last rebuild dropped and kept, and each folder as the last run found it. It
@@ -51,7 +46,6 @@ import re
 import sys
 import time
 from collections.abc import Sequence
-from datetime import datetime
 
 from moxi import exit as codes
 from moxi import times
@@ -69,29 +63,32 @@ READ_DEFAULT_HARNESS = "claude"
 
 _RELATIVE = re.compile(r"(\d+(?:\.\d+)?)\s*([smhdw])")
 _UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+#: What `--since` reads beside a time, for its refusal.
+OTHER_FORMS = "an age (7d, 12h), a day (2026-11-06, Nov 5, today) or epoch seconds"
 
 
 def parse_since(text: str, *, now: float | None = None) -> float:
-    """`--since`'s TIME as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`),
-    ISO 8601 (no zone is local time), or seconds since the epoch. A bare whole number of
-    four digits or fewer is refused: it reads like a year, which as epoch seconds would
-    be a moment in 1970 and keep every row."""
+    """`--since`'s TIME as seconds since the epoch: an age (`30m`, `12h`, `7d`, `2w`), or
+    else a time or a day as `moxi.times` reads one back (`read_local`, then `read_day`):
+    what Moxi prints in either clock (`2026-11-06 7:12 PM`, `Nov 4 19:12`, `today 4:27
+    PM`), a day (`2026-11-06`, `Nov 5`, `today`) from its start, ISO 8601 (no zone is
+    the time setting's zone) or seconds since the epoch. A bare whole number of four
+    digits or fewer is refused: it reads like a year, which as epoch seconds would be a
+    moment in 1970 and keep every row."""
     value = text.strip()
-    now = time.time() if now is None else now
     if m := _RELATIVE.fullmatch(value):
-        return now - float(m.group(1)) * _UNITS[m.group(2)]
+        return (time.time() if now is None else now) - float(m.group(1)) * _UNITS[m.group(2)]
     if value.isdigit() and len(value) <= 4:
         raise ValueError(f"{text!r} is not a time: for a year give ISO 8601 "
                          f"({value}-01-01); epoch seconds are ten digits today")
     try:
-        if value.replace(".", "", 1).isdigit():
-            return float(value)
-        moment = datetime.fromisoformat(value)
-        return (moment.timestamp() if moment.tzinfo is not None
-                else times.read_local(value, now=now))
+        return times.read_local(value, now=now)
+    except (ValueError, OverflowError, OSError) as exc:
+        refused = exc
+    try:
+        return times.read_local(f"{times.read_day(value, now=now)} 00:00", now=now)
     except (ValueError, OverflowError, OSError):
-        raise ValueError(f"{text!r} is not a time: give an age (7d, 12h), ISO 8601 "
-                         "(2026-11-06 or 2026-11-06T14:03:22Z) or epoch seconds") from None
+        raise ValueError(f"{refused}; or {OTHER_FORMS}") from None
 
 
 def read_line(hit) -> str:
@@ -181,7 +178,8 @@ def _search(args, out, prog: str) -> int:
     if args.json:
         print(json.dumps({
             "tokens": list(result.tokens), "rows": result.rows,
-            "hits": [{"harness": h.harness, "session_id": h.session_id,
+            "hits": [{"harness": h.harness, "held_in": h.held_in,
+                      "session_id": h.session_id,
                       "agent_id": h.agent_id, "time": h.time,
                       "at": None if h.time is None else searching.stamp(h.time),
                       "project": h.project, "kind": h.kind, "writer": h.writer,
@@ -204,7 +202,10 @@ def _search(args, out, prog: str) -> int:
         if n > 1 and not hit.every_word and result.hits[n - 2].every_word:
             print(f"fewer than {args.limit} hits had every word; the rest have any word",
                   file=out)
-        print(f"{n}. {hit.harness}  {hit.session_id}  {show(hit.time)}  "
+        harness_label = (f"{hit.harness} {hit.held_in}"
+                         if hit.held_in in ("cowork", "uploaded")
+                         else hit.harness)
+        print(f"{n}. {harness_label}  {hit.session_id}  {show(hit.time)}  "
               f"{hit.project or '-'}  {_kind(hit)}", file=out)
         print(f"   {hit.snippet}", file=out)
     if first is not None:
@@ -395,14 +396,7 @@ def _status(args, out, prog: str) -> int:
     return codes.OK if s.index == stat.OK else codes.ERROR
 
 
-def _subconscious(args, out, prog: str) -> int:
-    from . import recall_cli
-
-    return recall_cli.run(args, out, prog)
-
-
-_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
-          "subconscious": _subconscious}
+_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -421,8 +415,10 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("words", metavar="WORDS", help="what to search for")
     p.add_argument("--project", metavar="P", help="only sessions of project label P")
     p.add_argument("--since", metavar="TIME",
-                   help="only rows at or after TIME: an age (7d, 12h), ISO 8601, or "
-                        "epoch seconds")
+                   help="only rows at or after TIME: an age (7d, 12h), a time as Moxi "
+                        "shows one (2026-11-06 7:12 PM, Nov 4 19:12, today 4:27 PM), a "
+                        "day (2026-11-06, Nov 5, today), ISO 8601 (no zone is the time "
+                        "setting's zone) or epoch seconds")
     p.add_argument("--harness", choices=HARNESSES, help="only this harness's sessions")
     p.add_argument("--results", action="store_true",
                    help="search the ends of tool results too")
@@ -432,7 +428,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     p.add_argument("--scratch", action="store_true",
                    help="search sessions launched as scratch too")
     p.add_argument("--forks", action="store_true",
-                   help="search sessions launched as forks of another session too")
+                   help="search sessions launched as forks or as child presets too")
     p.add_argument("--limit", type=_positive, default=10, metavar="N",
                    help="how many hits (default 10)")
     p.add_argument("--json", action="store_true", help="print one JSON object")
@@ -458,10 +454,6 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "whether a rebuild is running, and the session "
                                      "table's counts.")
     p.add_argument("--json", action="store_true", help="print one JSON object")
-
-    from . import recall_cli
-
-    recall_cli.add_parser(verbs)
     return parser
 
 

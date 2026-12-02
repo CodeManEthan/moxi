@@ -298,10 +298,11 @@ def test_a_second_interrupt_during_the_grace_kills_at_once(tmp_path):
         kill(pid)
 
 
-def test_proc_gains_the_run_tag_name_and_the_interrupt_record():
+def test_procs_public_names_are_these():
     assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run",
                             "spawn", "exec_env", "lifeline", "lifeline_kind", "last_interrupt",
-                            "identity", "alive", "process_env", "cmdline", "status", "parent"]
+                            "identity", "alive", "end_tree", "process_env", "cmdline",
+                            "status", "parent"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"
 
 

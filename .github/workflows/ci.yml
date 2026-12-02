@@ -241,7 +241,29 @@ jobs:
       - run: uv sync --locked --all-packages --all-extras
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            log="$(mktemp)"
+            set +e
+            uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }} 2>&1 | tee "$log"
+            status="${PIPESTATUS[0]}"
+            set -e
+            if [ "$status" -eq 0 ]; then
+              rm -f "$log"
+              exit 0
+            fi
+            if ! grep -q "Installation process exited with code: 100" "$log"; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            if [ "$attempt" -eq 3 ]; then
+              exit "$status"
+            fi
+            echo "apt fetch failed; retrying browser install ($((attempt + 1))/3)"
+            sleep "$((attempt * 10))"
+          done
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.

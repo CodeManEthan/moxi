@@ -84,6 +84,17 @@ def write_config(env, text: str) -> Path:
     return path
 
 
+def same_history_lines(text: str, out: str) -> bool:
+    """The MCP text and verb lines agree apart from their different time forms."""
+    def drop(line: str) -> str:
+        fields = line.split("  ", 2)
+        return (f"{fields[0]}  <stamp>  {fields[2]}"
+                if len(fields) == 3 and fields[0].isdigit() else line)
+
+    return [drop(line) for line in text.splitlines()] == [
+        drop(line) for line in out.splitlines()]
+
+
 #: The mark of a test of the token store's POSIX modes (0600 files in 0700 directories).
 POSIX_MODES = pytest.mark.skipif(
     sys.platform == "win32",

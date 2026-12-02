@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import pytest
+from moxi import times as moxi_times
 from moxi import files
 
 from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, log, opening,
@@ -425,6 +426,8 @@ def test_a_marker_written_within_the_grace_keeps_the_dir(ended):
     [scratch] = [one for one in dry().leftovers if one.candidate.kind == "scratch"]
 
     assert scratch.kept.check == "E" and "marker was written" in scratch.kept.why
+    assert moxi_times.moment(data["at"]) in scratch.kept.why
+    assert data["at"] not in scratch.kept.why
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the change time is POSIX's")

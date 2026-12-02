@@ -85,6 +85,15 @@ label = "Park waits for each session to be quiet"
 group = "Waits"
 unit = "seconds"
 
+[child.end_grace_s]
+type = "int"
+default = 15
+doc = "How long a child session still in its turn gets to end after it is asked to, before its process tree is ended, in seconds."
+read = "use"
+label = "A child still in its turn gets"
+group = "Waits"
+unit = "seconds"
+
 [runs.keep_days]
 type = "int"
 default = 30
@@ -359,6 +368,14 @@ default = 3
 doc = "How many wall-clock cut-offs in a row end a queued job: the run that reaches it ends the job failed, wall-clock-loop, told; 1 to 20, a value outside is read as the nearer end."
 read = "use"
 label = "End a job after wall-clock cut-offs in a row"
+group = "Queue"
+
+[queue.context_handoffs]
+type = "int"
+default = 3
+doc = "How many usage-verified context hand-offs across one queued job end it: 1 to 20, a value outside is read as the nearer end."
+read = "use"
+label = "End a job after verified context hand-offs"
 group = "Queue"
 
 [queue.notify_default]

@@ -5,6 +5,8 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
 
 - `atomic_write` replaces a file in one step: a reader sees the old text or the new,
   never half of either.
+- `replace` renames one file over another, as `os.replace` does, trying again for up to
+  a second on Windows while something holds the target open.
 - `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
@@ -47,7 +49,7 @@ LOCK_OFFSET = 2 ** 30
 APPEND_LOCK_OFFSET = 2 ** 62
 #: How often a waiting append on Windows tries the byte again, in seconds.
 _APPEND_POLL_S = 0.002
-#: How long `atomic_write` retries a replace that meets a sharing violation (Windows).
+#: How long `replace` retries a replace that meets a sharing violation (Windows).
 REPLACE_RETRY = 1.0
 #: The block size `read_records` reads backwards in.
 BLOCK = 64 * 1024
@@ -1059,4 +1061,4 @@ def _owner(uid: int) -> str:
 
 __all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update",
            "edit_toml", "toml_item", "append_record", "Collapse", "read_records", "writable",
-           "private_dir"]
+           "private_dir", "read_checked"]

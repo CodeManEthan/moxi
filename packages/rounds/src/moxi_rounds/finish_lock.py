@@ -43,7 +43,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import proc
+from moxi import proc, times
 
 from . import places, write
 from . import settings as own
@@ -92,8 +92,14 @@ class Holder:
     @property
     def line(self) -> str:
         """The holder's line, as its blob holds it (less the newline)."""
-        return (f"{self.actor} pid={self.pid} host={self.host} {self.at} {self.round} "
+        return (f"{self.actor} pid={self.pid} host={self.host} {self.at} {self.round} "  # noqa: MX7 -- the stored lock line keeps UTC ISO
                 f"{self.stage}")
+
+    @property
+    def shown(self) -> str:
+        """The holder's line for a reader, with its time through the formatter."""
+        return (f"{self.actor} pid={self.pid} host={self.host} {times.moment(self.at)} "
+                f"{self.round} {self.stage}")
 
     def age_s(self, now_s: float | None = None) -> float:
         """How long ago the lock was taken, in seconds."""
@@ -142,7 +148,7 @@ class Held:
         """What the lock holds, in words: the holder's line, or what the ref points at
         instead."""
         if self.holder is not None:
-            return self.holder.line
+            return self.holder.shown
         if self.kind == "blob":
             return f"a blob {self.oid} that holds no holder's line"
         return f"a {self.kind} {self.oid}, not a lock a finish takes"

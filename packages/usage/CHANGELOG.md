@@ -13,6 +13,23 @@
   drive form (`/c/Users/...`), which is read as the drive path it names; it was resolved
   as a folder `c` on the current drive and refused, so an agent on Git Bash was refused
   its own hand-off commit.
+- Every time usage shows follows the core's time zone and clock settings: the limits
+  reset and fill words, the marks and doctor moments, the requests clock, the day
+  reports are cut in, and every time on the page, through the shared formatter. Days
+  typed back (`--since`, `--until`) accept the forms the formatter prints, such as
+  `Nov 5` or `today`, besides a compact day (`20261105`) and a time
+  (`2026-11-05T10:00`); under `--utc`, `today`, `yesterday` and `tomorrow` are UTC's days.
+  A report's footer and the page's answers name the zone days are cut in, and the Windows
+  tab names its weekdays short (`Sat to Fri`). This needs moxi-ui 0.2.9 or newer for the
+  page.
+- `refresh_usage`'s text shows its times and today's date in the core's clock and forms
+  (`9:35 PM`, `Fri May 15 11:00`, `Today, May 12`). Its structured value gains a field
+  ending in `_shown` beside each time and day the text shows (`resets_at_shown`,
+  `full_at_shown`, `read_at_shown`, `day_shown`), written when the answer is built; the
+  UTC fields are as before.
+- The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
+  with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
+  for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.
 - The dearest-sessions line and the page name session harnesses from the core harness
   table. The plan-limit lines keep their plan names.
 
@@ -75,6 +92,14 @@
   still open what they named: `models` opens Prices at the Models table, `kinds` opens
   Overview with Token kinds open, and `limit/...` opens Overview with that window's
   working.
+- A model with no price can be priced from the page: `Add a price for it` on Prices, or
+  `Price it` under Overview's `Needs a look`, opens a form of its five prices that saves one
+  exact `[[model]]` row of your own to usage's config, through the page server's new act
+  `POST /api/model-price`. `Fill with <model>'s prices` fills the form from the priced model
+  with the most tokens in the last 30 days, or another priced model of the range, and
+  saves nothing. A refused save shows the reason, and an edit made to the config between
+  the read and the write is refused with `the config changed; try again` rather than lost.
+  Once saved, the page reads its figures again and the model shows priced.
 - Prices covers a range of its own, picked from the menu Sessions and Projects have, the
   last 30 days until you pick another: the unpriced line, the rates, the Models table and
   `Check against a bill` all follow it, so cost by model over 90 days, all time or two days
@@ -104,6 +129,17 @@
   context to the cache again, at the 1-hour write price when more than half of the main
   file's cache writes were at the hour, else the 5-minute one, null with its reason when
   the model has no such price.
+- The page draws each session's own 1×, 1.5× and 2× restart marks: a tick at each on
+  Sessions' context bar with `past 2×` (the highest mark passed) beside it, a line at each
+  on a session's context curve with `passed 2×` where the context went over the highest,
+  and under the chart where its context ended against its restart point; Compare draws
+  both sides' marks and says which is past its 2× mark. Overview's `Needs a look` puts
+  first the sessions running now past their 2× mark, with `cold` and the resume cost
+  where cache says one went cold, and `Compare them` for two. A session whose restart
+  point gives no marks has none drawn.
+- `/api/sessions` rows sent and `/api/session` carry `marks`, the session's own restart
+  point's marks worked out from its main agent's requests in the index as
+  `/api/restart-point` works them out, with `marks_reason` when there are none.
 - `/api/sessions` finds sessions by `q` (a typed name, folder or project key, 2 to 200
   characters) and sorts by `context`, both over every session of the range. `since` and
   `until` take a time with its offset as well as a date. The sessions module is asked for

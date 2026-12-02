@@ -20,7 +20,7 @@ import pytest
 
 from moxi_dev import temp
 from moxi_dev.temp import DISK, FENCED_ENV, RAM, TEMP_ENV, TEMPROOT_ENV, Places
-from moxi_dev.testing import need_symlinks
+from moxi_dev.testing import need_symlinks, wait_for
 
 POSIX = os.name == "posix"
 MIB = 1024 * 1024
@@ -714,7 +714,8 @@ def test_a_child_forked_from_the_owner_holds_nothing_once_the_owner_is_gone(mach
     holder.proc.wait(timeout=30)
     try:
         _old(holder.path)
-        assert temp.sweep(machine.places()).count == 1
+        wait_for(lambda: temp.sweep(machine.places()).count == 1,
+                 what="the forked child to close its inherited owner record")
         assert not holder.path.exists()
     finally:
         os.kill(grandchild, signal.SIGKILL)

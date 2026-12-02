@@ -84,6 +84,15 @@ def fixture_page(fixture_shell, ui_contexts):
     kit.reset(fixture_shell)
 
 
+@pytest.fixture
+def timed_page(fixture_shell, ui_contexts, ui_times):
+    """`fixture_page` in one of the two time arrangements, for a test whose list draws the
+    fixture's times."""
+    kit.reset(fixture_shell)
+    yield ui_times.context(fixture_shell).pages[0]
+    kit.reset(fixture_shell)
+
+
 # --- the small install -------------------------------------------------------------------
 
 def test_the_small_install_lists_each_project_where_it_is_by_key(small_shell, ui_contexts):
@@ -178,33 +187,34 @@ def test_the_page_places_the_fixtures_facts_hidden_with_every_project_and_the_op
     assert facts.get_attribute("open") is None
 
 
-def test_the_fixtures_times_order_the_list_with_bad_news_first(fixture_shell, fixture_page):
-    # The page's clock stands at noon and the report's times are at most hours before it,
-    # so each is worded as a time on the page's own day whatever the hour of the run.
-    now = kit.noon()
-    fixture_page.clock.set_fixed_time(now)
-    report = kit.full_report(fixture_shell, now)
+def test_the_fixtures_times_order_the_list_with_bad_news_first(fixture_shell, timed_page, ui_times):
+    # The page's clock stands at noon in the root's zone and the report's times are at
+    # most hours before it, so each is worded as a time on that day whatever the hour of
+    # the run, in the root's zone and clock, not the browser's.
+    now = kit.noon(ui_times.zone)
+    timed_page.clock.set_fixed_time(now)
+    report = kit.full_report(fixture_shell, now, ui_times.clock)
     kit.say(fixture_shell, report)
-    panel = open_list(fixture_page)
+    panel = open_list(timed_page)
     expect_order(panel, BY_ACTIVITY)
-    for key, ago in kit.AGO_S.items():
-        when = fixture_page.evaluate("""at => new Date(at * 1000).toLocaleTimeString(
-          [], {hour: "2-digit", minute: "2-digit"})""", report["projects"][key]["at"])
+    for key in kit.AGO_S:
+        when = kit.shown_clock(report["projects"][key]["at"], ui_times.zone, ui_times.clock)
         expect(row(panel, key)).to_have_attribute("fact", f"last active {when}")
+    ui_times.check(panel)
     # The fixture is a source of all activity and gave quill-mobile no time.
     expect(row(panel, kit.MISSING)).to_have_attribute("fact", "not used yet")
 
     atlas = row(panel, "atlas-api")
-    expect(atlas).to_have_attribute("lead", "queue-worker failed at 18:31")
+    expect(atlas).to_have_attribute("lead", f"queue-worker failed at {kit.clock_word('18:31', ui_times.clock)}")
     expect(atlas).to_have_attribute("lead-heavy", "")
     expect(atlas).to_have_attribute("tail", "2 running · $8.49 today")
     lumen = row(panel, "lumen-docs")
-    expect(lumen).to_have_attribute("lead", "a git hook broke at 17:55")
+    expect(lumen).to_have_attribute("lead", f"a git hook broke at {kit.clock_word('17:55', ui_times.clock)}")
     expect(lumen).to_have_attribute("rest", "docs-preview is stopped")
     expect(lumen).to_have_attribute("rest-strong", "")
     expect(lumen).to_have_attribute("tail", "1 active recently · $0.36 today")
     orbit = row(panel, "orbit-cli")
-    expect(orbit).to_have_attribute("rest", "dep-audit's last run failed at 18:00")
+    expect(orbit).to_have_attribute("rest", f"dep-audit's last run failed at {kit.clock_word('18:00', ui_times.clock)}")
     expect(orbit).to_have_attribute("tail", "1 active recently · $1.55 today")
     assert orbit.get_attribute("lead") is None
     expect(row(panel, "harbor-infra")).to_have_attribute("tail", "1 running · $3.30 today")
@@ -217,20 +227,21 @@ def test_the_fixtures_times_order_the_list_with_bad_news_first(fixture_shell, fi
 
 @pytest.mark.parametrize("route", ["open/kestrel-web", "edit/kestrel-web", "remove/harbor-infra"])
 def test_a_row_opened_by_its_address_takes_its_place_once_the_first_order_applies(
-        fixture_shell, fixture_page, route):
+        fixture_shell, timed_page, ui_times, route):
     now = time.time()
-    kit.say(fixture_shell, kit.full_report(fixture_shell, now))
+    kit.say(fixture_shell, kit.full_report(fixture_shell, now, ui_times.clock))
     # The page's clock stands still, so its first order is let go by the fixture's report
     # and never by the hold's time running out, and the test waits for that report as long
     # as its own time allows, however slow the machine.
-    fixture_page.clock.set_fixed_time(now)
-    fixture_page.set_default_timeout(REPORT_S * 1000)
-    fixture_page.goto(f"/m/projects/{route}")
-    panel = fixture_page.locator("#moxi-panel > moxi-projects-page")
+    timed_page.clock.set_fixed_time(now)
+    timed_page.set_default_timeout(REPORT_S * 1000)
+    timed_page.goto(f"/m/projects/{route}")
+    panel = timed_page.locator("#moxi-panel > moxi-projects-page")
     expect(panel.locator('section[data-part="list"]')).to_have_attribute(
         "data-state", "up", timeout=REPORT_S * 1000)
     expect(row(panel, route.split("/")[1])).to_have_attribute("open", "", timeout=REPORT_S * 1000)
     expect_order(panel, BY_ACTIVITY, within=REPORT_S)
+    ui_times.check(panel)
 
 
 #: Resolves once the shell's module list has reached this document, the page's copy with it.
@@ -265,33 +276,35 @@ def held(page, glob: str):
 
 @pytest.mark.parametrize("route", ["open/kestrel-web", "edit/kestrel-web", "remove/harbor-infra"])
 def test_a_list_read_late_keeps_the_first_order_until_the_fixture_reports(
-        fixture_shell, fixture_page, route):
+        fixture_shell, timed_page, ui_times, route):
     now = time.time()
-    kit.say(fixture_shell, kit.full_report(fixture_shell, now))
-    fixture_page.clock.set_fixed_time(now)
-    fixture_page.set_default_timeout(REPORT_S * 1000)
-    list_read = held(fixture_page, "**/m/projects/api/projects")
-    kinds_read = held(fixture_page, "**/m/projects/api/kinds")
-    fixture_page.goto(f"/m/projects/{route}")
-    panel = fixture_page.locator("#moxi-panel > moxi-projects-page")
+    kit.say(fixture_shell, kit.full_report(fixture_shell, now, ui_times.clock))
+    timed_page.clock.set_fixed_time(now)
+    timed_page.set_default_timeout(REPORT_S * 1000)
+    list_read = held(timed_page, "**/m/projects/api/projects")
+    kinds_read = held(timed_page, "**/m/projects/api/kinds")
+    timed_page.goto(f"/m/projects/{route}")
+    panel = timed_page.locator("#moxi-panel > moxi-projects-page")
     # The page has heard which modules are present and draws again with the kinds read,
     # while its list is not read yet: it doesn't know which components it places, so the
     # first order still holds.
-    fixture_page.evaluate(MODULES_HEARD)
-    with fixture_page.expect_response("**/m/projects/api/kinds"):
+    timed_page.evaluate(MODULES_HEARD)
+    with timed_page.expect_response("**/m/projects/api/kinds"):
         kinds_read()
-    fixture_page.evaluate(TWO_FRAMES)
+    timed_page.evaluate(TWO_FRAMES)
     list_read()
     expect(panel.locator('section[data-part="list"]')).to_have_attribute(
         "data-state", "up", timeout=REPORT_S * 1000)
     expect(row(panel, route.split("/")[1])).to_have_attribute("open", "", timeout=REPORT_S * 1000)
     expect_order(panel, BY_ACTIVITY, within=REPORT_S)
+    ui_times.check(panel)
 
 
-def test_a_failed_read_draws_the_list_without_the_fixtures_parts(fixture_shell, fixture_page):
-    kit.say(fixture_shell, kit.full_report(fixture_shell))
-    panel = open_list(fixture_page)
+def test_a_failed_read_draws_the_list_without_the_fixtures_parts(fixture_shell, timed_page, ui_times):
+    kit.say(fixture_shell, kit.full_report(fixture_shell, clock=ui_times.clock))
+    panel = open_list(timed_page)
     expect_order(panel, BY_ACTIVITY)
+    ui_times.check(panel)
     kit.fail(fixture_shell)
     # The fixture reports null: no activity source, so the list is by key again, and only
     # projects' own words are left.
@@ -307,3 +320,4 @@ def test_a_failed_read_draws_the_list_without_the_fixtures_parts(fixture_shell, 
     kit.fail(fixture_shell, enabled=False)
     expect_order(panel, BY_ACTIVITY)
     expect(row(panel, "atlas-api")).to_have_attribute("tail", "2 running · $8.49 today")
+    ui_times.check(panel)

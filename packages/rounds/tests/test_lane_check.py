@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check import PY, ROUND, build, folded, ran, repo  # noqa: F401 -- fixtures
 from test_lane_send import Lane
 
@@ -208,7 +209,7 @@ def test_with_no_wait_and_nothing_free_the_check_is_refused_with_nothing_sent(
     assert "lane far (far-test) is busy" in unmet.reason
     assert "leave --no-wait out" in unmet.fix
     assert ran(path) == []
-    [relayed] = lanes.lane.relayed()
+    [relayed] = wait_for(lambda: lanes.lane.relayed(), timeout=PROC_WAIT_S)
     assert relayed["bytes"] < 4096
 
 
@@ -308,11 +309,8 @@ def test_a_lane_lost_after_its_place_records_nothing_and_never_falls_back(
     said: list[str] = []
 
     def say(line: str) -> None:
-        # Nothing is said on the way to the lost lane; a line here means the check
-        # passed the lane over or waits in line, so this machine's lock is let go and
-        # the check runs here, and the test fails rather than waits for ever.
+        # The coordinated wait keeps saying the local reason while the lane is tried.
         said.append(line)
-        held.stdin.close()
 
     with pytest.raises(Refused) as caught:
         checking.check(ROUND, "B1", by="coder", say=say)
@@ -320,7 +318,8 @@ def test_a_lane_lost_after_its_place_records_nothing_and_never_falls_back(
 
     [unmet] = caught.value.unmet
     assert "was lost mid-run" in unmet.reason and "it may have run there" in unmet.fix
-    assert ran(path) == [] and said == []
+    assert ran(path) == []
+    assert any(line.startswith("waiting for the machine's check lock") for line in said)
 
 
 def test_lane_naming_a_lane_the_project_does_not_send_to_is_refused(build, lanes):

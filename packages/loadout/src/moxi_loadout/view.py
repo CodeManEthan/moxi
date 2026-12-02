@@ -31,8 +31,6 @@ Reads only; writes nothing.
 
 from __future__ import annotations
 
-import os
-
 from moxi_loadout import entries, planner
 from moxi_loadout.manifest import USER
 
@@ -59,30 +57,22 @@ def row_facts(done) -> list[dict]:
                      "ignores": False, "placement": None}
         placement = facts.pop("placement")
         facts["edited"] = row.state == "blocked" and placement in FORMS \
-            and edited_at(row.target)
+            and edited_at(row.target, placement)
         out.append(facts)
     return out
 
 
 class _Edited:
-    """Whether a target's placement of loadout's was edited where it stands, reading the
-    placer's status once, when first asked. A link or junction standing there now points
-    elsewhere and is someone else's, whatever form loadout placed (a link over its copy
-    too); a file or folder there is an edit."""
+    """Whether a target's placement of loadout's was edited where it stands
+    (`planner.edited`), reading the placer's status once, when first asked."""
 
     def __init__(self) -> None:
         self.states: dict[str, str] | None = None
 
-    def __call__(self, target: str | None) -> bool:
-        if target is None:
-            return False
+    def __call__(self, target: str | None, placement: str) -> bool:
         if self.states is None:
-            from moxi import place
-
-            self.states = {str(p.path): p.state for p in place.status(planner.OWNER)}
-        if self.states.get(target) != "modified":
-            return False
-        return not (os.path.islink(target) or os.path.isjunction(target))
+            self.states = planner.placed_states()
+        return planner.edited(target, placement, self.states)
 
 
 def _want(plan, want) -> dict:

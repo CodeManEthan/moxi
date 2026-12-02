@@ -25,10 +25,10 @@ from types import SimpleNamespace
 import pytest
 
 import moxi.store
-from moxi import modules
+from moxi import modules, times
 from moxi.config import ConfigError
-from moxi_dev.testing import (change_time_settings, move_wall_clock, pin_machine_time,
-                              time_settings)
+from moxi_dev.testing import (assert_no_raw_times, change_time_settings, move_wall_clock,
+                              pin_machine_time, time_settings)
 from moxi_sessions import api as sessions
 from moxi_usage import index, limits, models, readings, reports, store
 from moxi_usage import connector
@@ -49,6 +49,16 @@ def at(text: str) -> float:
 #: The worked example's moment: 16:20 at UTC+02:00.
 NOW = at("2026-05-12T14:20:00")
 PLUS_2 = dt.timezone(dt.timedelta(hours=2))
+
+
+@pytest.fixture(autouse=True)
+def twenty_four_hour(monkeypatch):
+    """The machine's clock read as 24-hour and its zone as it is, so the text's times read
+    the same on any machine; a test that sets the time settings or pins the machine again
+    wins."""
+    shown = times.read()
+    pin_machine_time(monkeypatch, shown.zone_name, "24-hour",
+                     fell_back=shown.zone_source == times.FALLBACK)
 
 
 @pytest.fixture(autouse=True)
@@ -196,20 +206,24 @@ def rows_of(found):
 
 def test_the_example_readings_give_four_whole_rows_with_their_codes_and_ages(env):
     example_readings()
-    rows = rows_of(answer.limits_part(env, NOW))
+    rows = rows_of(answer.limits_part(env, NOW, tz=PLUS_2))
     assert rows[("claude", "plan", "5h")] == {
         "harness": "claude", "limit": "plan", "window": "5h", "window_minutes": 300,
         "state": "fresh", "why": None, "used_percent": 38.0,
         "resets_at": "2026-05-12T16:05:00Z", "resets_in_s": 6300,
         "full_at": None, "full_in_s": None,
-        "read_at": "2026-05-12T14:18:30Z", "read_age_s": 90, "stale": False}
+        "read_at": "2026-05-12T14:18:30Z", "read_age_s": 90,
+        "resets_at_shown": "18:05", "full_at_shown": None, "read_at_shown": "16:18",
+        "stale": False}
     assert rows[("claude", "plan", "7d")]["resets_in_s"] == 240000
     assert rows[("codex", "codex", "5h")] == {
         "harness": "codex", "limit": "codex", "window": "5h", "window_minutes": 300,
         "state": "reset", "why": "reset", "used_percent": None,
         "resets_at": "2026-05-12T07:40:00Z", "resets_in_s": None,
         "full_at": None, "full_in_s": None,
-        "read_at": "2026-05-12T03:10:00Z", "read_age_s": 40200, "stale": True}
+        "read_at": "2026-05-12T03:10:00Z", "read_age_s": 40200,
+        "resets_at_shown": "09:40", "full_at_shown": None, "read_at_shown": "05:10",
+        "stale": True}
     week = rows[("codex", "codex", "7d")]
     assert (week["state"], week["used_percent"], week["resets_in_s"], week["stale"]) == (
         "fresh", 22.0, 333600, True)
@@ -380,7 +394,7 @@ def test_todays_cost_is_the_local_days_sum_with_its_bounds(env):
     example_index()
     today = answer.today_part(env, NOW, tz=PLUS_2)
     assert today == {
-        "day": "2026-05-12", "utc_offset": "+02:00",
+        "day": "2026-05-12", "day_shown": "May 12", "utc_offset": "+02:00",
         "starts_at": "2026-05-11T22:00:00Z", "ends_at": "2026-05-12T22:00:00Z",
         "cost_usd": 23.41, "complete": True, "unpriced_tokens": 0, "requests": 1812,
         "index": {"state": "ok", "last_pass_at": "2026-05-12T14:19:58Z", "age_s": 2,
@@ -469,11 +483,11 @@ jsonschema = pytest.importorskip("jsonschema")
 EXAMPLE_TEXT = """\
 Usage on this machine, from Moxi usage's records. Times are UTC+02:00.
 Claude, read 1 min ago: 5-hour 38% used, resets 18:05, in 1 h 45 min. Weekly 64% used, \
-resets Fri 15 May 11:00, in 2 d 18 h 40 min. Use since that reading, this chat's \
+resets Fri May 15 11:00, in 2 d 18 h 40 min. Use since that reading, this chat's \
 included, isn't counted.
 Codex, read 11 h 10 min ago, so it may be behind: 5-hour has reset since, at 09:40, and \
-hasn't been read since. Weekly 22% used, resets Sat 16 May 13:00, in 3 d 20 h 40 min.
-Today, 12 May: about $23.41 at API prices, an estimate. The index was brought up to date \
+hasn't been read since. Weekly 22% used, resets Sat May 16 13:00, in 3 d 20 h 40 min.
+Today, May 12: about $23.41 at API prices, an estimate. The index was brought up to date \
 just now.
 Dearest sessions today: Claude Code "Fix the login flow", $9.12; Codex "api", $4.80; Claude Code \
 "Notes in draft.md", $3.05."""
@@ -516,7 +530,7 @@ def test_an_empty_home_gets_a_plain_answer(env):
         "days.",
         "Codex: no 5-hour reading in the last 8 days. No weekly reading in the last 8 "
         "days.",
-        "Today, 12 May: usage has no token index yet, so there's no cost figure. moxi "
+        "Today, May 12: usage has no token index yet, so there's no cost figure. moxi "
         "usage index builds it."]
 
 
@@ -556,7 +570,7 @@ def test_another_limit_is_named_by_its_id_and_a_row_read_apart_says_its_age(env)
     put(claude(38.0, 300, NOW + 3600, NOW - 30),
         claude(71.9, 10080, NOW + 86400, NOW - 3000, limit_id="opus"))
     text = answer.build(env, now=NOW, tz=PLUS_2).text
-    assert ("Weekly opus 71% used, resets Wed 13 May 16:20, in 1 d (read 50 min ago, so "
+    assert ("Weekly opus 71% used, resets Wed May 13 16:20, in 1 d (read 50 min ago, so "
             "it may be behind).") in text
 
 
@@ -571,7 +585,7 @@ def test_an_index_another_usage_wrote_is_said(env, state, said):
     conn.execute(f"PRAGMA user_version = "
                  f"{store.INDEX_VERSION - 1 if state == 'old-version' else 999}")
     conn.close()
-    assert f"Today, 12 May: {said}" in answer.build(env, now=NOW, tz=PLUS_2).text
+    assert f"Today, May 12: {said}" in answer.build(env, now=NOW, tz=PLUS_2).text
 
 
 def test_a_readings_store_too_new_is_said(env):
@@ -586,7 +600,7 @@ def test_a_readings_store_too_new_is_said(env):
 
 def test_an_old_index_and_nothing_today_are_said(env):
     index_rows([request("old", NOW - 3 * 86400)], last_pass=NOW - 11100)
-    assert ("Today, 12 May: nothing has been used. The index was last brought up to date "
+    assert ("Today, May 12: nothing has been used. The index was last brought up to date "
             "3 h 5 min ago, so today's figure may be short.") in answer.build(
         env, now=NOW, tz=PLUS_2).text
 
@@ -614,12 +628,35 @@ def test_the_texts_times_follow_the_zone_handed_in_and_the_value_stays_utc(env):
     assert utc.text.splitlines()[0].endswith("Times are UTC+00:00.")
     assert "resets 18:05" in plus.text and "resets 16:05" in utc.text
     assert "at 09:40" in plus.text and "at 07:40" in utc.text
-    assert plus.structured["limits"] == utc.structured["limits"]
+    assert machine_fields(plus.structured["limits"]) == machine_fields(
+        utc.structured["limits"])
     assert answer.text(json.loads(json.dumps(plus.structured))) == plus.text
     assert answer.text(json.loads(json.dumps(utc.structured))) == utc.text
     for value in _strings(plus.structured):
         if re.fullmatch(r"\d{4}-.*T.*", value):
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)
+
+
+def machine_fields(rows):
+    """Rows without the fields that show their times to a person."""
+    return [{key: field for key, field in row.items() if not key.endswith("_shown")}
+            for row in rows]
+
+
+def test_a_named_zones_times_are_shown_in_the_settings_clock(env):
+    time_settings("America/Chicago", "12-hour")
+    example_readings()
+    example_index()
+    found = answer.build(env, now=NOW, tz=PLUS_2)
+    jsonschema.validate(found.structured, answer.OUTPUT)
+    claude_5h = found.structured["limits"][0]
+    assert (claude_5h["resets_at"], claude_5h["resets_at_shown"]) == (
+        "2026-05-12T16:05:00Z", "6:05 PM")
+    assert "resets 6:05 PM, in 1 h 45 min" in found.text
+    assert "resets Fri May 15 11:00 AM" in found.text
+    assert "at 9:40 AM, and hasn't been read since" in found.text
+    assert found.structured["today"]["day_shown"] == "May 12"
+    assert_no_raw_times(found.text.split("\n", 1)[1], "12-hour")
 
 
 @pytest.fixture
@@ -658,7 +695,7 @@ def test_a_time_past_a_daylight_saving_change_prints_at_its_own_offset(env, mach
     found = answer.build(env, now=now)
     assert (found.structured["zone"], found.structured["utc_offset"]) == (
         "America/Chicago", "-05:00")
-    assert "resets Mon 2 Nov 10:05" in found.text
+    assert "resets Mon Nov 2 10:05" in found.text
 
 
 def test_where_the_core_has_only_a_fixed_offset_the_machines_own_zone_is_named(
@@ -705,23 +742,15 @@ def test_a_zone_with_no_key_or_name_is_named_by_its_offset():
     assert answer.zone_name(moment) == "UTC-03:00"
 
 
-def test_text_uses_a_value_offset_when_a_zone_name_has_different_rules(env):
+def test_the_text_repeats_the_times_written_into_the_value(env):
     example_readings()
     example_index()
-    source = answer.build(env, now=NOW, tz=PLUS_2).structured
-
-    def rendered(zone, offset, now, reset):
-        value = json.loads(json.dumps(source))
-        value.update(now=now, zone=zone, utc_offset=offset, own_zone=False)
-        value["limits"][0]["resets_at"] = reset
-        return answer.text(value)
-
-    assert "resets 17:05" in rendered(
-        "CET", "+01:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
-    assert "resets Mon 13 Jul 02:05" in rendered(
-        "EST", "+10:00", "2026-07-12T00:00:00Z", "2026-07-12T16:05:00Z")
-    assert "resets 11:05" in rendered(
-        "America/Chicago", "-06:00", "2026-11-02T16:00:00Z", "2026-11-02T17:05:00Z")
+    value = json.loads(json.dumps(answer.build(env, now=NOW, tz=PLUS_2).structured))
+    value["limits"][0]["resets_at_shown"] = "the reset"
+    value["today"]["day_shown"] = "the day"
+    said = answer.text(value)
+    assert "resets the reset, in 1 h 45 min" in said
+    assert "Today, the day: " in said
 
 
 # --- the strings rule -----------------------------------------------------------------
@@ -736,7 +765,11 @@ FIXED = {"claude", "codex", "fresh", "reset", "unavailable", "5h", "7d", "other"
          *answer.WHYS, *answer.INDEX_STATES, *answer.PASSES}
 PATTERNS = [re.compile(p) for p in (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", r"\d{4}-\d{2}-\d{2}", r"[+-]\d{2}:\d{2}",
-    r"[a-z0-9_]{1,32}", r"\d+m")]
+    r"[a-z0-9_]{1,32}", r"\d+m",
+    # A time or day as the shared formatter shows it.
+    r"(?:(?:[A-Z][a-z]{2} )?[A-Z][a-z]{2} \d{1,2} |\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2}"
+    r"(?: [AP]M)?",
+    r"[A-Z][a-z]{2} \d{1,2}")]
 
 
 #: The fields that hold redacted text from records, which the sessions tests check.
@@ -913,14 +946,31 @@ def test_a_call_answers_the_whole_answer_and_logs_its_fields(env):
     assert not set(fields) & HOST.HOST_FIELDS
 
 
-def test_a_default_zone_render_stays_with_the_value_under_changed_settings(env):
-    time_settings("Asia/Kolkata", "24-hour")
+@pytest.mark.parametrize("set_by, clock, said", [
+    ("settings", "24-hour", ["resets 21:35, in", "resets Fri May 15 14:30, in",
+                             "at 13:10, and"]),
+    ("settings", "12-hour", ["resets 9:35 PM, in", "resets Fri May 15 2:30 PM, in",
+                             "at 1:10 PM, and"]),
+    ("machine", "24-hour", ["resets 21:35, in", "resets Fri May 15 14:30, in",
+                            "at 13:10, and"]),
+    ("machine", "12-hour", ["resets 9:35 PM, in", "resets Fri May 15 2:30 PM, in",
+                            "at 1:10 PM, and"]),
+])
+def test_a_default_zone_render_stays_with_the_value_under_changed_settings(
+        env, monkeypatch, set_by, clock, said):
+    if set_by == "settings":
+        time_settings("Asia/Kolkata", clock)
+    else:
+        pin_machine_time(monkeypatch, "Asia/Kolkata", clock)
     example_readings()
     example_index()
     _usage, provider = started(env, tz=None)
     result, _fields = call(provider)
     assert result.text.splitlines()[0].endswith("Times are this machine's, UTC+05:30.")
-    assert "resets 21:35" in result.text
+    for words in said:
+        assert words in result.text
+    assert "\nToday, May 12: " in result.text
+    assert_no_raw_times(result.text.split("\n", 1)[1], clock)
 
 
 def test_a_config_usage_cant_read_refuses_usage_config(env):

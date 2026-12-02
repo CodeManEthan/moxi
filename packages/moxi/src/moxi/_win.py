@@ -18,7 +18,14 @@ calls it needs when first called, so importing this module costs nothing anywher
   and `pipe_server_pid(handle)` the pid of the process at its server end.
 - `Job` is a Job Object: the processes put in it can be ended together, and, made with
   `kill_on_close=True`, they end when the job's last handle closes, which happens when
-  the process holding it dies.
+  the process holding it dies. `Job.start` starts a process inside one, suspended until
+  the job holds it; `Job.cpu_s()` is the CPU time of every process the job has held.
+- `job_cpu_s(name)` is that CPU time for a named job the calling process is in.
+- `is_below_normal()` says whether this process runs below the normal priority class.
+
+The module-level imports are the standard library only, and so is everything `Job` and
+`is_below_normal` reach: a copy of this file is loaded by path where no `moxi` package
+can be imported. Only `private_dir` imports from `moxi`, when it is called.
 """
 
 from __future__ import annotations
@@ -49,6 +56,16 @@ _PROCESS_TERMINATE = 0x0001
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
+_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
+_JOB_OBJECT_QUERY = 0x0004
+_CREATE_SUSPENDED = 0x00000004
+_TH32CS_SNAPTHREAD = 0x00000004
+_THREAD_SUSPEND_RESUME = 0x0002
+_INVALID_HANDLE = -1
+_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+_IDLE_PRIORITY_CLASS = 0x00000040
+#: Job accounting counts time in units of 100 ns.
+_TICKS_PER_S = 10_000_000
 
 _api = None
 
@@ -109,6 +126,22 @@ def _bind():
                     ("PeakProcessMemoryUsed", ctypes.c_size_t),
                     ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
+    class JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(  # noqa: N801 -- Win32 structure name
+            ctypes.Structure):
+        _fields_ = [("TotalUserTime", w.LARGE_INTEGER),
+                    ("TotalKernelTime", w.LARGE_INTEGER),
+                    ("ThisPeriodTotalUserTime", w.LARGE_INTEGER),
+                    ("ThisPeriodTotalKernelTime", w.LARGE_INTEGER),
+                    ("TotalPageFaultCount", w.DWORD),
+                    ("TotalProcesses", w.DWORD),
+                    ("ActiveProcesses", w.DWORD),
+                    ("TotalTerminatedProcesses", w.DWORD)]
+
+    class THREADENTRY32(ctypes.Structure):  # noqa: N801 -- Win32 structure name
+        _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD),
+                    ("th32ThreadID", w.DWORD), ("th32OwnerProcessID", w.DWORD),
+                    ("tpBasePri", w.LONG), ("tpDeltaPri", w.LONG), ("dwFlags", w.DWORD)]
+
     class Api:
         pass
 
@@ -119,6 +152,8 @@ def _bind():
     api.ACL = ACL
     api.ACE_HEADER = ACE_HEADER
     api.JOBOBJECT_EXTENDED_LIMIT_INFORMATION = JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    api.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    api.THREADENTRY32 = THREADENTRY32
     api.GetCurrentProcess = bind(kernel32, "GetCurrentProcess", w.HANDLE)
     api.CloseHandle = bind(kernel32, "CloseHandle", w.BOOL, w.HANDLE)
     api.LocalFree = bind(kernel32, "LocalFree", void_pointer, void_pointer)
@@ -134,6 +169,22 @@ def _bind():
                                         w.HANDLE, w.HANDLE)
     api.TerminateJobObject = bind(kernel32, "TerminateJobObject", w.BOOL, w.HANDLE,
                                   w.UINT)
+    api.OpenJobObjectW = bind(kernel32, "OpenJobObjectW", w.HANDLE, w.DWORD, w.BOOL,
+                              w.LPCWSTR)
+    api.QueryInformationJobObject = bind(kernel32, "QueryInformationJobObject", w.BOOL,
+                                         w.HANDLE, ctypes.c_int, void_pointer, w.DWORD,
+                                         ctypes.POINTER(w.DWORD))
+    api.IsProcessInJob = bind(kernel32, "IsProcessInJob", w.BOOL, w.HANDLE, w.HANDLE,
+                              ctypes.POINTER(w.BOOL))
+    api.CreateToolhelp32Snapshot = bind(kernel32, "CreateToolhelp32Snapshot", w.HANDLE,
+                                        w.DWORD, w.DWORD)
+    api.Thread32First = bind(kernel32, "Thread32First", w.BOOL, w.HANDLE,
+                             ctypes.POINTER(THREADENTRY32))
+    api.Thread32Next = bind(kernel32, "Thread32Next", w.BOOL, w.HANDLE,
+                            ctypes.POINTER(THREADENTRY32))
+    api.OpenThread = bind(kernel32, "OpenThread", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+    api.ResumeThread = bind(kernel32, "ResumeThread", w.DWORD, w.HANDLE)
+    api.GetPriorityClass = bind(kernel32, "GetPriorityClass", w.DWORD, w.HANDLE)
     api.OpenProcessToken = bind(advapi32, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD,
                                 ctypes.POINTER(w.HANDLE))
     api.GetTokenInformation = bind(advapi32, "GetTokenInformation", w.BOOL, w.HANDLE,
@@ -552,19 +603,32 @@ def _only_user(path: Path, user: _Sid, *, inherited: bool = False) -> bool:
 
 class Job:
     """A Job Object. `assign(pid)` puts a process in it (the processes it starts later
-    join too); `terminate()` ends every process in it; `close()` lets go of it.
+    join too); `start(args)` starts a process inside it; `terminate()` ends every process
+    in it; `cpu_s()` reads the CPU time its processes used; `close()` lets go of it.
 
     With `kill_on_close=True` every process in the job is ended when the job's last handle
     closes: on `close()`, when this object is garbage collected, or when this process dies.
     With `breakaway=True` a process in the job may start a child outside it
     (`CREATE_BREAKAWAY_FROM_JOB`, which `moxi.proc.spawn(detached=True)` asks for).
+    With `name`, the job is made under that name, which another process can open
+    (`job_cpu_s`); a name some job already has raises `FileExistsError`, and no job is
+    made.
     """
 
-    def __init__(self, *, kill_on_close: bool = False, breakaway: bool = False):
+    def __init__(self, *, kill_on_close: bool = False, breakaway: bool = False,
+                 name: str | None = None):
         api = _bind()
-        handle = api.CreateJobObjectW(None, None)
+        self._handle = None
+        api.ctypes.set_last_error(0)
+        handle = api.CreateJobObjectW(None, name)
         if not handle:
             raise _error("CreateJobObjectW")
+        if name is not None and api.ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+            # The call opened a job someone else made under this name.
+            api.CloseHandle(handle)
+            import errno
+
+            raise FileExistsError(errno.EEXIST, "a job with this name exists", name)
         self._handle = handle
         flags = ((_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if kill_on_close else 0)
                  | (_JOB_OBJECT_LIMIT_BREAKAWAY_OK if breakaway else 0))
@@ -590,6 +654,34 @@ class Job:
         finally:
             api.CloseHandle(process)
 
+    def start(self, args, **popen_kwargs):
+        """Start `args` with `subprocess.Popen(args, **popen_kwargs)` inside this job and
+        return the `Popen`.
+
+        The process is created suspended (`CREATE_SUSPENDED` is added to its creation
+        flags), put in the job, and only then is its one thread resumed, so it runs no
+        instruction outside the job and every process it starts is born inside it. When
+        putting it in the job or resuming it fails, the process is ended before it ran,
+        waited for, and `OSError` is raised.
+        """
+        import subprocess
+
+        flags = popen_kwargs.pop("creationflags", 0) | _CREATE_SUSPENDED
+        child = subprocess.Popen(args, creationflags=flags, **popen_kwargs)
+        try:
+            self.assign(child.pid)
+            _resume(child.pid)
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+        return child
+
+    def cpu_s(self) -> float:
+        """The user plus kernel CPU time, in seconds, of every process this job has held,
+        those that ended included."""
+        return _job_cpu_s(self._handle)
+
     def terminate(self, exit_code: int = 1) -> None:
         if self._handle and not _bind().TerminateJobObject(self._handle, exit_code):
             raise _error("TerminateJobObject")
@@ -610,3 +702,72 @@ class Job:
             self.close()
         except Exception:  # noqa: BLE001 - nothing can be done about it at collection
             pass
+
+
+def _job_cpu_s(handle) -> float:
+    api = _bind()
+    ctypes = api.ctypes
+    info = api.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+    if not api.QueryInformationJobObject(handle, _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                                         ctypes.byref(info), ctypes.sizeof(info), None):
+        raise _error("QueryInformationJobObject")
+    return (info.TotalUserTime + info.TotalKernelTime) / _TICKS_PER_S
+
+
+def _resume(pid: int) -> None:
+    """Resume the one thread of the suspended process `pid`, found in a thread snapshot
+    (`subprocess` closes the thread handle `CreateProcess` gives it)."""
+    api = _bind()
+    ctypes = api.ctypes
+    snapshot = api.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(_INVALID_HANDLE).value:
+        raise _error("CreateToolhelp32Snapshot")
+    try:
+        entry = api.THREADENTRY32()
+        entry.dwSize = ctypes.sizeof(entry)
+        found = api.Thread32First(snapshot, ctypes.byref(entry))
+        while found and entry.th32OwnerProcessID != pid:
+            found = api.Thread32Next(snapshot, ctypes.byref(entry))
+        if not found:
+            raise OSError(f"process {pid} has no thread to resume")
+        thread_id = entry.th32ThreadID
+    finally:
+        api.CloseHandle(snapshot)
+    thread = api.OpenThread(_THREAD_SUSPEND_RESUME, False, thread_id)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not thread:
+        raise _error(f"opening thread {thread_id} of process {pid}")
+    try:
+        if api.ResumeThread(thread) == 0xFFFFFFFF:
+            raise _error(f"resuming process {pid}")
+    finally:
+        api.CloseHandle(thread)
+
+
+def job_cpu_s(name: str) -> float:
+    """The CPU time, in seconds, of every process the job named `name` has held, read by
+    a process inside it. Raises `OSError` when no such job opens for query, or when the
+    calling process is not in it."""
+    api = _bind()
+    ctypes = api.ctypes
+    handle = api.OpenJobObjectW(_JOB_OBJECT_QUERY, False, name)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not handle:
+        raise _error(f"opening the job {name}")
+    try:
+        inside = api.w.BOOL()
+        if not api.IsProcessInJob(api.GetCurrentProcess(), handle, ctypes.byref(inside)):
+            raise _error("IsProcessInJob")
+        if not inside.value:
+            raise OSError(f"this process is not in the job {name}")
+        return _job_cpu_s(handle)
+    finally:
+        api.CloseHandle(handle)
+
+
+def is_below_normal() -> bool:
+    """Whether this process runs below the normal priority class (below normal or idle),
+    the class every child that asks for none inherits."""
+    api = _bind()
+    priority = api.GetPriorityClass(api.GetCurrentProcess())
+    if not priority:
+        raise _error("GetPriorityClass")
+    return priority in (_BELOW_NORMAL_PRIORITY_CLASS, _IDLE_PRIORITY_CLASS)

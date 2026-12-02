@@ -2,6 +2,26 @@
 
 ## 0.1.6 (unreleased)
 
+- `moxi loadout copy-back <kind>:<name>@<harness> [--user | --project P]` copies a hand
+  edit in a harness's copy of an item (where the item is copied, not linked), or a file
+  saved over loadout's link, into the item's source in the loadout folder. It acts only
+  on a row that reads `blocked` because loadout's own placement was edited, runs under
+  install's locks, keeps each of the folder's files it writes over or takes out under the
+  core's `displaced/` folder first (`<stamp>/folder/<file name>`, named in `kept`), and
+  refuses, writing nothing, when the row reads otherwise, the item's source isn't in the
+  folder, the copy can't be read, or the copy holds a link the folder doesn't hold alike.
+- A placement of loadout's edited where it stands that holds what its source holds now,
+  as one does after `copy-back`, reads `stale`, not `blocked`: install moves it aside
+  under `displaced/` and places the item again, with no `--replace`.
+- On Windows each way back a run names (`kept`, each `back`) is one PowerShell line that
+  ends `# PowerShell`: `Copy-Item`, `Move-Item`, `New-Item -ItemType Directory` for a
+  folder to make first, and `; if ($?) { ... }` after a disable, in place of cmd's
+  `copy /y`, `move /y` and `&&`, which PowerShell, the shell Windows Terminal opens,
+  can't run.
+- The page's `changed` problem for an edited copy offers `Copy your edit into the
+  folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
+  names where each of the folder's files it wrote over is kept.
+
 - Three doctor rows that are `off` because a module is not installed now say which in
   a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
   projects), `git hook` while repo is absent (needing repo), and `module <name>` for an
@@ -17,6 +37,14 @@
   and configured `~` paths expand under the supplied environment's home. For Codex this
   includes a quoted `CODEX_HOME="~/x"`, an edge where Codex itself does not expand the
   tilde. OpenCode's XDG fallback remains loadout's adapter rule.
+- `moxi loadout status --json` gives the skills Codex brings itself as `codex_skills`:
+  each folder holding a `SKILL.md` under `skills/.system` in Codex's home
+  (`$CODEX_HOME`, else `.codex` in the home folder, on every system), with `name`,
+  `path` and `description` (null when its `SKILL.md` gives none that reads). A folder
+  that is absent, empty or laid out another way gives none, and an entry that isn't a
+  folder holding `SKILL.md` is left out. The text and the exit code don't change, and a
+  status scoped to a project section or to one item gives none. `/api/status` and
+  `/api/view` give them too; a path is marked `path` and a description `redact`.
 
 ## 0.1.5 (unreleased)
 

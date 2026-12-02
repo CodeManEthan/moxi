@@ -9,14 +9,16 @@
 
 import type { Table } from "./chart-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { dayPart, LOCAL, whenWord } from "./days.ts";
+import { dayPart, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
-  AgentRow, Context, Report, RequestRow, RequestsTotal, RestartPoint, SessionRef, SessionRow, TermsRow, TermsTotal,
+  AgentRow, Context, Report, RequestRow, RequestsTotal, RestartPoint, SessionMark, SessionRef, SessionRow, TermsRow,
+  TermsTotal,
 } from "./feed.ts";
 import { stateKeys } from "./filter-model.ts";
 import type { PageState } from "./filter-model.ts";
 import { percentWords } from "./limits-model.ts";
+import { highestPassed, LAST_MARK, markName } from "./marks-model.ts";
 import type { ListDays } from "./sessions-model.ts";
 import { KINDS, kindSum } from "./terms-model.ts";
 import { fmtCost, readout, REQUEST_CLASSES, requestNotes, TERM_CLASSES, tierPrice, UNKNOWN_MODEL } from "./views.ts";
@@ -125,7 +127,7 @@ const plain = (text: string): Part => ({ text, dim: false });
 /** `34 requests from 12:45 to 19:09 · the dearest $0.28 at 18:34, the start of turn 9`;
  * with `whose`, the count says whose they are: `315 requests by the main agent from …`. */
 export function requestsLine(report: Report<RequestRow, RequestsTotal>, today: string | null,
-                             clock: Clock = LOCAL, whose: string | null = null): Part[] | null {
+                             clock: Clock , whose: string | null = null): Part[] | null {
   const rows = report.rows;
   if (rows.length === 0) return null;
   const count = countWords(report.total.requests || rows.length, "request");
@@ -138,9 +140,9 @@ export function requestsLine(report: Report<RequestRow, RequestsTotal>, today: s
   const when = (at: number): string => whenWord(at, today, clock, named);
   let span = "";
   if (first !== null && last !== null) {
-    span = first === last || clock.time(first) === clock.time(last) && clock.day(first) === clock.day(last)
+    span = first === last || clock.clock(first) === clock.clock(last) && clock.day(first) === clock.day(last)
       ? ` at ${when(first)}`
-      : ` from ${when(first)} to ${clock.day(first) === clock.day(last) ? clock.time(last) : when(last)}`;
+      : ` from ${when(first)} to ${clock.day(first) === clock.day(last) ? clock.clock(last) : when(last)}`;
   }
   const parts = [plain(`${count}${whose === null ? "" : ` by ${whose}`}${span}`)];
   const priced = rows.filter((row) => row.cost !== null && row.cost > 0);
@@ -205,7 +207,7 @@ export function subagentsLine(report: Report<AgentRow>): Part[] | null {
  * the effort its running launch was launched with and the session's start, each absent
  * when not known. */
 export function sessionLine(harness: string, model: string | null, started: number | null, today: string | null,
-                            clock: Clock = LOCAL, effort: string | null = null): Part[] {
+                            clock: Clock , effort: string | null = null): Part[] {
   const parts = [plain([harness, model, effort].filter((part) => part !== null).join(" · "))];
   if (started !== null) parts.push(dim(` · started ${whenWord(started, today, clock, true)}`));
   return parts;
@@ -239,7 +241,7 @@ function lastContext(session: Report<AgentRow> | null, requests: RequestRow[]): 
 
 /** The opened session's lines in order, a `Reading…` in place of the first line a read
  * still out will fill, and its acts. */
-export function openedSession(facts: OpenedFacts, clock: Clock = LOCAL): OpenedSession {
+export function openedSession(facts: OpenedFacts, clock: Clock ): OpenedSession {
   const items: Item[] = [];
   const reading = (key: string): void => {
     if (items[items.length - 1]?.kind !== "reading") items.push({ kind: "reading", key });
@@ -298,7 +300,7 @@ export function openedSession(facts: OpenedFacts, clock: Clock = LOCAL): OpenedS
 /** The requests as a table: a row each, with its tokens and cost by class; a compaction
  * is a row of its own after the request it follows. */
 export function requestsTable(report: Report<RequestRow, RequestsTotal>, today: string | null,
-                              clock: Clock = LOCAL): Table {
+                              clock: Clock ): Table {
   const columns = [
     ...["#", "Time", "Turn", "Model"].map((label) => ({ label, num: false })),
     { label: "Context", num: true },
@@ -353,6 +355,7 @@ export function placedRow(report: Report<AgentRow> | null, requests: RequestRow[
     cwd: ref.folder, project: null, models,
     first_ts: firsts.length ? Math.min(...firsts) : null, last_ts: lasts.length ? Math.max(...lasts) : null,
     turns: 0, subagent_share: null, context: report.context ?? null,
+    marks: report.marks ?? [], marks_reason: report.marks_reason ?? null,
   };
 }
 
@@ -407,6 +410,14 @@ export interface SessionChart {
   dot: { x: number; y: number; words: string } | null;
   /** The start of each turn, with two turns or more. */
   turns: number[];
+  /** The session's own restart marks within the context band, a line each across the
+   * plot: its level, its words at the right (`1× 116k`, `2× mark 279k`) at `labelY`, kept
+   * clear of the other words there, and `warn` for the 2× mark. */
+  marks: { mark: string; y: number; words: string; labelY: number; warn: boolean }[];
+  /** Where the context last went over the highest mark its last request is at or over, and
+   * `passed 2×` naming that mark, its words ending before the point, or after it where
+   * they would pass the chart's left edge; null with none passed. */
+  crossing: { x: number; y: number; words: string; warn: boolean; anchor: "start" | "end"; labelX: number } | null;
   compactions: { x: number; title: string; label: string; anchor: "start" | "end"; labelX: number }[];
   labels: { x: number; text: string; anchor: "start" | "middle" | "end" }[];
 }
@@ -423,10 +434,15 @@ export interface SessionChart {
  * own first request, `0 h` to the scale's span; its bars are measured against the scale's
  * top and its context against the scale's context, and the window line is drawn only
  * where it is under that.
+ *
+ * `marks` are the session's own restart marks: each within the context band is a line
+ * across the plot, and the crossing of the highest one the last request is at or over is
+ * marked `passed 2×` where the context last went over it.
  */
 export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure: "cost" | "tokens", width: number,
-                             textWidth: TextWidth, today: string | null, clock: Clock = LOCAL,
-                             shape: ChartShape = SESSION_CHART, scale: ChartScale | null = null): SessionChart | null {
+                             textWidth: TextWidth, today: string | null, clock: Clock,
+                             shape: ChartShape = SESSION_CHART, scale: ChartScale | null = null,
+                             marks: readonly SessionMark[] = []): SessionChart | null {
   const rows = report.rows;
   if (rows.length === 0) return null;
   const S = shape;
@@ -440,7 +456,11 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
   let lastShown = -1;
   shown.forEach((c, i) => { if (c !== null) lastShown = i; });
   const lastWords = lastShown < 0 ? null : kWords(shown[lastShown] as number);
-  const after = [BARS_NAME, ...(windowSize === null ? [] : [WINDOW_NAME]), ...(lastWords === null ? [] : [lastWords])];
+  const most = Math.max(...windows, ...shown.map((c) => c ?? 0), scale?.context ?? 0);
+  const within = marks.filter((mark) => mark.tokens > 0 && mark.tokens <= most);
+  const markWords = within.map((mark) => `${markName(mark.mark)}${mark.mark === LAST_MARK ? " mark" : ""} ${kWords(mark.tokens)}`);
+  const after = [BARS_NAME, ...(windowSize === null ? [] : [WINDOW_NAME]), ...(lastWords === null ? [] : [lastWords]),
+                 ...markWords];
   const right = Math.max(S.right, S.gap + Math.max(...after.map(textWidth)) + S.margin);
   const end = Math.max(left + 40, width - right);
   const span = end - left;
@@ -463,8 +483,7 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
     return { n: row.n, x: xs[i] - barWidth / 2, y: S.barBase - height, height, width: barWidth, dearest: i === dearest };
   });
   const gap = rows.length > 1 ? Math.max(4, Math.min(24, span / rows.length)) : 24;
-  const hits = rows.map((row, i) => ({ n: row.n, x: xs[i] - gap / 2, width: gap, title: readout(row) }));
-  const most = Math.max(...windows, ...shown.map((c) => c ?? 0), scale?.context ?? 0);
+  const hits = rows.map((row, i) => ({ n: row.n, x: xs[i] - gap / 2, width: gap, title: readout(row, clock) }));
   const cy = (tokens: number): number => S.contextBase - (most > 0 ? (tokens / most) : 0) * (S.contextBase - S.contextTop);
   let windowLine = "";
   let level: number | null = null;
@@ -491,6 +510,30 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
     drawing = true;
   });
   const dot = lastWords === null ? null : { x: xs[lastShown], y: cy(shown[lastShown] as number), words: lastWords };
+  const taken = [...(windowSize === null ? [] : [round(cy(windowSize))]), ...(dot === null ? [] : [dot.y])];
+  const markLines = within.map((mark, i) => {
+    const y = round(cy(mark.tokens) + 0.5);
+    const labelY = clearOf(y, taken, S.contextTop - 4, S.contextBase + 4);
+    taken.push(labelY);
+    return { mark: mark.mark, y, words: markWords[i], labelY, warn: mark.mark === LAST_MARK };
+  });
+  const passed = lastShown < 0 ? null : highestPassed(marks, shown[lastShown]);
+  let crossing: SessionChart["crossing"] = null;
+  if (passed !== null) {
+    // The run of requests at or over the mark that the last one ends: where it starts.
+    let at = lastShown;
+    for (let i = lastShown - 1; i >= 0; i -= 1) {
+      const c = shown[i];
+      if (c === null) continue;
+      if (c < passed.tokens) break;
+      at = i;
+    }
+    const x = round(xs[at]);
+    const words = `passed ${markName(passed.mark)}`;
+    const fits = x - 6 - textWidth(words) >= 0;
+    crossing = { x, y: round(cy(shown[at] as number)), words, warn: passed.mark === LAST_MARK,
+                 anchor: fits ? "end" : "start", labelX: fits ? x - 6 : x + 6 };
+  }
   const turns = (report.total.turns ?? 0) >= 2
     ? rows.flatMap((row, i) => (row.turn_start && i > 0 ? [round((xs[i - 1] + xs[i]) / 2)] : [])) : [];
   const at = (n: number): number => {
@@ -513,9 +556,24 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
     bars, hits,
     window: windowSize === null ? null : { d: windowLine, y: round(cy(windowSize)), words: kWords(windowSize) },
     ceiling: scale === null || windowSize !== null || !(most > 0) ? null : { y: round(cy(most)), words: kWords(most) },
-    line, dot, turns, compactions,
+    line, dot, turns, marks: markLines, crossing, compactions,
     labels: !timed ? [] : scale === null ? timeLabels(t0, t1, left, end, today, clock) : hourLabels(across, left, end),
   };
+}
+
+/** The words' height on the chart, in px: a word's level kept at least this far from another's. */
+const WORD_GAP = 11;
+
+/** The level nearest `y` that is at least `WORD_GAP` from every level of `taken`, within
+ * `low` to `high`; `y` itself when none is. */
+function clearOf(y: number, taken: readonly number[], low: number, high: number): number {
+  const free = (at: number): boolean => taken.every((other) => Math.abs(other - at) >= WORD_GAP);
+  if (free(y)) return y;
+  let best: number | null = null;
+  for (let at = low; at <= high; at += 0.5) {
+    if (free(at) && (best === null || Math.abs(at - y) < Math.abs(best - y))) best = at;
+  }
+  return best === null ? y : round(best);
 }
 
 /** A shared time axis' words: `0 h` at its start, then every hour, or every second hour
@@ -539,19 +597,19 @@ function timeLabels(t0: number, t1: number, left: number, end: number, today: st
   const named = dayPart(t0, today, clock) !== null || dayPart(t1, today, clock) !== null;
   const out: SessionChart["labels"] = [
     { x: round(left), text: whenWord(t0, today, clock, named), anchor: "start" },
-    { x: round(end), text: clock.day(t0) === clock.day(t1) ? clock.time(t1) : whenWord(t1, today, clock, named),
+    { x: round(end), text: clock.day(t0) === clock.day(t1) ? clock.clock(t1) : whenWord(t1, today, clock, named),
       anchor: "end" },
   ];
   if (t1 - t0 > 2 * 86_400) return out;
   const hours: number[] = [];
-  for (let at = Math.ceil(t0 / 900) * 900; at < t1; at += 900) if (/:00(?!\d)/.test(clock.time(at))) hours.push(at);
+  for (let at = Math.ceil(t0 / 900) * 900; at < t1; at += 900) if (/:00(?!\d)/.test(clock.clock(at))) hours.push(at);
   const room = 56;
   for (const step of [1, 2, 3, 4, 6, 12, 24]) {
     const picked = hours.filter((_, i) => i % step === 0)
       .filter((at) => x(at) - left >= room && end - x(at) >= room);
     const apart = picked.every((at, i) => i === 0 || x(at) - x(picked[i - 1]) >= room);
     if (picked.length <= 3 && apart) {
-      out.splice(1, 0, ...picked.map((at) => ({ x: round(x(at)), text: clock.time(at), anchor: "middle" as const })));
+      out.splice(1, 0, ...picked.map((at) => ({ x: round(x(at)), text: clock.clock(at), anchor: "middle" as const })));
       break;
     }
   }

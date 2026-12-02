@@ -7,6 +7,7 @@ import os
 import sqlite3
 
 import pytest
+from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from moxi_projects import api, cli, store
 
@@ -348,6 +349,22 @@ def test_show_prints_the_project_with_its_agents(capsys, golden_copy):
     assert "lead-a" in out and "helper scout" in out
     got = run_json(capsys, "show", "alpha")
     assert got["agents"] == ["lead-a", "helper", "scout"]
+
+
+@pytest.mark.parametrize(("clock", "shown"), [("12-hour", "2026-11-08 7:33 PM"),
+                                              ("24-hour", "2026-11-08 19:33")])
+def test_show_prints_created_in_the_shown_zone_and_clock(capsys, tmp_path, clock, shown):
+    time_settings("Asia/Kolkata", clock)
+    run(capsys, "add", "web", "--root", str(tmp_path))
+    with sqlite3.connect(api._store_path()) as conn:
+        conn.execute("UPDATE projects SET created = '2026-11-08T14:03:09Z'")
+    conn.close()
+    code, out, _err = run(capsys, "show", "web")
+    assert code == 0
+    created = [line for line in out.splitlines() if line.strip().startswith("created")]
+    assert created == [f"  created     {shown}"]
+    assert_no_raw_times(out, clock)
+    assert run_json(capsys, "show", "web")["created"] == "2026-11-08T14:03:09Z"
 
 
 def test_show_of_an_unknown_key_is_exit_3(capsys, golden_copy):

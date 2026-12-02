@@ -25,6 +25,17 @@ from moxi_dev.testing import param_id, served, short_dir, wait_for, write_sqlite
 
 # --- served and wait_for ---------------------------------------------------------------
 
+def test_the_arming_fixture_precedes_every_unrelated_function_fixture(request):
+    item = request.node
+    names = item.fixturenames
+    dependencies = testing._fixture_dependencies(item, testing._ARMING_FIXTURE)
+    armed_at = names.index(testing._ARMING_FIXTURE)
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    too_early = [name for name in names[:armed_at] if name not in dependencies
+                 and (definitions.get(name) or ())
+                 and definitions[name][-1].scope == "function"]
+    assert too_early == []
+
 class _Echo(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.sendall(self.request.recv(64))
@@ -521,7 +532,11 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
         assert path == stacks_dir / f"gw3-{own_pid}.txt"
         wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
                  what="the armed process to write its stacks")
-        assert 'File "<string>", line 6 in <module>' in path.read_text()
+        text = path.read_text()
+        assert 'File "<string>", line 6 in <module>' in text
+        # Written by a Python thread holding the GIL, not faulthandler's own timer thread,
+        # whose read of running frames crashes CPython 3.12: that one has no current thread.
+        assert "Current thread" in text and "in _write_stacks" in text
         assert child.poll() is None
     finally:
         child.kill()

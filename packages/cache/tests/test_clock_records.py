@@ -4,15 +4,13 @@ timers` and cache's page both read, and the timers output it feeds."""
 from __future__ import annotations
 
 import json
-import os
-import time
 from pathlib import Path
 
 import pytest
 from conftest import write_cache_config
+from moxi_dev.testing import time_settings, toml_string
 
 from moxi_cache import api, cli, records
-from moxi_dev.testing import toml_string
 
 NOW = 1_800_000_000.0
 A = "aaaaaaaa-1111-4111-8111-111111111111"
@@ -161,10 +159,8 @@ TIMERS_JSON = {
 
 @pytest.fixture
 def frozen(monkeypatch, own_roots, tmp_path):
-    """The clock stopped at NOW in UTC, and one subscription in cache's config."""
-    if not hasattr(time, "tzset"):
-        pytest.skip("Windows: time.tzset is POSIX-only, so a test can't put the local zone "
-                    "at UTC; the timers' text is the same rendering on every system")
+    """The clock stopped at NOW, times shown in UTC on a 24-hour clock, and one
+    subscription in cache's config."""
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\nexit 0\n")
@@ -177,18 +173,9 @@ until = 0
 every = 120
 run = [{toml_string(exe)}, "--session", "{{session}}"]
 """)
-    zone = os.environ.get("TZ")
-    os.environ["TZ"] = "UTC"
-    time.tzset()
+    time_settings("UTC", "24-hour")
     monkeypatch.setattr(cli.time, "time", lambda: NOW)
-    try:
-        yield exe
-    finally:
-        if zone is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = zone
-        time.tzset()
+    return exe
 
 
 def run_timers(capsys, frozen, *argv) -> str:

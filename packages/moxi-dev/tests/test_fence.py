@@ -15,10 +15,11 @@ import tempfile
 import threading
 import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from unittest import mock
 
 import pytest
 
-from moxi import paths
+from moxi import paths, writes
 
 from moxi_dev import temp, testing
 from moxi_dev.testing import FenceError
@@ -26,6 +27,7 @@ from moxi_dev.testing import FenceError
 #: The tests that need a POSIX name: the password database, Unix sockets or /tmp.
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="the password database, Unix sockets and /tmp are POSIX")
+COPIED_NO_CONFTEST = Path(__file__).parent / "fixtures" / "copied-no-conftest"
 
 
 def real_home() -> Path:
@@ -103,6 +105,276 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     # Python has Unix sockets (not on Windows).
     if hasattr(socket, "AF_UNIX"):
         assert len(str(fence.runtime)) < 40
+
+
+def _assert_fenced_values(fence) -> None:
+    module_name = next(name for name in fence.env
+                       if name.startswith("MOXI_") and name.endswith("_HOME")
+                       and name not in (testing.ANCHOR_HOME_ENV, testing.REAL_PLACES_ENV))
+    assert os.environ["HOME"] == str(fence.home)
+    assert os.environ[testing.FENCED_ENV] == str(fence.short)
+    assert os.environ[module_name] == fence.env[module_name]
+
+
+def test_monkeypatch_undo_restores_the_fences_values(fence, monkeypatch):
+    monkeypatch.setenv("HOME", "elsewhere")
+    monkeypatch.setenv(testing.FENCED_ENV, "elsewhere")
+    monkeypatch.undo()
+    _assert_fenced_values(fence)
+
+
+def test_monkeypatch_delenv_and_undo_restore_the_fences_values(fence, monkeypatch):
+    monkeypatch.delenv("HOME")
+    monkeypatch.delenv(testing.FENCED_ENV)
+    monkeypatch.undo()
+    _assert_fenced_values(fence)
+
+
+def test_monkeypatch_context_restores_the_fences_values(fence, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("HOME", "elsewhere")
+        patch.delenv(testing.FENCED_ENV)
+    _assert_fenced_values(fence)
+
+
+def test_patch_dict_restores_the_fences_values(fence):
+    with mock.patch.dict(os.environ, {"HOME": "elsewhere"}, clear=True):
+        assert os.environ == {"HOME": "elsewhere"}
+    _assert_fenced_values(fence)
+
+
+AUTOLOAD_PROBE = """\
+import os
+
+def test_the_fence_is_armed():
+    assert os.environ["MOXI_TEST_FENCED"]
+    assert os.environ["HOME"] != {outside!r}
+"""
+
+
+def _autoload_probe(pytester, outside: str, *, explicit: bool = False) -> None:
+    if explicit:
+        pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_armed=AUTOLOAD_PROBE.format(outside=outside))
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+
+
+def test_installing_moxi_dev_arms_a_run_with_no_conftest(pytester):
+    _autoload_probe(pytester, os.environ["HOME"])
+
+
+def test_entrypoint_and_explicit_loading_register_the_fence_once(pytester):
+    _autoload_probe(pytester, os.environ["HOME"], explicit=True)
+
+
+def test_explicit_loading_arms_with_plugin_autoload_disabled(pytester, monkeypatch):
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    _autoload_probe(pytester, os.environ["HOME"], explicit=True)
+
+
+def test_a_local_fence_fixture_does_not_replace_the_arming_fixture(pytester):
+    pytester.makeconftest('''
+import pytest
+pytest_plugins = ["moxi_dev.testing"]
+
+@pytest.fixture
+def fence():
+    return "local"
+''')
+    pytester.makepyfile(test_local='''
+import os
+
+def test_local(fence):
+    assert fence == "local"
+    assert os.environ["MOXI_TEST_FENCED"]
+''')
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+
+
+def test_an_autouse_monkeypatch_fixture_runs_inside_the_fence_and_restores_the_run(
+        pytester):
+    report = pytester.path / "restored"
+    pytester.makeconftest(f'''
+import os
+from pathlib import Path
+import pytest
+
+pytest_plugins = ["moxi_dev.testing"]
+
+@pytest.fixture(scope="session", autouse=True)
+def run_env():
+    before = dict(os.environ)
+    yield
+    Path({str(report)!r}).write_text(str(os.environ == before))
+
+@pytest.fixture(autouse=True)
+def changes_home(monkeypatch):
+    assert os.environ["MOXI_TEST_FENCED"]
+    monkeypatch.setenv("HOME", "fixture-home")
+''')
+    pytester.makepyfile(test_order='''
+import os
+
+def test_the_later_fixture_wins_during_the_test():
+    assert os.environ["HOME"] == "fixture-home"
+''')
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+    assert report.read_text() == "True"
+
+
+def test_the_run_s_real_places_are_published_before_the_first_test(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_first=(
+        "import json, os\n"
+        "def test_first():\n"
+        "    places = json.loads(os.environ['MOXI_REAL_PLACES'])\n"
+        "    assert places and all(os.path.isabs(place['path']) for place in places)\n"))
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+
+
+def test_a_child_carries_the_run_s_real_places(fence):
+    expected = os.environ[testing.REAL_PLACES_ENV]
+    done = subprocess.run(
+        [sys.executable, "-c",
+         "import os; print(os.environ['MOXI_REAL_PLACES'])"],
+        env=dict(os.environ), capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == expected == fence.env[testing.REAL_PLACES_ENV]
+
+
+def _stand_in_start_env(root: Path) -> dict[str, str]:
+    home = root / "account"
+    env = {name: os.environ[name] for name in (
+        "PATH", "LANG", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+        "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "USERNAME")
+           if name in os.environ}
+    env.update({
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_RUNTIME_DIR": str(root / "run"),
+        "MOXI_ANCHOR_HOME": str(home),
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
+        "MOXI_TEST_REAL_SUPERVISOR": "1",
+    })
+    if testing.WINDOWS:
+        local = home / "AppData/Local"
+        roaming = home / "AppData/Roaming"
+        env.update({"USERPROFILE": str(home), "LOCALAPPDATA": str(local),
+                    "APPDATA": str(roaming),
+                    "WIN_PD_OVERRIDE_LOCAL_APPDATA": str(local),
+                    "WIN_PD_OVERRIDE_APPDATA": str(roaming)})
+    return env
+
+
+def _tree_bytes(root: Path) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()}
+
+
+def test_a_swallowed_real_place_refusal_is_recorded_as_fence_error(pytester, tmp_path):
+    stand_in = tmp_path / "stand-in-swallowed"
+    env = _stand_in_start_env(stand_in)
+    target = paths.Layout("launcher").config_file(env)
+    target.parent.mkdir(parents=True)
+    target.write_text("sentinel\n")
+    pytester.makepyfile(test_swallowed=f'''\
+from pathlib import Path
+from moxi import paths
+from moxi_dev.testing import FenceError
+
+def test_swallows_the_real_place_refusal():
+    try:
+        Path({str(target)!r}).write_text("changed\\n")
+    except Exception as exc:
+        assert isinstance(exc, FenceError)
+        assert not isinstance(exc, paths.UnfencedTest)
+    else:
+        raise AssertionError("the write was not refused")
+''')
+    before = _tree_bytes(stand_in)
+    with mock.patch.dict(os.environ, env, clear=True):
+        result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(failed=1)
+    assert "the test fence refused, and the test went on" in result.stdout.str()
+    assert _tree_bytes(stand_in) == before
+
+
+def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
+        pytester, tmp_path):
+    shutil.copytree(COPIED_NO_CONFTEST, pytester.path, dirs_exist_ok=True)
+    stand_in = tmp_path / "stand-in"
+    env = _stand_in_start_env(stand_in)
+    config_dir = paths.Layout("launcher").config_dir(env)
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_bytes(b"[ready]\nwait_s = 41\n")
+    (config_dir / "presets.toml").write_bytes(b"[defaults]\neffort = 'low'\n")
+    before = _tree_bytes(stand_in)
+
+    with mock.patch.dict(os.environ, env, clear=True):
+        fenced = pytester.runpytest_subprocess("-p", "no:cacheprovider",
+                                               "--basetemp", str(pytester.path / "fenced"))
+    fenced.assert_outcomes(passed=1, errors=1)
+    assert "UnfencedTest" in fenced.stdout.str()
+    assert _tree_bytes(stand_in) == before
+
+    without_plugin = {**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    with mock.patch.dict(os.environ, without_plugin, clear=True):
+        refused_run = pytester.runpytest_subprocess(
+            "-p", "no:cacheprovider", "--basetemp", str(pytester.path / "unfenced"),
+            "-k", "incident_s_writes")
+    refused_run.assert_outcomes(failed=1, deselected=1)
+    text = refused_run.stdout.str()
+    assert "UnfencedTest" in text and str(config_dir) in text
+    assert _tree_bytes(stand_in) == before
+
+
+def test_an_xdist_worker_keeps_the_controllers_custom_real_places(pytester, tmp_path):
+    stand_in = tmp_path / "stand-in-xdist"
+    env = {**_stand_in_start_env(stand_in),
+           "CLAUDE_CONFIG_DIR": str(stand_in / "custom claude")}
+    launcher = paths.Layout("launcher").config_file(env)
+    claude = Path(env["CLAUDE_CONFIG_DIR"]) / "sentinel"
+    for target in (launcher, claude):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("sentinel\n")
+    before = _tree_bytes(stand_in)
+    pytester.makeconftest(f'''\
+import json
+import os
+from pathlib import Path
+import pytest
+from moxi import files, paths
+
+pytest_plugins = ["moxi_dev.testing"]
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    node.workerinput["controller_places"] = os.environ[paths.REAL_PLACES_ENV]
+
+@pytest.fixture(scope="module", autouse=True)
+def writes_in_a_wider_fixture(request):
+    handed = os.environ[paths.REAL_PLACES_ENV]
+    assert handed == request.config.workerinput["controller_places"]
+    assert "CLAUDE_CONFIG_DIR" not in os.environ
+    assert {str(Path(env["CLAUDE_CONFIG_DIR"]).resolve())!r} in {{
+        place["path"] for place in json.loads(handed)}}
+    for target in (Path({str(launcher)!r}), Path({str(claude)!r})):
+        with pytest.raises(paths.UnfencedTest) as caught:
+            files.atomic_write(target, "changed\\n")
+        assert caught.value.path.startswith({str(stand_in)!r})
+''')
+    probe = "def test_the_worker_runs(worker_id):\n    assert worker_id != 'master'\n"
+    pytester.makepyfile(test_worker_one=probe, test_worker_two=probe)
+    with mock.patch.dict(os.environ, env, clear=True):
+        done = under_claude(pytester.path, "-n", "2", "--dist", "loadfile")
+    passed(done, 2)
+    assert _tree_bytes(stand_in) == before
 
 
 #: A Windows user's own environment, as a test process there inherits it.
@@ -258,7 +530,7 @@ def test_a_profile_dir_is_new_and_in_the_tests_own_profile(fence):
 
 
 def test_the_real_accounts_anchor_is_never_the_tests(fence):
-    from moxi import paths
+    from moxi import paths, writes
 
     assert paths.anchor_dir().is_relative_to(fence.anchor_home)
     assert paths.terminal_record().is_relative_to(fence.home.parent)
@@ -272,7 +544,7 @@ def test_terminal_record_writes_the_recorded_names_under_the_tests_anchor(
     import stat
     from importlib import metadata
 
-    from moxi import paths
+    from moxi import paths, writes
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "a-token")
     monkeypatch.setenv("MOXI_PROJECTS_DATA_HOME", "")
@@ -383,6 +655,7 @@ WINDOWS_LONG_OUTSIDE = ("\\\\?\\C:\\t\\elsewhere", "\\\\?\\C:\\t\\base2\\x",
 
 def test_on_windows_a_long_form_path_is_judged_by_the_path_it_names(monkeypatch):
     monkeypatch.setattr(testing, "WINDOWS", True)
+    monkeypatch.setattr(writes, "WINDOWS", True)
     for path in WINDOWS_LONG_INSIDE:
         assert testing._under(path, WINDOWS_ROOTS), path
     for path in WINDOWS_LONG_OUTSIDE:
@@ -395,6 +668,7 @@ def test_on_windows_a_long_form_path_is_judged_by_the_path_it_names(monkeypatch)
 
 def test_off_windows_a_long_form_path_is_a_name_like_any_other(monkeypatch):
     monkeypatch.setattr(testing, "WINDOWS", False)
+    monkeypatch.setattr(writes, "WINDOWS", False)
     for path in WINDOWS_LONG_INSIDE:
         assert not testing._under(path, WINDOWS_ROOTS), path
     assert testing._under(os.path.join("/t/base", "x"), ["/t/base"])   # this system's sep
@@ -620,6 +894,7 @@ RUN_SOURCE = {
     "MOXI_HOME": "/m", "MOXI_COMMS_HOME": "/m/comms", "MOXI_ANCHOR_HOME": "/home/you",
     "MOXI_COMMS_STATE_HOME": "/m/s", "MOXI_COMMS_RUNTIME_DIR": "/run/m",
     "MOXI_RUN_TAG": "check-7", "MOXI_LIFELINE_FD": "5", "MOXI_CORE_LOCK_FD": "6",
+    "MOXI_REAL_PLACES": "[]",
 }
 
 
@@ -897,8 +1172,10 @@ REPORT = {report!r}
 
 def test_a_workers_child_asks_as_in_ci(worker_id):
     assert worker_id != "master"
+    assert os.environ["MOXI_REAL_PLACES"]
     done = subprocess.run([sys.executable, "-c", REPORT], env=dict(os.environ),
                           capture_output=True, text=True, check=True)
+    assert "MOXI_REAL_PLACES" in json.loads(done.stdout)["names"]
     assert json.loads(done.stdout)["agent"] is None
     assert terminal.agent() is None
 
@@ -927,7 +1204,9 @@ def test_a_child_names_the_harness():
 """
 
 
-def test_a_run_without_the_kit_leaves_the_agent_test_as_it_is(tmp_path):
+def test_a_run_with_plugin_autoload_off_and_no_conftest_leaves_the_agent_test_as_it_is(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     (tmp_path / "test_probe.py").write_text(NO_KIT_PROBE.format(report=CHILD_REPORT))
     passed(under_claude(tmp_path), 1)
 
@@ -941,6 +1220,8 @@ def test_the_fence_keeps_the_run_s_name_and_the_core_reads_the_kit_s():
     from moxi import terminal
 
     assert testing.RUN_PID_ENV in testing.KEPT_ENV
+    assert testing.REAL_PLACES_ENV in testing.KEPT_ENV
+    assert testing.REAL_PLACES_ENV in testing.KEPT_MOXI_ENV
     assert terminal.TEST_RUN_PID_ENV == testing.RUN_PID_ENV
     assert os.environ[testing.RUN_PID_ENV].isdigit()
 
@@ -1082,6 +1363,11 @@ def test_live():
         with pytest.raises(OSError) as caught:     # lifted: the kernel answers
             s.connect(f"/run/user/{os.getuid()}/moxi-dev-probe-{uuid.uuid4().hex}.sock")
         assert not isinstance(caught.value, testing.FenceError)
+
+
+@pytest.mark.live
+def test_live_still_fences_files():
+    stray().write_text("x")
 '''
 
 
@@ -1098,7 +1384,7 @@ def probes(pytester, monkeypatch):
 @POSIX
 def test_a_probe_run_fails_what_breaks_the_fence(probes):
     result = probes.runpytest_subprocess("-p", "no:cacheprovider", "-rA")
-    result.assert_outcomes(failed=3, errors=1, passed=3, skipped=1)
+    result.assert_outcomes(failed=3, errors=1, passed=3, skipped=2)
     lines = set(result.outlines)
     for word, name in (("FAILED", "test_writes_to_the_real_home"),
                        ("FAILED", "test_swallows_the_refusal"),
@@ -1120,4 +1406,5 @@ def test_a_probe_run_fails_what_breaks_the_fence(probes):
 def test_a_live_probe_runs_with_the_word(probes, monkeypatch):
     monkeypatch.setenv("MOXI_TEST_LIVE", "1")
     result = probes.runpytest_subprocess("-p", "no:cacheprovider", "-k", "live")
-    result.assert_outcomes(passed=1, deselected=6)
+    result.assert_outcomes(failed=1, passed=1, deselected=6)
+    assert "test_live_still_fences_files" in result.stdout.str()

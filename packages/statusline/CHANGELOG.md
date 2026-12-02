@@ -8,6 +8,9 @@
 
 ## 0.1.0 (unreleased)
 
+- `moxi statusline status` shows when the saved line was kept in the core's time
+  settings, `time.zone` and `time.clock` (`2026-11-08 7:12 PM`), not as the stored UTC
+  stamp. `--json` and the stored file keep the stamp. Needs `moxi>=0.1.13`.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - The `effort` field falls back to the `CLAUDE_EFFORT` environment variable, trimmed,
   when Claude Code's input names no effort or a blank one. The input still wins when it

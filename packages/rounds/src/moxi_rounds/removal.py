@@ -244,7 +244,7 @@ def _owned(name: str, commissioned: Mapping, kind: str, *, settings, env):
     if not places.made_here(commissioned, unrecorded_is_here=False):
         made = commissioned.get("host")
         return Kept(recorded, "A1", "its record names no machine it was made on"
-                    if made is None else f"it was made on {made}, not on this machine")
+                if made is None else f"it was made on {made}, not on this machine")  # noqa: MX7 -- made is a host
     repo, branch, build = (commissioned.get(key) for key in ("repo", "branch", "build"))
     if not isinstance(repo, str) or not isinstance(branch, str):
         return Kept(recorded, "A2", "its record names no repo and branch")
@@ -302,13 +302,13 @@ def _real_dirs(root: Path, place: Path):
         except FileNotFoundError:
             return _ABSENT
         except OSError as exc:
-            return Kept(place, "A3", f"{at} can't be read: {exc.strerror}")
+            return Kept(place, "A3", f"{at} can't be read: {exc.strerror}")  # noqa: MX7 -- at is a path
         if stat.S_ISLNK(found.st_mode) or _reparse(found):
-            return Kept(place, "A3", f"{at} is a link, not a folder rounds made")
+            return Kept(place, "A3", f"{at} is a link, not a folder rounds made")  # noqa: MX7 -- at is a path
         if not stat.S_ISDIR(found.st_mode):
-            return Kept(place, "A3", f"{at} is not a folder")
+            return Kept(place, "A3", f"{at} is not a folder")  # noqa: MX7 -- at is a path
         if found.st_dev != device:
-            return Kept(place, "A3", f"{at} is on another device than its root")
+            return Kept(place, "A3", f"{at} is on another device than its root")  # noqa: MX7 -- at is a path
     return None
 
 

@@ -5,10 +5,12 @@ import {
   axisWords, BILLABLE_SERIES, chartDraw, chartGroup, COST_CHART, chartModel, chartTables, classCosts, COST_SERIES, modelSeries, niceTop,
   NOTHING_USED, tokenCharts,
 } from "../src/chart-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 
 /** The one table the chart has by cost. */
 function chartTable(...args) {
-  const tables = chartTables(...args);
+  const tables = chartTables(...args, UTC);
   assert.deepEqual(tables.map((one) => one.name), [null]);
   return tables[0].table;
 }
@@ -29,7 +31,7 @@ const used = ["2026-10-10", "2026-10-12", "2026-10-13", "2026-10-14", "2026-10-1
 const DAILY = report([...used.map((period) => day(period, 1, 2_376_190)), day(TODAY, 19.54, 22_000_000)]);
 
 test("by cost: the dearest day in words, and how many days had no sessions", () => {
-  const chart = chartModel(DAILY, MONTH, "cost", TODAY);
+  const chart = chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC);
   assert.equal(chart.sentence, "The most in these 30 days was today, $19.54. 8 days had no sessions.");
   assert.equal(chart.aria, "Estimated cost each day, last 30 days");
   assert.deepEqual(chart.top, { value: 20, words: "$20" });
@@ -45,7 +47,7 @@ test("by cost: the dearest day in words, and how many days had no sessions", () 
 });
 
 test("by tokens: the range's total, then the day with the most", () => {
-  const chart = chartModel(DAILY, MONTH, "tokens", TODAY);
+  const chart = chartModel(DAILY, MONTH, "tokens", TODAY, null, "class", UTC);
   assert.equal(chart.sentence, "71.9M tokens in these 30 days. The most was today, 22.0M.");
   assert.equal(chart.aria, "Tokens each day, last 30 days");
   assert.deepEqual(chart.top, { value: 25_000_000, words: "25M" });
@@ -53,7 +55,7 @@ test("by tokens: the range's total, then the day with the most", () => {
 });
 
 test("the dearest day is worded against today; the newest of equals is named", () => {
-  const sentence = (rows, range = { kind: "7d" }) => chartModel(report(rows), range, "cost", TODAY).sentence;
+  const sentence = (rows, range = { kind: "7d" }) => chartModel(report(rows), range, "cost", TODAY, null, "class", UTC).sentence;
   assert.equal(sentence([day("2026-11-07", 5), day(TODAY, 1)]),
                "The most in these 7 days was yesterday, $5.00. 5 days had no sessions.");
   assert.equal(sentence([day("2026-11-04", 5), day(TODAY, 1)]),
@@ -70,26 +72,26 @@ test("the dearest day is worded against today; the newest of equals is named", (
 
 test("a day that is not whole says at least, and a range with no price names no dearest day", () => {
   const partly = report([day(TODAY, 3, 10, { complete: false, unpriced_tokens: 5 }), day("2026-11-07", 1, 5)]);
-  const chart = chartModel(partly, { kind: "7d" }, "cost", TODAY);
+  const chart = chartModel(partly, { kind: "7d" }, "cost", TODAY, null, "class", UTC);
   assert.equal(chart.sentence, "The most in these 7 days was today, at least $3.00. 5 days had no sessions.");
   assert.deepEqual([chart.bars[6].whole, chart.bars[6].hover], [false, "today: at least $3.00, not whole"]);
-  assert.equal(chartModel(partly, { kind: "7d" }, "tokens", TODAY).bars[6].whole, true);
+  assert.equal(chartModel(partly, { kind: "7d" }, "tokens", TODAY, null, "class", UTC).bars[6].whole, true);
   const unpriced = report([day(TODAY, null, 10, { complete: false }), day("2026-11-07", null, 5, { complete: false })]);
-  const none = chartModel(unpriced, { kind: "7d" }, "cost", TODAY);
+  const none = chartModel(unpriced, { kind: "7d" }, "cost", TODAY, null, "class", UTC);
   assert.equal(none.sentence, "5 days had no sessions.");
   assert.equal(none.top, null);
   assert.deepEqual([none.bars[6].share, none.bars[6].words, none.bars[6].hover], [0, "no price", "today: no price, not whole"]);
   const uncounted = report([day(TODAY, 1, 1500, { complete: false, unknown_rows: 2 }), day("2026-11-07", 1, 500)]);
-  const tokens = chartModel(uncounted, { kind: "7d" }, "tokens", TODAY);
+  const tokens = chartModel(uncounted, { kind: "7d" }, "tokens", TODAY, null, "class", UTC);
   assert.equal(tokens.sentence, "At least 2.00k tokens in these 7 days. The most was today, at least 1.50k.");
   assert.equal(tokens.bars[6].hover, "today: at least 1.50k, not whole");
 });
 
 test("nothing used in the range is no chart, and one day has a bar and no sentence", () => {
-  assert.equal(chartModel(report([]), MONTH, "cost", TODAY), null);
-  assert.equal(chartModel(report([day(null, 4)]), MONTH, "cost", TODAY), null);
+  assert.equal(chartModel(report([]), MONTH, "cost", TODAY, null, "class", UTC), null);
+  assert.equal(chartModel(report([day(null, 4)]), MONTH, "cost", TODAY, null, "class", UTC), null);
   assert.equal(NOTHING_USED, "Nothing was used in this range.");
-  const one = chartModel(report([day(TODAY, 4)]), { kind: "today" }, "cost", TODAY);
+  const one = chartModel(report([day(TODAY, 4)]), { kind: "today" }, "cost", TODAY, null, "class", UTC);
   assert.equal(one.sentence, null);
   assert.deepEqual(one.bars.map((bar) => [bar.label, bar.words, bar.now]), [["today", "$4.00", true]]);
   assert.equal(one.aria, "Estimated cost each day, today");
@@ -97,7 +99,7 @@ test("nothing used in the range is no chart, and one day has a bar and no senten
 
 test("a bar a month only for all time and a range over 92 days", () => {
   const rows = [day("2026-08", 12), day("2026-10", 30), day("2026-11", 19.54)];
-  const all = chartModel(report(rows), { kind: "all" }, "cost", TODAY);
+  const all = chartModel(report(rows), { kind: "all" }, "cost", TODAY, null, "class", UTC);
   assert.equal(all.by, "month");
   assert.deepEqual(all.bars.map((bar) => [bar.label, bar.empty, bar.now]),
                    [["Aug 2026", false, false], ["Sep 2026", true, false], ["Oct 2026", false, false], ["Nov 2026", false, true]]);
@@ -105,14 +107,14 @@ test("a bar a month only for all time and a range over 92 days", () => {
   assert.equal(all.aria, "Estimated cost each month, all time");
   assert.equal(all.name, "Monthly estimated cost — by class");
   assert.equal(all.bars[2].hover, "Oct 2026: $30.00");
-  const long = chartModel(report(rows), { kind: "custom", since: "2026-06-20", until: "2026-10-31" }, "tokens", TODAY);
+  const long = chartModel(report(rows), { kind: "custom", since: "2026-06-20", until: "2026-10-31" }, "tokens", TODAY, null, "class", UTC);
   assert.deepEqual(long.bars.map((bar) => bar.period), ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10"]);
   assert.equal(long.aria, "Tokens each month, Jun 20 to Oct 31");
-  const turn = chartModel(report([day("2025-12", 1), day("2026-02", 2)]), { kind: "all" }, "cost", TODAY);
+  const turn = chartModel(report([day("2025-12", 1), day("2026-02", 2)]), { kind: "all" }, "cost", TODAY, null, "class", UTC);
   assert.deepEqual(turn.bars.map((bar) => bar.label), ["Dec 2025", "Jan 2026", "Feb 2026"]);
-  const days = chartModel(report([day("2026-08-09", 1)]), { kind: "custom", since: "2026-08-09", until: TODAY }, "cost", TODAY);
+  const days = chartModel(report([day("2026-08-09", 1)]), { kind: "custom", since: "2026-08-09", until: TODAY }, "cost", TODAY, null, "class", UTC);
   assert.deepEqual([days.by, days.bars.length], ["day", 92]);
-  assert.equal(chartModel(report([day("2026-10-20", 1)]), { kind: "90d" }, "cost", TODAY).bars.length, 90);
+  assert.equal(chartModel(report([day("2026-10-20", 1)]), { kind: "90d" }, "cost", TODAY, null, "class", UTC).bars.length, 90);
 });
 
 test("the axis's top is a round figure at or over the tallest bar", () => {
@@ -158,7 +160,7 @@ test("by tokens a table for each chart: Cache reads, then Billable work's classe
   const rows = [day("2026-11", 1, 1700, { fresh_input: 100, cache_read: 1200, cache_write: 300, output: 100 }),
                 day("2026-11", 1, 300, { model: "m-b", fresh_input: 200, output: 100, unknown_rows: 1, complete: false }),
                 day("2026-10", null, 50, { output: 50, complete: false })];
-  const [reads, billable, ...more] = chartTables(report(rows), "tokens", "month");
+  const [reads, billable, ...more] = chartTables(report(rows), "tokens", "month", "class", null, UTC);
   assert.deepEqual(more, []);
   assert.equal(reads.name, "Cache reads");
   assert.deepEqual(reads.table.columns.map((column) => column.label), ["Month", "Cache read"]);
@@ -172,9 +174,9 @@ test("by tokens a table for each chart: Cache reads, then Billable work's classe
     [["Oct 2026", "0", "0", "50"], null],
     [["Nov 2026", "300", "300", "200"], "1 request with a token count the harness didn't report"],
   ]);
-  assert.deepEqual(chartTables(report([]), "tokens").map((one) => [one.name, one.table.rows]),
+  assert.deepEqual(chartTables(report([]), "tokens", "day", "class", null, UTC).map((one) => [one.name, one.table.rows]),
                    [["Cache reads", []], ["Billable work", []]]);
-  const days = chartTables(report([day(TODAY, 1, 10, { cache_read: 10 })]), "tokens");
+  const days = chartTables(report([day(TODAY, 1, 10, { cache_read: 10 })]), "tokens", "day", "class", null, UTC);
   assert.deepEqual(days.map((one) => one.table.columns[0].label), ["Day", "Day"]);
 });
 
@@ -183,53 +185,53 @@ test("by tokens a table for each chart: Cache reads, then Billable work's classe
 const NONE = new Set();
 
 test("the group is the chart under its name with Table, or its table with Chart", () => {
-  const drawn = chartGroup(DAILY, MONTH, "cost", TODAY, NONE);
+  const drawn = chartGroup(DAILY, MONTH, "cost", TODAY, NONE, null, "class", UTC);
   assert.deepEqual([drawn.label, drawn.sentence, drawn.nothing],
                    ["Each day", "The most in these 30 days was today, $19.54. 8 days had no sessions.", null]);
   assert.equal(drawn.parts.length, 1);
   const [chart] = drawn.parts;
   assert.deepEqual([chart.key, chart.name, chart.toggle, chart.table], [COST_CHART, "Daily estimated cost — by class", "Table", null]);
   assert.equal(chart.chart.bars.length, 30);
-  const [tabled] = chartGroup(DAILY, MONTH, "cost", TODAY, new Set([COST_CHART])).parts;
+  const [tabled] = chartGroup(DAILY, MONTH, "cost", TODAY, new Set([COST_CHART]), null, "class", UTC).parts;
   assert.deepEqual([tabled.key, tabled.name, tabled.toggle, tabled.chart], [COST_CHART, chart.name, "Chart", null]);
   assert.equal(tabled.table.rows.length, 22);
   // The cost chart's key leaves the charts by tokens drawn.
-  assert.deepEqual(chartGroup(DAILY, MONTH, "tokens", TODAY, new Set([COST_CHART])).parts.map((part) => part.toggle),
+  assert.deepEqual(chartGroup(DAILY, MONTH, "tokens", TODAY, new Set([COST_CHART]), null, "class", UTC).parts.map((part) => part.toggle),
                    ["Table", "Table"]);
-  assert.equal(chartGroup(report([day("2026-10", 4)]), { kind: "all" }, "cost", TODAY, NONE).label, "Each month");
+  assert.equal(chartGroup(report([day("2026-10", 4)]), { kind: "all" }, "cost", TODAY, NONE, null, "class", UTC).label, "Each month");
 });
 
 test("by tokens each chart has its own Table, which switches it alone", () => {
-  const both = chartGroup(DAILY, MONTH, "tokens", TODAY, NONE).parts;
+  const both = chartGroup(DAILY, MONTH, "tokens", TODAY, NONE, null, "class", UTC).parts;
   assert.deepEqual(both.map((part) => [part.key, part.name, part.toggle, part.table]),
                    [["Cache reads", "Cache reads", "Table", null], ["Billable work", "Billable work", "Table", null]]);
-  const reads = chartGroup(DAILY, MONTH, "tokens", TODAY, new Set(["Cache reads"])).parts;
+  const reads = chartGroup(DAILY, MONTH, "tokens", TODAY, new Set(["Cache reads"]), null, "class", UTC).parts;
   assert.deepEqual(reads.map((part) => [part.toggle, part.chart === null]), [["Chart", true], ["Table", false]]);
   assert.deepEqual(reads[0].table.columns.map((column) => column.label), ["Day", "Cache read"]);
-  const billable = chartGroup(DAILY, MONTH, "tokens", TODAY, new Set(["Billable work"])).parts;
+  const billable = chartGroup(DAILY, MONTH, "tokens", TODAY, new Set(["Billable work"]), null, "class", UTC).parts;
   assert.deepEqual(billable.map((part) => [part.toggle, part.chart === null]), [["Table", false], ["Chart", true]]);
   assert.deepEqual(billable[1].table.columns.map((column) => column.label), ["Day", "Input", "Cache create", "Output"]);
   // The cost chart's key is not one of theirs.
-  assert.equal(chartGroup(DAILY, MONTH, "cost", TODAY, new Set(["Cache reads", "Billable work"])).parts[0].toggle, "Table");
+  assert.equal(chartGroup(DAILY, MONTH, "cost", TODAY, new Set(["Cache reads", "Billable work"]), null, "class", UTC).parts[0].toggle, "Table");
 });
 
 test("a range that holds nothing says so in the chart's place", () => {
-  assert.deepEqual(chartGroup(report([]), MONTH, "cost", TODAY, new Set([COST_CHART])),
+  assert.deepEqual(chartGroup(report([]), MONTH, "cost", TODAY, new Set([COST_CHART]), null, "class", UTC),
                    { label: "Each day", sentence: null, nothing: NOTHING_USED, parts: [] });
 });
 
 test("rows that all have no time show as their table alone", () => {
-  const group = chartGroup(report([day(null, 0.25)]), MONTH, "cost", TODAY, NONE);
+  const group = chartGroup(report([day(null, 0.25)]), MONTH, "cost", TODAY, NONE, null, "class", UTC);
   assert.deepEqual([group.sentence, group.nothing], [null, null]);
   assert.deepEqual(group.parts.map((part) => [part.name, part.toggle, part.chart]), [[null, null, null]]);
   assert.deepEqual(group.parts[0].table.rows.map((row) => row.cells[0]), ["no time"]);
-  const tokens = chartGroup(report([day(null, 0.25)]), MONTH, "tokens", TODAY, NONE);
+  const tokens = chartGroup(report([day(null, 0.25)]), MONTH, "tokens", TODAY, NONE, null, "class", UTC);
   assert.deepEqual(tokens.parts.map((part) => [part.name, part.toggle, part.chart]),
                    [["Cache reads", null, null], ["Billable work", null, null]]);
 });
 
 test("the chart at 584 px: a column a day, today's value beside its bar, four labels", () => {
-  const draw = chartDraw(chartModel(DAILY, MONTH, "cost", TODAY), 584);
+  const draw = chartDraw(chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC), 584);
   assert.deepEqual([draw.width, draw.height, draw.axis, draw.labelY], [584, 106, 84.5, 100]);
   assert.deepEqual(draw.grid, { y: 8.5, words: "$20" });
   assert.equal(draw.bars.length, 22);
@@ -244,7 +246,7 @@ test("the chart at 584 px: a column a day, today's value beside its bar, four la
 });
 
 test("a narrow chart names fewer days, never two within 56 px", () => {
-  const draw = chartDraw(chartModel(DAILY, { kind: "90d" }, "cost", TODAY), 320);
+  const draw = chartDraw(chartModel(DAILY, { kind: "90d" }, "cost", TODAY, null, "class", UTC), 320);
   assert.equal(draw.labels[0].text, "Aug 11");
   assert.equal(draw.labels.at(-1).text, "today");
   const places = draw.labels.map((label) => label.x);
@@ -253,21 +255,21 @@ test("a narrow chart names fewer days, never two within 56 px", () => {
 });
 
 test("a short range names every day, and a lone bar has its value at its right", () => {
-  const week = chartDraw(chartModel(report([day("2026-11-05", 2), day(TODAY, 1)]), { kind: "7d" }, "cost", TODAY), 584);
+  const week = chartDraw(chartModel(report([day("2026-11-05", 2), day(TODAY, 1)]), { kind: "7d" }, "cost", TODAY, null, "class", UTC), 584);
   assert.deepEqual(week.labels.map((label) => label.text), ["Nov 2", "Nov 3", "Nov 4", "Nov 5", "Nov 6", "Nov 7", "today"]);
   assert.equal(week.bars[0].width, 28);
-  const one = chartDraw(chartModel(report([day(TODAY, 1)]), { kind: "today" }, "cost", TODAY), 300);
+  const one = chartDraw(chartModel(report([day(TODAY, 1)]), { kind: "today" }, "cost", TODAY, null, "class", UTC), 300);
   assert.deepEqual(one.labels, [{ x: 150, text: "today", anchor: "middle", now: true }]);
   assert.deepEqual([one.bars[0].x, one.bars[0].width], [136, 28]);
   assert.deepEqual(one.value, { x: 131, y: 17, text: "$1.00", anchor: "end" });
-  const left = chartDraw(chartModel(report([day(TODAY, 1)]), { kind: "today" }, "cost", TODAY), 120);
+  const left = chartDraw(chartModel(report([day(TODAY, 1)]), { kind: "today" }, "cost", TODAY, null, "class", UTC), 120);
   assert.deepEqual([left.value.x, left.value.anchor], [79, "start"]);
 });
 
 test("a period that is not whole has a dashed outline, tall enough to see with no bar", () => {
   const rows = [day("2026-11-07", 4, 0, { complete: false, unpriced_tokens: 1200 }),
                 day("2026-11-06", null, 0, { complete: false, unpriced_tokens: 1200 }), day(TODAY, 8)];
-  const draw = chartDraw(chartModel(report(rows), { kind: "7d" }, "cost", TODAY), 584);
+  const draw = chartDraw(chartModel(report(rows), { kind: "7d" }, "cost", TODAY, null, "class", UTC), 584);
   const [none, part, whole] = draw.bars;
   assert.deepEqual([none.height, none.outline], [0, { x: 360.9, y: 79.5, width: 29, height: 5 }]);
   assert.equal(none.hover, "Nov 6: no price, not whole");
@@ -278,31 +280,31 @@ test("a period that is not whole has a dashed outline, tall enough to see with n
 
 test("by month the axis names the first, the last and each January", () => {
   const rows = ["2025-11", "2025-12", "2026-01", "2026-06", "2026-11"].map((month) => day(month, 3));
-  const draw = chartDraw(chartModel(report(rows), { kind: "all" }, "cost", TODAY), 584);
+  const draw = chartDraw(chartModel(report(rows), { kind: "all" }, "cost", TODAY, null, "class", UTC), 584);
   assert.deepEqual(draw.labels.map((label) => label.text), ["Nov 2025", "Jan 2026", "Nov 2026"]);
   assert.equal(draw.labels.at(-1).now, true);
 });
 
 test("beside the label column the first day's name is centred under its bar as the others are", () => {
-  const model = chartModel(DAILY, MONTH, "cost", TODAY);
+  const model = chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC);
   assert.deepEqual(chartDraw(model, 584, 24).labels[0], { x: 9.7, text: "Oct 10", anchor: "middle", now: false });
   assert.deepEqual(chartDraw(model, 584).labels[0], { x: 0, text: "Oct 10", anchor: "start", now: false });
 });
 
 test("today's value stands over its bar where the bar beside it would be under the words", () => {
   const tall = chartDraw(chartModel(report([day("2026-11-01", 9), day("2026-11-07", 1.5), day(TODAY, 1)]),
-                                    { kind: "30d" }, "cost", TODAY), 584);
+                                    { kind: "30d" }, "cost", TODAY, null, "class", UTC), 584);
   const now = tall.bars.find((bar) => bar.now);
   assert.deepEqual(tall.value, { x: now.x + now.width, y: now.y - 4, text: "$1.00", anchor: "end" });
   // A day beside it that is no taller than the words' foot leaves them where they were.
-  const short = chartDraw(chartModel(report([day("2026-11-07", 1), day(TODAY, 9)]), { kind: "30d" }, "cost", TODAY), 584);
+  const short = chartDraw(chartModel(report([day("2026-11-07", 1), day(TODAY, 9)]), { kind: "30d" }, "cost", TODAY, null, "class", UTC), 584);
   const tallest = short.bars.find((bar) => bar.now);
   assert.deepEqual([short.value.x, short.value.anchor], [Math.round((tallest.x - 5) * 10) / 10, "end"]);
 });
 
 test("today's value stands above the grid line where taller bars are on both sides of its place", () => {
   const rows = [day("2026-11-05", 9), day("2026-11-06", 9), day("2026-11-07", 1), day(TODAY, 1)];
-  const draw = chartDraw(chartModel(report(rows), { kind: "30d" }, "cost", TODAY), 320);
+  const draw = chartDraw(chartModel(report(rows), { kind: "30d" }, "cost", TODAY, null, "class", UTC), 320);
   const now = draw.bars.find((bar) => bar.now);
   assert.deepEqual(draw.value, { x: now.x + now.width, y: 4, text: "$1.00", anchor: "end" });
 });
@@ -322,7 +324,7 @@ test("by cost each bar is stacked by token class from the terms, the two cache w
   const split = classCosts(TERMS);
   assert.deepEqual(split.get("2026-10-10").map((part) => [part.key, Number(part.value.toFixed(6))]),
                    [["input", 0.1], ["cache_write", 0.3], ["cache_read", 0.3], ["output", 0.3]]);
-  const chart = chartModel(DAILY, MONTH, "cost", TODAY, TERMS);
+  const chart = chartModel(DAILY, MONTH, "cost", TODAY, TERMS, "class", UTC);
   assert.deepEqual(chart.series.map((item) => item.label), ["Input", "Cache create", "Cache read", "Output"]);
   assert.equal(chart.series, COST_SERIES);
   const now = chart.bars[29];
@@ -335,11 +337,11 @@ test("by cost each bar is stacked by token class from the terms, the two cache w
   assert.deepEqual(chart.bars[2].segments, []);
   assert.equal(chart.sentence, "The most in these 30 days was today, $19.54. 8 days had no sessions.");
   // Until the terms answer, no bar is stacked and there is no legend.
-  assert.deepEqual(chartModel(DAILY, MONTH, "cost", TODAY).series, []);
+  assert.deepEqual(chartModel(DAILY, MONTH, "cost", TODAY, null, "class", UTC).series, []);
 });
 
 test("a stacked bar is laid out bottom first, each part its share of the bar, a pixel apart", () => {
-  const draw = chartDraw(chartModel(DAILY, MONTH, "cost", TODAY, TERMS), 584);
+  const draw = chartDraw(chartModel(DAILY, MONTH, "cost", TODAY, TERMS, "class", UTC), 584);
   const now = draw.bars.at(-1);
   assert.deepEqual([now.y, now.height], [9.7, 74.3]);
   assert.deepEqual(now.parts.map((part) => part.key), ["input", "cache_write", "cache_read", "output"]);
@@ -359,7 +361,7 @@ test("by tokens: the cache reads alone and the billable work stacked, each with 
                        output: 500, tokens: 10_000 }),
                 sums({ period: TODAY, model: "m-a", fresh_input: 200, cache_read: 27_000, cache_write: 1_300,
                        output: 1_500, tokens: 30_000 })];
-  const [cache, billable] = tokenCharts(report(rows), { kind: "7d" }, TODAY);
+  const [cache, billable] = tokenCharts(report(rows), { kind: "7d" }, TODAY, UTC);
   assert.equal(cache.name, "Cache reads");
   assert.equal(cache.caption, "90% of all tokens in this range. Shown alone because a single stack would be one shade.");
   assert.equal(cache.aria, "Cache read tokens each day, last 7 days");
@@ -375,10 +377,10 @@ test("by tokens: the cache reads alone and the billable work stacked, each with 
   assert.deepEqual([billable.bars[6].value, billable.bars[5].value], [3_000, 1_000]);
   assert.equal(billable.bars[6].hover, "today: 3.00k\nInput 200\nCache create 1.30k\nOutput 1.50k");
   // The group draws both under the one sentence of all tokens.
-  const group = chartGroup(report(rows), { kind: "7d" }, "tokens", TODAY, NONE);
+  const group = chartGroup(report(rows), { kind: "7d" }, "tokens", TODAY, NONE, null, "class", UTC);
   assert.deepEqual(group.parts.map((part) => part.chart.name), ["Cache reads", "Billable work"]);
   assert.equal(group.sentence, "40.0k tokens in these 7 days. The most was today, 30.0k.");
-  assert.equal(tokenCharts(report([]), MONTH, TODAY), null);
+  assert.equal(tokenCharts(report([]), MONTH, TODAY, UTC), null);
 });
 
 // --- the split ----------------------------------------------------------------------------
@@ -393,7 +395,7 @@ test("split by model: the six dearest models each in a mark of its own, the rest
   const series = modelSeries(MODELS.rows);
   assert.deepEqual(series.map((item) => [item.label, item.shade]),
                    [["m-1", 1], ["m-2", 2], ["m-3", 3], ["m-4", 4], ["m-5", 5], ["m-6", 6], ["Other", 7]]);
-  const chart = chartModel(MODELS, MONTH, "cost", TODAY, TERMS, "model");
+  const chart = chartModel(MODELS, MONTH, "cost", TODAY, TERMS, "model", UTC);
   assert.deepEqual(chart.series, series);
   assert.equal(chart.aria, "Estimated cost by model each day, last 30 days");
   assert.deepEqual([chart.name, chart.caption],
@@ -406,7 +408,7 @@ test("split by model: the six dearest models each in a mark of its own, the rest
   const drawn = chartDraw(chart, 584).bars.at(-1);
   assert.deepEqual(drawn.parts.map((part) => part.shade), [1, 2, 3, 4, 5, 6, 7]);
   // By tokens the split is by class whatever it is set to.
-  assert.deepEqual(chartModel(MODELS, MONTH, "tokens", TODAY, TERMS, "model").series, []);
+  assert.deepEqual(chartModel(MODELS, MONTH, "tokens", TODAY, TERMS, "model", UTC).series, []);
 });
 
 test("the cost table follows the split: a column per token class, or per model", () => {
@@ -427,6 +429,6 @@ test("the cost table follows the split: a column per token class, or per model",
   assert.deepEqual(at(models, "2026-11-07"), ["2026-11-07", "$0.00", "$0.00", "$0.00", "$0.00", "$0.00", "$0.50", "$0.50"]);
   // The group's table follows it too.
   const tabled = new Set([COST_CHART]);
-  assert.equal(chartGroup(MODELS, MONTH, "cost", TODAY, tabled, null, "model").parts[0].table.columns[1].label, "m-1");
-  assert.equal(chartGroup(DAILY, MONTH, "cost", TODAY, tabled, TERMS).parts[0].table.columns[1].label, "Input");
+  assert.equal(chartGroup(MODELS, MONTH, "cost", TODAY, tabled, null, "model", UTC).parts[0].table.columns[1].label, "m-1");
+  assert.equal(chartGroup(DAILY, MONTH, "cost", TODAY, tabled, TERMS, "class", UTC).parts[0].table.columns[1].label, "Input");
 });

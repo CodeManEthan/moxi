@@ -206,21 +206,29 @@ def test_the_tunnel_missing_or_too_old_is_refused_with_its_fix(monkeypatch):
     assert "leaves an installed tunnel as it is" in text and "uv tool upgrade moxi" in text
 
 
-def _device(state: Path, name: str, **kw):
+def _device(state: Path, name: str, *, clock=lambda: 1_794_744_000.0, **kw):
     credential = kw.get("credential")
-    return Devices.of(state).add(name=name, credential=credential,
-                                 public_key="AAEC" if credential else None,
-                                 sign_count=0, host="box.example.ts.net", provider="tailscale",
-                                 change="c1")
+    return Devices.of(state, clock=clock).add(
+        name=name, credential=credential, public_key="AAEC" if credential else None,
+        sign_count=0, host="box.example.ts.net", provider="tailscale", change="c1")
 
 
-def test_devices_lists_and_revoke_deletes_and_writes_its_row():
+@pytest.mark.parametrize(("clock", "stamp"), [
+    ("12-hour", "2026-11-15 5:30 PM"),
+    ("24-hour", "2026-11-15 17:30"),
+])
+def test_devices_lists_and_revoke_deletes_and_writes_its_row(clock, stamp):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
     state = Layout("ui").state_dir()
     one = _device(state, "phone", credential="abc")
     _device(state, "tablet")
     said = []
     verbs.cmd_devices(_ns(), said.append)
     assert len(said) == 2 and one.id in said[0] and "no passkey" in said[1]
+    assert f"paired {stamp}, last used {stamp}" in said[0]
+    assert_no_raw_times("\n".join(said), clock)
     verbs.cmd_revoke(_ns(id=one.id), said.append)
     assert Devices.of(state).get(one.id) is None
     rows = [r for r in read_rows(state) if r.get("kind") == "revoke"]
@@ -229,16 +237,23 @@ def test_devices_lists_and_revoke_deletes_and_writes_its_row():
         verbs.cmd_revoke(_ns(id="0" * 16), print)
 
 
-def test_log_prints_the_rows_plain_and_as_json(capsys):
-    state = Layout("ui").state_dir()
-    audit = Audit(state)
-    audit("held", {"reason": "port taken"})
-    audit.close()
+@pytest.mark.parametrize(("clock", "stamp"), [
+    ("12-hour", "2026-11-15 6:42:30 PM"),
+    ("24-hour", "2026-11-15 18:42:30"),
+])
+def test_log_prints_the_rows_plain_and_as_json(capsys, monkeypatch, clock, stamp):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
+    row = {"at": "2026-11-15T13:12:30.000Z", "kind": "held", "reason": "port taken"}
+    monkeypatch.setattr("moxi_ui.gateway.audit.read_rows", lambda *args, **kwargs: iter([row]))
     assert cli.main(["gateway", "log", "--json", "--days", "2"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert json.loads(lines[-1])["kind"] == "held"
+    assert json.loads(lines[-1]) == row
     assert cli.main(["gateway", "log"]) == 0
-    assert "held reason=port taken" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert shown == f"{stamp} held reason=port taken\n"
+    assert_no_raw_times(shown, clock)
     assert cli.main(["gateway", "log", "--days", "0"]) == 1
 
 

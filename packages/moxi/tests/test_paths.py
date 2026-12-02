@@ -178,7 +178,7 @@ def test_a_layout_needs_a_module_name():
 
 def test_windows_defaults_keep_only_config_roaming(monkeypatch):
     monkeypatch.setattr(paths, "_WINDOWS", True)
-    monkeypatch.setattr(paths, "_windows_dirs", lambda env=None: ("/Roaming", "/Local"))
+    monkeypatch.setattr(paths, "windows_dirs", lambda env=None: ("/Roaming", "/Local"))
     lay = Layout("cache")
     e = env(XDG_DATA_HOME="/x", XDG_RUNTIME_DIR="/run/user/1000")
     assert lay.data_dir(e) == Path("/Local/moxi/data/cache")
@@ -713,16 +713,16 @@ def test_the_windows_dirs_are_the_overrides_else_the_shells(shell_dirs, monkeypa
     monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", "/poisoned/local")
     monkeypatch.setenv("APPDATA", "/poisoned/appdata")
     monkeypatch.setenv("LOCALAPPDATA", "/poisoned/localappdata")
-    assert paths._windows_dirs({}) == ("/Shell/Roaming", "/Shell/Local")
-    assert paths._windows_dirs({"APPDATA": "/a", "LOCALAPPDATA": "/l"}) == (
+    assert paths.windows_dirs({}) == ("/Shell/Roaming", "/Shell/Local")
+    assert paths.windows_dirs({"APPDATA": "/a", "LOCALAPPDATA": "/l"}) == (
         "/Shell/Roaming", "/Shell/Local")
-    assert paths._windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "/r",
+    assert paths.windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "/r",
                                    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "/l"}) == ("/r", "/l")
     # Empty or blank reads as unset, as platformdirs reads these names (it strips them).
-    assert paths._windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "",
+    assert paths.windows_dirs({"WIN_PD_OVERRIDE_APPDATA": "",
                                    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "  "}) == (
         "/Shell/Roaming", "/Shell/Local")
-    assert paths._windows_dirs() == ("/poisoned/roaming", "/poisoned/local")
+    assert paths.windows_dirs() == ("/poisoned/roaming", "/poisoned/local")
     lay = Layout("cache")
     assert lay.data_dir({"WIN_PD_OVERRIDE_LOCAL_APPDATA": ""}) == Path(
         "/Shell/Local/moxi/data/cache")
@@ -883,7 +883,7 @@ def test_the_windows_shell_dirs_are_the_real_ones(fence, monkeypatch):
     assert not Path(real).is_relative_to(fence.home)
     monkeypatch.setenv("USERPROFILE", str(fence.home / "moved"))
     assert _win.known_folder("local") == real
-    assert paths._windows_dirs({}) == (_win.known_folder("roaming"),
+    assert paths.windows_dirs({}) == (_win.known_folder("roaming"),
                                           _win.known_folder("local"))
     assert paths.home({}) == Path(_win.known_folder("profile"))
     for name in ("roaming", "local", "profile"):
