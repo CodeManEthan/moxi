@@ -73,6 +73,12 @@ def test_interface_3_adds_retention():
     assert list(inspect.signature(api.retention).parameters) == ["env"]
 
 
+def test_interface_8_adds_skill_loads_and_their_version():
+    from moxi_sessions import shape
+    assert api.SkillLoad is shape.SkillLoad
+    assert api.SKILL_LOAD_VERSION == shape.SKILL_LOAD_VERSION == 1
+
+
 LIST_READS = ("sessions_list", "sessions_more", "sessions_newest", "session_dirs",
               "session_opened")
 
@@ -181,7 +187,7 @@ def test_interface_2_reads_and_holds_the_shape():
         assert getattr(api, name) is getattr(shape, name), name
     assert api.SHAPE == 1
     assert set(api.KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                              "limits", "hook", "malformed", "other"}
+                              "limits", "hook", "malformed", "other", "skill_load"}
     sig = inspect.signature(api.records_since)
     assert list(sig.parameters)[:4] == ["source", "cursor", "kinds", "max_bytes"]
     assert list(inspect.signature(api.last_request).parameters)[:3] == [

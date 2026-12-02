@@ -38,7 +38,7 @@ and its mapping tested.
 
 ## The records
 
-Every harness's lines and rows map into the same nine kinds of record:
+Every harness's lines and rows map into the same ten kinds of record:
 
 - `request`, one model request: its id, model, provider, token counts (the whole prompt
   in `input_tokens`, with cache reads and cache writes also counted apart), cost where the
@@ -61,6 +61,25 @@ Every harness's lines and rows map into the same nine kinds of record:
 - `malformed`, a line or row that could not be read;
 - `other`, a line or row no other kind maps, with whether the harness's kind is one the
   mapping knows.
+- `skill_load`, one skill that one of the harness's own skill mechanisms loaded, given
+  only to a read that names the kind in `kinds`.
+
+A `skill_load` is one harness skill mechanism firing for one skill. Sessions gives each
+mechanism's own name, folder, id, turn, agent, time and outcome. It gives a failed load
+with `ok` false and an unfinished one with `final` false. A later read gives the record
+again when the outcome or folder arrives. A copy keeps the first load's id, so a caller
+can count it once. The harness ids are:
+
+- Claude Code's `Skill` tool-use id, or the lineage id of a typed load or preload;
+- Codex's injected-message id, command item id, or `skills.read` call id;
+- OpenCode's `skill` tool `callID` together with its message creation time.
+
+For Codex, reading a file its current skill list names is a skill mechanism and counts.
+Reading an unlisted `SKILL.md` does not. A command whose record cannot show whether it
+read a listed skill comes back as `unsure`, not as a load. A compacted rollout line is
+read only as a compaction marker; its nested replacement history is not read again.
+`SKILL_LOAD_VERSION` is 1. A caller that stores loads reads every source again when this
+number rises.
 
 A message says who submitted it, in `injected`. It is true when the harness's own field
 for where the message came from names something other than the person at the session's
@@ -1075,9 +1094,10 @@ module that calls them loads sessions with `interface=6`. Interface 7 is interfa
 plus who wrote a message and what it opens with: `writer`, `WRITERS`, `OPENING`,
 `opening`, `OUTPUT_WRAPPERS`, `opens_with_output` and `opens_with_tag`, and the local-path
 cut `cut_local`; a module that calls them loads sessions with `interface=7`. Interface 8
-is interface 7 plus Grok Build's `grok` mapper module and `testing.GrokSession`; a module
-that uses either loads sessions with `interface=8`. Every call of interface 7 behaves as
-it did.
+is interface 7 plus Grok Build's `grok` mapper module and `testing.GrokSession`, and
+`SkillLoad` and `SKILL_LOAD_VERSION`; a module that uses any of them loads sessions with
+`interface=8`, and a module that stores loads uses the version to decide when it must read
+every source again. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

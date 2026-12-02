@@ -103,7 +103,7 @@ def _closed_by(entry: _Log, question: states.Question) -> str | None:
         said = f": {ruled.text}" if ruled is not None and ruled.text else ""
         return f"is ruled as {question.ruling}{said}"
     if reads == questions.PARKED:
-        return "is parked" + (f" until {question.until}" if question.until else "")
+        return "is parked" + (f" until {question.until}" if question.until else "")  # noqa: MX7 -- until is a stage
     if reads == questions.WITHDRAWN:
         return "was withdrawn"
     if question.answered is not None:
