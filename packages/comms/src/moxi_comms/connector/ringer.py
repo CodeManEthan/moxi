@@ -1,0 +1,295 @@
+"""The ringer: the asyncio task comms' provider starts on the connector's loop, which rings
+the connector identity's chat with the link's mail, a verified agent's (`ring`, which
+holds the steps, the state, the text and the command this task runs).
+
+It is owned by `tools.Tools` and reads that object's `waiting`, takes its `_opening` and
+adds to its `consumed`, so no ring picks mail while a `send_and_wait` call runs and a
+message the ring carried is never shown again by a later wait. It waits for a push, a
+bind or a close of the link, the end of the last running `send_and_wait` (`kick`), an
+address startup's hand-off wrote (`wake`), or the time the clock allows; blocking work (the file, the open and settle, `claude`) runs off
+the loop in threads. `status_rows` gives the provider's `ring` row.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from collections.abc import Callable
+
+from .. import chat_address as address_mod
+from ..client import DaemonError, DaemonOffline
+from ..ring import (ABORT, ACCEPTED, BY_LINK, RING_GAP_S, UNKNOWN, Attempt, Plan,
+                    address_ok, aged_closed, attempt, clock_wait, log_attempt, notice_text,
+                    open_wait, plan, resolve, ring_identity, framed_text, ringable,
+                    run_claude, shown_reason, view)
+from ..ring import redaction as default_redaction
+
+log = logging.getLogger("comms.connector.ringer")
+
+
+class Ringer:
+    """The ringer: one asyncio task on the connector's loop, owned by `tools` (its
+    `waiting`, `_opening` and `consumed`), ringing `identity`'s chat for the link's
+    mail. `carries_text` is `[connector] ring_text`: a ring carries the mail in frames,
+    or, false, only the notice. `redaction` is comms' `chat_redaction.redaction`; `run`
+    the command's runner; `clock` the wall clock; `resolver` resolves the claude
+    command."""
+
+    def __init__(self, tools, *, identity: str, carries_text: bool = True,
+                 claude: str = "", env=None, clock: Callable[[], float] = time.time,
+                 run=run_claude, redaction: Callable | None = None,
+                 resolver: Callable[[str | None], str | None] = resolve):
+        self.tools = tools
+        self.link = tools.link
+        self.identity = identity
+        self.carries_text = carries_text
+        self.claude_setting = claude
+        self.env = env
+        self.clock = clock
+        self.run = run
+        self.redaction = redaction or default_redaction
+        self.resolver = resolver
+        self.task: asyncio.Task | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.cancelled = threading.Event()
+        self._kick: asyncio.Event | None = None
+        #: The claude path held after it couldn't be started: (path, until, why).
+        self.held: tuple[str, float, str] | None = None
+        self.missing = False
+        #: The last attempt's end: an `Attempt`, or None before the first.
+        self.last: Attempt | None = None
+
+    # ---------------------------------------------------------------- lifecycle
+    def start(self) -> None:
+        self._kick = asyncio.Event()
+        self.cancelled.clear()
+        self.loop = asyncio.get_running_loop()
+        self.task = self.loop.create_task(self._loop(), name="comms-ringer")
+
+    async def stop(self) -> None:
+        self.cancelled.set()
+        if self.task is not None:
+            self.task.cancel()
+            try:
+                await self.task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+            self.task = None
+
+    def kick(self) -> None:
+        """Look again now: the last running send_and_wait ended, or (`wake`) startup's
+        hand-off wrote the address."""
+        if self._kick is not None:
+            self._kick.set()
+
+    def wake(self) -> None:
+        """`kick` from a thread off the loop: startup's hand-off recorded or refreshed
+        the address, or cleared a stale one, so mail already waiting can ring."""
+        loop = self.loop
+        if loop is None or self.cancelled.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(self.kick)
+        except RuntimeError:               # the loop has closed: nothing to wake
+            pass
+
+    async def _loop(self) -> None:
+        while not self.cancelled.is_set():
+            event = self.link.waiter()
+            self._kick.clear()
+            try:
+                try:
+                    delay = await self.once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the ring never stops the connector
+                    log.exception("the ringer's look failed; it looks again in %s s",
+                                  RING_GAP_S)
+                    delay = float(RING_GAP_S)
+                if delay == 0:
+                    continue
+                waits = [asyncio.ensure_future(event.wait()),
+                         asyncio.ensure_future(self._kick.wait())]
+                try:
+                    await asyncio.wait(waits, timeout=delay,
+                                       return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for w in waits:
+                        w.cancel()
+            finally:
+                self.link.forget(event)
+
+    # ---------------------------------------------------------------- one look
+    async def once(self) -> float | None:
+        """One pass of the steps: look, pick and open, then the attempt. Returns the
+        seconds until the next look is due (None: only at the next wake; 0: now)."""
+        now = self.clock()
+        claude = self.resolver(self.claude_setting)
+        self.missing = claude is None
+        if claude is None:
+            return None
+        if self.held is not None:
+            path, until, _why = self.held
+            if path == claude and now < until:
+                return until - now
+            self.held = None
+        doc = await asyncio.to_thread(self.look, now)
+        if address_ok(doc, self.identity) is not None:
+            return None
+        wait = open_wait(doc, now)
+        if wait is not None:
+            return wait + 1
+        wait = clock_wait(doc, now)
+        if wait > 0:
+            return wait
+        if self.tools.waiting or not ringable(self.link.pending(), doc):
+            return None
+        async with self.tools._opening:
+            if self.tools.waiting:
+                return None
+            picked = ringable(self.link.pending(), doc)
+            if not picked:
+                return None
+            # secrets' first import, its entry-point scan and the chat sets' self-test
+            chat_redact, _why = await asyncio.to_thread(self.redaction)
+            the_plan = (await asyncio.to_thread(plan, picked, chat_redact) if self.carries_text
+                        else Plan(counted=[str(p["message_id"]) for p in picked]))
+            digest, kept = None, []
+            if the_plan.frames:
+                try:
+                    answer = await asyncio.to_thread(self.link.open_digest,
+                                                     list(the_plan.frames))
+                except (DaemonError, DaemonOffline) as exc:
+                    log.warning("the ring's digest couldn't be opened: %s", exc)
+                    return None
+                digest = answer.get("digest")
+                got = {str(i) for i in answer.get("ids") or ()}
+                kept = [mid for mid in the_plan.frames if mid in got]
+        counted = the_plan.counted
+        if not kept and not counted:
+            await asyncio.to_thread(self._settle, digest, ABORT)
+            return None
+        ids = [*kept, *counted]
+        loop = asyncio.get_running_loop()
+        settled: list[str] = []
+
+        def settle(cls: str) -> None:
+            settled.append(cls)
+            self._settle(digest, cls)
+            if cls == ACCEPTED and digest is not None:
+                loop.call_soon_threadsafe(self._consumed, list(kept))
+
+        try:
+            text = await asyncio.to_thread(self._text, the_plan, kept, picked,
+                                           chat_redact)
+            result = await asyncio.shield(asyncio.to_thread(
+                attempt, identity=self.identity, session=doc["session"], text=text,
+                ids=ids, claude=claude, now=now, env=self.env, run=self.run,
+                cancelled=self.cancelled, expect=doc, settle=settle))
+        except asyncio.CancelledError:
+            raise                          # the attempt's thread runs on and settles
+        except Exception:
+            # The text that failed, or a write that failed at the claim, the outcome or
+            # the abort: the digest is settled unread, so check_messages returns its
+            # mail. The file decides the rest: no claim written puts the ids back as they
+            # were; a claim left open keeps them `open`, never rung again, until the age
+            # close makes them `done`.
+            if not settled:
+                await asyncio.to_thread(self._settle, digest, UNKNOWN)
+            raise
+        if result.changed:
+            return 0
+        self._record(result, ids, picked, chat_redact, doc["session"], len(kept),
+                     len(counted), claude)
+        return 0
+
+    def _text(self, the_plan: Plan, kept: list[str], picked, chat_redact) -> str:
+        """The ring's text, the frames `kept` or else the notice for the counted, with
+        the identity redacted. Runs in a thread: redaction is blocking work."""
+        identity = ring_identity(self.identity, chat_redact)
+        if kept:
+            return framed_text(identity, [the_plan.frames[m] for m in kept],
+                             len(the_plan.counted))
+        by_id = {str(p["message_id"]): p for p in picked}
+        return notice_text(identity, [by_id[m] for m in the_plan.counted], chat_redact)
+
+    def look(self, now: float) -> dict:
+        """The file, read, with an attempt open past its age closed first (one write)."""
+        doc = address_mod.read(self.env)
+        if doc is not None and open_wait(view(doc), now) == 0.0:
+            doc = address_mod.update(lambda old: aged_closed(old, now), self.env)
+        return view(doc)
+
+    def _settle(self, digest, cls: str) -> None:
+        if digest is None:
+            return
+        try:
+            self.link.settle(digest, handled=cls == ACCEPTED)
+        except (DaemonError, DaemonOffline) as exc:
+            log.warning("the ring's digest %s couldn't be settled (%s); its messages "
+                        "wait again", digest, exc)
+
+    def _consumed(self, ids) -> None:
+        from .tools import SHOWN_MAX
+
+        for mid in ids:
+            self.tools.consumed[mid] = None
+        while len(self.tools.consumed) > SHOWN_MAX:
+            self.tools.consumed.popitem(last=False)
+
+    def _record(self, result: Attempt, ids, picked, redact, session, below, more,
+                claude) -> None:
+        result.reason = shown_reason(result.reason, redact) if result.cls != ABORT else result.reason
+        self.last = result
+        if result.cls == ABORT and "couldn't be started" in (result.reason or ""):
+            self.held = (claude, self.clock() + RING_GAP_S, result.reason)
+        names = sorted({str((p.get("author") or {}).get("name") or "") for p in picked
+                        if str(p["message_id"]) in ids})
+        log_attempt(seq=result.seq, at=result.at, by=BY_LINK, session=session,
+                    carried=below, counted=more,
+                    senders=", ".join(names) if redact else f"{len(names)} senders",
+                    cls=result.cls, reason=result.reason)
+
+    # ---------------------------------------------------------------- status
+    def status_rows(self) -> list[tuple[str, str, str]]:
+        """The `ring` row. The last attempt's seq, and the backoff, come from the address
+        file, so they hold after a restart and count `ring_chat`'s attempts from any
+        process. The file keeps no attempt's outcome: the row gives it, with its time
+        and reason, only for an attempt this ringer made; for another it says so and
+        gives the start of the last attempt that may have run `claude`."""
+        if self.missing:
+            return [("ring", "warn", "the claude command isn't on this machine's PATH; "
+                     "set [connector] claude to its path, mail waits for check_messages")]
+        if self.held is not None and self.clock() < self.held[1]:
+            return [("ring", "warn", self.held[2])]
+        doc = view(address_mod.read(self.env))
+        seq = int(doc.get("seq") or 0)
+        opened = doc.get("attempt")
+        if opened:
+            return [("ring", "ok", f"attempt {opened.get('seq')} open since "
+                     f"{opened.get('at')}")]
+        if seq == 0:
+            return [("ring", "ok", "on; no ring yet")]
+        last = self.last
+        level = "ok"
+        if last is not None and last.seq == seq and last.cls is not None:
+            text = f"last attempt {seq} at {address_mod.stamp(last.at or 0)}: {last.cls}" + (
+                f" ({last.reason})" if last.reason else "")
+            level = "ok" if last.cls == ACCEPTED and not last.late else "warn"
+        else:
+            text = (f"last attempt {seq}, made before this connector started or by "
+                    "ring_chat: its outcome isn't known here")
+            if doc.get("last_at"):
+                text += f"; the last that may have run claude started {doc['last_at']}"
+        fails = int(doc.get("fails") or 0)
+        if fails:
+            level = "warn"
+            text += (f"; {fails} refused in a row, the next ring waits until "
+                     f"{doc.get('next_ring_at')}")
+        return [("ring", level, text)]
+
+
+
+__all__ = ["Ringer"]

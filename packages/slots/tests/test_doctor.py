@@ -15,6 +15,7 @@ from moxi_slots import doctor, health, places, runs, server, support, tmux
 from slots_kit import record, write_tool
 
 pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/doctor.py",
+                                 "packages/slots/src/moxi_slots/settings.py",
                                  "packages/slots/src/moxi_slots/health.py")
 
 
@@ -55,6 +56,32 @@ def test_the_tmux_row(fake_tmux, fence):
     path = fake_tmux("tmux 3.5a", where="new")
     record("tmux", str(path))
     assert doctor.tmux_row() == Row("slots", "tmux", "ok", f"{path} (tmux 3.5a)")
+
+
+@pytest.mark.parametrize(("written", "used"), [(0, 1), (-4, 1), (1200, 999)])
+def test_max_slots_outside_its_range_reads_as_the_nearest_end_with_a_warning(written, used):
+    from moxi_slots import settings
+
+    record("max_slots", written)
+    assert settings.max_slots() == (used, written)
+    assert doctor.max_slots_rows() == [Row(
+        "slots", "max_slots", "warn", f"max_slots is written as {written} and read as {used}",
+        f"moxi config set slots max_slots {used}")]
+
+
+@pytest.mark.parametrize("written", [1, 7, 999])
+def test_max_slots_inside_its_range_gives_no_row(written):
+    from moxi_slots import settings
+
+    record("max_slots", written)
+    assert settings.max_slots() == (written, None)
+    assert doctor.max_slots_rows() == []
+
+
+def test_max_slots_defaults_to_999():
+    from moxi_slots import settings
+
+    assert settings.max_slots() == (999, None)
 
 
 def test_the_server_mode_row(monkeypatch):

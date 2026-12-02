@@ -28,11 +28,14 @@ DEFAULTS = {
     "defaults.sitting_at": 10,
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
+    "defaults.batches_at_once": 1,
+    "defaults.brief": [],
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
+    "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
 }
@@ -43,10 +46,12 @@ TYPES = {
     "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
-    "defaults.sitting_at": "int", "defaults.disposable": "list", "sweep.armed": "bool",
+    "defaults.sitting_at": "int", "defaults.disposable": "list",
+    "defaults.batches_at_once": "int", "defaults.brief": "list",
+    "sweep.armed": "bool",
     "sweep.at_start": "bool", "sweep.grace_hours": "int",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
-    "watched_paths_guard.enabled": "bool", "projects": "table",
+    "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
 FLOWS = """\

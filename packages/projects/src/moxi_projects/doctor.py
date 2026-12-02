@@ -26,7 +26,8 @@ inside it:
   (it blocks remove, and add or set of a kind no loaded module declares; any other add
   goes ahead without it, with a warning), and for each
   kind declared twice or with a wrong shape (it blocks add and set of that kind alone).
-- notes root: `ok`, with the count, for notes roots kept while notes is not installed.
+- notes root: `off`, needing notes, with the count, for notes roots kept while notes is
+  not installed.
 """
 
 from __future__ import annotations
@@ -273,9 +274,10 @@ def _notes(data: list[tuple]) -> Row | None:
     kept = [row[0] for row in data if row[5] is not None]
     if not kept or _contributions.notes_present():
         return None
-    return Row(MODULE, "notes root", "ok",
+    return Row(MODULE, "notes root", "off",
                f"{len(kept)} project{'s keep' if len(kept) != 1 else ' keeps'} a notes root "
-               f"that nothing uses while notes is not installed ({_keys(kept)})")
+               f"that nothing uses while notes is not installed ({_keys(kept)})",
+               needs="notes")
 
 
 __all__ = ["MODULE", "rows"]

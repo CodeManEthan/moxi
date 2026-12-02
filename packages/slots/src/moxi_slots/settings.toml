@@ -16,3 +16,11 @@ doc = "A tmux config file for the slots server. Empty means your own usual tmux 
 read = "start"
 label = "tmux config file"
 line = "For the slots server. Not set: your own usual tmux config, so your bindings work when you attach."
+
+[max_slots]
+type = "int"
+default = 999
+doc = "The most slots there may be; a launch or `moxi slots create` that would make one more is refused. Lowering it removes no slot. From 1 to 999: a value below 1 is read as 1, and one above 999 as 999."
+read = "use"
+label = "Most slots"
+line = "A launch or moxi slots create that would make one more is refused. Lowering it removes no slot."

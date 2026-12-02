@@ -37,6 +37,10 @@ from .redaction import Gate
 MODULE = "connector"
 INTERFACE = 1
 
+#: Each tool's structured-value render, for the connector contract's provider tests.
+RENDERS = {"list_sessions": tools_mod.render_list_sessions,
+           "read_session": reading.render_read_session}
+
 
 def _interface():
     """The host's provider interface. Only the host loads this package, so the host is
@@ -131,5 +135,4 @@ def build(api=None, **kw):
 
 SESSIONS, PROVIDER = build()
 
-__all__ = ["INTERFACE", "MODULE", "PROVIDER", "SESSIONS", "Sessions", "build"]
-
+__all__ = ["INTERFACE", "MODULE", "PROVIDER", "RENDERS", "SESSIONS", "Sessions", "build"]

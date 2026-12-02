@@ -11,7 +11,8 @@ set` never writes a file the connector would refuse:
 - `refresh_days` is at least 1;
 - each of `tools.withheld` is a tool name: not empty, no whitespace.
 
-`enabled` is the daemon's switch, read at each use. `port`, `redirect_uris`,
+`enabled`, `startup.instructions.enabled` and `startup.instructions.directory` are read
+at each use. `port`, `redirect_uris`,
 `refresh_days` and `tools.withheld` are read once, at the process's start. `public_url` is read with every read
 of the origin (`origin.read`).
 """
@@ -49,6 +50,11 @@ def enabled() -> bool:
     return bool(load()["enabled"])
 
 
+def instructions_enabled() -> bool:
+    """Whether layered startup instructions are enabled, read now."""
+    return bool(load()["startup.instructions.enabled"])
+
+
 def check(text: str) -> None:
     """Refuse config text `text` that the schema passes and the connector would not take."""
     settings = config.check_text(MODULE, schema(), text)
@@ -77,4 +83,4 @@ def check(text: str) -> None:
                               "list tool names as moxi connector status shows them")
 
 
-__all__ = ["MODULE", "check", "enabled", "load", "schema"]
+__all__ = ["MODULE", "check", "enabled", "instructions_enabled", "load", "schema"]

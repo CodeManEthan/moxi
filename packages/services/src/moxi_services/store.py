@@ -109,7 +109,7 @@ def path() -> str:
 
 def now() -> str:
     """The time now, UTC, ISO 8601 with `Z`."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())  # noqa: MX7 -- a stored UTC stamp
 
 
 # --- errors -----------------------------------------------------------------------------

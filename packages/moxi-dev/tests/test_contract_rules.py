@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import names
+from moxi import modules, names
 from moxi_dev import contract
 from moxi_dev.contract import CheckError, check
 from moxi_dev.testing import need_symlinks
@@ -142,11 +142,11 @@ def test_a_private_name_from_an_api_is_refused(repo):
 def test_the_core_modules_another_module_may_import(repo):
     shared = ("names", "paths", "config", "modules", "cli", "files", "store", "proc", "log",
               "exit", "aio", "ipc", "units", "doctor", "place", "terminal", "render",
-              "harnessfile")
+              "harnessfile", "harnesses", "catalogue", "times", "writes")
     assert contract.CORE_MODULES == frozenset(shared)
     repo.src("core.py", f"from moxi import {', '.join(shared)}\nfrom moxi.doctor import Row\n")
     assert repo.findings("1") == []
-    own = ("install", "uninstall", "run", "catalogue", "strays", "home")
+    own = ("install", "uninstall", "run", "strays", "home")
     repo.src("core.py", f"from moxi import {', '.join(own)}\n")
     found = repo.findings("1")
     assert len(found) == len(own), found
@@ -183,6 +183,7 @@ def test_core_names_outside_the_table_are_refused(repo, line):
 @pytest.mark.parametrize("line", ["import moxi", "from moxi import names, paths, config",
                                   "import moxi.modules", "from moxi.config import Schema",
                                   "import moxi.cli", "from moxi.cli import main",
+                                  "from moxi import harnesses",
                                   "from moxi import *"])
 def test_core_names_in_the_table_pass(repo, line):
     repo.src("core.py", line + "\n")
@@ -379,6 +380,16 @@ def test_a_computed_key_is_refused_and_a_constant_is_read(repo):
     assert [f.split(":")[1] for f in found] == ["5", "6", "8"]
     assert "neither a literal nor a module-level string constant" in found[0]
     assert "reads MOXI_ALPHA_MODE" in found[1]
+
+
+def test_a_harness_table_home_constant_is_an_env_name(repo):
+    repo.src("core.py", """\
+        import os
+        from moxi import harnesses as harness_table
+        CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
+        os.environ.get(CODEX_HOME_ENV)
+        """)
+    assert repo.findings("5") == []
 
 
 def test_a_plugin_must_name_each_moxi_variable_it_reads_in_its_run_inputs(repo):
@@ -607,10 +618,12 @@ def test_every_new_name_that_keeps_the_contract_passes(repo):
 
 
 def test_a_newer_schema_is_one_finding(repo):
-    repo.src("module.py", announcement(ANNOUNCES="3", DAEMONS="{'x': {'later': 1}}"))
+    known = modules.ANNOUNCES
+    repo.src("module.py", announcement(ANNOUNCES=str(known + 1),
+                                       DAEMONS="{'x': {'later': 1}}"))
     assert repo.findings("7") == [
-        "src/moxi_alpha/module.py:0: the announcement announces schema 3; this moxi "
-        "knows up to 2; upgrade moxi"]
+        f"src/moxi_alpha/module.py:0: the announcement announces schema {known + 1}; "
+        f"this moxi knows up to {known}; upgrade moxi"]
 
 
 @pytest.mark.parametrize("name", ["installs", "runtime", "set", "unset", "test", "anchor"])

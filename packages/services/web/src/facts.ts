@@ -7,6 +7,8 @@
 // `linesOf`: never whether a row is down or stopped from its raw fields. A raw field is
 // read only for a time (`stopped`, `last_run.at`, `since`) or a word (`schedule`).
 
+import type { Times } from "/m/ui/client.js";
+
 import { NOTHING_OPEN, routeOf } from "./address.ts";
 import type { Row, Rows } from "./feed.ts";
 
@@ -68,24 +70,6 @@ export interface Report {
   projects: Record<string, ProjectFacts>;
 }
 
-/** How the component reads a moment (epoch seconds): its hour and minute as ui shows
- * one, and its day, `YYYY-MM-DD`. */
-export interface Clock {
-  time(at: number): string;
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. */
-export const LOCAL: Clock = {
-  time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
-
 // -- the given projects -------------------------------------------------------------------
 
 const isObj = (value: unknown): value is Record<string, unknown> =>
@@ -123,42 +107,22 @@ export function epochOf(iso: string | null): number | null {
   return Number.isNaN(ms) ? null : ms / 1000;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
-
-function stamp(day: string): number {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
-}
-
-/** A day against `today`, as the Projects page words one: `yesterday`, `tomorrow`, the
- * weekday within six days either side (`Fri`), else the date (`Oct 10`). */
-function dayWord(day: string, today: string): string {
-  const at = stamp(day);
-  const off = Math.round((at - stamp(today)) / DAY_MS);
-  if (Number.isNaN(off)) return day;
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  if (Math.abs(off) <= 6) return WEEKDAYS[new Date(at).getUTCDay()];
-  const d = new Date(at);
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-
-/** A moment in words: `18:00` on today's date, else `yesterday 22:10`, `Fri 22:10`,
- * `Oct 10 08:52`. */
-export function whenWord(at: number, now: number, clock: Clock = LOCAL): string {
-  const time = clock.time(at);
-  const day = clock.day(at);
-  const today = clock.day(now);
-  return day === today ? time : `${dayWord(day, today)} ${time}`;
+/** A moment in words, by ui's shared formatter in the shown zone and clock: `18:00` on
+ * today's date, else `yesterday 22:10`, `Fri 22:10` within six days either side,
+ * `Oct 10 08:52`, or in another year `2025-10-10 08:52`. */
+export function whenWord(at: number, now: number, times: Times): string {
+  return times.near(at, { now, words: true });
 }
 
 // -- the table ----------------------------------------------------------------------------
 
-/** What the parts and lines are worded against: now, in epoch seconds, and the clock. */
+/** What the parts and lines are worded against: now, in epoch seconds, ui's shared
+ * formatter, and whether times are shown in the machine's own zone, which a timer's
+ * schedule runs in (absent: they are). */
 export interface When {
   now: number;
-  clock?: Clock;
+  times: Times;
+  inMachineZone?: boolean;
 }
 
 /** `text` cut to the contract's longest, ending `…` when cut. */
@@ -169,7 +133,7 @@ export function clip(text: string): string {
 
 function at(iso: string | null, when: When): string | null {
   const found = epochOf(iso);
-  return found === null ? null : whenWord(found, when.now, when.clock);
+  return found === null ? null : whenWord(found, when.now, when.times);
 }
 
 /** Whether a row's verdict says nothing the Projects page draws: services can't say. */

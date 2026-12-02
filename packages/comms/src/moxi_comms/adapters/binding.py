@@ -26,6 +26,7 @@ import os
 import time
 
 from .. import constants, wire
+from ..claimhold import is_given_refusal
 from ..client import DaemonError, DaemonOffline
 
 log = logging.getLogger("comms.binding")
@@ -119,10 +120,12 @@ def register_and_install(owner, *, client_type, on_close, register, install, led
 
     Under the owner's lock, a bind is declined when `stop()` has been called (STOPPED)
     or when the connection has already closed (DROPPED); the connection is closed and
-    the reason returned. Otherwise `install(client, answer)` takes the client (the
-    owner's own attribute for it, and whatever else it keeps from the answer), the
-    reply `ledger` takes the first registration's `high`, the claim holder is told it is
-    bound, and `identity`, `tier` and `offline` are set. Returns the answer.
+    the reason returned. A refusal the daemon gave (`claimhold.is_given_refusal`) is
+    noted in the owner's claim holder before it is raised again. Otherwise
+    `install(client, answer)` takes the client (the owner's own attribute for it, and
+    whatever else it keeps from the answer), the reply `ledger` takes the first
+    registration's `high`, the claim holder is told it is bound, and `identity`, `tier`
+    and `offline` are set. Returns the answer.
 
     `bound(answer)`, when given, runs right after the claim holder is told it is bound and
     before `identity` changes, so it sees the old name, and it never runs when that write
@@ -149,8 +152,11 @@ def register_and_install(owner, *, client_type, on_close, register, install, led
         resp = register(client)
         if accept is not None:
             accept(resp)
-    except BaseException:
+    except BaseException as exc:
         client.close()              # a refused claim never leaves a connection behind
+        if is_given_refusal(exc):
+            # The claim holder keeps the daemon's words, which `mail` answers.
+            owner.claims.note_refusal(str(exc))
         if disarm:
             with owner._lock:
                 # Nothing landed, so nothing is replaying. A launch into a down daemon

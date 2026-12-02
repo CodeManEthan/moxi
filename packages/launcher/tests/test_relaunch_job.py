@@ -56,12 +56,13 @@ def facts(*, turn_open=False, number=4, draft=False, session_id=None):
 
 class FakeSession:
     def __init__(self, exits=(Result("ran"),), facts_seq=None, *, agents_complete=True,
-                 delivered="started"):
+                 delivered="started", entries=()):
         self.session_id, self.endpoint_pid, self.pid = SID, os.getpid(), os.getppid()
         self.capabilities = frozenset({"exit"})
         self.exits = list(exits)
         self.facts_seq = list(facts_seq or [facts()])
         self.agents_complete = agents_complete
+        self.entries = list(entries)
         self.delivered = delivered
         self.commands, self.deliveries, self.closed = [], [], 0
 
@@ -72,7 +73,7 @@ class FakeSession:
         return value
 
     def agents(self):
-        return SimpleNamespace(complete=self.agents_complete, entries=[])
+        return SimpleNamespace(complete=self.agents_complete, entries=self.entries)
 
     def watch(self):
         return FakeWatch(self.facts())
@@ -331,6 +332,19 @@ def test_a_self_wait_that_never_quiets_expires_and_is_noted(conn):
     assert "wait" in got.events and "note" in got.events
     assert session.deliveries[0].startswith("Relaunch note from launcher: run ")
     assert got.slots.calls == []
+
+
+def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn):
+    wrote = time.time() - 2 * 3600
+    stale = SimpleNamespace(id="a1", kind="subagent", state="idle", final=False,
+                            description="probe", last_write_at=wrote)
+    got = go(conn, arm(conn), session=FakeSession(entries=[stale]))
+    assert got.outcome == "relaunched" and got.events[0] == "passed-stale"
+    [detail] = [e.detail for e in store.run_events(conn, got.run.run_id)
+                if e.kind == "passed-stale"]
+    assert detail == {"id": "a1", "description": "probe",
+                      "last_write_at": time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(wrote)),
+                      "why": "judged stale by turns"}
 
 
 class CountingSession(FakeSession):

@@ -149,7 +149,8 @@ def control(panel, name: str):
 
 def pick_project(piece, key: str) -> None:
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] .places .row').filter(has_text=key).click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator(f'[data-menu="where"] .prow[data-place="key:{key}"]').click()
     expect(piece.locator(".where .face")).to_have_text(f"{key}▾")
 
 
@@ -228,7 +229,7 @@ def test_a_recent_with_a_value_that_can_do_harm_shows_it_in_the_warning_colour_a
     expect(piece.locator('[data-line="changed"]')).to_have_count(0)
     shown = point(page, piece)
     word = shown.locator('[data-posture="off"] b')
-    expect(shown.locator('[data-posture="off"]')).to_have_text("Off your defaultsPermission mode bypassPermissions")
+    expect(shown.locator('[data-posture="off"]')).to_have_text("Off your defaults Permission mode bypassPermissions")
     kit.assert_colour(word, "danger")
     kit.assert_colour(shown.locator('[data-posture="off"] .k'), "text-dim")
     expect(shown.locator("[data-act]")).to_have_text("Click to run again in slot 2")

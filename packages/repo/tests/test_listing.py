@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from moxi_repo import api, gitconf, shim
+from moxi_repo.run import quote_arg
 from tests.conftest import NEEDS_CONFIG_GIT, POSIX_ONLY, git
 
 pytestmark = POSIX_ONLY
@@ -59,7 +60,7 @@ def test_a_repo_whose_work_tree_is_gone_is_gone(demo):
     p = problem(None, "gone")
     assert parts(p) == ("gone", None, None, False, "warn")
     assert p.detail == api.gone_text(str(repo))
-    assert p.fix == f"moxi repo git-hooks remove {repo}"
+    assert p.fix == f"moxi repo git-hooks remove {quote_arg(repo)}"
 
 
 def test_a_repo_whose_git_dir_is_gone_is_gone(demo):
@@ -76,7 +77,7 @@ def test_a_repo_whose_git_config_is_broken_is_unreadable_with_gits_reason(demo):
     p = problem(None, "unreadable")
     assert parts(p) == ("unreadable", None, None, False, "warn")
     assert p.detail.startswith(f"{repo}: ") and "no longer a git work tree" not in p.detail
-    assert p.fix == f"moxi repo git-hooks remove {repo}"
+    assert p.fix == f"moxi repo git-hooks remove {quote_arg(repo)}"
 
 
 def test_a_work_tree_now_holding_another_repo_is_unreadable_with_todays_words(demo):
@@ -119,7 +120,7 @@ def test_a_git_too_old_is_fixed_by_a_refresh_only_when_not_pinned_to_config(demo
     assert (p.refresh, p.event, p.piece) == (False, None, None)
     assert "--mode shim" in p.fix
     p = problem(unpinned, "git-too-old")
-    assert p.refresh is True and p.fix == f"moxi repo git-hooks refresh {unpinned}"
+    assert p.refresh is True and p.fix == f"moxi repo git-hooks refresh {quote_arg(unpinned)}"
 
 
 @NEEDS_CONFIG_GIT

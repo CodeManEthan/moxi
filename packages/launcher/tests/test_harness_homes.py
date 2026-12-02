@@ -1,0 +1,88 @@
+"""Harness folders launcher reads from the core table."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+from moxi import paths as core_paths, place as core_place
+from moxi_launcher import catalog, codex_trust, doctor, presets, recycle, seed
+
+
+def test_launcher_sites_use_a_windows_profile_without_home(monkeypatch, tmp_path):
+    monkeypatch.setattr(core_paths, "_WINDOWS", True)
+    monkeypatch.setattr(core_place.os.path, "abspath", lambda path: str(path))
+    env = {"USERPROFILE": "C:/Users/moxi",
+           "MOXI_HOME": str(tmp_path / "moxi")}
+    row = SimpleNamespace(base_env={}, env={})
+    cache = SimpleNamespace(projects_root=lambda given: given)
+
+    assert codex_trust.config_file(env) == Path("C:/Users/moxi/.codex/config.toml")
+    assert presets._agents_dir("codex", env) == Path("C:/Users/moxi/.codex/agents")
+    assert seed.config_file(env) == Path("C:/Users/moxi/.claude.json")
+    assert seed.settings_file(env) == Path("C:/Users/moxi/.claude/settings.json")
+    assert Path(recycle.codex_sessions(row, env)) == Path(
+        "C:/Users/moxi/.codex/sessions")
+    assert recycle.claude_projects(cache, row) is None
+
+
+def test_launch_record_homes_expand_under_the_recorded_home(tmp_path):
+    home = tmp_path / "launch"
+    home_name = "USERPROFILE" if core_paths._WINDOWS else "HOME"
+    row = SimpleNamespace(
+        base_env={home_name: str(home), "CLAUDE_CONFIG_DIR": "~/claude",
+                  "CODEX_HOME": "~/codex"}, env={})
+    cache = SimpleNamespace(projects_root=lambda given: given)
+
+    assert Path(recycle.claude_projects(cache, row)) == home / "claude" / "projects"
+    assert Path(recycle.codex_sessions(row, {})) == home / "codex" / "sessions"
+
+
+def test_an_empty_recorded_codex_home_falls_through_to_the_launch(tmp_path):
+    launch_home = tmp_path / "launch-codex"
+    row = SimpleNamespace(base_env={"CODEX_HOME": ""},
+                          env={"CODEX_HOME": str(launch_home)})
+
+    assert Path(recycle.codex_sessions(row, {})) == launch_home / "sessions"
+
+
+def test_an_empty_launch_codex_home_falls_through_to_the_process(tmp_path):
+    process_home = tmp_path / "process-codex"
+    row = SimpleNamespace(base_env={}, env={"CODEX_HOME": ""})
+
+    assert Path(recycle.codex_sessions(row, {"CODEX_HOME": str(process_home)})) == (
+        process_home / "sessions")
+
+
+def test_every_shipped_catalog_has_an_agent_test_row():
+    rows = doctor.harness_table.built_in()
+    assert all(name in rows and (rows[name].programs or rows[name].tool_marks)
+               for name in catalog.HARNESSES)
+
+
+def test_a_catalog_without_an_agent_test_row_warns_beside_a_removed_flag(monkeypatch):
+    rows = doctor.harness_table.built_in()
+    rows.pop("grok")
+    monkeypatch.setattr(doctor.harness_table, "known", lambda: rows)
+    changed = SimpleNamespace(command="grok --help", removed=("--needed",), error=None,
+                              version=None)
+
+    found = list(doctor.catalog_rows(SimpleNamespace(
+        harness="grok", missing=False, helps=(changed,))))
+
+    assert [(row.name, row.state) for row in found] == [
+        ("catalog.grok", "fail"), ("catalog.grok.table", "warn")]
+    assert "grok --help no longer lists --needed" in found[0].detail
+    assert "catalog grok has no harnesses row naming its programs" in found[1].detail
+
+
+def test_an_uninstalled_catalog_keeps_its_table_warning(monkeypatch):
+    rows = doctor.harness_table.built_in()
+    rows.pop("grok")
+    monkeypatch.setattr(doctor.harness_table, "known", lambda: rows)
+    help_ = catalog.load("grok").helps[0]
+    diff = catalog.Diff("grok", (catalog.HelpDiff(help_, missing=True),))
+
+    found = list(doctor.catalog_rows(diff))
+
+    assert diff.missing is True
+    assert [(row.name, row.state) for row in found] == [
+        ("catalog.grok", "off"), ("catalog.grok.table", "warn")]

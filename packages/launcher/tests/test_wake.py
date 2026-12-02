@@ -508,7 +508,7 @@ def test_a_command_with_no_target_lists_no_sessions():
 def test_the_guard_is_declared_as_turns_reads_it():
     from moxi_launcher.guards import GUARDS
 
-    (g,) = GUARDS
+    (g,) = [g for g in GUARDS if g.name == "wake"]
     assert (g.name, g.who, g.judge, g.sessions, g.on_error, g.switch) == (
         "wake", "any", "moxi_launcher.wake:judge", "moxi_launcher.wake:on_for", "allow",
         None)

@@ -232,7 +232,8 @@ def test_an_edited_template_renders_unsaved_is_refused_then_saved_and_the_next_r
 def test_a_template_kept_for_the_project_names_its_launches_and_says_whose_it_is(page, unsaved):
     piece = kit.open_home(page)
     piece.locator(".where .face").click()
-    piece.locator('[data-menu="where"] .places .row').filter(has_text="proj-a").click()
+    piece.locator('[data-menu="where"] [data-tab="project"]').click()
+    piece.locator('[data-menu="where"] .prow[data-place="key:proj-a"]').click()
     expect(piece.locator(".where .face")).to_have_text("proj-a▾")
     panel = name_row(piece)
     found = editor(panel)

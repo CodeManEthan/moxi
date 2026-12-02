@@ -54,6 +54,20 @@ def test_a_main_sessions_context_is_its_newest_requests_whole_prompt():
     assert found.as_dict()["tokens"] == 412_330 and "unknown" not in found.as_dict()
 
 
+def test_a_session_root_reads_the_launchs_own_transcript_tree(tmp_path):
+    write_config(f"[[model]]\n{WINDOW}")
+    root = tmp_path / "other-projects"
+    t = ClaudeTranscript(root, session_id=SESSION)
+    t.user("go")
+    t.assistant("ok", usage=usage(input_tokens=30, cache_read=400_000,
+                                   cache_write=12_000))
+    t.write()
+    missing = api.context(SESSION, harness="claude")
+    found = api.context(SESSION, harness="claude", session_roots={"claude": root})
+    assert not missing.found
+    assert (found.found, found.tokens, found.path) == (True, 412_030, str(t.path))
+
+
 def test_an_agents_context_is_its_own_files_newest_request():
     write_config(f"[[model]]\n{WINDOW}")
     transcript()

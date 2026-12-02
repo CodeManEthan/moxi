@@ -28,6 +28,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import harnesses as harness_table
+
 #: The three cases.
 ON = "trust-cwd"
 USERS = "users-entry"
@@ -56,11 +58,9 @@ class Trust:
 
 def config_file(env: Mapping[str, str]) -> Path:
     """Codex's config file for a session with environment `env`."""
-    codex_home = env.get("CODEX_HOME")
-    if codex_home:
-        return Path(codex_home).expanduser() / CONFIG_FILE
-    home = env.get("HOME") or os.path.expanduser("~")
-    return Path(home) / ".codex" / CONFIG_FILE
+    home = harness_table.own_dir("codex", env)
+    assert home is not None
+    return home / CONFIG_FILE
 
 
 def trust_root(cwd: str | os.PathLike) -> Path | None:

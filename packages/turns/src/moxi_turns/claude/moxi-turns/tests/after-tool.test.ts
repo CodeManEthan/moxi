@@ -16,7 +16,12 @@ const turnEnd = ($: E, turnId: string, agentId?: string) =>
   $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId, reason: 'answer', ...(agentId === undefined ? {} : { agentId }) })
 const afterAsks = (w: World) => w.got.filter(g => g.path === '/ask/after-tool').map(g => g.body)
 const usages = (w: World) => w.got.filter(g => g.path === '/report/usage').map(g => g.body.usage as Json)
-const contextAsks = (w: World) => w.got.filter(g => g.path === '/ask/context').map(g => g.body)
+const contextAsks = (w: World) => w.got.filter(g => g.path === '/ask/context').map(g => {
+  const body = { ...g.body }
+  delete body.wait_ms
+  delete body.abandon_ms
+  return body
+})
 const measure = ($: E, tokens: number | undefined, changed: string[], extra: Json = {}) =>
   $.session.measure({ context: { window: 200_000, ...(tokens === undefined ? {} : { tokens, percent: Math.round(tokens / 2000) }) }, rateLimits: [], changed, ...extra })
 

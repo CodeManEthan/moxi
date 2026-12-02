@@ -148,6 +148,9 @@ class QueueCi:
         if self.found.local is None:
             return None
         argv = tuple(checking.fill(self.found.local, values))
+        if "base" in values:
+            filled = str(values["base"])
+            argv = tuple(word.replace("{base}", filled) for word in argv)
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": ci.LOCAL, "repo": values.get("repo")}
         with check_line.slot(checking.lock_file(self.env), fields,

@@ -496,6 +496,35 @@ def test_ending_the_gate_ends_the_job_unless_a_child_broke_away(demo, tmp_path, 
             os.kill(grandchild.pid, signal.SIGTERM)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Job Objects are Windows's")
+@pytest.mark.parametrize("stop,survives", [("group", False), ("process", True)])
+def test_a_timer_runs_detached_child_outlives_the_run_only_with_stop_process(
+        demo, tmp_path, stop, survives):
+    """A timer's run whose command starts a detached child and exits: the gate exits after
+    it and closes its kill-on-close job; with `--stop process` the child lives on."""
+    from moxi import proc as mproc
+
+    config.set_value("demo", "rows.backup", value=True, by="cli")
+    pidfile = tmp_path / "child"
+    command = py(f"""
+        import pathlib, sys
+        from moxi import proc
+        pid = proc.spawn([sys.executable, "-c", "import time; time.sleep(60)"],
+                         detached=True)
+        pathlib.Path({str(pidfile)!r}).write_text(str(pid))
+        """)
+    done = subprocess.run([*GATE, "--if", "demo.rows.backup", "--record", "demo/backup",
+                           "--stop", stop, "--", *command], timeout=60)
+    assert done.returncode == 0
+    child = mproc.identity(int(pidfile.read_text()))
+    time.sleep(1)
+    try:
+        assert mproc.alive(child) is survives
+    finally:
+        if mproc.alive(child):
+            os.kill(child.pid, signal.SIGTERM)
+
+
 # -- the wrap forms ----------------------------------------------------------------------
 
 COND = ["--if", "demo.rows.backup", "--record", "demo/backup", "--condition"]

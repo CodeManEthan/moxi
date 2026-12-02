@@ -5,13 +5,18 @@
 // server left there included: it answers from the network or from its own bytes. Every GET
 // it sends on goes with `cache: "reload"`, navigations included, so the browser's HTTP
 // cache doesn't answer for it either. The offline page and its script are built into this
-// file. The one value it keeps, when the gateway last answered, it reads only as a number.
+// file. The values it keeps are ones it noted itself, and each is read back only in a
+// closed form: when the gateway last answered, as a number, and the zone and clock the
+// gateway's document last carried, which it takes from a clone of each document it
+// passes on and writes on the offline page's root.
 
 import type { Reach } from "./gateway-model.ts";
 import {
-  ANSWERED, answerReach, answeredAt, CACHE, handling, NAVIGATION_HEADER, navigationReach,
-  OFFLINE_SCRIPT, offlineDocument, ownHeaders,
+  ANSWERED, answerReach, answeredAt, CACHE, CLOCK, handling, KEPT, NAVIGATION_HEADER, navigationReach,
+  OFFLINE_SCRIPT, offlineDocument, ownHeaders, rootTimes, ZONE,
 } from "./worker-model.ts";
+import type { RootTimes } from "./worker-model.ts";
+import { checkedClock, checkedZone } from "./times.ts";
 
 // The offline page and its built script, put into this file by the UI module's build.
 declare const OFFLINE_HTML: string;
@@ -65,9 +70,51 @@ async function lastAnswered(): Promise<number | null> {
   }
 }
 
+let shown: RootTimes | null = null;
+
+/** The zone and clock the gateway's document last carried: this worker's note, else the
+ * ones it kept, each read only in its closed form. */
+async function lastTimes(): Promise<RootTimes> {
+  if (shown !== null) return shown;
+  try {
+    const cache = await caches.open(CACHE);
+    const zone = await cache.match(ZONE);
+    const clock = await cache.match(CLOCK);
+    shown = {
+      zone: zone === undefined ? null : checkedZone(await zone.text()),
+      clock: clock === undefined ? null : checkedClock(await clock.text()),
+    };
+    return shown;
+  } catch {
+    return { zone: null, clock: null };
+  }
+}
+
+/** Notes the zone and clock on the root of `answer`, a document the gateway sent, when
+ * they pass their closed forms and differ from what the worker holds. */
+async function noteTimes(answer: Response): Promise<void> {
+  const found = rootTimes(await answer.text());
+  const held = await lastTimes();
+  const cache = await caches.open(CACHE);
+  if (found.zone !== null && found.zone !== held.zone) {
+    await cache.put(ZONE, new Response(found.zone));
+    shown = { ...(shown ?? held), zone: found.zone };
+  }
+  if (found.clock !== null && found.clock !== held.clock) {
+    await cache.put(CLOCK, new Response(found.clock));
+    shown = { ...(shown ?? held), clock: found.clock };
+  }
+}
+
+/** Whether `answer` is a document of the gateway's own: a 200 of `text/html`. */
+function isDocument(answer: Response): boolean {
+  const type = (answer.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+  return answer.status === 200 && type === "text/html";
+}
+
 /** The offline page for `reach`, from this file's own copy. */
 async function offline(reach: Reach): Promise<Response> {
-  const html = offlineDocument(OFFLINE_HTML, reach, await lastAnswered());
+  const html = offlineDocument(OFFLINE_HTML, reach, await lastAnswered(), await lastTimes());
   return new Response(html, { status: 200, headers: ownHeaders("text/html; charset=utf-8") });
 }
 
@@ -94,6 +141,7 @@ async function navigation(event: FetchEvent): Promise<Response> {
   const reach = navigationReach(answer.status, answer.type);
   if (reach !== "up") return await offline(reach);
   event.waitUntil(heard());
+  if (isDocument(answer)) event.waitUntil(noteTimes(answer.clone()).catch(() => undefined));
   return answer;
 }
 
@@ -110,14 +158,14 @@ scope.addEventListener("install", (event) => {
   event.waitUntil(scope.skipWaiting());
 });
 
-/** Deletes every cache but the worker's, and in it every entry but the time it keeps. */
+/** Deletes every cache but the worker's, and in it every entry but the values it keeps. */
 async function tidy(): Promise<void> {
   for (const name of await caches.keys()) {
     if (name !== CACHE) await caches.delete(name);
   }
   const cache = await caches.open(CACHE);
   for (const request of await cache.keys()) {
-    if (new URL(request.url).pathname !== ANSWERED) await cache.delete(request);
+    if (!KEPT.includes(new URL(request.url).pathname)) await cache.delete(request);
   }
 }
 

@@ -149,6 +149,8 @@ def test_a_sound_guard_of_every_kind_has_no_problems():
         Guard("removal", {"claude": ("Bash",)}, match={"command": REMOVAL_MATCH},
               match_flags="i", judge="moxi_turns.guards.removal:judge",
               switch="guards.removal", doc="refuse shell removals"),
+        Guard("any-string", {"claude": ("*",)}, match={"*": "agy"},
+              judge="pkg.person:judge"),
         Guard("calendar", {"claude": ("mcp__*Google_Calendar__*",)}, deny="not here"),
         Guard("nested", {"claude": ("Agent", "Task"), "codex": ("spawn_agent",)},
               who="agents", deny="no", switch="guards.no_nested_agents"),
@@ -235,6 +237,8 @@ def test_match_compiles_ascii_and_case_blind_under_i():
     assert guards.compile_match(Guard("x", {}, deny="no")) == {}
     assert guards.compile_match(Guard("x", {}, match={"a": "A"}, deny="n"))["a"].search(
         "a") is None
+    assert guards.compile_match(Guard("x", {}, match={"*": "agy"}, deny="n"))["*"].search(
+        "agy")
 
 
 # -- module guards ---------------------------------------------------------------------
@@ -592,7 +596,7 @@ def test_questions_name_exactly_the_three_switches_each_a_switch_and_a_noun_phra
         assert text == text.strip() and "\n" not in text
         assert text[0].islower() and not text.endswith((".", "?", "!"))
         # Both of the installer's forms read as sentences.
-        assert f"turns: {text}? [y/N] ".count("?") == 1
+        assert f"turns: {text}? [Y/n] ".count("?") == 1
         assert f"turns: {text} is off; turn it on with: moxi config set turns {key} true"
 
 
@@ -602,6 +606,12 @@ def test_the_announcement_passes_the_core_check():
     found = modules.load("turns")
     assert found.state == modules.PRESENT, found
     assert dict(found.questions) == module.QUESTIONS
+    # The installer asks them in this order, suggesting yes only for the removal guard:
+    # Enter at each turns the removal guard on and leaves the other two off (the core's
+    # own tests hold the asking).
+    assert list(found.questions) == ["guards.removal", "guards.no_nested_agents",
+                                     "guards.question_mode"]
+    assert found.questions_yes == ("guards.removal",)
 
 
 def test_a_shipped_switch_turns_its_guard_on_and_nothing_else_does(turns_env):

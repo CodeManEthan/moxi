@@ -40,7 +40,7 @@ from importlib import metadata
 from moxi import aio, doctor
 from moxi import exit as codes
 
-from . import calllog, grants, listen
+from . import calllog, grants, instructions, listen
 from .codes import mint_method
 from .control import Control, Method
 from . import origin as origins
@@ -221,7 +221,9 @@ def main(argv: list[str] | None = None) -> int:
                 calllog=calls, redirect_uris=redirect_uris, version=_version())
     daemon = Daemon(taken.sock, host, read_origin=_read_origin,
                     switch=connector_settings.enabled,
-                    methods={"mint_code": mint_method(signin, host.registry)})
+                    methods={"mint_code": mint_method(signin, host.registry),
+                             "instructions_accept": instructions.accept_method(
+                                 host.registry, calls)})
     return aio.run(lambda: _serve(daemon))
 
 

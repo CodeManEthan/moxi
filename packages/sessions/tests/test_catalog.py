@@ -440,7 +440,7 @@ def test_a_claude_session_gives_every_detail(roots):
     assert details(roots) == Details(
         work_dir="/work/proj-a", started=START, by_program=False, name="fix the tests",
         model="claude-model-y", activity=Said(START + 1, "agent", "All fixed."),
-        prompt=Said(START, "you", "please fix them"))
+        prompt=Said(START, "you", "please fix them"), prompts=1)
 
 
 def test_a_session_whose_record_says_nothing_gives_no_detail(roots):
@@ -448,7 +448,7 @@ def test_a_session_whose_record_says_nothing_gives_no_detail(roots):
     t.other("mode", mode="default")
     t.write()
 
-    assert details(roots) == Details()
+    assert details(roots) == Details(prompts=0)
 
 
 def test_a_codex_session_gives_its_work_dir_start_and_model_and_no_name(roots):
@@ -881,7 +881,7 @@ def test_a_failed_last_turn_read_gives_nulls_and_is_tried_again(roots, monkeypat
     monkeypatch.setattr(catalog_module, "window", broken)
     failed = cat.details(only(cat))
     assert failed == Details(work_dir="/work/proj-a", started=START, by_program=False,
-                             prompt=Said(START, "you", "one"))
+                             prompt=Said(START, "you", "one"), prompts=1)
 
     monkeypatch.setattr(catalog_module, "window", real)
     assert cat.details(only(cat)).activity.text == "one"

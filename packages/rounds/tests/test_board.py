@@ -4,10 +4,12 @@ says of each build given as `steps.Seen`."""
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, verdicts)
+                         next_step, opening, ruling, showing, steps, verdicts, workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -174,16 +176,6 @@ def test_a_docket_with_an_open_question_is_the_operators_with_its_count(kit):
     assert (made["state"], made["count"], made["by"]) == ("yours", 2, "operator")
 
 
-def test_a_docket_all_ruled_with_a_ruling_not_read_back_is_the_operators_before_done(kit):
-    round_dir = kit()
-    verified(round_dir, question("Q1"), stage("B1"))
-    ruling.rule(ROUND, item="Q1", text="Yes.", record=PTR, by="lead")
-    made = part()
-    assert made.step("docket", None).state == steps.DONE
-    found = cell_of(made, "docket", items=board.Items(not_shown=("C1",)))
-    assert (found["state"], found["count"], found["step_state"]) == ("yours", 1, "done")
-
-
 def test_a_skipped_step_is_none_with_its_word(kit):
     round_dir = kit()
     verified(round_dir, stage("B1"))
@@ -234,6 +226,22 @@ def test_a_build_with_its_check_owed_and_its_drift_owed(kit):
     assert cell_of(made, "verify-build", "B1")["word"] == "drift"
 
 
+def test_the_verify_build_record_carries_the_drift_with_its_ignored_paths(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+
+    moved = drift.Drift(rule=drift.OWED, owed=True, head=TIP, merge_base=BASE, tip=TIP,
+                        target_before=BASE, moved=2, meeting=("README",),
+                        ignored=("docs/ledger.tsv",), why="the target moved")
+    found = board.record(part(seen=seen_of("B1", drift=moved)), "verify-build", "B1",
+                         board.Items())
+
+    assert found["drift"] == {"why": "the target moved", "owed": True, "moved": 2,
+                              "meeting": ["README"], "shared": [],
+                              "ignored": ["docs/ledger.tsv"]}
+
+
 def test_a_build_not_yet_with_work_is_building(kit):
     round_dir = kit()
     verified(round_dir, stage("B1"))
@@ -263,9 +271,11 @@ def test_a_check_whose_newest_ci_read_at_the_tip_is_red_is_failed(kit):
                        "jobs": [{"name": "linux", "reading": "red"}]}])
     made = part(seen=seen_of("B1"))
     assert cell_of(made, "check", "B1")["word"] == "red"
-    texts = [one["text"] for one in board.phrase(made, board.cells(made, board.Items()),
-                                                 board.Items())]
-    assert "CI linux red on B1" in texts
+    phrase = board.phrase(made, board.cells(made, board.Items()), board.Items())
+    assert ("CI linux red on B1", "B1 CI red") in [
+        (one["text"], one["code"]) for one in phrase]
+    assert "CI red" in [one["code"] for one in board.phrase(
+        made, board.cells(made, board.Items()), board.Items(), stage="B1")]
 
 
 def test_a_build_sent_back_is_failed_at_its_verification(kit):
@@ -273,8 +283,13 @@ def test_a_build_sent_back_is_failed_at_its_verification(kit):
     verified(round_dir, stage("B1"))
     commission(round_dir)
     build_verdict(round_dir, "fold-first")
-    made = cell_of(part(seen=seen_of("B1")), "verify-build", "B1")
-    assert (made["state"], made["word"]) == ("failed", "back")
+    made = part(seen=seen_of("B1"))
+    failed = cell_of(made, "verify-build", "B1")
+    assert (failed["state"], failed["word"]) == ("failed", "back")
+    found = board.cells(made, board.Items())
+    assert "B1 back" in [one["code"] for one in board.phrase(made, found, board.Items())]
+    assert "back" in [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")]
 
 
 def test_a_command_step_whose_run_failed_is_failed_and_says_who_does_it(kit):
@@ -296,6 +311,25 @@ def test_a_stage_whose_repo_declares_no_check_has_no_check_cell(kit):
     position = [one["id"] for one in columns].index("check")
     assert first["cells"][position] is None
     assert ("check", "B1") not in board.cells(made, board.Items())
+
+
+def test_a_cell_carries_when_its_step_became_due_and_was_settled(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    history = log.read(log.round_log(round_dir))
+    verified_at = next(one["at"] for one in history if one["type"] == "verdict.recorded")
+    commissioned = next(one["at"] for one in history
+                        if one["type"] == "build.commissioned")
+    made = part(seen=seen_of("B1", first_commit_at=None))
+
+    found = cell_of(made, "commission", "B1")
+    assert (found["from_at"], found["done_at"]) == (verified_at, commissioned)
+    building = cell_of(made, "build", "B1")
+    assert (building["from_at"], building["done_at"]) == (commissioned, None)
+    assert cell_of(made, "retro")["from_at"] is None
+    closed = board.close_cell(made, board.Items())
+    assert (closed["from_at"], closed["done_at"]) == (None, None)
 
 
 def test_close_holds_the_operators_jobs_then_a_fix_owed(kit):
@@ -395,6 +429,62 @@ def test_a_stage_with_an_open_build_has_its_own_line(kit):
     assert found[1]["branch"] == "branch-b2"
 
 
+SESSION = "5f0c7b2e-0000-4000-8000-00000000c1a1"
+STARTED = {"harness": "claude", "session": SESSION, "act": "c" * 16, "sole": False}
+
+
+def test_a_line_and_its_step_s_record_carry_the_build_s_workers_and_start(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    append(round_dir, "build.commissioned", stage="B1", repo="kestrel", branch="branch-b1",
+           base=BASE, target="main", builder="builder-1", build="0123456789abcdef",
+           started_in=STARTED)
+    append(round_dir, "build.claimed", stage="B1", build="0123456789abcdef",
+           role="builder", harness="claude", session="other", act="1" * 16, sole=False)
+    append(round_dir, "act.agent", act="1" * 16, agent="sub-1")
+    made = part(seen=seen_of("B1"))
+    columns = board.columns([made.state.steps])
+    value = board.round_value(made, columns, board.Items(), step=None, counts={})
+    first = next(one for one in value["lines"] if one["stage"] == "B1")
+    assert [(one["role"], one["session"], one["agent"], one["known"], one["ended"])
+            for one in first["workers"]] == [("builder", "other", "sub-1", True, None)]
+    assert first["started_in"]["session"] == SESSION
+    assert first["started_in"]["known"] is False
+    assert value["started_in"] == first["started_in"]
+    other = next(one for one in value["lines"] if one["stage"] == "B2")
+    assert other["workers"] == [] and other["started_in"] is None
+    assert "1" * 16 not in repr(value) and "c" * 16 not in repr(value)
+    found = board.record(made, "check", "B1", board.Items())
+    assert found["workers"] == first["workers"]
+    assert found["started_in"] == first["started_in"]
+    assert board.record(made, "design", None, board.Items())["workers"] == []
+
+
+def test_a_claim_in_another_round_moves_a_worker_on_the_board(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir, "B1")
+    append(round_dir, "build.claimed", stage="B1", build="0123456789abcdef",
+           role="builder", harness="claude", session="other", act="1" * 16, sole=False)
+    append(round_dir, "act.agent", act="1" * 16, agent="sub-1")
+    made = part(seen=seen_of("B1"))
+    elsewhere = [{"v": 1, "n": 1, "at": "2999-01-01T00:00:00Z", "actor": "lead",
+                  "type": "build.commissioned", "stage": "B1", "build": "f" * 16},
+                 {"v": 1, "n": 2, "at": "2999-01-01T00:00:01Z", "actor": "lead",
+                  "type": "build.claimed", "stage": "B1", "build": "f" * 16,
+                  "role": "builder", "harness": "claude", "session": "other",
+                  "act": "2" * 16, "sole": False},
+                 {"v": 1, "n": 3, "at": "2999-01-01T00:00:02Z", "actor": "lead",
+                  "type": "act.agent", "act": "2" * 16, "agent": "sub-1"}]
+    from moxi_rounds import workers
+
+    known = workers.read({made.name: made.state.history, "kestrel/other": elsewhere})
+    found, _folds = board.lines(made, board.columns([made.state.steps]), board.Items(),
+                                known=known)
+    assert found[0]["workers"][0]["ended"] == {"why": "moved",
+                                               "at": "2999-01-01T00:00:01Z"}
+
+
 # -- groups ------------------------------------------------------------------------------
 
 def group_of(made, items=board.Items()):
@@ -442,9 +532,12 @@ def test_a_build_checked_and_verified_whose_finish_waits_is_stuck(kit):
     first = [one for one in made.every if one.stage == "B1" and not one.settled][0]
     assert (first.step, first.state) == ("finish", "waiting")
     assert group_of(made) == "stuck"
-    texts = [one["text"] for one in board.phrase(made, board.cells(made, board.Items()),
-                                                 board.Items())]
-    assert any(text.startswith("finish of B1 waits: ") for text in texts)
+    found = board.cells(made, board.Items())
+    phrase = board.phrase(made, found, board.Items())
+    assert any(one["text"].startswith("finish of B1 waits: ") for one in phrase)
+    assert "B1 waits" in [one["code"] for one in phrase]
+    assert "waits" in [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")]
 
 
 def test_a_failed_cell_is_stuck(kit):
@@ -466,6 +559,8 @@ def test_a_design_changed_since_its_version_was_frozen_is_stuck(kit):
     # B1's commission is still to come, and the moved design holds it.
     assert board.design_holds(made)
     assert group_of(made) == "stuck"
+    phrase = board.phrase(made, board.cells(made, board.Items()), board.Items())
+    assert "design changed" in [one["code"] for one in phrase]
 
 
 def test_a_design_changed_after_every_stage_was_commissioned_is_not_stuck_for_it(kit):
@@ -510,12 +605,81 @@ def test_the_phrase_puts_the_operators_items_then_what_went_wrong_then_what_move
     commission(round_dir, "B1")
     ran(round_dir, code=1)
     made = part(seen=seen_of("B1"))
-    items = board.Items(questions=("Q1", "Q2"), not_shown=("C1",), jobs=("B1.W1",))
+    items = board.Items(questions=("Q1", "Q2"), jobs=("B1.W1",))
     found = board.phrase(made, board.cells(made, items), items)
-    assert [(one["text"], one["weight"]) for one in found] == [
-        ("2 questions", "yours"), ("1 to read back", "yours"),
-        ("1 job for you", "yours"), ("check failed on B1", "bad"),
-        ("B2 ready to start (lead)", "moves")]
+    assert [(one["text"], one["code"], one["weight"]) for one in found] == [
+        ("2 questions", "2Q", "yours"), ("1 job for you", "1J", "yours"),
+        ("check failed on B1", "B1 check failed", "bad"),
+        ("B2 ready to start (lead)", "B2 start L", "moves")]
+
+
+def test_a_design_sent_back_has_its_short_code(kit):
+    round_dir = kit()
+    fold(round_dir, stage("B1"))
+    verdict(round_dir, "fold-first", kind='"design"', design=1)
+    made = part()
+    phrase = board.phrase(made, board.cells(made, board.Items()), board.Items())
+    assert "design back" in [one["code"] for one in phrase]
+
+
+def test_stage_lines_leave_the_stage_out_of_start_and_check_codes(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"))
+    made = part()
+    found = board.cells(made, board.Items())
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")] == ["start L"]
+    commission(round_dir, "B1")
+    made = part(seen=seen_of("B1"))
+    found = board.cells(made, board.Items())
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")] == ["check B"]
+
+
+def test_several_stages_ready_or_owing_checks_have_count_codes(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"), stage("B2"), stage("B3"))
+    made = part()
+    assert "3 start L" in [one["code"] for one in board.phrase(
+        made, board.cells(made, board.Items()), board.Items())]
+    for stage_id in ("B1", "B2", "B3"):
+        commission(round_dir, stage_id)
+    made = part(seen=seen_of("B1", "B2", "B3"))
+    assert "3 check" in [one["code"] for one in board.phrase(
+        made, board.cells(made, board.Items()), board.Items())]
+
+
+def test_a_build_verification_owed_uses_the_checker_letter(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    ran(round_dir)
+    made = part(seen=seen_of("B1"))
+    found = board.cells(made, board.Items())
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items())] == ["B1 verify C"]
+    assert [one["code"] for one in board.phrase(
+        made, found, board.Items(), stage="B1")] == ["verify C"]
+
+
+def test_every_operator_item_in_the_phrase_has_its_short_code(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1", round_="kestrel/a-child"))
+    made = part()
+    items = board.Items(questions=tuple(f"Q{n}" for n in range(21)),
+                        decisions=("B1.M1", "B1.M2"),
+                        jobs=tuple(f"B1.W{n}" for n in range(9)))
+    found = board.phrase(made, board.cells(made, items), items)
+    assert [(one["text"], one["code"]) for one in found] == [
+        ("21 questions", "21Q"), ("2 decisions", "2D"),
+        ("9 jobs for you", "9J")]
+
+
+@pytest.mark.parametrize(("role", "code"), [
+    ("lead", "L"), ("builder", "B"), ("checker", "C"), ("worker", "worker"),
+])
+def test_phrase_role_codes_use_letters_only_for_the_three_named_roles(role, code):
+    assert board._role_code(role) == code
 
 
 def test_a_round_with_nothing_owed_says_so(kit):
@@ -523,7 +687,7 @@ def test_a_round_with_nothing_owed_says_so(kit):
     verified(round_dir, stage("B1", round_="kestrel/a-child"))
     made = part()
     found = board.phrase(made, board.cells(made, board.Items()), board.Items())
-    assert found == [{"text": "nothing owed", "weight": "quiet"}]
+    assert found == [{"text": "nothing owed", "code": "-", "weight": "quiet"}]
 
 
 # -- records -----------------------------------------------------------------------------
@@ -585,6 +749,52 @@ def test_a_closed_round_s_card_is_read_from_its_log_alone(kit):
     assert made["ended"]["how"] == "closed"
     assert made["ends"] == [{"stage": "B1", "how": "landed"}]
     assert made["stages"] == {"finished": 1, "building": 0, "not_started": 0}
+    assert made["kept"] == 0
+
+
+def test_a_card_counts_what_the_finishes_left_and_the_strip_still_says_landed(kit):
+    round_dir = kit("fix")
+    append(round_dir, "stage.declared", id="B1", repo="kestrel", branch="branch-b1",
+           after=[])
+    commission(round_dir)
+    append(round_dir, "finish.action", stage="B1", tip=TIP, id="merge", kind="merge",
+           state="ok", landing="2" * 40, target_before=BASE,
+           kept={"where": "~/w/.finish-main", "why": "B3: it holds work"})
+    append(round_dir, "finish.done", stage="B1", tip=TIP)
+    append(round_dir, "finish.kept", stage="B1", tip=TIP, what="worktree",
+           where="~/w/branch-b1", why="B3: it holds work")
+    append(round_dir, "finish.kept", stage="B1", tip=TIP, what="branch",
+           where="branch-b1", why="its worktree was kept")
+    made = board.part(showing.show(ROUND, refresh=False), {})
+    assert board.card(made, board.Items())["kept"] == 3
+    assert [(one["act"], one["on"]) for one in board.strip([made])] == [
+        ("landed", {"step": "landed", "state": "done"})]
+
+
+def test_the_page_s_events_give_a_kept_worktree_as_the_place_it_names_here(
+        kit, monkeypatch, tmp_path):
+    home = tmp_path / "ann"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    round_dir = kit("fix")
+    append(round_dir, "stage.declared", id="B1", repo="kestrel", branch="branch-b1",
+           after=[])
+    commission(round_dir)
+    append(round_dir, "finish.action", stage="B1", tip=TIP, id="merge", kind="merge",
+           state="ok", landing="2" * 40, target_before=BASE,
+           kept={"where": "~" + os.sep + "checkout", "why": "B3: it holds work"})
+    append(round_dir, "finish.done", stage="B1", tip=TIP)
+    append(round_dir, "finish.kept", stage="B1", tip=TIP, what="worktree",
+           where="~" + os.sep + "worktree", why="B3: it holds work")
+    append(round_dir, "finish.kept", stage="B1", tip=TIP, what="branch",
+           where="branch-b1", why="its worktree was kept")
+    made = board.part(showing.show(ROUND, refresh=False), {})
+    found = [one["of"] for one in board.events_of(made, None, None)
+             if one["type"] in ("finish.action", "finish.kept")]
+    assert found == [
+        f"B1 merge: ok, landing {'2' * 12}, kept {home / 'checkout'}: B3: it holds work",
+        f"B1 worktree {home / 'worktree'}: B3: it holds work",
+        "B1 branch branch-b1: its worktree was kept"]
 
 
 # -- which step an event belongs to ------------------------------------------------------
@@ -608,6 +818,7 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
     ({"type": "finding.marked", "id": "B3.L2"}, ("verify-build", "B3")),
     ({"type": "wait.marked", "id": "B1.W1"}, ("close", None)),
     ({"type": "finish.done", "stage": "B1"}, ("finish", "B1")),
+    ({"type": "finish.kept", "stage": "B1"}, ("finish", "B1")),
     ({"type": "repair"}, (None, None)),
 ])
 def test_an_event_belongs_to_the_step_its_fields_say(event, expected):
@@ -657,7 +868,9 @@ def test_the_strip_holds_the_newest_acts_and_the_stage_as_it_reads_now(kit):
     made = part(seen=seen_of("B1", "B2"))
     found = board.strip([made], size=1)
     assert [(one["stage"], one["act"]) for one in found] == [("B1", "check passed")]
+    assert found[0]["on"] == {"step": "verify-build", "state": "ready"}
     assert found[0]["builder"] == "builder-1"
+    assert found[0]["workers"] == []
     assert [one["step_state"] for one in found[0]["cells"]][:2] == ["done", "done"]
     assert found[0]["steps"][:3] == ["commission", "build", "check"]
     assert len(found[0]["steps"]) == len(found[0]["cells"])
@@ -665,6 +878,31 @@ def test_the_strip_holds_the_newest_acts_and_the_stage_as_it_reads_now(kit):
     commissions = [event["n"] for event in made.state.history
                    if event["type"] == "build.commissioned"]
     assert [one["build"] for one in board.strip([made])] == commissions
+
+
+def test_the_strip_carries_the_exact_builds_workers(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    commissioned = next(one for one in board.acts(part())
+                        if one["build"].stage == "B1")["build"]
+    build = workers.build_id(showing.show(ROUND, refresh=False).state, commissioned)
+    append(round_dir, "build.claimed", stage="B1", build=build, role="builder",
+           harness="codex", session="session-1", act="a" * 16, sole=True)
+    append(round_dir, "act.agent", act="a" * 16, agent="thread-1")
+    [found] = board.strip([part()])
+    assert [(one["role"], one["harness"], one["session"], one["agent"],
+             one["known"], one["ended"]) for one in found["workers"]] == [
+        ("builder", "codex", "session-1", "thread-1", True, None)]
+
+
+def test_a_dropped_build_has_a_done_dropped_terminal_step_in_the_strip(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    append(round_dir, "build.dropped", stage="B1")
+    made = part()
+    assert board.strip([made])[0]["on"] == {"step": "dropped", "state": "done"}
 
 
 # -- the passage -------------------------------------------------------------------------
@@ -773,11 +1011,11 @@ def test_the_close_record_gives_what_the_close_waits_for_as_the_close_reads_it(k
 def test_the_operators_cells_count_what_waits_on_the_operator_for_the_round(kit):
     _kit_rounds(kit)
     waited = listing.waiting(refresh=False).data()
-    value = {"questions": waited["open"], "not_shown": waited["not_shown"],
-             "decisions": waited["decisions"], "waits": waited["waits"]}
+    value = {"questions": waited["open"], "decisions": waited["decisions"],
+             "waits": waited["waits"]}
     items = board.items_of(value, ROUND)
     made = part(seen=seen_of("B1"))
     yours = sum(one["count"] for one in board.cells(made, items).values()
                 if one["state"] == "yours")
-    assert yours == items.count == len(items.questions) + len(items.not_shown)
+    assert yours == items.count == len(items.questions)
     assert items.questions == ("Q1",)

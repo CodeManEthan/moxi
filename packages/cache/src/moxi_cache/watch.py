@@ -64,6 +64,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import harnesses as harness_table
 from moxi.config import Config, ConfigError
 from moxi.files import atomic_write
 from moxi_sessions.api import find
@@ -166,12 +167,9 @@ def run_agents(timeout: float = AGENTS_TIMEOUT):
 
 def sessions_dir(env=None) -> Path:
     """Claude Code's sessions folder, `${CLAUDE_CONFIG_DIR:-~/.claude}/sessions`."""
-    env = os.environ if env is None else env
-    config = env.get("CLAUDE_CONFIG_DIR")
-    if config:
-        return Path(config) / "sessions"
-    home = env.get("HOME") or str(Path.home())
-    return Path(home) / ".claude" / "sessions"
+    home = harness_table.own_dir("claude", env)
+    assert home is not None
+    return home / "sessions"
 
 
 def sessions_stamp(sessions_dir: Path):

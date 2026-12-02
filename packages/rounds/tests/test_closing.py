@@ -7,15 +7,15 @@ import json
 
 import pytest
 
+from moxi import times as moxi_times
 from moxi_rounds import (api, asking, closing, dropping, freezing, holds, log, numbers,
-                         opening, rendering, ruling, settling, state, verdicts)
+                         opening, rendering, ruling, settling, state, verdicts, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
 
 ROUND = "proj-a/a-round"
 ASKED = "Do agent-read times follow the settings?"
 PTR = "comms:1234567"
-SHOWN = "comms:1234599"
 
 FLOWS = """\
     [flows.paper]
@@ -166,9 +166,9 @@ def test_a_round_with_a_question_open_closes_on_the_ruling_that_answers_the_last
     verdict(round_dir)
     assert waits(round_dir) == ("question Q1, open", "question Q2, open")
 
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert status(round_dir) == "open"
-    rule("Q2", text="They do not.")
+    rule("Q2", text="They do not.", said="the operator's words")
 
     assert types(round_dir)[-2:] == ["ruling.recorded", "round.closed"]
     assert status(round_dir) == "closed"
@@ -182,7 +182,7 @@ def test_a_parked_question_keeps_a_round_open_until_it_is_ruled(round_dir):
     assert waits(round_dir) == ("question Q1, parked",)
     assert status(round_dir) == "open"
 
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert status(round_dir) == "closed"
 
 
@@ -271,7 +271,7 @@ def test_a_skip_of_the_retro_taken_back_keeps_the_round_open_again(opened, capsy
 
     assert waits(round_dir) == ("step retro, not-due", "question Q1, open")
     assert "step: retro, not-due\n" in run(capsys, "show", ROUND)
-    rule("Q1", text="They do.")
+    rule("Q1", text="They do.", said="the operator's words")
     assert status(round_dir) == "open"
 
 
@@ -382,7 +382,7 @@ def test_a_ratify_setting_of_off_or_a_skip_of_ratify_lets_an_unruled_major_past(
         write_config(FLOWS + '\n[defaults]\nratify = "off"\n')
         assert closing.waits(folded(round_dir), ratify="off") == ()
         # The next write reads the setting and closes the round.
-        rule(text="a placeholder ruling")
+        rule(text="a placeholder ruling", said="the operator's words")
     else:
         rule("skip:ratify")
     assert status(round_dir) == "closed"
@@ -548,7 +548,7 @@ def test_a_close_under_ratify_off_says_a_major_was_not_put_to_the_operator(
     ratify(write_config, "off")
     built(round_dir, decisions=[("M1", "major")])
 
-    printed = run(capsys, "rule", ROUND, "--text", "a placeholder ruling", "--record",
+    printed = run(capsys, "rule", ROUND, "--text", "a placeholder ruling", "--said", "the operator's words", "--record",
                   PTR)
 
     assert printed.splitlines()[-2:] == [
@@ -594,7 +594,7 @@ def test_the_ruling_that_answers_the_last_question_says_it_closed_the_round(
         "# A design\n\n```toml rounds\n" + question("Q1", blocks='"none"')
         + "\n```\n", encoding="utf-8")
     assert CLOSED_LINE not in run(capsys, "fold", ROUND).splitlines()
-    assert run(capsys, "rule", ROUND, "Q1", "--text", "They do.", "--record",
+    assert run(capsys, "rule", ROUND, "Q1", "--text", "They do.", "--said", "the operator's words", "--record",
                PTR).splitlines()[-1] == CLOSED_LINE
 
 
@@ -672,9 +672,9 @@ def test_a_close_that_failed_is_reported_and_made_by_the_next_write(
     assert ("close waits for: nothing; the next write to the round closes it\n"
             in run(capsys, "show", ROUND))
 
-    run(capsys, "mark", ROUND, made.id, "--shown", "--record", SHOWN)
+    rule(text="Another ruling.", said="the operator's words")
 
-    assert types(round_dir)[-3:] == ["ruling.recorded", "ruling.shown", "round.closed"]
+    assert types(round_dir)[-3:] == ["ruling.recorded", "ruling.recorded", "round.closed"]
     assert status(round_dir) == "closed"
 
 
@@ -689,7 +689,7 @@ def test_a_verb_stopped_before_the_close_leaves_it_to_the_next_write(
             rule("skip:verify-design")
     assert types(round_dir)[-1] == "ruling.recorded" and status(round_dir) == "open"
 
-    run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    rule(text="Another ruling.", said="the operator's words")
 
     assert types(round_dir)[-1] == "round.closed"
 
@@ -702,16 +702,14 @@ def test_a_write_that_appends_nothing_still_makes_a_close_that_stopped_short(
             raise OSError("no room")
         patched.setattr(closing, "entry", fails)
         rule("skip:verify-design")
-        run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
-    assert types(round_dir)[-1] == "ruling.shown" and status(round_dir) == "open"
+        rule(text="Another ruling.", said="the operator's words")
+    assert types(round_dir)[-1] == "ruling.recorded" and status(round_dir) == "open"
     before = len(events(round_dir))
 
-    # The ruling is marked as shown already, so this verb has nothing of its own to
-    # record.
-    printed = run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    where = write.Where("proj-a", round_dir.parent, "a-round")
+    write.record(where, by="planner", event=lambda view, result: None)
 
     assert types(round_dir)[before:] == ["round.closed"]
-    assert printed.splitlines()[-1] == CLOSED_LINE
 
 
 def test_every_step_of_the_flow_keeps_a_round_open_not_only_the_design_s(
@@ -744,16 +742,16 @@ def test_a_closed_round_takes_no_new_work(closed):
     with pytest.raises(Refused):
         fold(closed)
     with pytest.raises(Refused):
-        rule(text="A new ruling.")
+        rule(text="A new ruling.", said="the operator's words")
     with pytest.raises(Refused):
         dropping.drop(ROUND, by="operator", record=PTR, run_by="planner")
 
 
 def test_a_write_to_a_closed_round_does_not_close_it_again(closed, capsys):
-    run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    rule("revoke:C1")
 
     assert types(closed).count("round.closed") == 1
-    assert types(closed)[-1] == "ruling.shown"
+    assert types(closed)[-1] == "ruling.recorded"
     assert status(closed) == "closed"
 
 
@@ -764,7 +762,7 @@ def test_a_dropped_round_is_not_closed_by_a_later_write(round_dir, monkeypatch, 
         rule("skip:verify-design")
         dropping.drop(ROUND, by="operator", record=PTR, run_by="planner")
 
-    run(capsys, "mark", ROUND, "C1", "--shown", "--record", SHOWN)
+    rule("revoke:C1")
 
     assert "round.closed" not in types(round_dir)
     assert status(round_dir) == "dropped"
@@ -777,7 +775,7 @@ def test_a_closed_round_is_shown_as_closed_with_when(closed, capsys):
     found = json.loads(run(capsys, "show", ROUND, "--json"))
 
     assert shown.splitlines()[0].startswith(f"round {ROUND}   closed   flow paper ")
-    assert f"ended: closed at {at}\n" in shown
+    assert f"ended: closed at {moxi_times.moment(at)}\n" in shown
     assert "close waits for" not in shown and "step:" not in shown
     assert found["status"] == "closed" and found["close"] is None
     assert found["step"] is None
@@ -794,7 +792,7 @@ def test_a_closed_round_is_listed_with_the_ended_ones(closed, capsys):
 
     assert run(capsys, "list") == "no round is open\n"
     listed = run(capsys, "list", "--closed")
-    assert listed.startswith(f"{ROUND}   closed at {at}   flow paper   ")
+    assert listed.startswith(f"{ROUND}   closed at {moxi_times.moment(at)}   flow paper   ")
     assert " by " not in listed and "record" not in listed
     assert api.rounds()["rounds"] == []
     (found,) = api.rounds(status="closed")["rounds"]

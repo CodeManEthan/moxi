@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import shutil
 
+from conftest import git
+
 from moxi_publishing import cli, flag
 
 
@@ -79,3 +81,23 @@ def test_list_shows_a_repo_left_out_of_project_add(repo, names, capsys):
     assert cli.main(["list"]) == 0
     assert ("  public: no; clean history: no; push approval: main; project add: left out"
             in capsys.readouterr().out)
+
+
+def test_list_shows_a_full_scan_owed(repo, names, template, tmp_path, capsys):
+    from moxi_secrets import names_fingerprint
+
+    from moxi_publishing import clean
+
+    private = tmp_path / "proj-b"
+    shutil.copytree(template, private)
+    clean.enable(private)
+    flag.enable(repo)
+    assert cli.main(["list", "--json"]) == 0
+    by_root = {r["root"]: r for r in json.loads(capsys.readouterr().out)}
+    assert by_root[str(repo)]["full_scan_owed"] is True
+    assert by_root[str(private)]["full_scan_owed"] is False
+    assert cli.main(["list"]) == 0
+    assert "  full scan owed at the next push" in capsys.readouterr().out
+    git(repo, "config", "moxi-publishing.main.names-scanned", names_fingerprint())
+    assert cli.main(["list"]) == 0
+    assert "full scan owed" not in capsys.readouterr().out

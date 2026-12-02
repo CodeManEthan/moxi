@@ -4,9 +4,10 @@
 // words the page shows, or null when the answer does not carry its fact: the view
 // places what it is given and decides nothing.
 
-import { dayPart, LOCAL, seconds, whenWord } from "./days.ts";
+import { dayPart, seconds, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { Limits, Window } from "./feed.ts";
+import { LIMIT_HARNESSES } from "./harnesses.ts";
 
 /** The thin line beside a row's percent. */
 export interface LimitMeter {
@@ -82,13 +83,19 @@ const WEEK = 10_080;
 const MAIN: Record<string, string> = { claude: "plan", codex: "codex" };
 const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 /** The order of groups in which no row fills early; any other harness follows. */
-const ORDER = ["claude", "codex"];
+const ORDER = LIMIT_HARNESSES;
+const NOT_REPORTED = "not reported since the last reading: newer readings of this limit name no such window";
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** A harness as the page names it. */
 export function harnessName(harness: string): string {
   return NAMES[harness] ?? capital(harness);
+}
+
+/** Whether a window is its harness's main limit, the one every request counts toward. */
+export function isMain(row: Pick<Window, "harness" | "limit_id">): boolean {
+  return MAIN[row.harness] === row.limit_id;
 }
 
 /** A window's label: its length for the two plan windows, with the limit's name after
@@ -121,6 +128,7 @@ interface Drawn {
   observed: number | null;
   full: number | null;
   resets: number | null;
+  notReported: boolean;
   place: number;
 }
 
@@ -130,6 +138,8 @@ function drawn(source: Window, place: number, now: number, today: string | null,
   const resets = seconds(source.resets_at);
   const full = fresh ? seconds(source.full_at) : null;
   const opened = seconds(source.opened);
+  const observed = seconds(source.seen_at) ?? seconds(source.observed_at);
+  const notReported = !fresh && source.reason === NOT_REPORTED;
   const minutes = source.window_minutes;
   const share = fresh ? source.used_percent : null;
   const used = share === null ? null : `${percentWords(share)} used`;
@@ -151,11 +161,12 @@ function drawn(source: Window, place: number, now: number, today: string | null,
     meter,
     fills: full === null ? null : `fills ${whenWord(full, today, clock)}`,
     resets: fresh ? (resets === null ? null : `resets ${whenWord(resets, today, clock)}`)
+      : notReported ? (observed === null ? "not reported" : `not reported since ${whenWord(observed, today, clock)}`)
       : resets === null ? "reset" : `reset ${whenWord(resets, today, clock)}`,
     read: null,
     route: fresh && minutes !== null ? limitRoute(source.harness, source.limit_id, minutes) : null,
   };
-  return { row, harness: source.harness, observed: seconds(source.observed_at), full, resets, place };
+  return { row, harness: source.harness, observed, full, resets, notReported, place };
 }
 
 const soonest = (rows: Drawn[]): number =>
@@ -195,7 +206,7 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
   const full = first.full as number;
   const day = dayPart(full, today, clock);
   const lead = `${harnessName(first.harness)}'s ${inSentence(first.row.label)} limit fills `
-    + `${day === null ? "" : `${day} `}at ${clock.time(full)}`;
+    + `${day === null ? "" : `${day} `}at ${clock.clock(full)}`;
   const span = first.resets === null ? null : spanWords(first.resets - full);
   const before = span === null ? null : `${span} before it resets`;
   let more: string | null = null;
@@ -204,7 +215,7 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
     more = `${whose}${inSentence(second.row.label)} fills ${whenWord(second.full as number, today, clock)}`;
   } else if (early.length > 2) {
     const next = second.full as number;
-    const when = dayPart(next, today, clock) === null ? `at ${clock.time(next)}` : whenWord(next, today, clock);
+    const when = dayPart(next, today, clock) === null ? `at ${clock.clock(next)}` : whenWord(next, today, clock);
     more = `${early.length - 1} more fill early, the next ${when}`;
   }
   const text = `${lead}${before === null ? "" : `, ${before}`}${more === null ? "" : ` · ${more}`}`;
@@ -220,7 +231,7 @@ function warning(early: Drawn[], today: string | null, clock: Clock): Warning | 
  *   nothing fills early follow as Claude, then Codex.
  * - Days are worded against the answer's `today`.
  */
-export function limitsModel(limits: Limits | null, now: number, clock: Clock = LOCAL): LimitsModel {
+export function limitsModel(limits: Limits | null, now: number, clock: Clock ): LimitsModel {
   if (limits === null) return { warning: null, groups: [] };
   const today = limits.today;
   const all = limits.rows.map((row, place) => drawn(row, place, now, today, clock))
@@ -244,7 +255,7 @@ export function limitsModel(limits: Limits | null, now: number, clock: Clock = L
         read: heading,
         rows: rows.map((item) => {
           const own = item.observed === null ? null : read(item.observed);
-          return { ...item.row, read: own === heading ? null : own };
+          return { ...item.row, read: item.notReported || own === heading ? null : own };
         }),
       };
     }),

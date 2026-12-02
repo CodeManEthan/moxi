@@ -1,0 +1,511 @@
+"""The run queue's rotation entries: which harnesses take queued work, and on what terms.
+
+A rotation entry is a `[rotation.NAME]` table of the launcher's `presets.toml`, beside
+the seats, the project presets and `[defaults]`:
+
+    [rotation.codex]
+    preset = "project.codex-queue"   # the preset each run on this entry starts from
+    off_posture = true               # the preset's posture rows differ from [defaults]
+    max_running = 1
+    accepts = ["build", "check", "recheck", "draft", "bookkeeping", "trial", "command"]
+
+    [rotation.codex.limit]           # the limit rule: its keys and shape are usage's
+    marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
+    wrap_marks = [{ window = "5h", percent = 92 }]
+
+The keys (`KEYS`): `harness` (default the entry's name), `in_rotation` (true), `preset`
+(`seat.NAME` or `project.NAME`), `off_posture` (false), `max_running` (1 to 20, default
+1), `accepts` (the work names it is given; every work when absent), `target` (`headless`
+or `slot`, default `headless`), `wall_clock_s` (how long one run on the entry may last
+from its harness's start before its waiter ends it, in seconds, 60 to 86400, default 14400;
+every queued run has a bound, and a job's `--wall-clock-s` replaces it) and `limit` (the
+limit rule, passed to usage unchanged; none means always room). The entries' order is the file's: a job naming no harness goes
+to the first that can take it. Moxi ships no entry.
+
+`check(presets)` checks every entry and `check_entry` one; each problem is a
+`presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work.
+`save` and `remove` write one entry through the presets file's locked writer, keeping
+every other byte; `moxi launcher presets set|remove rotation NAME` runs them.
+
+A harness only a person may start is refused by the code `person-only`, read from its
+catalog's `launched_by` and never from its name (`launched_by`).
+"""
+
+from __future__ import annotations
+
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from moxi import files
+from moxi.config import ConfigError
+
+from . import catalog, presets
+from .catalog import BadValue, Refused
+from .presets import ERROR, WARNING, Problem
+
+#: The work names Moxi ships; any other name is the person's own.
+WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command")
+#: A rotation entry's keys.
+KEYS = ("harness", "in_rotation", "preset", "off_posture", "max_running", "accepts",
+        "target", "wall_clock_s", "limit")
+#: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
+LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
+#: The targets a queued run may take.
+TARGETS = ("headless", "slot")
+MAX_RUNNING = (1, 20)
+#: The bounds of a queued run's wall clock, in seconds, and an entry's default.
+WALL_CLOCK_S = (60, 86400)
+WALL_CLOCK_DEFAULT_S = 14400
+#: A harness's `launched_by` that only a person may start.
+PERSON = "person"
+PERSON_ONLY = "person-only"
+PERSON_ONLY_WORDS = ("only a person may start {harness}: its catalog says launched_by = "
+                     "\"person\", so the queue never queues or launches it")
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One rotation entry as the file writes it, with each key's default filled in."""
+
+    name: str
+    harness: str
+    in_rotation: bool
+    preset: str | None
+    off_posture: bool
+    max_running: int
+    accepts: tuple[str, ...] | None
+    target: str
+    limit: Mapping[str, object] | None
+    values: Mapping[str, object]
+    wall_clock_s: int = WALL_CLOCK_DEFAULT_S
+
+    @property
+    def where(self) -> str:
+        return f"rotation.{self.name}"
+
+    @property
+    def has_rule(self) -> bool:
+        """Whether the limit is a rule: it has marks or wrap marks. No rule is room."""
+        limit = self.limit or {}
+        return bool(limit.get("marks")) or bool(limit.get("wrap_marks"))
+
+    def takes(self, work: str) -> bool:
+        return self.accepts is None or work in self.accepts
+
+    def as_json(self) -> dict:
+        return {"name": self.name, "harness": self.harness, "in_rotation": self.in_rotation,
+                "preset": self.preset, "off_posture": self.off_posture,
+                "max_running": self.max_running,
+                "accepts": list(self.accepts) if self.accepts is not None else None,
+                "target": self.target, "wall_clock_s": self.wall_clock_s,
+                "limit": dict(self.limit) if self.limit is not None else None}
+
+
+def entry(name: str, values: Mapping[str, object]) -> Entry:
+    """An entry from its table, each key's default filled in. Values are taken as they
+    are; `check_entry` says what is wrong with them."""
+    get = values.get
+    accepts = get("accepts")
+    limit = get("limit")
+    return Entry(name=name, harness=str(get("harness") or name),
+                 in_rotation=get("in_rotation", True) is not False,
+                 preset=get("preset") if isinstance(get("preset"), str) else None,
+                 off_posture=get("off_posture") is True,
+                 max_running=get("max_running") if isinstance(get("max_running"), int)
+                 and not isinstance(get("max_running"), bool) else 1,
+                 accepts=tuple(accepts) if isinstance(accepts, list) else None,
+                 target=get("target") if get("target") in TARGETS else "headless",
+                 limit=MappingProxyType(dict(limit)) if isinstance(limit, Mapping) else None,
+                 values=values,
+                 wall_clock_s=get("wall_clock_s") if wall_clock_ok(get("wall_clock_s"))
+                 else WALL_CLOCK_DEFAULT_S)
+
+
+def wall_clock_ok(value: object) -> bool:
+    """Whether `value` is a wall-clock bound: a whole number of seconds in range."""
+    low, high = WALL_CLOCK_S
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def entries(found: presets.Presets) -> list[Entry]:
+    """Every entry, in the file's order."""
+    return [entry(name, values) for name, values in found.rotation.items()]
+
+
+# -- the person-only fence --------------------------------------------------------------
+
+
+def launched_by(harness: str) -> str:
+    """Who may start `harness`, as its catalog says: `person`, or anyone. Read from the
+    catalog's `launched_by` (the module function when the catalog offers one, else the
+    loaded catalog's field); a catalog that says nothing is anyone's."""
+    reader = getattr(catalog, "launched_by", None)
+    if callable(reader):
+        return str(reader(harness) or "anyone")
+    try:
+        loaded = catalog.load(harness)
+    except ValueError:
+        return "anyone"
+    return str(getattr(loaded, "launched_by", None) or "anyone")
+
+
+def person_only(harness: str) -> bool:
+    return launched_by(harness) == PERSON
+
+
+class PersonOnly(Refused):
+    """A rotation entry or queued job names a harness only a person may start."""
+
+    code = PERSON_ONLY
+
+    def __init__(self, harness: str) -> None:
+        super().__init__("harness", PERSON_ONLY_WORDS.format(harness=harness),
+                         "start it yourself with moxi launcher run in your own terminal")
+
+
+# -- checking ---------------------------------------------------------------------------
+
+
+Checker = Callable[[str, Mapping[str, object]], list[str]]
+
+
+def check(found: presets.Presets | None = None, *, env: Mapping[str, str] | None = None,
+          check_rule: Checker | None = None,
+          available: Callable[[str], bool] | None = None) -> list[Problem]:
+    """Every entry's problems, in file order. `check_rule` is usage's check of a limit
+    rule, `check_rule(harness, rule) -> list[str]`; None leaves the rule unchecked."""
+    found = found if found is not None else presets.read(env=env)
+    out: list[Problem] = []
+    for item in entries(found):
+        out += check_entry(item, found, check_rule=check_rule, available=available)
+    return out
+
+
+def check_entry(item: Entry, found: presets.Presets, *,
+                check_rule: Checker | None = None,
+                available: Callable[[str], bool] | None = None) -> list[Problem]:
+    """One entry's problems: an unknown key, a harness the catalog lacks
+    (`unknown-harness`), a person-only harness (`person-only`), a preset that is missing
+    or of another harness, a preset whose posture rows differ from `[defaults]` without
+    `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
+    what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
+    (usage missing) gives the warning `usage-missing`, any other raise `usage-error`."""
+    where, values = item.where, item.values
+    out: list[Problem] = []
+
+    def bad(key: str | None, problem: str, hint: str, code: str = "bad-value",
+            level: str = ERROR) -> None:
+        out.append(Problem(where, key, problem, hint, code, level))
+
+    for key in values:
+        if key not in KEYS:
+            bad(key, f"{key} is not a rotation entry's key",
+                f"the keys are {', '.join(KEYS)}", "unknown-key")
+    harness = values.get("harness", item.name)
+    if not isinstance(harness, str) or harness not in catalog.HARNESSES:
+        bad("harness" if "harness" in values else None,
+            f"no harness the catalog has is named {harness!r}",
+            f"name one of {', '.join(catalog.HARNESSES)} with harness = ...",
+            "unknown-harness")
+        harness = None
+    elif person_only(harness):
+        bad("harness" if "harness" in values else None,
+            PERSON_ONLY_WORDS.format(harness=harness),
+            "take the entry out with moxi launcher presets remove rotation " + item.name,
+            PERSON_ONLY)
+    for key in ("in_rotation", "off_posture"):
+        if key in values and not isinstance(values[key], bool):
+            bad(key, f"{key} is {values[key]!r}, not true or false", f"write {key} = true")
+    if "max_running" in values:
+        value = values["max_running"]
+        low, high = MAX_RUNNING
+        if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+            bad("max_running", f"max_running is {value!r}, not a whole number from {low} "
+                f"to {high}", f"write max_running = {low}")
+    if "wall_clock_s" in values and not wall_clock_ok(values["wall_clock_s"]):
+        low, high = WALL_CLOCK_S
+        bad("wall_clock_s", f"wall_clock_s is {values['wall_clock_s']!r}, not a whole "
+            f"number of seconds from {low} to {high}",
+            f"write wall_clock_s = {WALL_CLOCK_DEFAULT_S}")
+    if "accepts" in values:
+        value = values["accepts"]
+        if (not isinstance(value, list) or not value
+                or not all(isinstance(w, str) and w.strip() for w in value)):
+            bad("accepts", f"accepts is {value!r}, not a list of work names",
+                f"write accepts = [\"{WORKS[1]}\", \"{WORKS[2]}\"]; the names Moxi ships "
+                f"are {', '.join(WORKS)}")
+    if "target" in values and values["target"] not in TARGETS:
+        bad("target", f"target is {values['target']!r}",
+            f"a queued run's target is {' or '.join(TARGETS)}")
+    if "preset" in values:
+        out += _preset_problems(item, found, harness)
+    limit_s = run_limit_of(item, found)
+    if limit_s is not None and item.wall_clock_s <= limit_s:
+        bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
+            f"the run limit its preset sets, run_limit_s {limit_s}",
+            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit",
+            WARNING)
+    if "limit" in values:
+        limit = values["limit"]
+        if not isinstance(limit, Mapping):
+            bad("limit", f"limit is {limit!r}, not a table",
+                f"write it as [rotation.{item.name}.limit] with marks, wrap_marks and "
+                "when_unknown")
+        else:
+            for key in limit:
+                if key not in LIMIT_KEYS:
+                    bad(f"limit.{key}", f"limit.{key} is not a limit rule's key",
+                        f"a rule's keys are {', '.join(LIMIT_KEYS)}", "unknown-key")
+            if check_rule is not None and harness is not None and item.has_rule:
+                try:
+                    found_problems = check_rule(harness, dict(limit))
+                except LookupError as exc:
+                    bad("limit", f"the limit rule can't be read: {exc}",
+                        "install moxi-usage; until then the entry has no room",
+                        "usage-missing", WARNING)
+                    found_problems = []
+                except Exception as exc:  # noqa: BLE001 -- usage's failure, said
+                    bad("limit", f"usage could not check the limit rule: {exc}",
+                        "until it can, the entry has no room", "usage-error", WARNING)
+                    found_problems = []
+                for problem in found_problems:
+                    bad("limit", problem, "correct the rule; usage reads each harness's "
+                        "windows", "bad-rule")
+    return out
+
+
+def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
+    """The run limit, `run_limit_s`, a run on `item` gets from its own preset, else from
+    `[defaults]`; None when neither sets a whole number."""
+    value = found.defaults.get("run_limit_s")
+    kind, _, name = (item.preset or "").partition(".")
+    held = found.table(kind).get(name) if kind in presets.KINDS and name else None
+    if held is not None and "run_limit_s" in held.values:
+        value = held.values["run_limit_s"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
+                     ) -> list[Problem]:
+    where, value = item.where, item.values["preset"]
+    kind, _, name = value.partition(".") if isinstance(value, str) else ("", "", "")
+    if kind not in presets.KINDS or not name:
+        return [Problem(where, "preset", f"preset is {value!r}",
+                        "name it as seat.NAME or project.NAME")]
+    held = found.table(kind).get(name)
+    if held is None:
+        return [Problem(where, "preset", f"no {kind} preset is named {name!r}",
+                        "moxi launcher presets list shows them", "no-preset")]
+    own = held.harness or found.defaults.get("harness") \
+        or catalog.launcher()["harness"].default
+    if harness is not None and own != harness:
+        return [Problem(where, "preset", f"preset {value} launches {own}, not {harness}",
+                        "name a preset of the entry's harness", "preset-harness")]
+    off = off_posture_rows(held, found.defaults, harness or str(own))
+    if off and not item.off_posture:
+        return [Problem(where, "preset", f"preset {value} sets posture row(s) "
+                        f"{', '.join(off)} other than [defaults]",
+                        "set off_posture = true on the entry to let its own preset do so",
+                        "off-posture-preset")]
+    return []
+
+
+def off_posture_rows(preset: presets.Preset, defaults: Mapping[str, object],
+                     harness: str) -> list[str]:
+    """The posture rows `preset` sets to a value other than its effective default (the
+    `[defaults]` value, else the catalog's)."""
+    out = []
+    for key, value in preset.values.items():
+        try:
+            row = catalog.row(harness, key)
+        except ValueError:
+            row = None
+        if row is None or not getattr(row, "posture", False):
+            continue
+        if value != defaults.get(key, row.default):
+            out.append(key)
+    return out
+
+
+# -- writing ----------------------------------------------------------------------------
+
+
+def parse_value(key: str, text: str) -> object:
+    """A `KEY=VALUE` word's value as its key's type: a bool, an int, a list (a TOML list,
+    or words split at commas), a string, or a limit key as TOML (`limit.marks='[...]'`)."""
+    if key in ("in_rotation", "off_posture"):
+        word = text.strip().lower()
+        if word in ("true", "yes", "1"):
+            return True
+        if word in ("false", "no", "0"):
+            return False
+        raise BadValue(key, f"{key} takes true or false, not {text!r}", f"give {key}=true")
+    if key in ("max_running", "wall_clock_s"):
+        try:
+            return int(text)
+        except ValueError:
+            raise BadValue(key, f"{key} takes a whole number, not {text!r}",
+                           f"give {key}={1 if key == 'max_running' else WALL_CLOCK_DEFAULT_S}"
+                           ) from None
+    if key == "accepts":
+        if text.lstrip().startswith("["):
+            return _toml(key, text)
+        return [word.strip() for word in text.split(",") if word.strip()]
+    if key.startswith("limit."):
+        inner = key.split(".", 1)[1]
+        if inner == "when_unknown" and not text.lstrip().startswith('"'):
+            return text.strip()
+        return _toml(key, text)
+    if key == "limit":
+        raise BadValue(key, "limit is set one key at a time",
+                       "give limit.marks='[...]', limit.wrap_marks='[...]' or "
+                       "limit.when_unknown=wait|go")
+    return text
+
+
+def _toml(key: str, text: str) -> object:
+    try:
+        return tomllib.loads(f"v = {text}")["v"]
+    except tomllib.TOMLDecodeError as exc:
+        raise BadValue(key, f"{key} is not a TOML value: {exc}",
+                       "give a TOML list such as '[{ window = \"5h\", percent = 90 }]'") \
+            from None
+
+
+@dataclass(frozen=True)
+class Saved:
+    entry: Entry
+    changed: bool
+    warnings: tuple[Problem, ...] = ()
+    is_new: bool = False
+
+
+def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *,
+         env: Mapping[str, str] | None = None, check_rule: Checker | None = None,
+         available: Callable[[str], bool] | None = None) -> Saved:
+    """Write `[rotation.NAME]`: the keys in `values` set (a `limit.KEY` sets that key of
+    the limit rule), those in `cleared` removed, every other byte of the file kept; the
+    entry is made when the file lacks it. The new entry is checked as `check_entry`
+    checks it; an error refuses the save (`presets.Unsaved`) with nothing written."""
+    if not presets._NAME.fullmatch(name):
+        raise BadValue(None, f"{name!r} is not an entry name",
+                       "use letters, digits, '.', '_' and '-'")
+    for key in [*values, *cleared]:
+        top = key.split(".", 1)[0]
+        if top not in KEYS:
+            raise BadValue(key, f"{key} is not a rotation entry's key",
+                           f"the keys are {', '.join(KEYS)}")
+    file = presets.path(env)
+    kept: list = []
+    try:
+        with files.edit_toml(file) as doc:
+            found = presets.read(file, env=env)
+            held = found.rotation.get(name)
+            new = {k: v for k, v in (held or {}).items()}
+            limit = dict(new.get("limit") or {}) if isinstance(new.get("limit"),
+                                                               Mapping) else None
+            typed: dict[str, object] = {}
+            for key, value in values.items():
+                if key.startswith("limit."):
+                    limit = dict(limit or {})
+                    limit[key.split(".", 1)[1]] = value
+                else:
+                    typed[key] = value
+            gone = []
+            for key in cleared:
+                if key.startswith("limit.") and limit is not None:
+                    limit.pop(key.split(".", 1)[1], None)
+                else:
+                    gone.append(key)
+            if limit is not None and (limit or "limit" in new):
+                if limit:
+                    typed["limit"] = limit
+                else:
+                    gone.append("limit")
+            new.update(typed)
+            for key in gone:
+                new.pop(key, None)
+            item = entry(name, MappingProxyType(new))
+            problems = check_entry(item, found, check_rule=check_rule, available=available)
+            if any(p.level == ERROR for p in problems):
+                raise presets.Unsaved(problems)
+            kept[:] = [item, problems, held is None]
+            if held is not None and dict(held) == new:
+                raise presets._Unchanged
+            if held is not None:
+                presets._edit_table(doc, "rotation", name, name, held,
+                                    {k: _inline(v) for k, v in typed.items()},
+                                    [k for k in gone if k in held])
+            else:
+                presets._add_table(doc, "rotation", name, None,
+                                   {k: _inline(v) for k, v in typed.items()}, [])
+    except presets._Unchanged:
+        return Saved(kept[0], changed=False, warnings=tuple(kept[1]))
+    except files.LockTimeout as exc:
+        raise presets.PresetsBusy(exc.holder) from None
+    except ValueError as exc:
+        if isinstance(exc, (Refused, ConfigError)):
+            raise
+        raise ConfigError(file, None, f"is not valid TOML ({exc})",
+                          "correct the file's TOML syntax") from None
+    return Saved(kept[0], changed=True, warnings=tuple(kept[1]), is_new=kept[2])
+
+
+def _inline(value: object) -> object:
+    """A limit rule as one inline table, so it stays on the entry's own lines."""
+    if isinstance(value, Mapping):
+        return files.toml_item(_plain(value), inline=True)
+    return value
+
+
+def _plain(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def remove(name: str, *, env: Mapping[str, str] | None = None) -> Entry:
+    """Take `[rotation.NAME]` out of the file whole, keeping every other byte."""
+    file = presets.path(env)
+    try:
+        with files.edit_toml(file) as doc:
+            found = presets.read(file, env=env)
+            held = found.rotation.get(name)
+            if held is None:
+                raise NoEntry(name)
+            presets._drop_table(doc, "rotation", name)
+    except files.LockTimeout as exc:
+        raise presets.PresetsBusy(exc.holder) from None
+    return entry(name, held)
+
+
+class NoEntry(Refused):
+    code = "no-entry"
+
+    def __init__(self, name: str) -> None:
+        super().__init__(None, f"no rotation entry is named {name!r}",
+                         "moxi launcher presets list shows the entries")
+
+
+def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
+    """One entry as `presets list` prints it."""
+    state = "in rotation" if item.in_rotation else "out of rotation"
+    if any(p.level == ERROR for p in problems):
+        state = "refused: " + next(p for p in problems if p.level == ERROR).code
+    accepts = ",".join(item.accepts) if item.accepts is not None else "any work"
+    rule = "rule" if item.has_rule else "no rule"
+    return (f"{item.where:<28} {item.harness:<8} {state}; {item.target}, max "
+            f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
+
+
+__all__ = ["KEYS", "LIMIT_KEYS", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
+           "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
+           "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
+           "line", "off_posture_rows", "parse_value", "person_only", "remove",
+           "run_limit_of", "save", "wall_clock_ok"]

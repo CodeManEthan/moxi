@@ -4,9 +4,13 @@
 // shared link does not carry.
 //
 //     /m/sessions/?folder=/work/atlas&harness=claude&when=7d&find=atlas&more=recent:1,earlier:2&program=2026-11-09:1
+//     /m/sessions/?project=atlas&harness=claude
 //
 // - The keys come in that order, and each is written only off its default, so one state
 //   has one address and nothing set is the bare route.
+// - `project` is a project's key, which the list takes where projects is installed and
+//   its filter line shows `Project`; there it takes no `folder`, and elsewhere no
+//   `project`, as neither filter could have been set.
 // - `when` is what was picked: `today`, `7d`, `30d`, or a range of days `a..b`, either end
 //   left open.
 // - `find` is the text as it was sent: trimmed, two characters or more, cut at 256.
@@ -19,7 +23,7 @@
 //
 // Every string here goes into the page as text.
 
-import { findSent, whenOf } from "./list.ts";
+import { findSent, projectOf, whenOf } from "./list.ts";
 import type { Filters, When } from "./list.ts";
 import { isHarness } from "./views.ts";
 
@@ -51,8 +55,11 @@ export interface ReadAddress extends Address {
   dropped: string[];
 }
 
+/** The longest project key the list's routes take, in characters. */
+export const PROJECT_MAX_CHARS = 256;
+
 /** The keys, in the order they are written. */
-export const KEYS = ["folder", "harness", "when", "find", "more", "program"] as const;
+export const KEYS = ["folder", "project", "harness", "when", "find", "more", "program"] as const;
 
 // -- days and groups ----------------------------------------------------------------------
 
@@ -128,6 +135,7 @@ export function addressText(address: Address): string {
   const { filters, depth } = address;
   const keys: [string, string | null][] = [
     ["folder", filters.folder !== null && filters.folder !== "" ? filters.folder : null],
+    ["project", projectOf(filters)],
     ["harness", filters.harness !== null && filters.harness !== "" ? filters.harness : null],
     ["when", whenText(filters.when)],
     ["find", findSent(filters.find)],
@@ -174,21 +182,23 @@ function readItems(key: "more" | "program", text: string, allowed: (group: strin
 
 /**
  * What the list takes from the query `search` (`location.search`, with or without its
- * `?`), and what it drops.
+ * `?`), and what it drops. `projects` says whether projects is installed, so the filter
+ * line shows `Project` in `Folder`'s place.
  *
- * A value the list's own controls could have set is taken: a folder as an absolute path,
- * one of the three harnesses, a `when` of its forms (`..` is any time), find as given,
- * since the field shows it as typed and sends what it sends. Everything else is dropped
- * and named as written: a key the list does not know, a key given twice, a value of none
- * of those forms, and a `more` or `program` item that does not parse, names a group not
- * allowed there or a group given twice (the good items beside it are kept). No count is
- * refused for its size.
+ * A value the list's own controls could have set is taken: a folder as an absolute path
+ * without projects, a project's key of up to 256 characters with it, one of the three
+ * harnesses, a `when` of its forms (`..` is any time), find as given, since the field
+ * shows it as typed and sends what it sends. Everything else is dropped and named as
+ * written: a key the list does not know, a key given twice, a value of none of those
+ * forms, a `folder` with projects and a `project` without it, and a `more` or `program`
+ * item that does not parse, names a group not allowed there or a group given twice (the
+ * good items beside it are kept). No count is refused for its size.
  */
-export function readAddress(search: string): ReadAddress {
+export function readAddress(search: string, { projects = false }: { projects?: boolean } = {}): ReadAddress {
   const params = [...new URLSearchParams(search)];
   const times = new Map<string, number>();
   for (const [key] of params) times.set(key, (times.get(key) ?? 0) + 1);
-  const filters: Filters = { folder: null, harness: null, when: { kind: "any" }, find: "" };
+  const filters: Filters = { folder: null, project: null, harness: null, when: { kind: "any" }, find: "" };
   let depth: Depth = NO_DEPTH;
   const dropped: string[] = [];
   for (const [key, value] of params) {
@@ -198,7 +208,10 @@ export function readAddress(search: string): ReadAddress {
       continue;
     }
     if (key === "folder") {
-      if (value.startsWith("/")) filters.folder = value;
+      if (!projects && value.startsWith("/")) filters.folder = value;
+      else dropped.push(named);
+    } else if (key === "project") {
+      if (projects && value !== "" && [...value].length <= PROJECT_MAX_CHARS) filters.project = value;
       else dropped.push(named);
     } else if (key === "harness") {
       if (isHarness(value)) filters.harness = value;

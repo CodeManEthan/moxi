@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  HERE, MARK_ATTRIBUTES, MARK_EVENT, MARK_FLAG_ATTRIBUTES, MARK_TEXT_ATTRIBUTES, RAIL_ATTRIBUTES, STATES, STATE_WORDS,
-  isMarkKey, markName, railLine, stateOf,
+  HERE, MARK_ATTRIBUTES, MARK_EVENT, MARK_FLAG_ATTRIBUTES, MARK_TEXT_ATTRIBUTES, MOTIONS, RAIL_ATTRIBUTES, STATES,
+  STATE_WORDS, isMarkKey, markName, motionOf, railLine, stateOf,
 } from "../src/rail-model.ts";
 
 /** The cells for a line written as one letter a cell: `s` a settled marker, `o` one not
@@ -16,11 +16,13 @@ const drawn = (text) => railLine(cells(text)).map(({ before, after }) =>
 /** A mark's name for `attrs`, a flag given as `""`. */
 const name = (attrs) => markName((key) => (key in attrs ? attrs[key] : null));
 
-test("a mark takes one of eight states and reads five text attributes and five flags", () => {
+test("a mark takes one of eight states and reads five text attributes and seven flags", () => {
   assert.deepEqual([...STATES], ["done", "none", "yours", "failed", "owed", "waiting", "todo", "child"]);
-  assert.deepEqual(Object.keys(STATE_WORDS), [...STATES]);
+  assert.deepEqual([...MOTIONS], ["moving", "stalled"]);
+  assert.deepEqual(Object.keys(STATE_WORDS), [...STATES, ...MOTIONS]);
+  assert.deepEqual([STATE_WORDS.moving, STATE_WORDS.stalled], ["moving", "stalled"]);
   assert.deepEqual([...MARK_TEXT_ATTRIBUTES], ["state", "word", "count", "label", "key"]);
-  assert.deepEqual([...MARK_FLAG_ATTRIBUTES], ["settled", "here", "open", "quiet", "wide"]);
+  assert.deepEqual([...MARK_FLAG_ATTRIBUTES], ["settled", "here", "open", "quiet", "wide", "moving", "stalled"]);
   assert.deepEqual(MARK_ATTRIBUTES, [...MARK_TEXT_ATTRIBUTES, ...MARK_FLAG_ATTRIBUTES]);
   assert.deepEqual(RAIL_ATTRIBUTES, ["size", "vertical"]);
   assert.equal(MARK_EVENT, "moxi-rail-mark");
@@ -83,6 +85,25 @@ test("with no label, a mark's name is its state in words, then its count and its
   assert.equal(name({ state: "none" }), "done, nothing owed");
   assert.equal(name({ state: "waiting", label: "  ", word: " " }), "waiting on something else first");
   for (const state of STATES) assert.equal(name({ state }), STATE_WORDS[state], state);
+});
+
+test("a mark's motion is stalled when it carries stalled, else moving when it carries moving", () => {
+  const motion = (flags) => motionOf((key) => flags.includes(key));
+  assert.equal(motion([]), null);
+  assert.equal(motion(["moving"]), "moving");
+  assert.equal(motion(["stalled"]), "stalled");
+  assert.equal(motion(["moving", "stalled"]), "stalled");
+  assert.equal(motion(["here", "settled"]), null);
+});
+
+test("a moving or stalled mark's name ends with its motion, after its label or its state words", () => {
+  assert.equal(name({ state: "owed", moving: "" }), "owed by an agent, moving");
+  assert.equal(name({ state: "owed", count: "2", word: "14m", stalled: "" }), "owed by an agent, 2, 14m, stalled");
+  assert.equal(name({ state: "owed", label: "check of B1: owed", moving: "" }), "check of B1: owed, moving");
+  assert.equal(name({ state: "owed", label: "check", moving: "", stalled: "" }), "check, stalled");
+  // A flag is on whatever its value.
+  assert.equal(name({ state: "waiting", moving: "false" }), "waiting on something else first, moving");
+  assert.equal(name({ moving: "", label: "check" }), null);
 });
 
 test("a mark with no state has no name, label or not", () => {

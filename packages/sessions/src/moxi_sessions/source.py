@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple
 
+from moxi import harnesses as harness_table
+
 from . import claude, codex
 from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN
 
@@ -344,6 +346,9 @@ def file_header(source: Source, handle: BinaryIO, end: int) -> Header:
 #: The config key that names each harness's root.
 ROOT_KEYS = {CLAUDE: "claude.projects", CODEX: "codex.sessions",
              OPENCODE: "opencode.database"}
+#: The built-in rows' home variables whose presence `root_origin` reports.
+CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
+CODEX_HOME_ENV = harness_table.built_in()["codex"].own_dir_env
 
 
 def _home(env: Mapping[str, str]) -> str:
@@ -365,9 +370,9 @@ def codex_root(env: Mapping[str, str] | None = None) -> Path:
         if configured is not None:
             return configured
         env = os.environ
-    home = _home(env)
-    base = env.get("CODEX_HOME")
-    return (_expand(base, home) if base else Path(home) / ".codex") / "sessions"
+    base = harness_table.own_dir(CODEX, env)
+    assert base is not None
+    return base / "sessions"
 
 
 def opencode_root(env: Mapping[str, str] | None = None) -> Path:
@@ -433,15 +438,15 @@ def root_origin(harness: str) -> RootOrigin:
     if settings[key] is not None:
         return RootOrigin(harness, path, "config", f"{key} in {settings.file}")
     if harness == CLAUDE:
-        if os.environ.get("CLAUDE_CONFIG_DIR"):
-            return RootOrigin(harness, path, "environment", "CLAUDE_CONFIG_DIR/projects")
+        if os.environ.get(CLAUDE_HOME_ENV):
+            return RootOrigin(harness, path, "environment", f"{CLAUDE_HOME_ENV}/projects")
         return RootOrigin(harness, path, "default",
-                          "~/.claude/projects (CLAUDE_CONFIG_DIR is unset)")
+                          f"~/.claude/projects ({CLAUDE_HOME_ENV} is unset)")
     if harness == CODEX:
-        if os.environ.get("CODEX_HOME"):
-            return RootOrigin(harness, path, "environment", "CODEX_HOME/sessions")
+        if os.environ.get(CODEX_HOME_ENV):
+            return RootOrigin(harness, path, "environment", f"{CODEX_HOME_ENV}/sessions")
         return RootOrigin(harness, path, "default",
-                          "~/.codex/sessions (CODEX_HOME is unset)")
+                          f"~/.codex/sessions ({CODEX_HOME_ENV} is unset)")
     if os.environ.get("XDG_DATA_HOME"):
         return RootOrigin(harness, path, "environment",
                           "XDG_DATA_HOME/opencode/opencode.db")

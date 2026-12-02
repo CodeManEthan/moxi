@@ -18,11 +18,7 @@ Each file is written whole, in one step, after every write to the log it is made
 round has ended its numbers, after a write to its round, the two project files after a
 write to the project's log. Nothing reads one back.
 
-A note also says which of its round's rulings the operator has read back, and that is
-in the project's log. So a read-back, when it is recorded, writes again the note of
-every round of the project, open or ended, each under its round's lock. A round another
-process holds for longer than `NOTE_WAIT_S` is left to it and named as not written. A
-file is made from its logs alone, and a note also from its project's lead as the
+A file is made from its logs alone, and a note also from its project's lead as the
 projects record names it then, so a hand edit is lost at the next write, and the same
 logs give the same bytes: the only date in a file is that of the log's newest event. Someone's own notes on a round go in any other file of its folder, which nothing
 here touches.
@@ -31,12 +27,13 @@ A file that can't be written leaves the record as it is; the next write to the l
 writes the file again.
 
 What a file lists is what `showing` gives for the same state: the questions each with
-who asked it and when, the rulings each with its pointer, what it replaces or takes
-back, and whether the operator was shown it.
+who asked it and when, the rulings each with its pointer, the operator's words kept
+with it, the question or decision it answers with the option it chose, and what it
+replaces or takes back.
 
 **The register.** `rulings.md` holds the rulings of substance: the ones that say what is
-built. An act on the process (a parking, a withdrawal, a move, a taking back, a
-read-back) changes a record and is no entry; an entry that was taken back names the
+built. An act on the process (a parking, a withdrawal, a move or a taking back)
+changes a record and is no entry; an entry that was taken back names the
 ruling that did it. An entry that was replaced or taken back stays, marked.
 
 **A later kind of record** (a stage, a build, a waiting item) joins the note as a row
@@ -56,10 +53,10 @@ from pathlib import Path
 from moxi import files
 
 from . import questions as asked
-from . import closing, folders, leads, log, readback, ruling, showing, write
+from . import answering, closing, folders, leads, log, ruling, showing
 from . import numbers as counted
 from . import state as states
-from .errors import Locked, NoLog, RoundsError, UnfencedTest, Unreadable
+from .errors import RoundsError, UnfencedTest
 
 #: The names of the four files.
 NOTE_FILE = "round-note.md"
@@ -74,11 +71,6 @@ _STATES = (asked.OPEN, asked.PARKED, asked.LEFT, asked.RULED, asked.WITHDRAWN,
 #: A header value that reads as itself with no quotes around it.
 _PLAIN = re.compile(r"[A-Za-z][A-Za-z0-9._-]*")
 _NOT_TEXT = frozenset({"true", "false", "null", "yes", "no", "on", "off", "y", "n"})
-
-#: How long a read-back waits for the lock of each round whose note it writes again,
-#: in seconds. Short: the read-back holds the project's lock meanwhile, and a verb that
-#: holds a round and waits for the project would otherwise wait on it in turn.
-NOTE_WAIT_S = 2.0
 
 Closed = Callable[[str], bool]
 
@@ -95,9 +87,8 @@ class Part:
 # -- the write path's callback -----------------------------------------------------------
 
 def on_append(written) -> None:
-    """Write the generated files of the logs a write just touched, and after a
-    read-back the note of every other round of the project. Called by the write path
-    with its `Written`, the lock still held. It appends to no log.
+    """Write the generated files of the logs a write just touched. Called by the write
+    path with its `Written`, the lock still held. It appends to no log.
 
     Each file is tried whatever became of the one before it; the first failure is
     raised once all were tried."""
@@ -126,11 +117,6 @@ def on_append(written) -> None:
             where.project, written.project_events)))
         work.append(put(rounds_dir / QUESTIONS_FILE, lambda: questions(
             where.project, written.project_events)))
-    if _read_back(written.project_events[len(written.view.project_events):]):
-        # What each round's note says is shown has changed, in every round there is.
-        work += [lambda slug=slug: _note_again(where.project, rounds_dir, slug,
-                                               written.project_events)
-                 for slug in folders.slugs(rounds_dir) if slug != where.slug]
     failed = []
     for step in work:
         try:
@@ -143,39 +129,13 @@ def on_append(written) -> None:
         raise failed[0]
 
 
-def _read_back(appended: Iterable[dict]) -> bool:
-    """Whether any of the events just appended to a project's log is a read-back."""
-    return any(readback.read_back(one) is not None
-               for one in states.fold(appended).rulings)
-
-
-def _note_again(project: str, rounds_dir: Path, slug: str,
-                project_events: Iterable[dict]) -> None:
-    """Write the note of a round this write did not touch, from its log as it stands,
-    under the round's lock so that no verb on the round writes it meanwhile. A round
-    whose log is gone or can't be read is passed over: no note can be made from it,
-    and the doctor names it. Raises `Locked` for a round held past the wait."""
-    path = write.round_lock(project, slug)
-    try:
-        with files.lock(path, timeout_s=NOTE_WAIT_S):
-            try:
-                events = log.read_round(log.round_log(rounds_dir / slug))
-            except (NoLog, Unreadable):
-                return
-            files.atomic_write(rounds_dir / slug / NOTE_FILE,
-                               note(project, slug, events, project_events,
-                                    **_project_lead(project)), mode=0o644)
-    except files.LockTimeout as exc:
-        raise Locked(path, exc.holder, NOTE_WAIT_S) from None
-
-
 # -- a round's note ----------------------------------------------------------------------
 
 def note(project: str, slug: str, events: Iterable[dict],
          project_events: Iterable[dict] = (), *, on_closed: Closed | None = None,
          project_lead: str | None = None, lead_unknown: str | None = None) -> str:
     """The note of the round `<project>/<slug>`, as text: `events` is its whole log and
-    `project_events` its project's, which says what the operator has read back.
+    `project_events` its project's.
     `on_closed` answers whether a round, by name, is closed, for a parked question that
     waits for one; the logs answer when it is left out. `project_lead` is the lead the
     project's record names, which a round with no lead of its own reads, and
@@ -301,7 +261,8 @@ def _rulings(shown_as: dict) -> list[str]:
     for one in listed:
         said = one["rules"] if one["text"] is None else one["text"]
         lines += _item(f"{one['id']}: {said}")
-        for line in _ruling_facts(one, kind=True):
+        for line in [*answering.lines(one["said"], one["answers"]),
+                     *_ruling_facts(one, kind=True)]:
             lines += _item(line, indent="  ")
     return lines
 
@@ -309,7 +270,7 @@ def _rulings(shown_as: dict) -> list[str]:
 def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
     """What is said of one ruling under its sentence: its pointer, who recorded it and
     when, what it rules, replaces and takes back, what replaced it or took it back,
-    whether the operator was shown it, and why."""
+    and why."""
     said = [f"record: {one['record']}"]
     if kind:
         said.append(f"kind: {one['kind']}")
@@ -319,14 +280,6 @@ def _ruling_facts(one: dict, *, kind: bool) -> list[str]:
         ("scope", "scope"), ("supersedes", "replaces"), ("revokes", "takes back"),
         ("replaced_by", "replaced by"), ("revoked_by", "taken back by"))
         if one.get(key) is not None]
-    if one["shown_record"] is not None:
-        said.append(f"shown: {one['shown_record']}")
-    elif one["shown"]:
-        said.append(f"shown: read back through {one['read_back']}")
-    elif one["shown"] is None:
-        said.append("shown: not known")
-    else:
-        said.append("not shown")
     if one["reason"] is not None:
         said.append(f"reason: {one['reason']}")
     return said
@@ -499,15 +452,16 @@ def rulings(project: str, project_events: Iterable[dict]) -> str:
              "written again whole after every write to it. Edits to this file are "
              "lost.",
              "", f"# Rulings of {project}", "", count]
-    sentences = {question["id"]: question["text"] for question in shown_as["questions"]}
     for one in entries:
         marks = [f"{called} {one[key]}" for key, called in (
             ("replaced_by", "replaced by"), ("revoked_by", "taken back by"))
             if one[key] is not None]
         lines += ["", f"## {one['id']}{f' ({marks[0]})' if marks else ''}", "",
                   *_lines(one["rules"] if one["text"] is None else one["text"]), ""]
-        if one["rules"] in sentences:
-            lines += _item(f"answers {one['rules']}: {sentences[one['rules']]}")
+        for line in answering.lines(one["said"], one["answers"]):
+            lines += _item(line)
+        if one["answers"] is not None:
+            # The question it answers is named on its own line.
             one = {**one, "rules": None}
         # What replaced it or took it back is in its heading.
         for line in _ruling_facts({**one, "replaced_by": None, "revoked_by": None},
@@ -589,5 +543,5 @@ def _scope(scope: Iterable[dict]) -> list[str] | None:
             else str(one.get("repo")) for one in scope] or None
 
 
-__all__ = ["NOTE_FILE", "RETRO_FILE", "RULINGS_FILE", "QUESTIONS_FILE", "NOTE_WAIT_S",
-           "Part", "PARTS", "on_append", "note", "retro", "rulings", "questions"]
+__all__ = ["NOTE_FILE", "RETRO_FILE", "RULINGS_FILE", "QUESTIONS_FILE", "Part", "PARTS",
+           "on_append", "note", "retro", "rulings", "questions"]

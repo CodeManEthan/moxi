@@ -13,7 +13,7 @@ from pathlib import Path
 import loadout_kit as kit
 import pytest
 
-from moxi import modules, paths
+from moxi import config, modules, paths
 from moxi_loadout import gitpiece, harness_row, homes, install, ledger, pagejob, setup
 
 
@@ -147,6 +147,18 @@ def test_a_job_setting_opencode_config_dir_the_terminal_lacked_is_refused(
     assert f"OpenCode's home here is {tmp_path / 'elsewhere'}" in line
     assert "Take OPENCODE_CONFIG_DIR out of the browser shell's environment" in line
     assert ledger.read() == before
+
+
+def test_harness_home_labels_read_the_harness_table():
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    places = homes.places()
+    labels = places(os.environ)
+    assert {name for name in labels if name.endswith("'s home")} == {
+        "Claude Code's home", "Codex's home", "OpenCode's home"}
+    assert homes._harness_name("grok") == "Grok Build"
+    assert homes._harness_name("copilot") == "Copilot CLI"
+    assert homes._harness_name("unlisted") == "unlisted"
 
 
 def test_a_job_whose_path_has_no_git_is_refused_when_the_terminals_had_it(

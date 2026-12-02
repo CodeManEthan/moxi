@@ -19,18 +19,17 @@
 // Every string here goes into the page as text.
 
 import type { ApiResult } from "/m/ui/client.js";
+import type { Times } from "/m/ui/client.js";
 
 import type { ClockRow } from "./band.ts";
 import { costOf, ESTIMATE, IF_COLD_LABEL, ifColdWords, restCost, USAGE_LINK, usageRoute } from "./cost.ts";
 import type { Cost, Rates, UsageFacts } from "./cost.ts";
-import { caseOf, factOf, keepAliveOf, keepWarmLine, keepWarmOf, keepWarmStateOf, launchOf, leadOf, NO_PRESSES, UNLESS_KEPT,
-         whereText } from "./launched.ts";
-import type { KeepWarms, Launch, Launched, Presses } from "./launched.ts";
+import { caseOf, factOf, keepAliveOf, keepWarmLine, keepWarmStateOf, launchOf, leadOf, UNLESS_KEPT, whereText } from "./launched.ts";
+import type { KeepWarms, Launch, Launched } from "./launched.ts";
 import { parseClocks } from "./feed.ts";
 import type { Clocks, Failure } from "./feed.ts";
-import { folderWords, harnessWords, isDay, LOCAL, lifetimeWords, newestDay, sessionName, spanWords,
+import { folderWords, harnessWords, isDay, lifetimeWords, newestDay, sessionName, setHarnessWords, spanWords,
          whenWord } from "./words.ts";
-import type { Clock } from "./words.ts";
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
@@ -46,7 +45,7 @@ export interface WatchReading {
 
 /** `/api/clocks` (without `now`) and the topic `clocks`, as the page reads them. */
 export interface PageClocks extends Clocks {
-  /** The page server's local date, `YYYY-MM-DD`; null when the answer carried none. */
+  /** The page server's date in the shown zone, `YYYY-MM-DD`; null when the answer carried none. */
   today: string | null;
   reading: WatchReading | null;
 }
@@ -65,6 +64,7 @@ export function parsePageClocks(data: unknown): PageClocks | null {
   const value = parseClocks(data);
   if (value === null) return null;
   const { today, reading } = data as Record<string, unknown>;
+  setHarnessWords((data as Record<string, unknown>).harness_names);
   return {
     ...value,
     today: isDay(today) ? today : null,
@@ -238,8 +238,8 @@ export interface WatcherRow {
 }
 
 /** The Watcher row for an outcome; null when the reading is fresh. */
-export function watcherRow(found: Watching, today: string | null, clock: Clock = LOCAL): WatcherRow | null {
-  const when = (at: number): string => whenWord(at, today, clock);
+export function watcherRow(found: Watching, today: string | null, times: Times): WatcherRow | null {
+  const when = (at: number): string => whenWord(at, today, times);
   switch (found.outcome) {
     case "fresh":
       return null;
@@ -467,14 +467,8 @@ export interface RowModel {
   lead: string | null;
   /** Line two's last phrase: what going cold costs. */
   tail: string | null;
-  /** The running launch's request id, which a press of `Keep warm` posts. */
+  /** The running launch's request id, the row's `data-request`. */
   request: string | null;
-  /** `Keep warm`'s title where the act is drawn; null where it is not. */
-  keepWarm: string | null;
-  /** A press of `Keep warm` waits for its answer: the act is disabled. */
-  pressing: boolean;
-  /** The dim third line: a refused press's words. */
-  note: string | null;
   open: boolean;
 }
 
@@ -552,7 +546,7 @@ export interface PageInput {
   untimedShown: boolean;
   /** What launcher and usage say, where they are installed. */
   others?: Others;
-  clock?: Clock;
+  times: Times;
 }
 
 /** What other modules say of the rows: each null where the module is not installed or its
@@ -562,13 +556,10 @@ export interface Others {
   keepWarms: KeepWarms | null;
   /** usage's facts of a record by its key, and the prices; null without usage. */
   usage: { facts: (key: string) => UsageFacts | null; rates: Rates | null } | null;
-  presses: Presses;
-  /** At the desk, where `Keep warm` may be pressed. */
-  desk: boolean;
 }
 
 /** Nothing from another module. */
-export const NO_OTHERS: Others = { launched: null, keepWarms: null, usage: null, presses: NO_PRESSES, desk: true };
+export const NO_OTHERS: Others = { launched: null, keepWarms: null, usage: null };
 
 /** The running launch of a row whose cache is warm by its record, where launcher says it
  * waits: launcher's case is only taken while cache's own clock still counts it warm. */
@@ -619,9 +610,9 @@ export function todayOf(kept: Kept | null, names: NamesAnswer | null): string | 
  * it, so it is not going cold either.
  */
 export function rowModel(row: ClockRow, now: number, names: Map<string, NameItem>, today: string | null,
-                         open: boolean, clock: Clock = LOCAL, others: Others = NO_OTHERS): RowModel {
+                         open: boolean, times: Times, others: Others = NO_OTHERS): RowModel {
   const naming = namingOf(row, names);
-  let { name, where } = sessionName(naming, today, clock);
+  let { name, where } = sessionName(naming, today, times);
   const launch = launchOf(others.launched, keyOf(row));
   if (launch !== null) {
     const typed = typeof naming.name === "string" ? naming.name.replace(/\s+/g, " ").trim() : "";
@@ -630,27 +621,24 @@ export function rowModel(row: ClockRow, now: number, names: Map<string, NameItem
   }
   const request = launch?.request_id ?? null;
   const base = { key: keyOf(row), session: row.session, harness: row.harness, name, where, open, factHeavy: false,
-                 lead: null, tail: null, request, keepWarm: null, pressing: false,
-                 note: request !== null && others.desk ? others.presses.notes[request] ?? null : null };
+                 lead: null, tail: null, request };
   const cold = coldAt(row);
   if (cold === null) return { ...base, fact: untimedFact(row), code: row.code ?? null, rest: null };
-  const when = whenWord(cold, today, clock);
+  const when = whenWord(cold, today, times);
   const isNowCold = isCold(row, now);
   const est = launch?.cache?.estimated === true ? ", est." : "";
-  const rest = `last request ${whenWord(row.last_request as number, today, clock)}`;
+  const rest = `last request ${whenWord(row.last_request as number, today, times)}`;
   const cost = rowCost(row, others);
   const tail = cost === null ? null : restCost(cost, isNowCold);
-  const alive = launch === null || isNowCold ? null : keepAliveOf(launch, now, (at) => whenWord(at, today, clock));
+  const alive = launch === null || isNowCold ? null : keepAliveOf(launch, now, (at) => whenWord(at, today, times));
   const own = { ...base, fact: `${isNowCold ? "cold since" : "warm until"} ${when}${est}`, code: null, rest,
                 tail: alive ?? tail };
   const seat = warmCase(row, now, launch);
   if (seat === "ordinary") return own;
-  const said = factOf(launch as Launch, (at) => whenWord(at, today, clock));
+  const said = factOf(launch as Launch, (at) => whenWord(at, today, times));
   if (seat === "covered") return { ...own, fact: said?.text ?? own.fact, tail: alive };
   const fact = launch?.cache?.until != null && said !== null ? said.text : `goes cold at ${when}${est}`;
-  const keepWarm = keepWarmOf(launch as Launch, others.desk);
-  return { ...own, fact, factHeavy: true, lead: leadOf(launch as Launch), rest: null, keepWarm,
-           pressing: keepWarm !== null && request !== null && others.presses.waiting[request] !== undefined };
+  return { ...own, fact, factHeavy: true, lead: leadOf(launch as Launch), rest: null };
 }
 
 /**
@@ -663,8 +651,7 @@ export function rowModel(row: ClockRow, now: number, names: Map<string, NameItem
  * last evidence the page holds.
  */
 export function pageModel(input: PageInput): PageModel {
-  const { feed, kept, now, names, arrivals, nowMs, opened, untimedShown } = input;
-  const clock = input.clock ?? LOCAL;
+  const { feed, kept, now, names, arrivals, nowMs, opened, untimedShown, times } = input;
   const others = input.others ?? NO_OTHERS;
   const last = lastLines(feed, names);
   const none = { waiting: null, watcher: null, groups: [], untimed: null, sentences: [], foot: null, last };
@@ -680,7 +667,7 @@ export function pageModel(input: PageInput): PageModel {
   const named = namesBy(names.answer);
   const sorted = sortRows(rows, now, (row) => isLoud(row, now, others.launched));
   const draw = (list: ClockRow[]): RowModel[] => list.filter((row) => arrivals.shown(keyOf(row), nowMs))
-    .map((row) => rowModel(row, now, named, today, opened.has(keyOf(row)), clock, others));
+    .map((row) => rowModel(row, now, named, today, opened.has(keyOf(row)), times, others));
   const groups: GroupModel[] = [];
   if (sorted.warm.length) groups.push({ kind: "warm", label: `${sorted.warm.length} warm`, count: sorted.warm.length, rows: draw(sorted.warm) });
   if (sorted.cold.length) groups.push({ kind: "cold", label: `${sorted.cold.length} cold`, count: sorted.cold.length, rows: draw(sorted.cold) });
@@ -688,14 +675,14 @@ export function pageModel(input: PageInput): PageModel {
     line: `${sorted.untimed.length} with no cache reading`, count: sorted.untimed.length,
     act: untimedShown ? "Hide" : "Show", rows: untimedShown ? draw(sorted.untimed) : [],
   };
-  const page = { ...none, state: "up" as const, groups, untimed, watcher: watcherRow(found, today, clock) };
+  const page = { ...none, state: "up" as const, groups, untimed, watcher: watcherRow(found, today, times) };
   const timedCount = sorted.warm.length + sorted.cold.length;
   switch (found.outcome) {
     case "fresh":
       if (timedCount === 0 && sorted.untimed.every((row) => row.kind === "fresh" || row.kind === "no-cache")) {
         return { ...page, sentences: [EMPTY_LINE, CACHE_LINE] };
       }
-      return { ...page, foot: { reading: `Last reading ${whenWord(found.at as number, today, clock)}` } };
+      return { ...page, foot: { reading: `Last reading ${whenWord(found.at as number, today, times)}` } };
     case "no-reading":
       return { ...page, sentences: [CACHE_LINE] };
     default:
@@ -801,9 +788,9 @@ export const KEEP_WARM_LABEL = "Keep warm";
  * the model on the `Session` line.
  */
 export function openedModel(row: ClockRow, now: number, names: Map<string, NameItem>, home: string | null,
-                            model: ModelRead | null, today: string | null, clock: Clock = LOCAL,
+                            model: ModelRead | null, today: string | null, times: Times,
                             others: Others = NO_OTHERS): OpenedModel {
-  const exact = (at: number): string => whenWord(at, today, clock, { exact: true });
+  const exact = (at: number): string => whenWord(at, today, times, { exact: true });
   const lines: OpenedLine[] = [];
   const cold = coldAt(row);
   const launch = launchOf(others.launched, keyOf(row));
@@ -830,7 +817,7 @@ export function openedModel(row: ClockRow, now: number, names: Map<string, NameI
   else if (model?.state === "read" && model.model !== null) session.push({ text: model.model, dim: true });
   if (launch?.effort) session.push({ text: launch.effort, dim: true });
   if (item !== undefined && item.started !== null) {
-    session.push({ text: `started ${whenWord(item.started, today, clock, { named: true })}`, dim: true });
+    session.push({ text: `started ${whenWord(item.started, today, times, { named: true })}`, dim: true });
   }
   if (item !== undefined && item.folder !== null && item.folder !== "") {
     session.push({ text: folderWords(item.folder, home), dim: true });

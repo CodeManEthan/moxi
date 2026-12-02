@@ -1,0 +1,86 @@
+{
+  "about": "Slugs a new inbox folder takes, made by the box (place-model.ts inboxSlug) and checked by notes' slug rule: the web and the Python tests read this one file, so the two rules cannot drift apart.",
+  "valid": [
+    "2026-11-26",
+    "2026-11-26-compare-home-insurance",
+    "a",
+    "0",
+    "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "x-",
+    "9-9"
+  ],
+  "invalid": [
+    "",
+    "-a",
+    "A",
+    "a_b",
+    "a b",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "inbox/x",
+    "café",
+    ".hidden"
+  ],
+  "made": [
+    {
+      "brief": "Compare home insurance quotes for next year",
+      "date": "2026-11-26",
+      "taken": [],
+      "slug": "2026-11-26-compare-home-insurance"
+    },
+    {
+      "brief": "",
+      "date": "2026-11-26",
+      "taken": [],
+      "slug": "2026-11-26"
+    },
+    {
+      "brief": "   ",
+      "date": "2026-11-26",
+      "taken": [
+        "2026-11-26"
+      ],
+      "slug": "2026-11-26-2"
+    },
+    {
+      "brief": "Fix THE build!!",
+      "date": "2026-11-26",
+      "taken": [],
+      "slug": "2026-11-26-fix-the-build"
+    },
+    {
+      "brief": "Café   déjà-vu: notes",
+      "date": "2026-11-26",
+      "taken": [],
+      "slug": "2026-11-26-cafe-deja-vu"
+    },
+    {
+      "brief": "tax forms",
+      "date": "2026-11-26",
+      "taken": [
+        "2026-11-26-tax-forms",
+        "2026-11-26-tax-forms-2"
+      ],
+      "slug": "2026-11-26-tax-forms-3"
+    },
+    {
+      "brief": "日本語 only",
+      "date": "2026-11-26",
+      "taken": [],
+      "slug": "2026-11-26-only"
+    },
+    {
+      "brief": "Supercalifragilisticexpialidocious antidisestablishmentarianism pneumonoultramicroscopicsilicovolcanoconiosis",
+      "date": "2026-11-26",
+      "taken": [],
+      "slug": "2026-11-26-supercalifragilisticexpialidocious-antidisestablishm"
+    },
+    {
+      "brief": "Supercalifragilisticexpialidocious antidisestablishmentarianism pneumonoultramicroscopicsilicovolcanoconiosis",
+      "date": "2026-11-26",
+      "taken": [
+        "2026-11-26-supercalifragilisticexpialidocious-antidisestablishm"
+      ],
+      "slug": "2026-11-26-supercalifragilisticexpialidocious-antidisestablis-2"
+    }
+  ]
+}

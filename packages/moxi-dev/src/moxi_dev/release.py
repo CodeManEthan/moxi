@@ -12,9 +12,13 @@ It reads the root `pyproject.toml`'s workspace members and each member's own
    extra, admits that member's `version`, so the packages as they stand in the tree can
    be installed together.
 3. Each member declares `readme`, `license`, `requires-python`, `keywords`,
-   `classifiers` and `[project.urls]`; has a `CHANGELOG.md` whose first version heading
-   is its `version`, and which its sdist's `only-include`, when it sets one, names; and
-   its README links to nothing by a relative path, `](LICENSE)` included. PyPI shows
+   `classifiers` that name the three systems the full CI run covers, and
+   `[project.urls]`. A package that does not support all three may instead declare
+   `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
+   a `pointer` to the work that will end the exception; the check prints every such
+   package. Each member also has a `CHANGELOG.md` whose first version heading is its
+   `version`, and which its sdist's `only-include`, when it sets one, names; and its
+   README links to nothing by a relative path, `](LICENSE)` included. PyPI shows
    the README as the project's page, where a relative link leads nowhere. A link to a
    heading of the same page (`#...`) is let through. A link to a file in the repository
    (`<Repository URL>/blob/<ref>/<path>`) names the member's own release tag at its
@@ -48,6 +52,14 @@ CATALOGUE = Path("src") / "moxi" / "catalogue.toml"
 #: The entry point group a module announces itself in.
 GROUP = "moxi.modules"
 CHANGELOG = "CHANGELOG.md"
+CLASSIFIER_EXCEPTION = "operating-system-classifier-exception"
+CLASSIFIER_EXCEPTION_FIELD = f"tool.moxi-dev.{CLASSIFIER_EXCEPTION}"
+#: The operating-system classifiers every package carries, matching the full CI run.
+OPERATING_SYSTEM_CLASSIFIERS = (
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +74,13 @@ class Problem:
 
 
 @dataclass(frozen=True)
+class ClassifierException:
+    member: str
+    reason: str
+    pointer: str
+
+
+@dataclass(frozen=True)
 class _Member:
     name: str                 # as the root's `members` names it
     path: Path
@@ -69,17 +88,24 @@ class _Member:
     dist: str | None          # its project name, canonical
     version: Version | None
     sdist_only: object        # its sdist's `only-include`, or None when it sets none
+    classifier_exception: object
 
 
 def scan(root: Path) -> list[Problem]:
     """Every problem the release step finds in the workspace at `root`."""
+    problems, _ = audit(root)
+    return problems
+
+
+def audit(root: Path) -> tuple[list[Problem], list[ClassifierException]]:
+    """Release problems and the valid operating-system classifier exceptions."""
     try:
         data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
         names = data["tool"]["uv"]["workspace"]["members"]
     except (OSError, UnicodeDecodeError, KeyError, TypeError, tomllib.TOMLDecodeError) as exc:
-        return [Problem("pyproject.toml", "tool.uv.workspace.members",
-                        f"the workspace's members can't be read ({exc})",
-                        "name each package under [tool.uv.workspace] members")]
+        return ([Problem("pyproject.toml", "tool.uv.workspace.members",
+                         f"the workspace's members can't be read ({exc})",
+                         "name each package under [tool.uv.workspace] members")], [])
     problems: list[Problem] = []
     members = []
     for name in names:
@@ -88,10 +114,14 @@ def scan(root: Path) -> list[Problem]:
             members.append(member)
     problems += catalogue_problems(root, members)
     problems += requirement_problems(members)
+    exceptions = []
     for member in members:
-        problems += metadata_problems(member)
+        metadata, exception = _metadata(member)
+        problems += metadata
+        if exception is not None:
+            exceptions.append(exception)
     problems += readiness_problems(root)
-    return problems
+    return problems, exceptions
 
 
 def readiness_problems(root: Path) -> list[Problem]:
@@ -120,6 +150,7 @@ def _read_member(root: Path, name: str, problems: list[Problem]) -> _Member | No
     project = project if isinstance(project, dict) else {}
     sdist = _table(data, "tool", "hatch", "build", "targets", "sdist")
     sdist_only = sdist.get("only-include")
+    classifier_exception = _table(data, "tool", "moxi-dev").get(CLASSIFIER_EXCEPTION)
     dist = project.get("name")
     if not isinstance(dist, str):
         problems.append(Problem(name, "project.name", "missing",
@@ -138,7 +169,7 @@ def _read_member(root: Path, name: str, problems: list[Problem]) -> _Member | No
                                     "write a version such as 0.1.0"))
     return _Member(name, path, project,
                    canonicalize_name(dist) if isinstance(dist, str) else None, version,
-                   sdist_only)
+                   sdist_only, classifier_exception)
 
 
 def _table(data: dict, *keys: str) -> dict:
@@ -348,11 +379,44 @@ def _blob_refs(member: _Member, readme_file: str, text: str) -> list[Problem]:
 SDIST_ONLY = "tool.hatch.build.targets.sdist.only-include"
 
 
-def metadata_problems(member: _Member) -> list[Problem]:
+def _read_classifier_exception(
+        member: _Member) -> tuple[ClassifierException | None, list[Problem], bool]:
+    """A member's valid exception, its problems, and whether it declared one."""
+    raw = member.classifier_exception
+    if raw is None:
+        return None, [], False
+    dist = member.project.get("name", member.name)
+    if not isinstance(raw, dict):
+        return None, [Problem(
+            member.name, CLASSIFIER_EXCEPTION_FIELD, "is not a table",
+            f"make it a table with a one-line reason and a pointer to the work that "
+            f"ends {dist}'s exception")], True
+    problems = []
+    reason = raw.get("reason")
+    if not isinstance(reason, str) or not reason.strip() or "\n" in reason:
+        problems.append(Problem(
+            member.name, f"{CLASSIFIER_EXCEPTION_FIELD}.reason",
+            "missing or not a one-line string",
+            f"write a one-line reason for {dist}'s operating-system classifier exception"))
+    pointer = raw.get("pointer")
+    if not isinstance(pointer, str) or not pointer.strip() or "\n" in pointer:
+        problems.append(Problem(
+            member.name, f"{CLASSIFIER_EXCEPTION_FIELD}.pointer",
+            "missing or not a one-line string",
+            f"write the URL, round or issue name for work that ends {dist}'s "
+            "operating-system classifier exception"))
+    if problems:
+        return None, problems, True
+    return ClassifierException(member.name, reason.strip(), pointer.strip()), [], True
+
+
+def _metadata(member: _Member) -> tuple[list[Problem], ClassifierException | None]:
     """The member's readme, licence, Python floor, keywords, classifiers, URLs,
-    CHANGELOG and README links."""
+    classifier exception, CHANGELOG and README links."""
     project, name = member.project, member.name
     problems = []
+    exception, exception_problems, exception_declared = _read_classifier_exception(member)
+    problems += exception_problems
     readme = project.get("readme")
     if readme is None:
         problems.append(Problem(name, "project.readme", "missing",
@@ -370,11 +434,24 @@ def metadata_problems(member: _Member) -> list[Problem]:
         problems.append(Problem(name, "project.keywords", "missing",
                                 "add keywords: the words someone would search PyPI for "
                                 "to find the package"))
-    if not project.get("classifiers"):
+    classifiers = project.get("classifiers")
+    if not classifiers:
         problems.append(Problem(name, "project.classifiers", "missing",
                                 "add the base set the core declares (Development Status, "
                                 "Intended Audience, the Python versions CI runs, the "
-                                "operating systems the README claims) and one Topic"))
+                                "three operating systems the full CI run covers) and "
+                                "one Topic"))
+    else:
+        declared = {item for item in classifiers if isinstance(item, str)} \
+            if isinstance(classifiers, list) else set()
+        missing = [item for item in OPERATING_SYSTEM_CLASSIFIERS if item not in declared]
+        if missing and not exception_declared:
+            problems.append(Problem(
+                name, "project.classifiers",
+                "does not name every operating system the full CI run covers "
+                f"(missing {' and '.join(missing)})",
+                "add " + ", ".join(OPERATING_SYSTEM_CLASSIFIERS[:-1]) + " and "
+                + OPERATING_SYSTEM_CLASSIFIERS[-1]))
     if not project.get("urls"):
         problems.append(Problem(name, "project.urls", "missing",
                                 "add [project.urls] with Homepage, Repository and Issues"))
@@ -396,6 +473,12 @@ def metadata_problems(member: _Member) -> list[Problem]:
                     f"links to {target} by a relative path, which leads nowhere on PyPI",
                     f"link to {_absolute(member, target)} instead"))
             problems += _blob_refs(member, readme_file, text)
+    return problems, exception
+
+
+def metadata_problems(member: _Member) -> list[Problem]:
+    """The metadata problems for one member."""
+    problems, _ = _metadata(member)
     return problems
 
 

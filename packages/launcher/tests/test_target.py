@@ -203,6 +203,36 @@ def test_a_codex_host_endpoint_is_its_harness(conn):
     assert found.live and found.slot is None
 
 
+def test_a_codex_slot_waits_for_its_host_not_a_ready_ancestor():
+    ancestor = FakeSession(session_id="ancestor", pid=111)
+    child = FakeSession(session_id="thread-1", pid=777)
+
+    class NestedTurns:
+        def __init__(self):
+            self.looks = []
+
+        def wait_ready(self, *, session_id=None, pid=None, harness_pid=None, timeout_s):
+            if pid is not None:
+                return ancestor
+            assert (session_id, harness_pid, timeout_s) == (None, 777, 1)
+            self.looks.append(None)
+            self.looks.append(child)
+            return child
+
+    class Composition:
+        harness = "codex"
+        mode = "host"
+
+    class Launch:
+        composition = Composition()
+
+    turns = NestedTurns()
+    ready = targets._ready(turns, Launch(), None, 777)
+    assert ready is not None
+    assert ready(1) is child
+    assert turns.looks == [None, child]
+
+
 def test_turns_that_fails_or_is_missing_is_refused(conn, monkeypatch):
     launched(conn, endpoint=me())
     with pytest.raises(target.TurnsFailed) as caught:

@@ -44,7 +44,7 @@ from conftest import (assistant_line, cache_absent, cache_api, projects_root, pu
                       record_rows, send_turn, settle, store_rows, synced, wait_for_queue,
                       wait_until, write_transcript)
 
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, paths as core_paths
 from moxi_comms.store import books as books_mod
 from moxi_comms import cache, cli, machine_line, paths
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
@@ -493,15 +493,16 @@ def test_an_unbound_recipient_waits_and_is_told_what_releases_it(rig):
 
 
 def test_held_reads_the_cache_and_a_cold_recipient_waits_as_flagged(rig):
-    """`--held` reads the recipient's cache like any send: a cold read posts
-    and the message waits as flagged, with the `--held` NOTE and no `held:` line (the
-    flag, not the read, makes the row), so no usage run."""
+    """`--held` reads the recipient's cache like any send: a cold read posts and the
+    message waits as flagged (the flag, not the read, makes the row), with the cold
+    recipient's `held:` line and the `--held` NOTE."""
     s = shim(rig, SESS_A, age=9 * HOUR)
     code, out = send(rig, REVIEWER_Q, "later", "--held")
     assert code == 0, out
     (msg,) = posted(rig)
     assert cli.HELD_NOTE.format(name=REVIEWER_Q) in out.splitlines()
-    assert not any(line.startswith("held: ") for line in out.splitlines())
+    assert [line for line in out.splitlines() if line.startswith("held: ")] == [
+        out.splitlines()[1]], out
     assert wait_until(lambda: msg.id in held_of(rig))
     time.sleep(0.1)
     assert s.queue == []
@@ -1192,7 +1193,9 @@ def test_projects_root_comes_from_the_shims_own_env(monkeypatch, tmp_path):
     assert s.projects_root == str(tmp_path / "cfg" / "projects")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert cache.projects_root(os.environ) == str(tmp_path / "home" / ".claude" / "projects")
+    if core_paths._WINDOWS:
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    assert Path(cache.projects_root(os.environ)) == tmp_path / "home" / ".claude" / "projects"
 
 
 def test_with_cache_absent_the_shim_states_no_root(monkeypatch, tmp_path):

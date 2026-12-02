@@ -18,7 +18,7 @@ import pytest
 
 import moxi.modules
 import moxi.paths
-from moxi import files, proc, units
+from moxi import files, proc, terminal, units
 from moxi.units import _backend, _state
 from moxi.units._backend import Backend, RenderError, Schedule, Spec, UnitRef
 from moxi.units._fence import Fence
@@ -273,6 +273,14 @@ def args(root: ET.Element) -> list[str]:
 
 # -- rendering ---------------------------------------------------------------------------
 
+
+def test_task_xml_is_byte_identical_with_a_recorded_path(w, fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+    before = [w.backend.render(spec(kind))[0].files[0][1] for kind in ("daemon", "timer")]
+    terminal.write({"PATH": "/opt/a b/bin:/opt/50%/bin"})
+    after = [w.backend.render(spec(kind))[0].files[0][1] for kind in ("daemon", "timer")]
+    assert after == before
+
 def test_a_stop_process_daemon_tells_the_gate(w):
     _path, _text, root = render(w, spec(stop="process"))
     assert "--restart --runtime --stop process -- " in args(root)
@@ -345,6 +353,14 @@ def test_a_timer_every_repeats_from_a_fixed_start_with_the_gates_if(w):
 def test_an_interval_is_written_in_minutes_or_whole_hours(w, every, interval):
     _, _, root = render(w, spec("timer", schedule=Schedule(every=every)))
     assert root.find(".//t:Repetition/t:Interval", N).text == interval
+
+
+def test_a_timer_with_stop_process_lets_its_detached_children_leave_the_job(w):
+    _, _, root = render(w, spec("timer", stop="process"))
+    line = args(root)
+    assert "--stop process --" in line and "--restart" not in line
+    _, _, plain = render(w, spec("timer"))
+    assert "--stop" not in args(plain)
 
 
 def test_a_switchless_timer_runs_the_gate_without_if(w):

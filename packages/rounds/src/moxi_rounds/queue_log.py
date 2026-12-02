@@ -25,8 +25,10 @@ LANDED = "queue.landed"
 EJECTED = "queue.ejected"
 #: A member back to waiting in its place, its batch ended without it.
 REQUEUED = "queue.requeued"
+HELD = "queue.held"
+RELEASED = "queue.released"
 #: Every mirrored event.
-TYPES = (JOINED, LEFT, BATCHED, LANDED, EJECTED, REQUEUED)
+TYPES = (JOINED, LEFT, BATCHED, LANDED, EJECTED, REQUEUED, HELD, RELEASED)
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class Standing:
     def queued(self) -> bool:
         """Whether it is still in the queue: joined, in a batch, or back from one, not
         ended there."""
-        return self.last in (JOINED, BATCHED, REQUEUED)
+        return self.last in (JOINED, BATCHED, REQUEUED, HELD, RELEASED)
 
     def line(self) -> str:
         """The standing in words, as `next` says it."""
@@ -53,6 +55,11 @@ class Standing:
                     f"{self.fields.get('why')}" if self.last == REQUEUED else "")
             return (f"queued at {self.tip[:12]}" + (", urgent" if self.urgent else "")
                     + back)
+        if self.last == HELD:
+            return ("held aside: comparison did not prove the failure new; other builds "
+                    "keep landing")
+        if self.last == RELEASED:
+            return f"released from hold: {self.fields.get('why')}"
         if self.last == BATCHED:
             return f"in batch {self.fields.get('batch')}, CI pending"
         if self.last == LANDED:
@@ -81,5 +88,6 @@ def standing(state: states.State, stage: str) -> Standing | None:
     return found
 
 
-__all__ = ["JOINED", "LEFT", "BATCHED", "LANDED", "EJECTED", "REQUEUED", "TYPES", "Standing",
+__all__ = ["JOINED", "LEFT", "BATCHED", "LANDED", "EJECTED", "REQUEUED", "HELD",
+           "RELEASED", "TYPES", "Standing",
            "standing"]

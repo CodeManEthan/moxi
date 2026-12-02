@@ -431,6 +431,12 @@ def scan_tree(root: str, rev: str = "HEAD", *, ci: bool = False) -> list[str]:
     def git(*args, stdin_data=None):
         return _git(root, NO_REPLACE, *args, stdin_data=stdin_data, binary=True)
 
+    return tree_refusals(git, rev, ci=ci)
+
+
+def tree_refusals(git, rev: str, *, ci: bool = False) -> list[str]:
+    """`scan_tree`'s judgement of the tree at `rev`, through `git(*args, stdin_data=)`,
+    which runs git in the repo with bytes on stdout and replacement refs off."""
     done = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{tree}}")
     if done.returncode != 0:
         raise ScanError(f"{rev} names no commit or tree here")
@@ -470,4 +476,4 @@ def scan_tree(root: str, rev: str = "HEAD", *, ci: bool = False) -> list[str]:
 __all__ = ["CONTENT", "PIECE_ID", "SETS", "CI_SETS", "NAME_PATH", "DIFF_FLAGS",
            "NO_REPLACE", "FileChange", "ScanError", "parse_patch", "residue_allowed",
            "read_objects", "read_blobs", "allowlists", "masked", "judge", "staged",
-           "pre_commit", "scan_tree"]
+           "pre_commit", "scan_tree", "tree_refusals"]

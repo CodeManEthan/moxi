@@ -74,6 +74,7 @@ class Left:
     repo: str
     tip: str
     rebuilds: str | None = None
+    held: bool = False
 
 
 def queue_repo(name: str, stage: str, *, settings=None, wait_s: float = write.WAIT_S,
@@ -133,8 +134,21 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
         build, tip = read["build"], read["tip"]
         with queue_file.appending(build.repo, env) as (queue, add):
             member = queue.member(name, stage)
+            if member is not None and member.state == queue_file.HELD and member.tip == tip:
+                hold = next((one for one in reversed(queue.events)
+                             if one.get("event") == queue_file.HOLD
+                             and one.get(write.ROUND) == name and one.get("stage") == stage
+                             and one.get("tip") == tip), {})
+                group_id = f"{hold.get('batch')}:release:{member.line}"
+                add({"event": queue_file.JOIN, write.ROUND: name, "stage": stage,
+                     "tip": tip, "main": read["main"], "urgent": urgent, "by": by})
+                add({"event": queue_file.RELEASED, write.ROUND: name, "stage": stage,
+                     "tip": tip, "batch": hold.get("batch"), "role": "released",
+                     "group_id": group_id, "why": "finished again at the same tip",
+                     "by": by})
+                return (queue.position(name, stage), False, None, member.urgent, True)
             if member is not None and member.waiting and member.tip == tip:
-                return (queue.position(name, stage), True, None, member.urgent)
+                return (queue.position(name, stage), True, None, member.urgent, False)
             moved = None
             if member is not None and member.waiting:
                 _refuse_landed(queue, member, build.repo)
@@ -143,12 +157,19 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                      "tip": member.tip, "reason": queue_file.MOVED, "by": by})
             add({"event": queue_file.JOIN, "round": name, "stage": stage, "tip": tip,
                  "main": read["main"], "urgent": urgent, "by": by})
-            return (queue.position(name, stage), False, moved, urgent)
+            return (queue.position(name, stage), False, moved, urgent, False)
 
     def event(_view, result):
-        _position, already, moved, _urgent = result
+        _position, already, moved, _urgent, released = result
         if already:
             return None
+        if released:
+            return [write.Entry(JOINED, {
+                "stage": stage, "tip": read["tip"], "main": read["main"],
+                "urgent": urgent, "by": by}),
+                    write.Entry(queue_log.RELEASED, {
+                        "stage": stage, "tip": read["tip"],
+                        "why": "finished again at the same tip", "by": by})]
         entries = []
         if moved is not None:
             entries.append(write.Entry(LEFT, {"stage": stage, "tip": moved,
@@ -160,7 +181,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
 
     written = write.record(where, by=by, gates=[gate], act=act, event=event,
                            wait_s=wait_s, at=at, env=env)
-    position, already, moved, was_urgent = written.result
+    position, already, moved, was_urgent, _released = written.result
     return Joined(name=name, stage=stage, repo=read["build"].repo, tip=read["tip"],
                   main=read["main"], position=position, urgent=was_urgent,
                   already=already, moved=moved)
@@ -197,23 +218,24 @@ def leave(name: str, stage: str, *, by: str, settings=None,
                 raise Refused([Unmet(f"{stage} of {name} left {repo}'s queue meanwhile",
                                      f"moxi rounds queue --repo {repo}")])
             _refuse_landed(queue, member, repo)
+            was_held = member.state == queue_file.HELD
             rebuilds = member.batch if member.state == queue_file.IN_BATCH else None
             add({"event": queue_file.LEFT, "round": name, "stage": stage,
                  "tip": member.tip, "reason": queue_file.BY_HAND, "by": by,
                  "batch": rebuilds})
-            return member.tip, rebuilds
+            return member.tip, rebuilds, was_held
 
     def event(_view, result):
-        tip, rebuilds = result
+        tip, rebuilds, _was_held = result
         return write.Entry(LEFT, {"stage": stage, "tip": tip,
                                   "reason": queue_file.BY_HAND, "by": by,
                                   "batch": rebuilds})
 
     written = write.record(where, by=by, gates=[gate], act=act, event=event,
                            wait_s=wait_s, at=at, env=env)
-    tip, rebuilds = written.result
+    tip, rebuilds, was_held = written.result
     return Left(name=name, stage=stage, repo=read["build"].repo, tip=tip,
-                rebuilds=rebuilds)
+                rebuilds=rebuilds, held=was_held)
 
 
 def _refuse_landed(queue: queue_file.Queue, member: queue_file.Member, repo: str) -> None:

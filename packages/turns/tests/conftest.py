@@ -59,6 +59,15 @@ def only_turns_guards(monkeypatch, no_installed_listeners):
 
 
 @pytest.fixture(autouse=True)
+def codex_not_asked(monkeypatch):
+    """The doctor's Codex hook row finds no Codex program, so no test starts the `codex`
+    the machine has on PATH. A test that wants one sets `codex_user.find_program`."""
+    from moxi_turns import codex_user
+
+    monkeypatch.setattr(codex_user, "find_program", lambda env=None: None)
+
+
+@pytest.fixture(autouse=True)
 def state_home(monkeypatch, tmp_path_factory):
     """Every test keeps turns' state (the hook times among it) in a folder of its own."""
     root = tmp_path_factory.mktemp("state")

@@ -51,8 +51,9 @@ handed delivery waits in the host and goes in once it is; the core's `PENDING_TT
 bounds the wait. A post the server refuses in a way a retry cannot fix (a 4xx) refuses
 that delivery `gone` and ends the endpoint with the server's answer.
 
-**After a tool.** OpenCode lets turns act at no tool call (`tool_points` has neither
-point), so the host only observes: a tool part of the session's or a subagent's (a child
+**After a tool.** The host acts at no tool call (`tool_points` has neither point; turns'
+guards run in the plugin `opencode_plugin` places, in every OpenCode run), so the host
+only observes: a tool part of the session's or a subagent's (a child
 session the stream announced) that reaches `completed` or `error` in the server's
 `message.part.updated` events asks the `after-tool` rows once per `callID`, with `point`
 `after`, the part's `callID` as `tool_use_id`, the child session's id as `agent_id` (None
@@ -82,9 +83,11 @@ import json
 import logging
 import os
 import random
+import re
 import secrets
 import shutil
 import string
+import subprocess
 import threading
 import time
 from collections.abc import Mapping
@@ -108,6 +111,12 @@ EXPERIMENTAL = True
 BINARY = "opencode"
 #: Where OpenCode's installer puts the binary when it is not on PATH.
 INSTALL_DIR = Path("~/.opencode/bin")
+#: The OpenCode versions turns is measured on.
+MEASURED = "1.18 to 1.19"
+#: How to install an OpenCode 1.x, the major version turns' plugin and host speak.
+INSTALL_1X = "npm install -g opencode-ai@1"
+#: Seconds `opencode --version` may take.
+VERSION_TIMEOUT_S = 10.0
 #: The top-level config keys turns owns.
 OWNED_OPTIONS = frozenset({"instructions"})
 #: The server environment variables turns owns.
@@ -219,6 +228,32 @@ def resolve_binary(path: str | None = None) -> str | None:
     if installed.is_file() and os.access(installed, os.X_OK):
         return str(installed)
     return None
+
+
+def version_text(binary: str) -> str | None:
+    """The first line `binary --version` prints, stripped: `1.18.34` on OpenCode 1,
+    `opencode v2.4.3` on OpenCode 2. None when it can't be run, exits non-zero or
+    prints nothing."""
+    try:
+        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=False,
+                              timeout=VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = done.stdout.strip().splitlines()
+    return lines[0].strip() if done.returncode == 0 and lines else None
+
+
+def major_version(text: str | None) -> int | None:
+    """The major version in `version_text`'s line (its first `N.N.N`), or None."""
+    found = version_number(text)
+    return int(found.split(".", 1)[0]) if found else None
+
+
+def version_number(text: str | None) -> str | None:
+    """The first `N.N.N` in `version_text`'s line, or None."""
+    found = re.search(r"\d+\.\d+\.\d+", text or "")
+    return found.group(0) if found else None
 
 
 @dataclass
@@ -512,8 +547,10 @@ class OpenCodeHarness(Harness):
 
     @staticmethod
     def tool_points() -> dict[str, bool]:
-        """None: OpenCode runs no turns code at a tool call, and has no channel for text
-        after one. The host observes a finished call (`_tool_part`)."""
+        """None: the host runs no code at a tool call, and OpenCode has no channel for
+        text after one. The host observes a finished call (`_tool_part`). turns' guards
+        reach OpenCode's calls through the plugin in the user's plugin folder
+        (`opencode_plugin`), not through the host."""
         return {"pre": False, "after": False}
 
     def on_event(self, event: dict) -> None:
@@ -1018,12 +1055,52 @@ def _run(harness: OpenCodeHarness):
     return session
 
 
+_UNREAD = object()
+
+
+def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
+    """The binary row, read against the OpenCode versions turns is measured on."""
+    name = "OpenCode binary (experimental host)"
+    fix = f"install an OpenCode 1.x: {INSTALL_1X}"
+    if text is _UNREAD:
+        text = version_text(binary)
+    if major is _UNREAD:
+        major = major_version(text)
+    if major == 1:
+        return moxi_doctor.Row(MODULE, name, "ok", f"{binary}, OpenCode {text}")
+    if major is not None and major >= 2:
+        version = version_number(text) or text
+        return moxi_doctor.Row(
+            MODULE, name, "fail",
+            f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
+            f"yet; turns' guards still hold there through its plugin; turns is "
+            f"measured on OpenCode {MEASURED}",
+            fix)
+    if major is not None:
+        said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
+    elif text is None:
+        said = f"{binary} didn't say its version (`opencode --version` failed)"
+    else:
+        said = f"{binary} printed {text!r} for its version, with no version number"
+    return moxi_doctor.Row(MODULE, name, "warn",
+                           f"{said}; turns is measured on OpenCode {MEASURED}", fix)
+
+
 def rows() -> list[moxi_doctor.Row]:
-    """The OpenCode host's doctor row: experimental and optional, so no binary is `off`."""
+    """OpenCode's doctor rows: the host's binary, experimental and optional, so no binary
+    is `off`; when installed, its version (`version_text`) is ok on 1.x, fails on 2 or
+    later because turns' host doesn't run on OpenCode 2 yet, and warns when it can't be
+    read; and turns' guards plugin in the user's plugin folder (`opencode_plugin.row`)."""
+    from .opencode_plugin import row
+
     binary = resolve_binary()
-    return [moxi_doctor.Row(
-        MODULE, "OpenCode binary (experimental host)", "ok" if binary else "off",
-        binary or "opencode is not on PATH or in the installer's directory")]
+    if not binary:
+        return [moxi_doctor.Row(
+            MODULE, "OpenCode binary (experimental host)", "off",
+            "opencode is not on PATH or in the installer's directory"), row()]
+    text = version_text(binary)
+    major = major_version(text)
+    return [_binary_row(binary, text=text, major=major), row()]
 
 
 def _close_hosts() -> None:

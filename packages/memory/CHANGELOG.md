@@ -1,7 +1,70 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (unreleased)
 
+- Every time memory shows a person follows the core's time settings, `time.zone` and
+  `time.clock`: search's hit lines and its "rebuild running since" line, `status`, the
+  doctor's rows, the start lists and a recall's lines, as `2026-11-08 19:12` or
+  `2026-11-08 7:12 PM` in the setting's zone, where they were the process's local time in
+  24 hours. `clock.show` hands each to `moxi.times.moment`. `--json` and stored times
+  keep their form. memory now requires `moxi>=0.1.13`.
+- `moxi memory search --since` and the chat's `search_memory` `since` read a time back
+  through `moxi.times`, so a time memory or any Moxi command prints pastes back in either
+  clock: `2026-11-06 7:12 PM`, `2026-11-06 19:12`, `Nov 4 19:12`, `today 4:27 PM`, and a
+  day (`2026-11-06`, `Nov 5`, `today`) from its start. A time or day with no zone, and a
+  `datetime` with none handed to `search(since=...)`, is read in the zone of the time
+  setting, where it was the process's local time. A weekday with no date (`Wed 23:58`)
+  is refused with the fix to give the date. Ages, epoch seconds and ISO 8601 with a zone
+  read as before.
+- The chat recall's status row counts the recalls opened today from midnight in the zone
+  of the time setting, where it was the process's local midnight.
+- `search_memory`'s text part shows each hit's time in the zone and clock of the time
+  settings, as `moxi memory search` does, where it was the connector's local time in 24
+  hours. Each hit's `at` in the structured answer is ISO 8601 with the shown zone's
+  offset.
+- `moxi doctor memory`'s `links` row splits. Each link to a module that isn't installed
+  (comms, the launcher or notes) is an `off` row of its own, `<m> link`, with the same
+  words as before and `needs` naming the module, so a page that leaves out rows about
+  missing modules leaves it out too. The `links` row keeps the links that load, fail to
+  load, or reach an installed module without memory's interface, and is not given when
+  none of the three is installed. memory's floor on `moxi` rises to 0.1.10, the first
+  core whose rows take `needs`.
+- Setup names harnesses from the core harness table, including names added or changed in
+  Moxi's settings.
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The recall brief tells a child to send its multi-line report as one single-quoted
+  argument and to leave apostrophes out of the report text.
+- memory no longer owns the `subconscious` scoped sender or runs recalls through its
+  old slot route. The `subconscious` child preset owns that work now. A session that
+  still carries a `slot` route stamp records `slot route moved to the subconscious
+  preset` once; terminal recalls otherwise run only as Claude Code subagents.
+- memory ships a child preset, `subconscious`: a fork of the session at each of your
+  prompts, briefed by `memory.recall`, limited to read, search, `moxi memory search` and
+  `moxi sessions read`. It reports to its parent. A session reference in that report is
+  written `[session <id>]` and passes when memory's index holds that id. The preset is
+  off until a launch turns it on.
+- A child preset can take its brief from `memory.recall`. The builder runs the recall's
+  first search and returns the brief, or declines when the prompt and the caller's text
+  are both empty. It reads `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+- The brief's settings are `recall.scope`, `recall.prefetch_hits` and `recall.max_points`.
+  A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
+  `subconscious.max_points` is refused and told the new name. A recall's child still
+  reads them from its snapshot under the last name.
+- The connector's `search_memory` and `recall` answers now carry every displayed fact
+  in their structured values and render their text from those values. Search hits add
+  `at_shown` and `line`; both answers add `source` and `unscanned`. Raw hit times use ISO
+  8601 with the shown zone's offset, while `at_shown` follows the configured zone and
+  clock. The recall sentences that turn the chat recall on or say the next call will try
+  again now travel in `notes`. `moxi memory search --since` now reads a time with no zone
+  in the `time.zone` setting. The connector dependencies now require the releases that
+  provide these time and answer checks.
+- `moxi memory search` looks for rows holding every word first. When fewer than the
+  limit do, it fills the list with rows holding any of the words, in their own order,
+  and prints `fewer than N hits had every word; the rest have any word` where those
+  begin. With no row holding every word the list is the any-word one, with no line. A
+  one-word search is unchanged. `--json` adds `widened` and, on each hit, `every_word`;
+  the library's `Result` gains `widened` and `Hit` gains `every_word`. The chat's
+  `search_memory` now follows the same order and carries the same flags and line.
 - Delivered messages are indexed again: what a plugin (every comms message), a channel,
   a peer, a coordinator or a background task put into a session enters tier 1 with its
   writer (`hook`, `channel`, `peer`, `coordinator`, `task`), also when Claude Code
@@ -53,6 +116,16 @@
   say whether it is on and why none can start; the doctor also shows the fence's outcome.
   `recall_start.begin` takes `keep_running` and `lock_s`, each defaulting to what it did
   before.
+- Chat recalls now launch. A recall's child checked its launch with an empty brief,
+  which the launcher refuses, and reported that refusal as `claude` missing from the
+  PATH, so every chat recall was lost before it started. The child now builds the brief
+  first and checks the very launch its first round runs, its brief and notes folders
+  included. A launcher refusal is reported as what it is: `no-harness` only when the
+  launcher's PATH lookup can't find `claude` (or can't read the one it found), and a new
+  `skipped` value and doctor and status reason, `refused`, with the launcher's words,
+  for any other. A refusal the child meets ends the recall `lost` with reason `denied`
+  and the launcher's words, as a round's refused launch does. So does a refusal of the
+  fence probe's own launch, which used to stop the child with an error.
 
 - A recall fork's plain-read test reads the shell text through turns' shell reader
   (`read_shell`) in place of a splitter of its own, after the same character filter. It
@@ -180,6 +253,9 @@
   reindex kept without reading gets its rows' writers. A rebuild with a folder that
   didn't answer lists and reads that harness once more before it decides. The doctor's
   `index` row and the connector's `search` row count the sessions waiting.
+- After the upgrade that adds the `waiting` table, an older moxi-memory on the same
+  machine refuses the state store as newer than it knows. Installing the newer memory
+  again is the way back.
 - The rows with no writer are told apart in the doctor's `index` row and the `search`
   row: those a `moxi memory reindex` writes again, which alone get that advice, and those
   of compressed Codex rollouts, which sessions can't read, so no reindex gives them a

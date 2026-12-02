@@ -57,7 +57,7 @@ def state(books, name=NAME) -> dict:
 def snapshot(books) -> tuple:
     conn = books._conn
     return tuple(conn.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()
-                 for t in ("queue", "digests", "cursors", "dropped"))
+                 for t in ("queue", "digests", "cursors", "dropped", "expiry_notices"))
 
 
 def faulted(books, needle, call):
@@ -330,6 +330,47 @@ def test_a_fault_inside_the_sweep_lands_nothing(books, clock):
     swept = books.sweep(clock.t, {102: int(clock.t) - 1})
     assert sorted(swept) == sorted([(NAME, "101"), (NAME, "102"), (OTHER, "101")])
     assert books.rows() == []
+
+
+def test_each_expired_recipient_gets_one_durable_obligation(books, clock):
+    _message(books, 101, expires=int(clock.t) - 1)
+    books.add(NAME, 101)
+    books.add(OTHER, 101)
+    assert sorted(books.sweep(clock.t)) == sorted([(NAME, "101"), (OTHER, "101")])
+    notices = books.expiry_notices()
+    assert sorted((n.message_id, n.expired_recipient, n.source_author, n.source_sent_at,
+                   n.state) for n in notices) == [
+                       ("101", OTHER, "a", "t", "pending"),
+                       ("101", NAME, "a", "t", "pending")]
+    assert books.sweep(clock.t) == []
+    assert len(books.expiry_notices()) == 2
+
+
+def test_drop_gone_and_digest_expiry_share_the_same_obligation_key(books, clock):
+    _message(books, 101, expires=int(clock.t) - 1)
+    books.hand(NAME, 101, 3)
+    opened = books.open_digest(NAME, 3, [101])
+    assert opened.dropped == [{"id": "101", "reason": "expired"}]
+    assert [(n.message_id, n.expired_recipient) for n in books.expiry_notices()] == [
+        ("101", NAME)]
+    assert books.drop_gone(NAME, [101], books_mod.EXPIRED) == ["101"]
+    assert len(books.expiry_notices()) == 1
+
+
+def test_reconcile_finds_a_late_expired_drop_without_a_high_water(books):
+    books._conn.execute("INSERT INTO dropped(message_id, name, reason, at) "
+                        "VALUES (9, ?, 'expired', 'late')", (NAME,))
+    assert books.reconcile_expiry_notices() == 1
+    assert [(n.message_id, n.expired_at) for n in books.expiry_notices()] == [("9", "late")]
+    assert books.reconcile_expiry_notices() == 0
+
+
+def test_an_expiry_obligation_and_its_drop_land_in_the_deletion_transaction(books, clock):
+    _message(books, 101, expires=int(clock.t) - 1)
+    books.add(NAME, 101)
+    faulted(books, "INSERT OR IGNORE INTO expiry_notices",
+            lambda: books.sweep(clock.t))
+    assert state(books) == {"101": ("waiting", None)}
 
 
 def test_delete_racing_open_digest_ends_withdrawn_or_in_a_digest(books):

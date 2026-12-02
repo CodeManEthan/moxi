@@ -241,8 +241,9 @@ class Out:
     """One value of a response or a stream event: its type, mark and contents.
 
     `type` is `string`, `int`, `float`, `bool`, `list` or `table`. `items` says what a
-    `list` holds (one `Out`) or a `table` holds (a key map of `Out`s), nested to any
-    depth; a list of rows is `Out("list", items=Out("table", items={...}))`. `mark` is
+    `list` holds (one `Out`) or a `table` holds (a key map of `Out`s, or one `Out` for a
+    table whose keys are data), nested to any depth; a list of rows is
+    `Out("list", items=Out("table", items={...}))`. `mark` is
     `path` (the gateway sends a handle in its place), `redact` (the gateway cuts it) or
     `scrub` (the gateway sends the text with each path that starts a word, or follows `:`
     or `=`, with `/` or `~` cut to its last folder name); only the gateway acts on a mark,
@@ -270,7 +271,9 @@ class Out:
                 raise PageError("a list Out needs items, one Out")
         elif self.type == "table":
             if items is None:
-                raise PageError("a table Out needs items, a key map of Outs")
+                raise PageError("a table Out needs items, a key map of Outs or one Out")
+            if isinstance(items, Out):
+                return
 
             def check(key: str, item: object) -> None:
                 if not isinstance(item, Out):
@@ -967,7 +970,8 @@ def _cut(value: Any, shape: Out, path: str, *, strict: bool,
         out = {}
         for key, sub in value.items():
             where = _join(path, str(key))
-            declared = shape.items.get(key) if isinstance(key, str) else None
+            declared = (shape.items if isinstance(shape.items, Out) else shape.items.get(key)) \
+                if isinstance(key, str) else None
             if declared is None:
                 if strict:
                     raise ProjectionError(where, "a key the shape does not declare")

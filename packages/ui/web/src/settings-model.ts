@@ -273,7 +273,7 @@ export interface Toggle {
 export type Control =
   /** A switch. */
   | { kind: "switch"; on: boolean }
-  /** An enum's values side by side, the selected one boxed. */
+  /** An enum's values side by side in a segmented switch, the selected one outlined. */
   | { kind: "choices"; options: Choice[]; selected: string }
   /** An enum's values in a pick list. */
   | { kind: "pick"; options: Choice[]; selected: string }

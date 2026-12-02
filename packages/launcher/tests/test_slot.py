@@ -170,6 +170,36 @@ def test_a_launch_naming_no_slot_takes_the_lowest_free_one(work, harness, rig,
     assert [c["slot"] for c in rig.calls("show")] == [4]
 
 
+def test_a_launch_slots_made_a_new_slot_for_says_so_and_records_it(work, harness, rig):
+    rig.plan(placed=3, made_new=True)
+    got = api.launch(request(work))
+    assert (got.state, got.slot, got.slot_made) == ("started", "3", True)
+    assert got.line.startswith("launch r1 started in slot 3; made slot 3: no slot was free")
+    [made] = events(kind=targets.SLOT_MADE)
+    assert made.detail == {"slot": 3}
+    # The stored outcome of the same request made nothing.
+    again = api.launch(request(work))
+    assert again.duplicate and again.slot_made is False
+
+
+def test_a_launch_into_a_registered_slot_made_none(work, harness, rig):
+    rig.plan(placed=2)
+    got = api.launch(request(work))
+    assert (got.slot, got.slot_made) == ("2", False)
+    assert "made slot" not in got.line
+    assert events(kind=targets.SLOT_MADE) == []
+
+
+def test_slots_refusal_at_its_cap_ends_the_row_with_its_words(work, harness, rig):
+    words = ("no slot is free and there are 2 slots, the most max_slots allows; free a "
+             "slot, or raise it with: moxi config set slots max_slots 3")
+    rig.plan(start="refused", refused={"reason": "no-free-slot", "words": words})
+    got = api.launch(request(work))
+    assert (got.state, got.reason, got.exit_code) == ("failed", "no-free-slot",
+                                                      exits.REFUSED)
+    assert words in got.line and got.slot_made is False
+
+
 @pytest.mark.parametrize("given, asked", [("3", 3), ("review", "review")])
 def test_a_launch_naming_a_slot_goes_only_there(work, harness, rig, given, asked):
     rig.plan(slots={str(asked): {"state": "free", "launchable": True}})
@@ -314,6 +344,19 @@ def test_a_command_that_did_not_start_fails_the_row_with_slots_exec_line(work, h
     assert (stored.state, stored.slot, stored.pane_id) == ("failed", "1", "%7")
     [failed] = events(kind="start-failed")
     assert "execve" in failed.detail["why"]
+
+
+def test_a_launch_that_fails_in_a_slot_made_for_it_still_says_the_slot_was_made(work,
+                                                                                harness,
+                                                                                rig):
+    rig.plan(placed=5, made_new=True, exec="failed", exec_line="failed: execve: no such file",
+             dead_status=127)
+    got = api.launch(request(work))
+    assert (got.state, got.reason, got.slot_made) == ("failed", targets.SPAWN_FAILED, True)
+    assert got.line.endswith("; made slot 5: no slot was free")
+    assert got.line.count("made slot") == 1
+    [made] = events(kind=targets.SLOT_MADE)
+    assert made.detail == {"slot": 5}
 
 
 # -- refusals before the row ------------------------------------------------------------

@@ -130,6 +130,15 @@ def test_the_browser_and_web_steps_are_ci_s():
     assert "os: [ubuntu-latest]" in queue["web"]
 
 
+def test_the_browser_install_retries_only_an_apt_failure():
+    for name in ("ci.yml", "queue.yml"):
+        browser = jobs(name)["browser"]
+        assert "for attempt in 1 2 3" in browser
+        assert 'grep -q "Installation process exited with code: 100" "$log"' in browser
+        assert 'if [ "$attempt" -eq 3 ]' in browser
+        assert 'exit "$status"' in browser
+
+
 def _main_ci(monkeypatch, job_names: list[str]) -> list[str]:
     """publishing's gate on moving main, asked of a commit whose one run is a push to
     CANDIDATE with the jobs `job_names`, each concluded success. The fake answers every

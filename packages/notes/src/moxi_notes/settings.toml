@@ -111,6 +111,39 @@ line = "Tells an agent when a note it writes spells your home folder or your log
 common = true
 hurts = { when = "off", says = "turns this guard off", confirm = "From its next write, nothing tells an agent that a note it writes spells your home folder or your login, unless turns' guards.run names notes.home-paths." }
 
+[export.include_binaries]
+type = "bool"
+default = false
+doc = "Whether an export takes binary files (a NUL in the first 8000 bytes) when its row in the exports table doesn't say."
+read = "use"
+label = "Exports take binary files"
+line = "When an export's row doesn't say. Off: images, PDFs and other binary files stay out."
+
+[export.after_snapshot]
+type = "bool"
+default = true
+doc = "After a snapshot pass that committed, export each row of the exports table whose folder the commit touched."
+read = "use"
+label = "Export after a snapshot"
+line = "Each export whose folder the snapshot's commit touched. Off: exports are made by hand or by a cloud start."
+
+[export.inline_files]
+type = "int"
+default = 500
+doc = "The most files an export run inside a cloud start may judge; a row with more to judge is given as last pushed."
+read = "use"
+label = "Most files a start's export judges"
+line = "An export with more files to judge is given to the session as last pushed."
+unit = "files"
+
+[handoff.type]
+type = "string"
+default = ""
+doc = "The document type written in the header of each handoff a Claude app files into the chat-handoffs folder: a type of your types file. Empty leaves the type key out, and moxi notes validate reports it missing."
+read = "use"
+label = "Type of a filed handoff"
+line = "A type of your types file. Not set: the header has no type."
+
 # Keys an earlier notes read, kept declared so a file that still sets one is told what to
 # do rather than refused as unknown.
 

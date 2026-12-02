@@ -12,7 +12,7 @@ for the adapter: everything a new one needs outlives the old one.
     the identity    the claim file, which the new shim reads (`ClaudeShim._make_holder`),
                     and the session's stamps
     the tool token  the session's environment, which turns hands comms' listener
-    the endpoint    `turns.find(pid=<claude>)`, as any adapter finds it
+    the endpoint    `turns.find(harness_pid=<claude>)`, as any adapter finds it
 
 Two callers start one, through `respawn_adapter`:
 

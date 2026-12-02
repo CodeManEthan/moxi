@@ -12,7 +12,7 @@ two shared connections, each opened on first use and closed with the `Session` (
 
 - the first carries the calls whose answer never waits on the harness: `session`,
   `deliver`, `steer`, `fork`, `fork.continue`, `ack`, `environ`, and the look-up by `ref`
-  of a hand-in whose answer never came;
+  of a hand-in whose answer never came; `shells` uses it too;
 - the second carries `facts` and `agents`, which wait on the harness's live read for up
   to its live bound, so a `deliver` never queues behind one.
 
@@ -452,6 +452,31 @@ class Session:
         return self._value(self._read(self._reads, "agents", LIVE_READ_S), "agents",
                            Agents)
 
+    def shells(self) -> dict[str, Any]:
+        """A Codex host's running terminal tails from memory: `{entries, complete, at}`.
+        Each entry is `{id, tail, tail_cut, tail_at}`. Raises `TurnsError`, including the
+        `capability` error on a session without `shells`."""
+        answer = self._read(self._short, "shells", READ_S, {})
+        entries = answer.get("entries") if isinstance(answer, dict) else None
+        complete = answer.get("complete") if isinstance(answer, dict) else None
+        at = answer.get("at") if isinstance(answer, dict) else None
+        if (not isinstance(entries, list) or not isinstance(complete, bool)
+                or isinstance(at, bool) or not isinstance(at, (int, float))):
+            raise TurnsError(f"the endpoint at {self.address} answered shells with "
+                             "something turns cannot read")
+        for entry in entries:
+            if (not isinstance(entry, dict)
+                    or set(entry) != {"id", "tail", "tail_cut", "tail_at"}
+                    or not isinstance(entry.get("id"), str)
+                    or not isinstance(entry.get("tail"), (str, type(None)))
+                    or not isinstance(entry.get("tail_cut"), bool)
+                    or isinstance(entry.get("tail_at"), bool)
+                    or not isinstance(entry.get("tail_at"), (int, float, type(None)))):
+                raise TurnsError(f"the endpoint at {self.address} answered shells with "
+                                 "something turns cannot read")
+        return {"entries": [dict(entry) for entry in entries], "complete": complete,
+                "at": at}
+
     def env(self, names: Iterable[str]) -> dict[str, str | None]:
         """The values of the named variables in the session's own environment, None for
         one that is unset, read from the session's endpoint: on Claude Code the
@@ -470,6 +495,65 @@ class Session:
             raise TurnsError(f"the endpoint at {self.address} answered environ with "
                              "something turns cannot read")
         return dict(values)
+
+    # -- invocations ------------------------------------------------------------------
+
+    def report_accepted(self, invocation: str) -> dict[str, Any]:
+        """Announce an accepted report for `invocation` to this session, the one that
+        fired it. Answers `{state, end}`: `state` `in-flight` when the report may be
+        posted, `ended` with the end it already had, or `unknown`. Raises `TurnsError`."""
+        return self._invocation_call("report.accepted", {"invocation": invocation})
+
+    def report_ended(self, invocation: str, end: str, reason: str | None = None, *,
+                     by: str | None = None) -> dict[str, Any]:
+        """Tell this session an end of `invocation`. Answers `{taken, state, end}`:
+        `taken` true when this end is its end. Raises `TurnsError`."""
+        return self._invocation_call("report.ended", {
+            "invocation": invocation, "end": end, "reason": reason, "by": by})
+
+    def launched(self, invocation: str, launch: str | None, *,
+                 session_id: str | None = None) -> dict[str, Any]:
+        """Tell this session the child of `invocation` was launched: its launch id and,
+        when known, its session id, which this session's endpoint then watches.
+        Answers `{taken, state, end}`. Raises `TurnsError`."""
+        return self._invocation_call("launched", {
+            "invocation": invocation, "launch": launch, "session_id": session_id})
+
+    def register_invocation(self, invocation: str, child: str, *, hold: str = "none",
+                            wait_s: float = 0.0, launch_s: float | None = None,
+                            lifetime: str = "until-report",
+                            delivery: str = "while-running",
+                            late_report: str = "at-once") -> dict[str, Any]:
+        """Register `invocation` for `child` in this session, as a `Fired` answer does,
+        for a firing made outside a prompt. Answers `{state, end}`. Raises
+        `TurnsError`."""
+        return self._invocation_call("invocation.register", {
+            "invocation": invocation, "child": child, "hold": hold, "wait_s": wait_s,
+            "launch_s": launch_s, "lifetime": lifetime, "delivery": delivery,
+            "late_report": late_report})
+
+    def invocation(self, invocation: str) -> dict[str, Any]:
+        """Read `invocation`'s state in this session, writing nothing. Answers `{state,
+        end}`: `state` `open`, `in-flight`, `ended` (with its end) or `unknown`. Raises
+        `TurnsError`."""
+        return self._invocation_call("invocation", {"invocation": invocation})
+
+    def report(self, text: str) -> dict[str, Any]:
+        """Hand this session's report to its endpoint, which keeps it for the check at
+        the session's Stop. Answers `{held, reason, invocation}`: `held` true with
+        `reason` `held for check`, or false with `no-report-owed`. Raises `TurnsError`."""
+        raw = self._read(self._short, "report", READ_S, {"text": text})
+        if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
+            raise TurnsError(f"the endpoint at {self.address} answered report with "
+                             f"{raw!r}", why="unreadable")
+        return raw
+
+    def _invocation_call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        raw = self._read(self._short, method, READ_S, params)
+        if not isinstance(raw, dict) or not isinstance(raw.get("state"), str):
+            raise TurnsError(f"the endpoint at {self.address} answered {method} with "
+                             f"{raw!r}", why="unreadable")
+        return raw
 
     def codex_limits(self, *, cached: bool = False,
                      timeout_s: float = READ_S) -> dict[str, Any]:
@@ -507,8 +591,10 @@ class Session:
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
-                keep: bool = False) -> Delivery:
-        """Hand `text` to the session as the next input. With `only_if_idle` it starts a
+                keep: bool = False, report: str | None = None) -> Delivery:
+        """Hand `text` to the session as the next input. `report` is the invocation id of
+        a child's accepted report this text carries: the endpoint places it by that id
+        (into the prompt holding for it) and may settle the delivery at once. With `only_if_idle` it starts a
         turn only when none is open, and `if_turn_number`, `refuse_draft` and
         `refuse_agents` add their checks; without it those are a `ValueError`. `ref` is
         the caller's own name for the delivery (at most 256 bytes as UTF-8), echoed on
@@ -531,29 +617,40 @@ class Session:
         if only_if_idle:
             params.update(only_if_idle=True, if_turn_number=if_turn_number,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents)
+        if report is not None:
+            params["report"] = report
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
-              senders: Iterable[str] = ()) -> Delivery:
+              senders: Iterable[str] = (), report: str | None = None) -> Delivery:
         """Hand `text` into the turn now running. A session with no turn running refuses
-        it `idle`. `by` and `senders` are as `deliver`'s."""
+        it `idle`. `by`, `senders` and `report` are as `deliver`'s."""
         _check_text(text)
         ref = check_ref(ref)
         params: dict[str, Any] = {"text": text, **_asker(by, senders)}
         if ref is not None:
             params["ref"] = ref
+        if report is not None:
+            params["report"] = report
         return self._hand("steer", params, ref)
 
     def fork(self, text: str, *, by: str, ref: str | None = None, keep: bool = False,
-             round_timeout_s: float | None = None) -> Delivery:
-        """Start a fork of the session's main loop with `text` as its task. `by` is the
-        asking module's name. The fork runs beside the main loop's turns, whatever turn
+             round_timeout_s: float | None = None, name: str | None = None,
+             fresh: bool = False, report: dict | None = None,
+             tools: tuple[str, ...] | list[str] | None = None,
+             model: str | None = None) -> Delivery:
+        """Start a fork of the session's main loop with `text` as its task, or a fresh
+        subagent (`fresh`) with no context. `by` is the asking module's name. `name`
+        labels the agent in the session's agent list. `report`, a child fork's check
+        (a mapping with `invocation`, `fields`, `references`, `tries`, `nothing_found`,
+        `deliver_nothing_found`, `cwd`), makes the endpoint check each round's answer
+        before it is returned. The fork runs beside the main loop's turns, whatever turn
         runs. `wait_started` reads `Started` with the fork's `agent_id`; `wait_ended`
         reads `Ended` with the fork's answer, or `Lost` with a reason starting `denied`
         (the harness refused the fork) or `gone` (it went away with no answer). `keep` as
         `deliver`'s. `round_timeout_s`: how long the harness's half waits for the task's
         answer before the fork reads `Lost` `gone`; None for its default (120 s on Claude
-        Code). An endpoint older than this option ignores it and keeps its default.
+        Code). An endpoint older than these options ignores them and keeps its defaults.
         Raises `TurnsError` with the `capability` code on a session that cannot fork."""
         _check_text(text)
         ref = check_ref(ref)
@@ -561,6 +658,16 @@ class Session:
             raise ValueError("by is the asking module's name, a non-empty string")
         params: dict[str, Any] = {"text": text, "by": by, **_kept_params(ref, keep=keep),
                                   **_round_params(round_timeout_s)}
+        if name is not None:
+            params["name"] = name
+        if fresh:
+            params["fresh"] = True
+        if report is not None:
+            params["report"] = report
+        if tools:
+            params["tools"] = list(tools)
+        if model:
+            params["model"] = model
         return self._hand("fork", params, ref, keep=keep)
 
     def fork_continue(self, delivery: str, text: str, *, ref: str | None = None,
@@ -1221,31 +1328,57 @@ def sessions() -> list[Session]:
     return out
 
 
+def _distance_below(ancestor_pid: int, pid: int, proc: ProcView) -> int | None:
+    """The positive number of parent steps from `pid` to `ancestor_pid`, or None."""
+    for distance, ancestor in enumerate(proc.ancestry(pid)):
+        if ancestor == ancestor_pid:
+            return distance or None
+    return None
+
+
 def find(*, session_id: str | None = None, pid: int | None = None,
+         harness_pid: int | None = None, descendant_of_pid: int | None = None,
          proc: ProcView | None = None) -> Session | None:
     """The live endpoint of a session, or None.
 
     `session_id` matches an endpoint's current session id, or else an earlier id of the
     same launch. `pid` matches the harness process or any process under it: the walk goes
-    up from `pid`, and the nearest harness process met wins. The match counts only when
-    the endpoint answers and its answer still names it. A live version 1 endpoint that is
-    the best match raises `VersionError`.
+    up from `pid`, and the nearest harness process met wins. `harness_pid` matches only
+    the endpoint whose harness process is that pid, without walking its ancestors.
+    `descendant_of_pid` matches a harness below that process, at any depth, nearest
+    first; it never matches the process itself, an ancestor or a sibling. Give exactly
+    one lookup. The match counts only when the endpoint answers and its answer still
+    names it. A live version 1 endpoint that is the best match raises `VersionError`.
     """
-    if (session_id is None) == (pid is None):
-        raise TypeError("find() takes exactly one of session_id= or pid=")
+    if sum(value is not None for value in (
+            session_id, pid, harness_pid, descendant_of_pid)) != 1:
+        raise TypeError("find() takes exactly one of session_id=, pid=, harness_pid= or "
+                        "descendant_of_pid=")
     candidates = _candidates()
+    proc_view = proc or DEFAULT_PROC
     if session_id is not None:
         current = [c for c in candidates if c[1].get("session_id") == session_id]
         earlier = [c for c in candidates
                    if session_id in (c[1].get("earlier") or ()) and c not in current]
         order = current + earlier
+    elif harness_pid is not None:
+        order = [c for c in candidates if c[1].get("pid") == harness_pid]
+    elif descendant_of_pid is not None:
+        below = []
+        for position, candidate in enumerate(candidates):
+            candidate_pid = candidate[1].get("pid")
+            distance = (_distance_below(descendant_of_pid, candidate_pid, proc_view)
+                        if isinstance(candidate_pid, int) else None)
+            if distance is not None:
+                below.append((distance, position, candidate))
+        order = [candidate for _, _, candidate in sorted(below)]
     else:
         by_pid: dict[int, list] = {}
         for c in candidates:
             if isinstance(c[1].get("pid"), int):
                 by_pid.setdefault(c[1]["pid"], []).append(c)
         order = []
-        for ancestor in (proc or DEFAULT_PROC).ancestry(pid):
+        for ancestor in proc_view.ancestry(pid):
             order.extend(by_pid.get(ancestor, ()))
     for endpoint_dir, hello, version in order:
         if version == 1:
@@ -1254,6 +1387,14 @@ def find(*, session_id: str | None = None, pid: int | None = None,
                 continue
             if session_id is not None and not _names(answer, session_id):
                 continue
+            if harness_pid is not None and answer.get("pid") != harness_pid:
+                continue
+            answer_pid = answer.get("pid")
+            if (descendant_of_pid is not None
+                    and (not isinstance(answer_pid, int)
+                         or _distance_below(descendant_of_pid, answer_pid,
+                                            proc_view) is None)):
+                continue
             raise _v1_error(endpoint_dir)
         session = _probe(endpoint_dir, hello)
         if session is None:
@@ -1261,23 +1402,36 @@ def find(*, session_id: str | None = None, pid: int | None = None,
         if session_id is not None and not _names(session._info, session_id):
             session.close()
             continue
+        if harness_pid is not None and session.pid != harness_pid:
+            session.close()
+            continue
+        if (descendant_of_pid is not None
+                and _distance_below(descendant_of_pid, session.pid, proc_view) is None):
+            session.close()
+            continue
         return session
     return None
 
 
 def wait_ready(*, session_id: str | None = None, pid: int | None = None,
-               timeout_s: float, proc: ProcView | None = None) -> Session:
+               harness_pid: int | None = None, descendant_of_pid: int | None = None,
+               timeout_s: float,
+               proc: ProcView | None = None) -> Session:
     """The `Session` once an endpoint names the session and its `facts().ready` is set:
     the session started, resumed, was cleared or compacted. Polls `find` every 100 ms,
     backing off to 1 s, and reads `ready` from the facts, so a Ready raised before this
     looked is not missed. Raises `TimeoutError` when `timeout_s` passes first, and
-    `VersionError` as `find` does."""
-    if (session_id is None) == (pid is None):
-        raise TypeError("wait_ready() takes exactly one of session_id= or pid=")
+    `VersionError` as `find` does. The lookup arguments have the same meaning and
+    exactly-one rule as `find`."""
+    if sum(value is not None for value in (
+            session_id, pid, harness_pid, descendant_of_pid)) != 1:
+        raise TypeError("wait_ready() takes exactly one of session_id=, pid=, "
+                        "harness_pid= or descendant_of_pid=")
     deadline = time.monotonic() + timeout_s
     delay = 0.1
     while True:
-        session = find(session_id=session_id, pid=pid, proc=proc)
+        session = find(session_id=session_id, pid=pid, harness_pid=harness_pid,
+                       descendant_of_pid=descendant_of_pid, proc=proc)
         if session is not None:
             try:
                 if session.facts().ready is not None:
@@ -1287,7 +1441,14 @@ def wait_ready(*, session_id: str | None = None, pid: int | None = None,
             session.close()
         left = deadline - time.monotonic()
         if left <= 0:
-            who = f"session {session_id}" if session_id is not None else f"pid {pid}"
+            if session_id is not None:
+                who = f"session {session_id}"
+            elif harness_pid is not None:
+                who = f"harness pid {harness_pid}"
+            elif descendant_of_pid is not None:
+                who = f"a harness below pid {descendant_of_pid}"
+            else:
+                who = f"pid {pid}"
             raise TimeoutError(f"no ready endpoint for {who} in {timeout_s} s")
         time.sleep(min(delay, left))
         delay = min(delay * 2, 1.0)

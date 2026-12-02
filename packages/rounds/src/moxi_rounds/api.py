@@ -9,7 +9,7 @@ first and `load()` only on yes:
         ...  # the feature is off
     listing = found.api.rounds()
 
-Five calls. The first four each give the data its command prints with `--json`,
+Six calls. The first four each give the data its command prints with `--json`,
 computed by the same functions:
 
 - `rounds(project=None, status="open")`: the rounds of every project, or of one, as
@@ -20,10 +20,12 @@ computed by the same functions:
 - `questions(name, view=None)`: the questions of one round or one project written
   out, as `moxi rounds list ROUND|PROJECT --questions --json` gives them.
 
-and the fifth has no command of its own:
+and the last two have no command of their own:
 
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
+- `operator_items()`: what waits on the operator's answer, short, with no git read: the
+  open questions and the decisions put to the operator as items, the rest as counts.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -38,7 +40,7 @@ command exits with.
 
 from __future__ import annotations
 
-from . import export, listing, open_builds, showing
+from . import export, listing, open_builds, showing, waits
 from .errors import BadArgument
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
@@ -95,13 +97,16 @@ def round_data(name: str) -> dict:
 
 def waiting() -> dict:
     """What waits on the operator, across every project: `{"computed", "project",
-    "open", "parked", "waits", "decisions", "not_shown", "builds", "unreadable",
-    "no_folder"}`.
-    `open` and `parked` hold the questions, each as the entry a questions export
-    gives it; `waits` each open waiting item of an open round, with its round;
+    "open", "answered", "parked", "waits", "misfiled", "decisions", "builds",
+    "unreadable", "no_folder"}`.
+    `open`, `answered` and `parked` hold the questions, each as the entry a questions
+    export gives it: `open` those put to the operator, each with `since`, the rulings
+    made since it was asked (`{"count", "newest"}`), and `replied` where a reply of the
+    operator's may answer it; `answered` the open ones marked answered, an agent's to
+    word, each with its `answered` mark. `waits` each open waiting item of an open
+    round, with its round, and `misfiled` those the lead marked agents' work;
     `decisions` each major decision of an open round not yet ruled, as its entry;
-    `not_shown` holds, for each project that has any, its rulings not yet shown to
-    the operator; `builds` each open build to look at. `unreadable` names each log that can't
+    `builds` each open build to look at. `unreadable` names each log that can't
     be read, whose rows are not here."""
     return listing.waiting(refresh=False).data()
 
@@ -109,7 +114,7 @@ def waiting() -> dict:
 def questions(name: str, view: str | None = None) -> dict:
     """The questions of the round or the project `name`, written out: `{"of",
     "project", "round", "view", "computed", "entries", "ratify", "covers", "later",
-    "ended", "left", "unreadable", "read_back"}`, the open entries first, the parked
+    "ended", "left", "unreadable"}`, the open entries first, the parked
     ones after, then a round's decisions to ratify. A question's entry carries
     `prepared`, the newest answer prepared for it with whether it is `current`, when
     one was. For a round that
@@ -160,4 +165,76 @@ def builds(repo: str | None = None) -> dict:
     return open_builds.read(repo).data()
 
 
-__all__ = ["rounds", "round_data", "waiting", "questions", "builds"]
+def operator_items() -> dict:
+    """What waits on the operator's answer across every project, read with git off: no
+    git, no other process, and no build listed. `{"open", "decisions", "waits",
+    "unreadable", "jobs", "answered", "owed"}`.
+
+    `open` holds every open question and `decisions` every decision put to the operator,
+    major or minor, as `waiting()` lists them. A decision not put to the operator is
+    left out. Both keep `{"project", "round", "id", "text", "at"}`: `round` is the
+    round, `<project>/<slug>`, or None for a question on the project's own list. Each
+    open question also carries its kind, blocks, option keys and lines, current prepared
+    lean, asker, origin, asked time, records that put it to the operator, `since`
+    rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
+    the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
+    `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
+    answered and an agent owes. `owed` counts the other work agents owe: those fixes and
+    the waits marked as agents' work. `waits` counts the jobs and those marked waits, so
+    subtracting the jobs leaves the marked count. `unreadable` is how many logs can't be
+    read, whose items are therefore not here. Parked questions and builds are left out.
+
+    The `questions` section of the connector's `startup` tool is built from this alone;
+    the shape of that section is written in the connector's provider interface, in its
+    module `moxi_connector.provider`."""
+    found = listing.waiting(refresh=False, read_git=False).data()
+    return {
+        "open": [_open_item(entry) for entry in found["open"]],
+        "decisions": [_item(entry) for entry in found["decisions"]
+                      if entry.get("not_put") is None],
+        "waits": sum(waits.is_job(entry["id"]) for entry in found["waits"])
+                 + len(found["misfiled"]),
+        "unreadable": len(found["unreadable"]),
+        "jobs": [_wait_item(entry) for entry in found["waits"]
+                 if waits.is_job(entry["id"])],
+        "answered": [_item(entry) for entry in found["answered"]],
+        "owed": (sum(not waits.is_job(entry["id"]) for entry in found["waits"])
+                 + len(found["misfiled"])),
+    }
+
+
+def _item(entry: dict) -> dict:
+    """A question or decision of `waiting()` as `operator_items()` gives it."""
+    holder = entry["holder"]
+    project, _, slug = holder.partition("/")
+    return {"project": project, "round": holder if slug else None, "id": entry["id"],
+            "text": entry.get("text"), "at": entry.get("at")}
+
+
+def _open_item(entry: dict) -> dict:
+    """An open question with its asking context and what happened after it."""
+    prepared = entry.get("prepared") or {}
+    lean = prepared.get("recommend") if prepared.get("current") else None
+    return {
+        **_item(entry),
+        "kind": "question",
+        "blocks": entry.get("blocks"),
+        "options": [{"key": option["key"], "line": option.get("text")}
+                    for option in entry.get("options") or ()],
+        "lean": lean,
+        "asked_by": entry.get("by"),
+        "from": entry.get("from"),
+        "asked_at": entry.get("at"),
+        "put": list(entry.get("put") or ()),
+        "since": entry.get("since"),
+        "replied": entry.get("replied"),
+    }
+
+
+def _wait_item(entry: dict) -> dict:
+    """A waiting item only the operator can do."""
+    return {"holder": entry["round"], "id": entry["id"], "text": entry.get("text"),
+            "at": entry.get("at")}
+
+
+__all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items"]

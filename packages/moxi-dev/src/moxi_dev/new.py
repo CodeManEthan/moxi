@@ -23,10 +23,11 @@ module the workspace already has, and any file that already exists: it overwrite
 nothing.
 
 The pyproject declares what the release step of `moxi-dev check` asks of every package:
-`readme`, keywords, classifiers (Linux only, until the module runs elsewhere) and
-`[project.urls]`. The one thing left to the author is the catalogue: a module package
-passes the release step once the core's `catalogue.toml` lists it, which `new` prints as
-its last line rather than editing the core.
+`readme`, keywords, classifiers for Linux, macOS and Windows, the three systems the
+repository's full CI run covers, and `[project.urls]`. The one thing left to the author
+is the catalogue: a module package passes the release step once the core's
+`catalogue.toml` lists it, which `new` prints as its last line rather than editing the
+core.
 
 The templates are `templates/**.tmpl` beside this file: `$module`, `$summary`,
 `$summary_py`, `$summary_toml`, `$core_range` and `$version` are substituted in their

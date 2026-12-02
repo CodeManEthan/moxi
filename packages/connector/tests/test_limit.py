@@ -13,6 +13,7 @@ from kit import bearer, call, provider, request
 
 from moxi_connector.provider import (BUSY, LIMIT_AT_ONCE, LIMIT_CALL_S, LIMIT_WAIT_S,
                                      TIMEOUT, Limit, Result, Tool)
+from moxi_connector.testing import check_answer
 
 
 class Gate:
@@ -102,9 +103,11 @@ def test_a_call_past_its_time_refuses_timeout_and_its_thread_holds_the_place():
     async def main():
         late = await limit.run(gate.work())
         assert late.refusal == "timeout" and late.text == TIMEOUT and late.is_error
+        check_answer(late, output_schema=None, render=None)
         assert limit.held == 1 and gate.running == 1
         busy = await limit.run(gate.work())
         assert busy.refusal == "busy"
+        check_answer(busy, output_schema=None, render=None)
         gate.opened.set()
         await asyncio.to_thread(wait_until, lambda: gate.ended == 1)
         await settle()
@@ -212,10 +215,11 @@ def test_a_limited_tools_refusals_reach_the_caller(front, fake):
         f = await front(providers={"demo": provider(fake, Tool("read", "x", {}, read))})
         got = (await request(f, "POST", "/mcp", call("read"), headers=bearer())).json()
         assert got["result"]["isError"]
-        assert got["result"]["structuredContent"] == {"refusal": "timeout"}
+        assert got["result"]["structuredContent"] == {
+            "refusal": "timeout", "message": TIMEOUT}
         assert got["result"]["content"][0]["text"] == TIMEOUT
         got = (await request(f, "POST", "/mcp", call("read"), headers=bearer())).json()
-        assert got["result"]["structuredContent"] == {"refusal": "busy"}
+        assert got["result"]["structuredContent"] == {"refusal": "busy", "message": BUSY}
         assert f.host.calllog.rows[-1]["refusal"] == "busy"
         gate.opened.set()
         await f.close()

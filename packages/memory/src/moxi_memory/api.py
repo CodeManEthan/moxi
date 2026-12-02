@@ -2,10 +2,12 @@
 
 * `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`: search past
-  sessions. A `Result` holds `hits` (each a `Hit`), `rows` (how many rows were
-  searched), `filling` (a `Filling` while the first full read hasn't finished, else
-  None), `rebuilding` (the start time of a running rebuild, else None) and `unread` (the
-  archive folders no walk has listed whole yet, whose sessions are not in the results).
+  sessions. A `Result` holds `hits` (each a `Hit`; the hits holding every word come
+  first), `rows` (how many rows were searched), `filling` (a `Filling` while the first
+  full read hasn't finished, else None), `rebuilding` (the start time of a running
+  rebuild, else None), `unread` (the archive folders no walk has listed whole yet, whose
+  sessions are not in the results) and `widened` (whether hits holding only some of the
+  words were added to fill the list; each such hit's `every_word` is False).
 * `status() -> Status`: the index, its reads, a running rebuild, the session table, and
   each folder of each harness as the last run found it.
 * `IndexMissing` and `IndexUnreadable`: what `search` raises when there is no index to
@@ -17,9 +19,9 @@
   `automatic` or `on-demand`.
 * `SUBCONSCIOUS_ROUTE_ENV`: the variable a launch stamps with the route a session's
   recalls run on; a session with the mode's stamp and none of this runs `subagent`.
-* `SUBCONSCIOUS_FORK_ENV`: the variable a recall's slot fork carries, set to the
-  recall's id. The launcher leaves a session that carries it out of park, crash
-  discovery and restore.
+* `SUBCONSCIOUS_FORK_ENV`: the variable a recall's fork carries, set to the recall's
+  id. The launcher leaves a session that carries it out of park, crash discovery and
+  restore.
 
 Reading a session is sessions' (`moxi sessions read`), not memory's: a hit names its
 harness, session and time for that.

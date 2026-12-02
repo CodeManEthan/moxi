@@ -1,7 +1,7 @@
 """One session on sessions' page, at its own address, in a browser, through a real shell
 that starts sessions' real page server: a Claude Code session's facts behind `Details`,
-its last five turns and "Earlier"; a subagent opened by its route, with the browser's back returning to
-the parent; an OpenCode child and a Codex subagent thread each opened as a session of
+its last five turns and "Earlier"; a subagent opened in the reading pane at its own address,
+which a reload opens again and `Close` gives back to the parent's; an OpenCode child and a Codex subagent thread each opened as a session of
 their own; a session the page server can't find, shown with its reason; a long message cut
 and expanded, and one the page server cut at 64 KiB; a route naming an agent under Codex;
 and the 360 px width check. The list the page shows at its own address is checked in
@@ -84,19 +84,25 @@ def test_a_claude_session_shows_its_header_and_last_turns_and_pages_back(seeded,
     expect(view.get_by_role("button", name="Earlier turns")).to_have_count(0)
 
 
-def test_a_subagent_opens_by_its_route_and_back_returns(seeded, ui_page):
+def test_a_subagent_opens_in_the_pane_at_its_own_address(seeded, ui_page):
     panel = open_route(ui_page, f"claude/{SESSION}")
-    listing = panel.locator('section[data-part="subagents"]')
+    listing = panel.locator('section[data-part="subagents"]').first
     expect(listing).to_have_attribute("data-state", "listed")
     entry = listing.locator(f'li[data-agent="{AGENT}"]')
     expect(entry.locator('[data-line="description"]')).to_have_text("Look into the failing test")
     entry.get_by_role("button", name="general-purpose").click()
     expect(ui_page).to_have_url(at(f"claude/{SESSION}/{AGENT}"))
-    expect(window(panel).locator('[data-field="agent"]')).to_have_text(AGENT)
-    expect(texts(panel, "user")).to_have_text(["look into it"])
-    expect(panel.locator('section[data-part="subagents"]')).to_have_count(0)
-    ui_page.go_back()
+    pane = panel.locator("moxi-sessions-pane")
+    expect(window(pane).locator('[data-field="agent"]')).to_have_text(AGENT)
+    expect(texts(pane, "user")).to_have_text(["look into it"])
+    expect(pane.locator('section[data-part="subagents"]')).to_have_count(0)
+    # The parent's page stays behind it, under its name.
+    expect(panel.locator('[data-line="name"]')).to_have_text("fix the tests")
+    ui_page.reload()
+    expect(texts(pane, "user")).to_have_text(["look into it"])
+    pane.get_by_role("button", name="Close").click()
     expect(ui_page).to_have_url(at(f"claude/{SESSION}"))
+    expect(panel.locator("moxi-sessions-pane")).to_have_count(0)
     expect(panel.locator('[data-line="name"]')).to_have_text("fix the tests")
 
 

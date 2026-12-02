@@ -171,8 +171,12 @@ export interface SessionsView {
 
 /** A launch row's short label: `claude · slot 3 · reviewer`. */
 export function launchLabel(row: LaunchRow): string {
-  const where = row.target === "slot" && row.slot ? `slot ${row.slot}` : row.target;
-  return [row.harness, where, row.identity].filter((part) => part).join(" · ");
+  return [row.harness, launchWhere(row), row.identity].filter((part) => part).join(" · ");
+}
+
+/** Where a launch ran: `slot 3`, or its target. */
+export function launchWhere(row: LaunchRow): string {
+  return row.target === "slot" && row.slot ? `slot ${row.slot}` : row.target;
 }
 
 /** One session's row, labelled from its launch row when it has been read. */

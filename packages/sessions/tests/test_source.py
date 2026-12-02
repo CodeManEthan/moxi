@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import paths as core_paths
 
 from conftest import write_config
 from moxi_sessions.opencode import Snapshot
@@ -219,7 +220,8 @@ def test_an_opencode_header_is_its_session_row(tmp_path):
 
 # --- roots -------------------------------------------------------------------------------
 
-def test_the_codex_and_opencode_roots_follow_the_env_handed_in():
+def test_the_codex_and_opencode_roots_follow_the_env_handed_in(monkeypatch):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     assert codex_root({"HOME": "/h"}) == Path("/h/.codex/sessions")
     assert codex_root({"HOME": "/h", "CODEX_HOME": "~/cx"}) == Path("/h/cx/sessions")
     assert opencode_root({"HOME": "/h"}) == Path("/h/.local/share/opencode/opencode.db")

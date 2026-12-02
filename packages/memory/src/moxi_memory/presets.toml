@@ -1,0 +1,24 @@
+# A fork of the session at each of your prompts, given memory's recall brief, that
+# reports what it found before the agent reads the prompt.
+
+[child.subconscious]
+start = "fork"
+route = "session"
+target = ["slot"]
+trigger = "prompt-submit"
+trigger_prompts = "own"
+hold = "until-report"
+hold_cap_s = 120
+delivery = "with-prompt"
+lifetime = "until-report"
+brief_from = "memory.recall"
+tool_limit = "listed"
+tool_limit_list = ["read", "search", "command:moxi memory search",
+                   "command:moxi sessions read", "command:moxi turns report"]
+
+[child.subconscious.report]
+to = "parent"
+references = ["path", "session"]
+tries = 3
+nothing_found = "NOTHING"
+deliver_nothing_found = false

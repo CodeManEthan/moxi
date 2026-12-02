@@ -5,7 +5,6 @@ an ending leave it. The record, its ledger key and the state file go together.""
 from __future__ import annotations
 
 import json
-import re
 import threading
 import time
 from pathlib import Path
@@ -13,8 +12,9 @@ from pathlib import Path
 import pytest
 
 import moxi_repo
-from moxi import doctor, files, paths
+from moxi import doctor, files, paths, times
 from moxi_repo import _records, api, cli, committer
+from moxi_repo.run import quote_arg
 from tests.conftest import POSIX_ONLY, git, problems
 from tests.test_committer import AUTHOR, deny, make_remote, spec, write
 
@@ -70,13 +70,9 @@ def clock(monkeypatch):
 
 
 def clock_words(at: float, now: float) -> str:
-    """`at` as a record written at `now` says it: the local clock time, after its day
-    (`Nov 25 23:57`) when that is not `now`'s, so a test holds at any hour."""
-    when = time.localtime(at)
-    hour = time.strftime("%H:%M", when)
-    if time.strftime("%Y-%m-%d", when) == time.strftime("%Y-%m-%d", time.localtime(now)):
-        return hour
-    return f"{time.strftime('%b', when)} {when.tm_mday} {hour}"
+    """`at` as a record written at `now` says it: by the shown zone and clock, the time
+    alone on `now`'s day, else with its day (`Nov 25 23:57`), so a test holds at any hour."""
+    return times.near(at, now=now)
 
 
 # -- the commit key ---------------------------------------------------------------------------
@@ -91,10 +87,12 @@ def test_a_refusal_writes_one_record_that_counts_its_passes_and_a_good_pass_clea
     key = commit_key(repo)
     assert is_open(key) == OPEN
     # A clock time, and no count: the spec's state counts the passes.
-    assert re.search(r"\(refused since \d\d:\d\d\)$", text(key).splitlines()[0]), text(key)
+    since = clock_words(state(repo)["refused_since"], state(repo)["refused_since"])
+    assert text(key).splitlines()[0].endswith(f"(refused since {since})"), text(key)
     assert state(repo)["refused_passes"] == 1
     assert "gate says no" in text(key)
-    assert doctor_records()[key]["fix"].endswith(f"moxi repo specs remove {repo} demo/snap")
+    assert doctor_records()[key]["fix"].endswith(
+        f"moxi repo specs remove {quote_arg(repo)} demo/snap")
     moxi_repo.commit(spec(repo))
     mine = [k for k in doctor_records() if "::spec::demo/snap::" in k]
     assert mine == [key] and "pass" not in text(key).splitlines()[0]
@@ -468,7 +466,7 @@ def test_the_sweep_clears_an_unsaved_specs_keys_once_its_state_file_is_gone(demo
     assert found.key == key and "neither saved nor in the repo's state file" in found.reason
     [row] = problems("ledger ")
     assert (row.name, row.state, row.fix) == (
-        f"ledger {key}", "warn", f"moxi repo git-hooks refresh {repo}")
+        f"ledger {key}", "warn", f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert "neither saved nor in the repo's state file" in row.detail
     api.specs(repo)
     assert is_open(key) == set()

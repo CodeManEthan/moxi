@@ -300,19 +300,30 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
     the sentence, where it came from, what it holds up, the recorded state, who asked it
     and when; then, each only when the question has it, what a parked one waits for,
     the options it offers now as `{"key", "text"}` in the order they were added, the
-    newest answer prepared for it as `prepared_data` gives it, and the record it was
-    moved here from with what it held up there.
+    newest answer prepared for it as `prepared_data` gives it, the record it was
+    moved here from with what it held up there, the mark that the operator answered it
+    (`answered`) or replied in a way that may answer it (`replied`), each as
+    `mark_data` gives it, and the pointers to the messages that put it to the operator
+    (`put`), and its place in the log (`order`), which orders a ruling of the same
+    second.
 
     A parked question's state is the recorded one. When it waits for a stage of its own
     round and that stage is finished, the body says `reached`; whether another round it
     waits for is closed is not in this log, so whoever lists the row reads that
     (`listed`)."""
+    asked = {}
+    for place, event in enumerate(state.history):
+        event_id = event.get("id")
+        if event.get("type") == "question.asked" and isinstance(event_id, str):
+            asked.setdefault(event_id, place)
     for question in state.questions:
         if question.state not in (OPEN, PARKED) or question.id is None:
             continue
         body = {"text": question.text, "from": question.origin,
                 "blocks": None if question.blocks is None else stored(question.blocks),
                 "state": question.state, "by": question.by, "at": question.at}
+        if question.id in asked:
+            body["order"] = asked[question.id]
         if question.builder is not None:
             body["builder"] = question.builder
         if question.until is not None:
@@ -329,7 +340,21 @@ def waiting(state: states.State) -> Iterator[tuple[str, Mapping]]:
             body["moved_from"] = question.moved_from
         if question.held is not None:
             body["held"] = stored(question.held)
+        if question.answered is not None:
+            body["answered"] = mark_data(question.answered)
+        if question.replied is not None:
+            body["replied"] = mark_data(question.replied)
+        if question.put:
+            body["put"] = list(question.put)
         yield question.id, body
+
+
+def mark_data(mark: states.Mark) -> dict:
+    """A question's answered or replied mark as data: the pointer to the operator's
+    words (`record`), the words when no message carries them, who was `told` (None for
+    nobody), and who wrote the mark and when."""
+    return {"record": mark.record, "words": mark.words, "told": mark.told,
+            "by": mark.by, "at": mark.at}
 
 
 def listed(body: Mapping, *, on_closed: Callable[[str], bool] | None = None) -> str | None:
@@ -354,4 +379,4 @@ __all__ = ["asker",
            "finished_stages", "left_stages", "unrecorded", "stages_said", "is_closed",
            "reached", "current", "PreparedNow", "prepared_now", "prepared_data",
            "OTHER_OPTIONS", "prepared_lines", "shown_as", "called",
-           "waiting", "listed"]
+           "waiting", "mark_data", "listed"]

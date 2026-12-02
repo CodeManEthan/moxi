@@ -15,10 +15,19 @@ that holds the act is a word, and the words come in this order:
 
 **The `subagents` words name each live entry**: its description (else its id), kind and
 state, and, where turns' stale judgment read one (`last_write_at`), how long ago it last
-wrote and when it would read stale (that time plus turns' `STALE_AFTER_S`). They then say
-that messaging the session or ending its shells would wake it, and, where the caller
-says whether keep-warm is on for the session (`keep_warm`), that keep-warm should have
-kept it warm, or that keep-warm is off for it.
+wrote and when it would read stale (that time plus turns' `STALE_AFTER_S`). Where the
+caller says whether keep-warm is on for the session (`keep_warm`), they then say that
+keep-warm should have kept the session warm, or that keep-warm is off for it. What to do
+(not to message the session or end its shells, since either wakes it) is the act's to say,
+in its next step. A list turns could not judge (`Agents`' `judged` false: its endpoint
+offers the judgment but knows no transcript to judge by) holds with words that say so,
+and never with the keep-warm line: keep-warm read the same unjudged list. Its hold carries
+the case `unjudged`; a list not read whole carries `incomplete`.
+
+**What turns judged stale passes.** An entry turns' judgment read stale is listed `idle`
+with `last_write_at` set (only a judged `waiting` entry carries one), so it is not live
+work and holds nothing. `passed_stale` names those entries, for an act to record which
+ones it went past.
 
 **A `shell` entry never counts as live work** in this read, whichever harness reports
 it: background shells stop at Claude's exit dialog, or with a clear or compact's stop.
@@ -70,14 +79,22 @@ LIVE_STATES = ("pending", "running", "waiting", "unknown")
 PERSON_S = 120.0
 #: Stands for a value `judge` looks up itself.
 LOOK: Any = object()
+#: The `subagents` hold's cases (`Hold.case`): the list was not read whole, or turns could
+#: not judge its `waiting` subagents.
+INCOMPLETE, UNJUDGED = "incomplete", "unjudged"
+#: Why an act went past an entry (`passed_detail`).
+PASSED_WHY = "judged stale by turns"
 
 
 @dataclass(frozen=True)
 class Hold:
-    """One thing that holds the act: its `word` and the words for a person."""
+    """One thing that holds the act: its `word` and the words for a person. `case` tells
+    apart holds of one word that call for different next steps (`INCOMPLETE`,
+    `UNJUDGED`), else None."""
 
     word: str
     detail: str
+    case: str | None = None
 
     def __str__(self) -> str:
         return f"{self.word}: {self.detail}"
@@ -123,6 +140,11 @@ class Reading:
     def hold(self, word: str) -> Hold | None:
         return next((h for h in self.holds if h.word == word), None)
 
+    @property
+    def passed_stale(self) -> list[Any]:
+        """The entries turns judged stale in the agents read (`passed_stale`)."""
+        return [] if self.agents is None else passed_stale(self.agents)
+
 
 def person_turn(turn: Any | None) -> bool:
     """Whether an open turn (`facts().turn`, an `OpenTurn`) is one no delivery opened."""
@@ -140,6 +162,31 @@ def live_agents(agents: Any) -> list[Any]:
     """The entries of turns' `Agents` that count as live work."""
     return [a for a in agents.entries if a.kind in LIVE_KINDS and a.final is not True
             and a.state in LIVE_STATES]
+
+
+def judged(agents: Any) -> bool:
+    """Whether turns judged the list's `waiting` subagents: False only when turns says it
+    could not (`Agents.judged`); a turns that predates the mark reads True."""
+    return getattr(agents, "judged", True) is not False
+
+
+def unjudged_waiting(live: Sequence[Any]) -> list[Any]:
+    """The `waiting` subagents in `live` that turns' judgment did not read: no write read
+    and not a fork (a fork is never judged)."""
+    return [a for a in live if _unjudged(a)]
+
+
+def passed_stale(agents: Any) -> list[Any]:
+    """The subagent entries turns' judgment read stale: `idle`, not final, with
+    `last_write_at` set."""
+    return [a for a in agents.entries if a.kind == "subagent" and a.state == "idle"
+            and a.final is not True and _last_write(a) is not None]
+
+
+def passed_detail(entry: Any) -> dict[str, Any]:
+    """What a run records of an entry it went past as stale (`passed_stale`)."""
+    return {"id": entry.id, "description": getattr(entry, "description", None),
+            "last_write_at": _utc(float(entry.last_write_at)), "why": PASSED_WHY}
 
 
 # -- reading ----------------------------------------------------------------------------
@@ -198,10 +245,13 @@ def judge(facts: Any | None, agents: Any | None, pane: Any | None, *,
             holds.append(Hold("turn", f"turn {facts.turn_number} is open"))
     if agents is not None:
         if not agents.complete:
-            holds.append(Hold("subagents", "the agent list could not be read whole"))
+            holds.append(Hold("subagents", "the agent list could not be read whole",
+                              INCOMPLETE))
         elif live := live_agents(agents):
+            unjudged = not judged(agents) and any(_unjudged(a) for a in live)
             holds.append(Hold("subagents", agents_words(
-                live, now=now, keep_warm=keep_warm, stale_after_s=stale_after_s)))
+                live, now=now, keep_warm=keep_warm, stale_after_s=stale_after_s,
+                judged=not unjudged), UNJUDGED if unjudged else None))
     if facts is not None and facts.draft:
         holds.append(Hold("draft", "a draft is in the prompt box"))
     if facts is not None and person_turn(facts.turn):
@@ -217,21 +267,28 @@ def judge(facts: Any | None, agents: Any | None, pane: Any | None, *,
 
 
 def agents_words(live: Sequence[Any], *, now: float, keep_warm: bool | None = None,
-                 stale_after_s: Any = LOOK) -> str:
+                 stale_after_s: Any = LOOK, judged: bool = True) -> str:
     """The `subagents` words for the live entries `live`: how many, then each by its
     description (else its id), kind and state, with the age of its last write and the
-    time it would read stale where turns' judgment read a write; then that a message or
-    ending its shells would wake the session, and what `keep_warm` says (None: nothing).
+    time it would read stale where turns' judgment read a write; then what `keep_warm`
+    says (None: nothing).
     `stale_after_s` is turns' `STALE_AFTER_S`, looked up when not given; None leaves the
-    stale time out."""
+    stale time out. With `judged` false (turns could not judge the list's `waiting`
+    subagents) the words say so, and say nothing of keep-warm."""
     if stale_after_s is LOOK:
         stale_after_s = (turns_stale_after_s()
                          if any(_last_write(a) is not None for a in live) else None)
     named = "; ".join(_entry_words(a, now, stale_after_s) for a in live)
-    said = (f"{len(live)} still working: {named}. Messaging the session or ending its "
-            "shells would wake it")
+    if not judged:
+        waiting = len(unjudged_waiting(live))
+        return (f"{len(live)} listed as working: {named}. turns could not judge whether "
+                f"the {waiting} waiting subagent{'s' if waiting != 1 else ''} "
+                f"{'are' if waiting != 1 else 'is'} stale (its endpoint knows no "
+                "transcript for the session), so they count as working, and trying again "
+                "won't change that")
+    said = f"{len(live)} still working: {named}"
     if keep_warm is True:
-        said += ", and keep-warm should have kept it warm"
+        said += "; keep-warm should have kept the session warm"
     elif keep_warm is False:
         said += "; keep-warm is off for this session, so nothing kept it warm"
     return said
@@ -246,6 +303,12 @@ def _entry_words(entry: Any, now: float, stale_after_s: float | None) -> str:
         if stale_after_s is not None:
             said += f", reads stale at {_utc(wrote + float(stale_after_s))}"
     return said + ")"
+
+
+def _unjudged(entry: Any) -> bool:
+    """A `waiting` subagent with no write read: one turns' judgment did not read."""
+    return (entry.kind == "subagent" and entry.state == "waiting"
+            and not getattr(entry, "is_fork", False) and _last_write(entry) is None)
 
 
 def _last_write(entry: Any) -> float | None:
@@ -414,6 +477,8 @@ class Watch:
         self._thread.join(timeout=2)
 
 
-__all__ = ["LIVE_KINDS", "LIVE_STATES", "LOOK", "PERSON_S", "WORDS", "Hold", "Reading",
-           "Watch", "agents_words", "judge", "live_agents", "person_started", "person_turn",
-           "read", "reread_person", "turns_stale_after_s"]
+__all__ = ["INCOMPLETE", "LIVE_KINDS", "LIVE_STATES", "LOOK", "PASSED_WHY", "PERSON_S",
+           "UNJUDGED", "WORDS", "Hold", "Reading", "Watch", "agents_words", "judge",
+           "judged", "live_agents", "passed_detail", "passed_stale", "person_started",
+           "person_turn", "read", "reread_person", "turns_stale_after_s",
+           "unjudged_waiting"]

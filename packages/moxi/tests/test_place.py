@@ -107,7 +107,7 @@ def test_a_skill_links_into_each_default_harness_dir(home, skill):
     said, say = lines()
     done = place.apply(steps, say=say)
     claude = home / ".claude" / "skills" / "comms-send"
-    codex = home / ".agents" / "skills" / "comms-send"
+    codex = home / ".codex" / "skills" / "comms-send"
     assert link_text(claude) == str(src) and link_text(codex) == str(src)
     assert [p.state for p in done] == ["ok", "ok"]
     assert said == []
@@ -134,8 +134,7 @@ def test_claude_config_dir_moves_claudes_dirs(tmp_path, monkeypatch, skill):
     assert step.target == tmp_path / "cc" / "skills" / "comms-send"
 
 
-def test_codex_home_moves_codexs_agents_dir_and_not_its_skills(home, tmp_path,
-                                                                   monkeypatch, skill):
+def test_codex_home_moves_both_of_codexs_dirs(home, tmp_path, monkeypatch, skill):
     need_symlinks()
     agent = tmp_path / "pkg" / "reviewer.md"
     agent.parent.mkdir()
@@ -143,13 +142,160 @@ def test_codex_home_moves_codexs_agents_dir_and_not_its_skills(home, tmp_path,
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "cx"))
     rows, _ = place.harnesses()
     assert rows["codex"].agents == tmp_path / "cx" / "agents"
-    assert rows["codex"].skills == home / ".agents" / "skills"
+    assert rows["codex"].skills == tmp_path / "cx" / "skills"
     items = [Item(agent, "codex", "reviewer.md", kind="agent"),
              Item(skill(), "codex", "comms-send")]
     place.apply(place.plan("loadout", items))
     assert os.readlink(tmp_path / "cx" / "agents" / "reviewer.md") == str(agent)
-    assert is_link(home / ".agents" / "skills" / "comms-send")
+    assert is_link(tmp_path / "cx" / "skills" / "comms-send")
     assert not os.path.lexists(home / ".codex")
+    assert not os.path.lexists(home / ".agents")
+
+
+def test_codexs_built_in_skills_dir_is_never_the_shared_agents_dir(home, skill):
+    """`~/.agents/skills` is read by other harnesses too: the built-in row places nothing
+    there, with or without `CODEX_HOME`."""
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "codex", "comms-send")]))
+    assert is_link(home / ".codex" / "skills" / "comms-send")
+    assert not os.path.lexists(home / ".agents")
+
+
+def test_a_plan_moves_an_owners_placement_out_of_the_old_codex_dir(home, skill):
+    """A ledger holding a placement in `~/.agents/skills` (where the built-in row put
+    Codex's skills before): the next plan adds the new target and removes the old one,
+    and a skill there that the owner didn't place is left alone."""
+    src = skill()
+    old = home / ".agents" / "skills"
+    set_core("harnesses", [{"name": "claude", "skills": "", "agents": ""},
+                           {"name": "codex", "skills": "~/.agents/skills", "agents": ""}])
+    items = [Item(src, "claude", "comms-send"), Item(src, "codex", "comms-send")]
+    place.apply(place.plan("comms", items))
+    assert is_link(old / "comms-send")
+    theirs = old / "their-skill"
+    theirs.mkdir()
+    (theirs / "SKILL.md").write_text("# theirs\n")
+    set_core("harnesses", [{"name": "claude", "skills": "", "agents": ""},
+                           {"name": "codex", "skills": "", "agents": ""}])
+    new = home / ".codex" / "skills" / "comms-send"
+    steps = place.plan("comms", items)
+    assert [(s.action, s.target) for s in steps] == [
+        ("keep", home / ".claude" / "skills" / "comms-send"), ("add", new),
+        ("remove", old / "comms-send")]
+    said, say = lines()
+    place.apply(steps, say=say)
+    assert is_link(new) and not os.path.lexists(old / "comms-send")
+    assert (theirs / "SKILL.md").read_text() == "# theirs\n"
+    assert set(ledger()["comms"]["placed"]) == {
+        str(home / ".claude" / "skills" / "comms-send"), str(new)}
+    assert [s.action for s in place.plan("comms", items)] == ["keep", "keep"]
+
+
+def test_placements_moved_by_hand_to_the_new_codex_dir_are_taken_over(home, skill):
+    """The ledger still names `~/.agents/skills`, but the links were moved by hand to
+    Codex's own folder: the next plan keeps each moved link and records it, and drops the
+    old entry, whose target is gone, without touching anything."""
+    src = skill()
+    other = skill("comms-read")
+    old = home / ".agents" / "skills"
+    new = home / ".codex" / "skills"
+    set_core("harnesses", [{"name": "codex", "skills": "~/.agents/skills", "agents": ""}])
+    items = [Item(src, "codex", "comms-send"), Item(other, "codex", "comms-read")]
+    place.apply(place.plan("comms", items))
+    new.mkdir(parents=True)
+    for name in ("comms-send", "comms-read"):
+        os.rename(old / name, new / name)
+    set_core("harnesses", [{"name": "codex", "skills": "", "agents": ""}])
+    steps = place.plan("comms", items)
+    assert [(s.action, s.target) for s in steps[:2]] == [
+        ("keep", new / "comms-send"), ("keep", new / "comms-read")]
+    assert {(s.action, s.target) for s in steps[2:]} == {
+        ("remove", old / "comms-send"), ("remove", old / "comms-read")}
+    said, say = lines()
+    done = place.apply(steps, say=say)
+    assert said == []
+    assert [(p.path, p.state) for p in done] == [(new / "comms-send", "ok"),
+                                                 (new / "comms-read", "ok")]
+    assert link_text(new / "comms-send") == str(src)
+    assert set(ledger()["comms"]["placed"]) == {str(new / "comms-send"),
+                                                str(new / "comms-read")}
+    assert [s.action for s in place.plan("comms", items)] == ["keep", "keep"]
+    assert {p.state for p in place.status("comms")} == {"ok"}
+    place.remove("comms", say=say)
+    assert not os.path.lexists(new / "comms-send") and src.is_dir()
+
+
+def test_a_link_to_the_items_source_is_taken_over(home, skill):
+    src = skill()
+    target = home / ".claude" / "skills"
+    target.mkdir(parents=True)
+    link_dir(target / "comms-send", src)
+    items = [Item(src, "claude", "comms-send")]
+    assert one(place.plan("comms", items, form="copy")).action == "update"
+    step = one(place.plan("comms", items), "keep")
+    said, say = lines()
+    place.apply([step], say=say)
+    assert said == [] and is_link(target / "comms-send")
+    assert list(ledger()["comms"]["placed"]) == [str(target / "comms-send")]
+    assert {p.state for p in place.status("comms")} == {"ok"}
+
+
+def test_a_moved_marked_copy_is_taken_over_by_its_mark(home, skill):
+    src = skill()
+    old = home / ".agents" / "skills"
+    new = home / ".codex" / "skills"
+    set_core("harnesses", [{"name": "codex", "skills": "~/.agents/skills", "agents": ""}])
+    items = [Item(src, "codex", "comms-send")]
+    place.apply(place.plan("comms", items, form="copy"))
+    new.mkdir(parents=True)
+    os.rename(old / "comms-send", new / "comms-send")
+    set_core("harnesses", [{"name": "codex", "skills": "", "agents": ""}])
+    steps = place.plan("comms", items, form="copy")
+    assert [(s.action, s.target) for s in steps] == [("keep", new / "comms-send"),
+                                                     ("remove", old / "comms-send")]
+    place.apply(steps, say=lambda line: None)
+    assert set(ledger()["comms"]["placed"]) == {str(new / "comms-send")}
+    assert {p.state for p in place.status("comms")} == {"ok"}
+
+
+def test_a_path_that_differs_from_the_item_stays_an_occupant(home, skill, tmp_path):
+    need_symlinks()
+    src = skill()
+    elsewhere = skill("comms-send", base=tmp_path / "elsewhere")
+    target = home / ".claude" / "skills"
+    target.mkdir(parents=True)
+    os.symlink(elsewhere, target / "comms-send")
+    changed = skill("comms-read", base=target)
+    (changed / "SKILL.md").write_text("# mine\n")
+    unmarked = skill("comms-copy", base=target)
+    items = [Item(src, "claude", "comms-send"),
+             Item(skill("comms-read"), "claude", "comms-read"),
+             Item(skill("comms-copy"), "claude", "comms-copy")]
+    steps = place.plan("comms", items)
+    assert [(s.action, s.cause) for s in steps] == [("refuse", "occupant")] * 3
+    place.apply(steps, say=lambda line: None)
+    assert link_text(target / "comms-send") == str(elsewhere)
+    assert (changed / "SKILL.md").read_text() == "# mine\n"
+    assert unmarked.is_dir() and not is_link(unmarked)
+    assert "comms" not in ledger()
+
+
+def test_a_link_another_owner_placed_is_never_taken_over(home, skill):
+    src = skill()
+    place.apply(place.plan("loadout", [Item(src, "claude", "comms-send")]))
+    step = one(place.plan("comms", [Item(src, "claude", "comms-send")]), "refuse")
+    assert step.cause == "owner"
+
+
+def test_a_codex_skills_dir_set_by_hand_is_kept(home, skill):
+    """A person who points the codex row at `~/.agents/skills` himself keeps it."""
+    set_core("harnesses", [{"name": "codex", "skills": "~/.agents/skills", "agents": ""}])
+    assert place.harnesses()[0]["codex"].skills == home / ".agents" / "skills"
+    items = [Item(skill(), "codex", "comms-send")]
+    place.apply(place.plan("comms", items))
+    assert is_link(home / ".agents" / "skills" / "comms-send")
+    assert [s.action for s in place.plan("comms", items)] == ["keep"]
+    assert not os.path.lexists(home / ".codex" / "skills")
 
 
 def test_dirs_names_each_rows_dirs_as_the_placer_resolves_them(home):
@@ -157,7 +303,7 @@ def test_dirs_names_each_rows_dirs_as_the_placer_resolves_them(home):
     assert place.harness_dirs() == {
         "claude's skills folder": home / ".claude" / "skills",
         "claude's agents folder": home / ".claude" / "agents",
-        "codex's skills folder": home / ".agents" / "skills",
+        "codex's skills folder": home / ".codex" / "skills",
         "codex's agents folder": home / ".codex" / "agents"}
     assert {f"{name}'s {kind} folder": row.skills if kind == "skills" else row.agents
             for name, row in rows.items() for kind in ("skills", "agents")} == place.harness_dirs()
@@ -237,6 +383,41 @@ def test_wrong_calls_raise_and_nothing_else_does(skill):
         place.plan("comms", [Item(src, "claude", "x", kind="hook")])
     with pytest.raises(ValueError, match="form"):
         place.plan("comms", [Item(src, "claude", "x")], form="hardlink")
+
+
+def test_a_row_s_harness_table_keys_change_nothing_the_placer_does(home, tmp_path):
+    rows = [{"name": "claude", "skills": str(tmp_path / "cs"), "agents": ""},
+            {"name": "copilot", "skills": "~/.copilot/skills", "agents": ""}]
+    set_core("harnesses", rows)
+    before = place.harnesses()
+    set_core("harnesses", [
+        {**rows[0], "display_name": "CC", "programs": ["cc"], "own_dir_env": "ELSE",
+         "own_dir": "/else", "tool_marks": ["CC_RUN"]},
+        {**rows[1], "display_name": "Copilot CLI", "programs": ["copilot"],
+         "own_dir_env": "COPILOT_HOME", "own_dir": "~/.copilot"}])
+    assert place.harnesses() == before
+    assert before[0]["claude"].skills == tmp_path / "cs"
+    assert before[0]["claude"].agents == home / ".claude" / "agents"
+    assert before[0]["copilot"].skills == home / ".copilot" / "skills"
+
+
+def test_a_new_row_the_harness_table_skips_still_places(home):
+    set_core("harnesses", [{"name": "copilot", "skills": "~/.copilot/skills",
+                            "programs": ["bin/copilot"]}])
+    rows, skipped = place.harnesses()
+    assert rows["copilot"].skills == home / ".copilot" / "skills" and skipped == []
+    from moxi import harnesses
+
+    assert "copilot" not in harnesses.known()
+
+
+def test_the_built_in_skills_and_agents_come_from_the_harness_s_own_dir(home, tmp_path,
+                                                                 monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "~/cc")
+    monkeypatch.setenv("CODEX_HOME", "")
+    rows, _ = place.harnesses()
+    assert rows["claude"].skills == home / "cc" / "skills"
+    assert rows["codex"].agents == home / ".codex" / "agents"
 
 
 def test_bad_rows_are_skipped_with_a_line_and_their_items_refused(skill):
@@ -1117,7 +1298,7 @@ def test_a_seeded_target_is_never_handed_back_and_the_rest_go(home, skill):
     items = [Item(src, "claude", "comms-send"), Item(src, "codex", "comms-send")]
     place.apply(place.plan("comms", items, form="copy"))
     claude = home / ".claude" / "skills" / "comms-send"
-    codex = home / ".agents" / "skills" / "comms-send"
+    codex = home / ".codex" / "skills" / "comms-send"
     mine = {p.path: p for p in place.status("comms")}
     place.adopt("comms", "loadout", [mine[claude]], seeded=True)
     place.adopt("comms", "loadout", [mine[codex]])
@@ -1430,6 +1611,42 @@ def test_a_cross_device_move_copies_checks_and_removes(home, skill, monkeypatch,
     kept = next(displaced.glob("*/claude/comms-send"))
     assert (kept / "mine.txt").read_text() == "the user's\n"
     assert (kept / "deep" / "b.bin").read_bytes() == b"\0\1\2"
+
+
+def test_targets_lists_built_in_and_own_dir_sources(home, skill):
+    set_core("harnesses", [{"name": "claude", "skills": "", "agents": ""},
+                           {"name": "codex", "skills": "~/.own/skills", "agents": ""}])
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]),
+                say=lambda line: None)
+    place.apply(place.plan("turns", [Item(src, "codex", "comms-send")]),
+                say=lambda line: None)
+    found = {(t.owner, t.harness): t for t in place.targets()}
+    built = found[("comms", "claude")]
+    assert built.path == home / ".claude" / "skills" / "comms-send"
+    assert built.target_dir == home / ".claude" / "skills"
+    assert built.source == "built-in" and built.key is None
+    own = found[("turns", "codex")]
+    assert own.path == home / ".own" / "skills" / "comms-send"
+    assert own.target_dir == home / ".own" / "skills"
+    assert own.source == "setting" and own.key == "harnesses"
+
+
+def test_targets_with_an_empty_ledger_returns_none(home):
+    assert place.targets() == []
+
+
+def test_targets_changes_no_file_and_no_ledger_entry(home, skill):
+    src = skill()
+    place.apply(place.plan("comms", [Item(src, "claude", "comms-send")]),
+                say=lambda line: None)
+    ledger_path = moxi.paths.core().state_dir() / place.LEDGER
+    before = ledger_path.read_bytes()
+    target = home / ".claude" / "skills" / "comms-send"
+    text_before = link_text(target)
+    assert len(place.targets()) == 1
+    assert ledger_path.read_bytes() == before
+    assert link_text(target) == text_before
 
 
 def test_placed_targets_holds_every_owners_placements(home, skill):

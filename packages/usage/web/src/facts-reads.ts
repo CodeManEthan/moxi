@@ -5,7 +5,7 @@
 
 import type { ApiResult } from "/m/ui/client.js";
 
-import { addDays, isDay, LOCAL } from "./days.ts";
+import { addDays, isDay } from "./days.ts";
 import { factsReport, parseGiven } from "./facts-model.ts";
 import type { Given, Reads, Report } from "./facts-model.ts";
 import { Feed, parseReport } from "./feed.ts";
@@ -61,7 +61,7 @@ export class FactsReads {
   #closed = false;
 
   constructor(read: (path: string) => Promise<ApiResult>, onReport: (detail: Report | null) => void,
-              { repeat = repeatTimer, wait, today = () => LOCAL.day(Date.now() / 1000) }:
+              { repeat = repeatTimer, wait, today = () => new Date().toISOString().slice(0, 10) }:
               { repeat?: Repeat; wait?: (ms: number) => Promise<void>; today?: () => string } = {}) {
     this.#read = read;
     this.#onReport = onReport;

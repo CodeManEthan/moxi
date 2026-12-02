@@ -272,6 +272,60 @@ def test_a_token_the_chain_cant_read_is_reported_and_never_minted_again(chain, s
     assert reserved.token_rows(chain=chain) == []
 
 
+def test_renew_removes_a_stale_copy_from_a_later_step(store):
+    from test_secrets import FakeKeychain
+
+    fake = FakeKeychain()
+    chain = secrets.build(["env", "keychain", "store"], env={}, store=store,
+                          keychain=fake)
+    reserved.reconcile(declared=LAUNCHER, chain=chain)
+    ((service, user), old), = fake.kept.items()
+    store.write_secret(reserved.owner("launcher"), reserved.secret_id("console"), "stale")
+
+    result = reserved.renew("console", chain=chain)
+    new = fake.kept[(service, user)]
+    assert new != old
+    assert token_of(store, "launcher", "console") is None
+    assert chain.get(reserved.secret_id("console"),
+                     owner=reserved.owner("launcher"))["value"] == new
+    assert row("console")["token_hash"] == reserved.token_hash(new)
+    assert not [line for line in result.lines if "couldn't be reached" in line]
+
+
+def test_renew_word_removes_a_stale_copy_from_a_later_step(store):
+    from test_secrets import FakeKeychain
+
+    fake = FakeKeychain()
+    chain = secrets.build(["env", "keychain", "store"], env={}, store=store,
+                          keychain=fake)
+    words = {"pager": {"digest": "the nightly digest"}}
+    reserved.reconcile(declared={}, words=words, chain=chain)
+    ((service, user), old), = fake.kept.items()
+    store.write_secret(reserved.owner("pager"), scoped.secret_id("digest"), "stale")
+
+    result = reserved.renew_word("digest", chain=chain)
+    new = fake.kept[(service, user)]
+    assert new != old
+    assert store.read_secret(reserved.owner("pager"), scoped.secret_id("digest")) is None
+    assert chain.get(scoped.secret_id("digest"),
+                     owner=reserved.owner("pager"))["value"] == new
+    assert not [line for line in result.lines if "couldn't be reached" in line]
+
+
+def test_renew_reports_a_step_it_cannot_reach(store):
+    import keyring.backends.null
+
+    chain = secrets.build(["env", "keychain", "store"], env={}, store=store,
+                          keychain=keyring.backends.null.Keyring())
+    reserved.reconcile(declared=LAUNCHER, chain=chain)
+
+    result = reserved.renew("console", chain=chain)
+    assert any("console: the keychain step couldn't be reached from here" in line
+               for line in result.lines)
+    token = token_of(store, "launcher", "console")
+    assert token and row("console")["token_hash"] == reserved.token_hash(token)
+
+
 def test_a_chain_write_that_fails_commits_nothing(store):
     chain = secrets.build(["env"])                  # nothing in it can be written
     result = reserved.reconcile(declared=LAUNCHER, chain=chain)
@@ -344,7 +398,8 @@ def test_the_token_rests_in_the_keychain_when_there_is_one(store):
     from test_secrets import FakeKeychain
 
     fake = FakeKeychain()
-    chain = secrets.build(["env", "keychain", "store"], store=store, keychain=fake)
+    chain = secrets.build(["env", "keychain", "store"], env={}, store=store,
+                          keychain=fake)
     reserved.reconcile(declared=LAUNCHER, chain=chain)
     ((_service, user), token), = fake.kept.items()
     assert user == "launcher:comms/reserved/console"

@@ -20,8 +20,8 @@ from moxi_rounds import (actors, asking, corrections, folders, listing, log, mar
                          opening, pageacts, pointers, questions, ruling, settling, state,
                          write)
 from moxi_rounds.pageacts import (ACCEPT, CORRECT, DONE, EACH, EXPLAIN, KEPT, NOT_TOLD,
-                                  PARK, PICK, READ_BACK, RECORDED, REFUSED, REJECT, SENT,
-                                  UNPARK, WORDS, Draft, Receipts)
+                                  PARK, PICK, RECORDED, REFUSED, REJECT, SENT,
+                                  UNPARK, WORDS, ANSWERED_BY, Draft, Receipts)
 
 #: A second round of atlas, with a lead of its own.
 OTHER = "atlas/tax-report"
@@ -73,7 +73,7 @@ def rounds(kit):
     opening.open_round(LEADLESS, description="run the payroll", by="builder-1", flow="fix")
     asking.ask(LEADLESS, "Is the payroll weekly?", by="builder-1", origin=SAID,
                options=["a=weekly", "b=monthly"])
-    ruling.rule(ROUND, text="The export is a CSV file.", record=SAID, by="atlas-lead",
+    ruling.rule(ROUND, text="The export is a CSV file.", said="the operator's words", record=SAID, by="atlas-lead",
                 at=C1_AT)
     return kit
 
@@ -110,11 +110,9 @@ PAGE_DRAFTS = [
     (PICK, ROUND, "Q1", {"chose": "a"}, "ruling.recorded"),
     (ACCEPT, ROUND, "B1.M1", {}, "ruling.recorded"),
     (REJECT, ROUND, "B1.M1", {}, "ruling.recorded"),
-    (READ_BACK, ROUND, "C1", {}, "ruling.shown"),
     (DONE, ROUND, "B1.W1", {"text": "checked on two phones"}, "wait.marked"),
     (PARK, ROUND, "Q2", {}, "ruling.recorded"),
     (PICK, PROJECT, "P1", {"chose": "b"}, "ruling.recorded"),
-    (READ_BACK, PROJECT, "S1", {}, "ruling.shown"),
 ]
 
 
@@ -158,9 +156,7 @@ def test_a_done_note_is_in_the_message_and_nowhere_in_rounds(rounds, comms):
 
 
 @pytest.mark.parametrize(("kind", "item", "says"), [
-    (WORDS, "Q1", "moxi rounds rule atlas/billing-export Q1 --text TEXT "
-                  "--record comms:<this message>"),
-    (CORRECT, "C1", "--text TEXT --supersedes C1 --record comms:<this message>"),
+    (CORRECT, "C1", "--text TEXT --said SAID --supersedes C1 --record comms:<this message>"),
     (EXPLAIN, "Q1", "- atlas/billing-export Q1: When does the export run?"),
 ])
 def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kind, item,
@@ -178,15 +174,18 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
     assert "    > nightly, at two" in message
     if kind != EXPLAIN:
         assert receipt["command"].endswith(f"--record comms:{receipt['message']['id']}")
+        # The message tells the agent that SAID is the quoted words, copied unchanged.
+        assert ("TEXT in each command is your wording of the words quoted above it, and "
+                "SAID is those words, copied unchanged:") in message
 
 
 SHELL_WORDS = 'costs $5 and `date` too, "quoted" and \\ a backslash\nline two'
 
 
-@pytest.mark.parametrize("kind", [WORDS, CORRECT])
+@pytest.mark.parametrize("kind", [CORRECT])
 def test_the_operators_words_are_quoted_as_written_and_never_put_in_a_command(rounds, comms,
                                                                                kind):
-    one = draft(kind, item="Q1" if kind == WORDS else "C1", text=SHELL_WORDS)
+    one = draft(kind, item="C1", text=SHELL_WORDS)
 
     [receipt] = send([one], comms=comms)["receipts"]
 
@@ -214,7 +213,7 @@ def test_a_refused_record_keeps_its_draft_out_of_the_message_and_the_rest_go_on(
     assert "--supersedes" in first["fix"]
     assert second["state"] == RECORDED
     [message] = comms.to("atlas-lead")
-    assert "Q2" in message and "Q1" not in message
+    assert f"- {ROUND} Q2:" in message and f"- {ROUND} Q1:" not in message
 
 
 def test_the_page_records_before_it_sends(rounds):
@@ -286,10 +285,10 @@ def test_a_holder_that_is_not_a_rounds_name_is_refused_and_read_nowhere(rounds, 
 
 def test_a_batch_over_two_rounds_is_one_message_per_lead(rounds, comms):
     send([draft(PICK, chose="a"), draft(PICK, OTHER, chose="b"), draft(PARK, item="Q2"),
-          draft(WORDS, OTHER, text="the year before too")], comms=comms)
+          draft(CORRECT, OTHER, item="C1", text="the year before too")], comms=comms)
 
     assert [to for _m, _n, to, _t in comms.sent] == [("atlas-lead",), ("tax-lead",)]
-    assert "Q2" in comms.to("atlas-lead")[0]
+    assert f"- {ROUND} Q2:" in comms.to("atlas-lead")[0]
     assert "the year before too" in comms.to("tax-lead")[0]
 
 
@@ -309,9 +308,9 @@ LEADLESS_DRAFTS = [
 ]
 #: A draft of every kind, for a round with no lead.
 EVERY_LEADLESS_DRAFT = LEADLESS_DRAFTS + [
-    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}), (READ_BACK, "C1", {}),
+    (ACCEPT, "B1.M1", {}), (REJECT, "B1.M1", {}),
     (DONE, "B1.W1", {"text": "done by hand"}), (UNPARK, "Q1", {}),
-    (CORRECT, "C1", {"text": "monthly, not weekly"}),
+    (CORRECT, "C1", {"text": "monthly, not weekly"}), (ANSWERED_BY, "Q1", {"ruling": "C1"}),
 ]
 
 
@@ -319,7 +318,8 @@ def test_every_kind_is_tested_without_a_lead():
     assert {kind for kind, _item, _more in EVERY_LEADLESS_DRAFT} == set(pageacts.KINDS)
 
 
-@pytest.mark.parametrize(("kind", "item", "more"), EVERY_LEADLESS_DRAFT)
+@pytest.mark.parametrize(("kind", "item", "more"),
+                         [one for one in EVERY_LEADLESS_DRAFT if one[0] != WORDS])
 def test_a_draft_of_a_round_with_no_lead_is_kept_and_writes_nothing(rounds, comms, kind,
                                                                      item, more):
     before = everything_logged(rounds)
@@ -338,8 +338,9 @@ def test_the_same_draft_to_a_picked_agent_goes_as_any(rounds, comms, kind, item,
 
     [receipt] = send([one], comms=comms, to="kestrel")["receipts"]
 
-    assert receipt["state"] == (SENT if kind in pageacts.AGENT_KINDS else RECORDED)
-    assert len(by_act(LEADLESS, one.act)) == (kind in pageacts.PAGE_KINDS)
+    # Words on a question are marked answered by the page, and go to the one picked.
+    assert receipt["state"] == (SENT if kind in (CORRECT, EXPLAIN) else RECORDED)
+    assert len(by_act(LEADLESS, one.act)) == (kind != EXPLAIN)
     assert len(comms.to("kestrel")) == 1
 
 
@@ -369,13 +370,14 @@ def test_with_no_comms_the_page_records_its_kinds_with_or_without_a_lead(rounds)
     assert all(len(by_act(one.holder, one.act)) == 1 for one in drafts[:2])
 
 
-def test_with_no_comms_own_words_are_kept_with_the_command_a_lead_runs(rounds):
+def test_with_no_comms_a_correction_is_kept_with_the_command_a_lead_runs(rounds):
     before = everything_logged(rounds)
 
-    [receipt] = send([draft(WORDS, text="nightly")], comms=None)["receipts"]
+    [receipt] = send([draft(CORRECT, item="C1", text="a TSV")], comms=None)["receipts"]
 
     assert receipt["state"] == KEPT
-    assert receipt["fix"] == "moxi rounds rule atlas/billing-export Q1 --text TEXT --record PTR"
+    assert receipt["fix"] == ("moxi rounds rule atlas/billing-export --text TEXT --said SAID "
+                              "--supersedes C1 --record PTR")
     assert everything_logged(rounds) == before
 
 
@@ -383,13 +385,23 @@ def test_with_no_comms_own_words_are_kept_with_the_command_a_lead_runs(rounds):
 
 def test_a_refused_message_leaves_records_not_told_and_words_as_drafts(rounds, comms):
     comms.refuse["atlas-lead"] = "the daemon is down"
-    picked, words = draft(PICK, chose="a"), draft(WORDS, item="Q3", text="yes")
+    picked, words = draft(PICK, chose="a"), draft(CORRECT, item="C1", text="a TSV")
 
     first, second = send([picked, words], comms=comms)["receipts"]
 
     assert first["state"] == NOT_TOLD and "the daemon is down" in first["not_told"]
     assert len(by_act(ROUND, picked.act)) == 1
     assert second["state"] == REFUSED and "the daemon is down" in second["reason"]
+
+
+def test_words_on_a_question_nobody_can_be_told_of_are_marked_all_the_same(rounds, comms):
+    comms.refuse["atlas-lead"] = "the daemon is down"
+    words = draft(WORDS, item="Q3", text="yes")
+
+    [receipt] = send([words], comms=comms)["receipts"]
+
+    assert receipt["state"] == RECORDED and receipt["to"] is None
+    assert [one["type"] for one in by_act(ROUND, words.act)] == ["question.answered"]
 
 
 def test_send_again_writes_nothing_and_sends_one_message_naming_each_by_id(rounds, comms):
@@ -434,7 +446,7 @@ def test_send_again_refused_again_runs_again_on_its_next_try(rounds, comms):
 # -- an act posted twice runs once --------------------------------------------------------
 
 def every_kind() -> list[Draft]:
-    return [draft(PICK, chose="a"), draft(ACCEPT, item="B1.M1"), draft(READ_BACK, item="C1"),
+    return [draft(PICK, chose="a"), draft(ACCEPT, item="B1.M1"),
             draft(DONE, item="B1.W1"), draft(PARK, item="Q2"),
             draft(WORDS, item="Q3", text="yes"), draft(CORRECT, item="C1", text="a TSV"),
             draft(EXPLAIN, item="Q3"), draft(PICK, OTHER, chose="a")]
@@ -448,7 +460,8 @@ def test_a_post_repeated_with_the_same_act_ids_is_answered_from_the_store(rounds
 
     second = send(drafts, comms=comms, receipts=receipts)
 
-    assert everything_logged(rounds) == before and len(comms.sent) == sent == 2
+    # Words on a question go in a message of their own, after the batch's.
+    assert everything_logged(rounds) == before and len(comms.sent) == sent == 3
     assert second["messages"] == []
     assert [{**one, "repeat": True} for one in first["receipts"]] == second["receipts"]
 
@@ -456,11 +469,11 @@ def test_a_post_repeated_with_the_same_act_ids_is_answered_from_the_store(rounds
 def test_a_repeat_of_a_refused_draft_runs_again(rounds, comms):
     receipts = Receipts()
     comms.refuse["atlas-lead"] = "the daemon is down"
-    words = draft(WORDS, item="Q3", text="yes")
-    assert send([words], comms=comms, receipts=receipts)["receipts"][0]["state"] == REFUSED
+    explain = draft(EXPLAIN, item="Q3")
+    assert send([explain], comms=comms, receipts=receipts)["receipts"][0]["state"] == REFUSED
     del comms.refuse["atlas-lead"]
 
-    [receipt] = send([words], comms=comms, receipts=receipts)["receipts"]
+    [receipt] = send([explain], comms=comms, receipts=receipts)["receipts"]
 
     assert receipt["state"] == SENT and len(comms.sent) == 1
 
@@ -496,7 +509,7 @@ def test_a_repeat_that_comes_while_the_first_runs_waits_for_it(rounds, comms):
 # -- after a restart ----------------------------------------------------------------------
 
 @pytest.mark.parametrize(("kind", "item", "more"), [
-    (PICK, "Q1", {"chose": "a"}), (READ_BACK, "C1", {}), (DONE, "B1.W1", {}),
+    (PICK, "Q1", {"chose": "a"}), (DONE, "B1.W1", {}),
     (PARK, "Q2", {}), (ACCEPT, "B1.M1", {})])
 def test_after_a_restart_a_recorded_act_reads_recorded_with_no_second_event(
         rounds, comms, kind, item, more):
@@ -546,7 +559,7 @@ def test_after_a_restart_a_pick_whose_ruling_was_taken_back_is_not_ruled_again(r
 
 def test_after_a_restart_a_message_only_act_is_sent_again(rounds, comms):
     receipts = Receipts()
-    one = draft(WORDS, item="Q3", text="yes")
+    one = draft(CORRECT, item="C1", text="a TSV")
     send([one], comms=comms, receipts=receipts)
     receipts.clear()
 

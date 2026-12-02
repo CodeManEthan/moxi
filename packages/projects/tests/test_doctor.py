@@ -225,7 +225,15 @@ def test_notes_roots_kept_without_notes_are_counted(golden_copy, store_path, sit
     _sql(store_path, "UPDATE projects SET notes_root = '/srv/n' WHERE key IN ('alpha', "
                      "'gamma')")
     row = one(by_name(), "notes root")
-    assert row.state == "ok" and row.detail.startswith("2 projects keep")
+    assert (row.state, row.needs, row.fix) == ("off", "notes", None)
+    assert row.detail == ("2 projects keep a notes root that nothing uses while notes is "
+                          "not installed (alpha, gamma)")
+
+
+def test_notes_roots_with_notes_installed_give_no_row(golden_copy, store_path, site):
+    site.module("notes")
+    _sql(store_path, "UPDATE projects SET notes_root = '/srv/n' WHERE key = 'alpha'")
+    assert "notes root" not in by_name()
 
 
 # --- setup -------------------------------------------------------------------------------

@@ -5,11 +5,12 @@ Standard library only at import, and imports nothing else of the launcher until 
 is asked: turns' endpoint reads this module when it starts, and imports each function in
 its own thread at its first ask.
 
-Three rows. The ready recorder observes `ready`, `gone` and `load` (its answer is
-ignored). The
+The ready recorder observes `ready`, `gone` and `load` (its answer is ignored). The
 Codex seat listener and the handoff pointer answer `start`, the event whose answers turns
 adds to start context; turns asks them only when the launcher is on its `start.order`, and
-joins their answers in the order below.
+joins their answers in the order below. The child rows (`listen_children`) fire a launch's
+children at its prompts, with the `prompt` row's own bound (`wait_ms`), and end them at a
+child's `turn`, a parent's `invocation` and a parent's `gone`.
 
 **A launch belongs to the one session process the launcher started for it.** Each launch
 stamps `MOXI_LAUNCHER_REQUEST` into its session's environment, and every process the session
@@ -45,6 +46,12 @@ LISTENERS = (
     (("ready", "gone", "load"), "moxi_launcher.listen_ready:observe"),
     (("start",), "moxi_launcher.listen_codex:answer"),
     (("start",), "moxi_launcher.listen_handoff:answer"),
+    (("prompt",), "moxi_launcher.listen_children:prompt",
+     {"wait_ms": "moxi_launcher.listen_children:wait_ms",
+      "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
+    (("turn",), "moxi_launcher.listen_children:turn"),
+    (("invocation",), "moxi_launcher.listen_children:invocation"),
+    (("gone",), "moxi_launcher.listen_children:gone"),
 )
 
 #: The launch's stamp: the request id of the launch that started the session.

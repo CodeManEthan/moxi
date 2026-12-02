@@ -7,6 +7,7 @@ import hashlib
 
 import pytest
 
+from moxi import times as moxi_times
 from moxi_rounds import (asking, dropping, freezing, holds, index, log, marking, opening,
                          options, questions, ruling, showing, stages, state, versions,
                          write)
@@ -213,7 +214,7 @@ def test_a_question_declared_by_a_fold_is_shown_with_who_asked_it_and_when(
     out = capsys.readouterr().out
     [line] = [one for one in out.splitlines() if "Q1:" in one]
     following = out[out.index(line):]
-    assert "scout" in following and AT in following
+    assert "scout" in following and moxi_times.moment(AT) in following
     [shown] = showing.data(showing.show(ROUND))["questions"]
     assert (shown["id"], shown["by"], shown["at"]) == ("Q1", "scout", AT)
 
@@ -659,7 +660,7 @@ def test_a_question_no_version_carried_is_not_taken_away_by_a_block_without_it(r
 def test_a_question_since_ruled_and_left_out_is_not_pending(round_dir):
     design(round_dir, question("Q1"), question("Q2", OTHER))
     fold()
-    ruling.rule(ROUND, item="Q1", text="They do.", record="comms:12", by="planner")
+    ruling.rule(ROUND, item="Q1", text="They do.", said="the operator's words", record="comms:12", by="planner")
     ruling.rule(ROUND, item="park:Q2", record="comms:13", by="planner")
     design(round_dir, prose="No question is left.")
 
@@ -887,7 +888,7 @@ def test_the_id_of_a_question_since_ruled_or_withdrawn_is_refused_at_its_line(
     design(round_dir, question("Q1"), question("Q2", OTHER))
     fold()
     ruling.rule(ROUND, item=item, record="comms:12", by="planner",
-                text="They do." if item == "Q1" else None)
+                text="They do." if item == "Q1" else None, said="the operator's words")
     design(round_dir, question("Q2", OTHER), question("Q1", "Is it so?"))
     before = log.round_log(round_dir).read_bytes()
 
@@ -1117,7 +1118,7 @@ def test_a_question_may_hold_up_a_stage_the_record_has_and_the_block_leaves_out(
 def test_every_problem_with_the_record_is_named_in_one_refusal(round_dir):
     design(round_dir, question("Q1"))
     fold()
-    ruling.rule(ROUND, item="Q1", text="They do.", record="comms:12", by="planner")
+    ruling.rule(ROUND, item="Q1", text="They do.", said="the operator's words", record="comms:12", by="planner")
     design(round_dir, question("Q1"), question("Q2", OTHER, blocks='["B7"]'))
 
     with pytest.raises(BadBlock) as refused:
@@ -1359,7 +1360,7 @@ def test_stages_the_version_and_what_it_took_away_are_shown_and_in_the_note(
     assert main(["show", ROUND]) == 0
 
     digest = hashlib.sha256(data).hexdigest()
-    lines = [f"design: v2, frozen {AT} by scout, sha256 {digest}",
+    lines = [f"design: v2, frozen {moxi_times.moment(AT)} by scout, sha256 {digest}",
              "pending in v2: B2 waits for B1 no longer",
              "pending in v2: the question Q1 is gone from the block",
              "stage B1: proj-a on branch-b1; 1 slice",
@@ -1367,9 +1368,10 @@ def test_stages_the_version_and_what_it_took_away_are_shown_and_in_the_note(
     out = capsys.readouterr().out.splitlines()
     assert [line for line in out if line.startswith(("design:", "pending", "stage "))
             ] == lines
-    assert "  3  " + AT + "  scout  design.frozen  v2" in out
+    assert "  3  " + moxi_times.moment(AT, show_seconds=True) + "  scout  design.frozen  v2" in out
     note = (round_dir / "round-note.md").read_text(encoding="utf-8")
-    for line in lines:
+    note_lines = [f"design: v2, frozen {AT} by scout, sha256 {digest}", *lines[1:]]
+    for line in note_lines:
         assert f"- {line}" in note
     shown = showing.data(showing.show(ROUND))
     assert [(one["id"], one["version"], one["after"], one["finished"], one["left"])

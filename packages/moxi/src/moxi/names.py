@@ -15,6 +15,15 @@ repository, and is not a module.
 Every skill Moxi ships, each subfolder `is_skill_dir` counts in a module's `SKILLS`
 folder, is named `moxi-<name>` (`is_skill_name`), and its `SKILL.md` `name:` is that
 folder name. The prefix keeps a shipped skill from taking the name of a user's own.
+
+A portable name is a word another module lets the user choose and may use as a folder
+name, such as a project's key or a machine's name: Linux, macOS and Windows each read it
+as a folder name as spelled. It holds only letters, digits, `.`, `_` and `-`; it starts
+with a letter or a digit; it doesn't end with `.` (Windows drops a trailing dot, so `x.`
+and `x` would share a folder); and it is not a Windows device name (`DEVICE_NAMES`: `con`,
+`nul`, `com1` and the rest), with or without an extension (`con.txt`). `portable_fault`
+says which part of the rule a word breaks. Uniqueness ignoring case, and any cap on the
+length, are each caller's own.
 """
 
 from __future__ import annotations
@@ -64,6 +73,16 @@ _RESERVED_WHY = {
 RESERVED = frozenset(_RESERVED_WHY)
 
 _NAME = re.compile(r"[a-z0-9]+")
+
+#: The names Windows keeps for devices, with or without an extension; a portable name is
+#: none of them, compared ignoring case.
+DEVICE_NAMES = frozenset({"con", "prn", "aux", "nul",
+                          *(f"com{n}" for n in range(10)),
+                          *(f"lpt{n}" for n in range(10))})
+#: The portable-name rule in words, for a refusal to say after the name.
+PORTABLE_RULE = ("letters, digits, '.', '_' and '-' only, starting with a letter or a "
+                 "digit and not ending with '.'")
+_PORTABLE_CHARS = re.compile(r"[A-Za-z0-9._-]+")
 
 #: The prefix of every skill Moxi ships, so none takes the name of a skill the user has.
 SKILL_PREFIX = f"{HARNESS}-"
@@ -122,6 +141,28 @@ def check_skill_name(name: object) -> str:
     return name  # type: ignore[return-value]
 
 
+def portable_fault(word: object) -> str | None:
+    """Which part of the portable-name rule `word` breaks, as one clause a refusal puts
+    after the word, or None when `word` is a portable name. The parts are checked in this
+    order: a string at all, not empty, the characters, the first character, the last, and
+    the device names. `"con.txt"` gives `Windows keeps 'con' as a device name, with or
+    without an extension`."""
+    if not isinstance(word, str):
+        return "it is not a string"
+    if not word:
+        return "it is empty"
+    if not _PORTABLE_CHARS.fullmatch(word):
+        return "it holds a character other than letters, digits, '.', '_' and '-'"
+    if not word[0].isalnum():
+        return "it doesn't start with a letter or a digit"
+    if word.endswith("."):
+        return "it ends with '.', which Windows drops from a folder name"
+    stem = word.split(".", 1)[0]
+    if stem.lower() in DEVICE_NAMES:
+        return f"Windows keeps {stem!r} as a device name, with or without an extension"
+    return None
+
+
 def distribution(name: str) -> str:
     """The distribution name of module `name`: `moxi-<name>`."""
     return f"{HARNESS}-{check_module_name(name)}"
@@ -145,6 +186,7 @@ def env_prefix(name: str) -> str:
 
 
 __all__ = ["HARNESS", "OWNER", "ORG", "NAMESPACE", "VERBS", "RESERVED", "SKILL_PREFIX",
-           "SKILL_NAME_MAX", "is_module_name", "is_reserved", "reserved_why",
-           "check_module_name", "is_skill_dir", "is_skill_name", "check_skill_name",
-           "distribution", "import_name", "repo", "env_prefix"]
+           "SKILL_NAME_MAX", "DEVICE_NAMES", "PORTABLE_RULE", "is_module_name",
+           "is_reserved", "reserved_why", "check_module_name", "is_skill_dir",
+           "is_skill_name", "check_skill_name", "portable_fault", "distribution",
+           "import_name", "repo", "env_prefix"]

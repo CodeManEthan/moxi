@@ -6,7 +6,8 @@ the step works with no module installed. ui's check names the same two
 (`moxi.terminal.RECORD_COMMAND`, `DOCTOR_COMMAND`), so its lines and this row can't
 disagree.
 
-Standard library and `moxi.paths` only.
+Standard library and `moxi.paths` only, but for an agent's words, which name the harness
+by its display name in the harness table (`moxi.harnesses`).
 """
 
 from __future__ import annotations
@@ -19,11 +20,6 @@ RECORD_COMMAND = "moxi modules"
 #: The command a line names to find out what stops a record.
 DOCTOR_COMMAND = "moxi doctor"
 
-#: The agents by the names a person knows them by.
-HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
-#: The harnesses' tool marks, each with its harness (`moxi._mark.TOOL_MARKS`, repeated here
-#: so the words import no more than `moxi.paths`).
-TOOL_MARKS = {"CLAUDECODE": "claude"}
 #: How the walk names a program run from a file descriptor.
 FD_PREFIX = "/proc/self/fd/"
 
@@ -36,16 +32,22 @@ def found_words(found) -> tuple[str, str]:
     decide is worded by the record step (`moxi.terminal.row`), which prints the same
     words."""
     if found.kind == "E2":
+        from .. import harnesses
+        from . import _walk
+
         step = "type it in a terminal of your own"
-        if found.detail in TOOL_MARKS:
-            harness = HARNESS_NAMES.get(TOOL_MARKS[found.detail], found.detail)
+        known = harnesses.known()
+        by_mark = _walk.owners(known, "tool_marks")
+        if found.detail in by_mark:
+            harness = known[by_mark[found.detail]].display_name
             return (f"this command runs in a {harness} tool command (its environment "
                     f"carries {found.detail}), and nothing an agent runs records", step)
         if found.detail.startswith(FD_PREFIX):
             return (f"this command runs under a program started from a file descriptor "
                     f"(pid {found.pid}), as an agent's tool sandbox runs its commands, and "
                     "nothing an agent runs records", step)
-        harness = HARNESS_NAMES.get(found.detail, found.detail)
+        row = known.get(found.detail)
+        harness = found.detail if row is None else row.display_name
         return (f"this command runs under {harness} (pid {found.pid}), an agent, and "
                 "nothing an agent runs records", step)
     return (f"this terminal was started by Moxi ({_started(found)}), so nothing typed "

@@ -26,6 +26,8 @@ state = "open"
 text = "a comment names a file that moved"
 """
 
+BUILD_FINDINGS = FINDINGS.replace('state = "open"', 'state = "no-action"')
+
 BUILD = f"""
 kind = "build"
 verdict = "publishable"
@@ -34,7 +36,7 @@ by = "critic"
 model = "a-model"
 stage = "B2"
 head = "{HEAD}"
-{FINDINGS}
+{BUILD_FINDINGS}
 [[wait]]
 id = "W1"
 text = "check the page on a phone"
@@ -51,6 +53,8 @@ weight = "minor"
 forecloses = false
 text = "the index file has another name"
 """
+
+OPEN_BUILD = BUILD.replace('state = "no-action"', 'state = "open"')
 
 DESIGN = f"""
 kind = "design"
@@ -150,7 +154,7 @@ def test_every_key_of_a_build_report_is_read(block):
     assert (read.stage, read.head) == ("B2", HEAD)
     assert (read.design, read.step, read.stages) == (None, None, ())
     assert [(one.id, one.severity, one.state) for one in read.findings] == [
-        ("L1", "major", "fixed"), ("L2", "note", "open")]
+        ("L1", "major", "fixed"), ("L2", "note", "no-action")]
     assert read.findings[0].text == "the index is read before its lock is taken"
     assert [(one.id, one.text) for one in read.waits] == [("W1", "check the page on a phone")]
     assert [(one.id, one.weight, one.forecloses, one.stage) for one in read.decisions] == [
@@ -203,7 +207,7 @@ def test_each_entry_says_the_line_of_the_file_it_came_from(block):
     assert read.line_of("head") == line_with(path, "head =")
     assert read.line_of("design") == read.line
     assert read.findings[1].line == line_with(path, "[[finding]]", 2)
-    assert read.findings[1].line_of("state") == line_with(path, 'state = "open"')
+    assert read.findings[1].line_of("state") == line_with(path, 'state = "no-action"')
     assert read.waits[0].line == line_with(path, "[[wait]]")
     assert read.decisions[1].line == line_with(path, "[[decision]]", 2)
     assert read.decisions[1].line_of("weight") == line_with(path, 'weight = "minor"')
@@ -257,7 +261,7 @@ WRONG_VALUES = [
     (BUILD, 'id = "L2"', 'id = "B2.L2"', '`id` is "B2.L2", which is not L<n>'),
     (BUILD, 'severity = "note"', 'severity = "nit"',
      '`severity` is "nit", which is none of blocker | major | minor | note'),
-    (BUILD, 'state = "open"', 'state = "closed"',
+    (BUILD, 'state = "no-action"', 'state = "closed"',
      '`state` is "closed", which is none of open | fixed | no-action'),
     (BUILD, 'text = "a comment names a file that moved"', 'text = ""', "`text` says nothing"),
     (BUILD, 'id = "W1"', 'id = "L9"', '`id` is "L9", which is not W<n>'),
@@ -296,7 +300,7 @@ MISSING = [
     (RETRO, 'by = "curator"', "the block", 7),
     (BUILD, 'id = "L2"', "this `[[finding]]`", ("[[finding]]", 2)),
     (BUILD, 'severity = "note"', "this `[[finding]]`", ("[[finding]]", 2)),
-    (BUILD, 'state = "open"', "this `[[finding]]`", ("[[finding]]", 2)),
+    (BUILD, 'state = "no-action"', "this `[[finding]]`", ("[[finding]]", 2)),
     (BUILD, 'text = "a comment names a file that moved"', "this `[[finding]]`", ("[[finding]]", 2)),
     (BUILD, 'id = "W1"', "this `[[wait]]`", ("[[wait]]", 1)),
     (BUILD, 'text = "check the page on a phone"', "this `[[wait]]`", ("[[wait]]", 1)),
@@ -405,7 +409,7 @@ def test_a_decision_that_forecloses_is_major(block):
 
 
 @pytest.mark.parametrize("severity", ["blocker", "major"])
-@pytest.mark.parametrize("body", [BUILD, STEP, changed(DESIGN, 'verdict = "fold-first"',
+@pytest.mark.parametrize("body", [OPEN_BUILD, STEP, changed(DESIGN, 'verdict = "fold-first"',
                                                        'verdict = "publishable"')])
 def test_a_publishable_verdict_with_an_open_blocker_or_major_contradicts_itself(
         block, body, severity):
@@ -417,10 +421,10 @@ def test_a_publishable_verdict_with_an_open_blocker_or_major_contradicts_itself(
 
 
 @pytest.mark.parametrize("body", [
-    changed(BUILD, 'severity = "note"', 'severity = "minor"'),
-    changed(changed(BUILD, 'severity = "note"', 'severity = "blocker"'),
+    changed(OPEN_BUILD, 'severity = "note"', 'severity = "minor"'),
+    changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
             'state = "open"', 'state = "no-action"'),
-    changed(changed(BUILD, 'severity = "note"', 'severity = "blocker"'),
+    changed(changed(OPEN_BUILD, 'severity = "note"', 'severity = "blocker"'),
             'verdict = "publishable"', 'verdict = "fold-first"'),
 ])
 def test_a_verdict_that_does_not_contradict_its_findings_is_read(block, body):
@@ -436,7 +440,7 @@ def test_a_decision_of_a_majors_report_is_of_a_stage_the_report_covers(block):
 
 
 def test_every_wrong_value_of_a_report_is_refused_together(block):
-    body = changed(changed(changed(BUILD, 'by = "critic"', ""), 'state = "open"',
+    body = changed(changed(changed(BUILD, 'by = "critic"', ""), 'state = "no-action"',
                            'state = "done"'), 'id = "W1"', 'id = "w"')
     path = block(body)
     assert [one.line for one in problems(path)] == [

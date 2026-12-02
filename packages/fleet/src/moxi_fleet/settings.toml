@@ -1,0 +1,10 @@
+# fleet's config schema. The file it governs is CONFIG/fleet/config.toml; `moxi config
+# fleet` shows the key. It is read at each start of a fleet lead's session and at each
+# `moxi fleet show`.
+
+[launcher_owner]
+type = "string"
+default = ""
+doc = "Who a fleet lead sends a blocked relaunch to, named in its start text: one line of at most 64 characters. Empty means the operator."
+read = "use"
+label = "Launcher's owner"

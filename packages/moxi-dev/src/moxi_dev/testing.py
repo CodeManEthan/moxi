@@ -1,22 +1,24 @@
 """Moxi's test kit: a pytest plugin that fences every test in, and the helpers tests share.
 
-A package loads it from its root `conftest.py`:
+Installing moxi-dev makes pytest load the kit and arm the fence automatically. A package
+also names it from its root `conftest.py`, so the fence still loads when plugin autoload
+is disabled:
 
     pytest_plugins = ["moxi_dev.testing"]
 
-Installing moxi-dev arms nothing by itself (there is no `pytest11` entry point); only a
-package that names the plugin is fenced.
-
-The fence, around every test (the autouse fixture `fence`):
+The fence, around every test (the autouse fixture `_moxi_dev_fence`; the plain `fence`
+fixture returns its value):
 
 - The environment. Emptied to `PATH`, the locale (`LANG`, `LANGUAGE`, `LC_*`), the
   variables pytest and xdist set for themselves (`PYTEST_CURRENT_TEST`, `PYTEST_VERSION`,
   `PYTEST_XDIST_WORKER`, `PYTEST_XDIST_WORKER_COUNT`, `PYTEST_XDIST_TESTRUNUID`),
-  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), and
+  `MOXI_TEST_RUN_PID`, the run's name (The run's name, below), `MOXI_REAL_PLACES`, the
+  real-place set the core's write guard hands to children, and
   `MOXI_TEST_REAL_SUPERVISOR`, which opts a run into the system's real supervisor: a
   test sees it at call time as pytest started with it, and doesn't when it was unset. Then
   every harness home a package reads is pointed into the test's tmp: `HOME` and the XDG
-  homes under `tmp_path / "home"`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` inside it, and
+  homes under `tmp_path / "home"`, and every built-in row with a `~/` default (Claude
+  Code, Codex and Grok) inside it, and
   `XDG_RUNTIME_DIR` and each installed module's `MOXI_<MODULE>_HOME` in a short
   per-test directory (see `short_dir`), so a socket under them keeps a short path (on
   Windows the module homes are in the test's profile instead; see below).
@@ -64,8 +66,8 @@ The fence, around every test (the autouse fixture `fence`):
   device. On Windows a long-form path (`\\\\?\\C:\\...`, which pytest uses to remove its
   temp directories) is judged as the plain path it names, so it is let through where
   that path is; one that names no plain path (a `..` past the prefix) is refused.
-  A write is: `open` for writing or
-  creating, `os.mkdir`, `os.rename`/`os.replace` (both ends), `os.remove`, `os.rmdir`,
+  A write is every event the core's `moxi.writes` reads as one, at each path
+  it names there: `open` for writing or creating, `os.mkdir`, `os.rename`/`os.replace` (both ends), `os.remove`, `os.rmdir`,
   `os.symlink` and `os.link` (the new name), `os.truncate`, `os.chmod`, `os.chown`,
   `os.utime`, `os.setxattr`, `os.removexattr`, `shutil.rmtree`, `shutil.copyfile`,
   `shutil.copytree`, `shutil.move` (the destination), `sqlite3.connect` to a file
@@ -80,17 +82,21 @@ The fence, around every test (the autouse fixture `fence`):
   `/tmp`). A `live` test lifts the network part, both the address check and the
   `AF_UNIX` connect check; its writes, a `bind` included, stay fenced.
 
-The hook can't be removed, so it checks a flag the fixture raises for the test's setup,
+The hook can't be removed, so it checks a flag the arming fixture raises for the test's setup,
 call and teardown and lowers after. The fixture is function-scoped, so a fixture of any
-wider scope (class, module, package or session) runs unfenced: it sees the real
-environment and may write anywhere. A pytest run inside a test, in process
+wider scope (class, module, package or session) runs outside the fence: it sees the real
+environment, while the core's write guard still refuses writes into real Moxi places. A
+pytest run inside a test, in process
 (`pytester.runpytest()`), fences its own tests and puts the outer test's fence back
 when it ends. A refusal
 raises `FenceError` (a `PermissionError`) where the write or connect was tried and is
-also recorded, so a test that catches the error still fails. The hook sees this process
-only: a subprocess gets the fenced environment but not the hook. Paths are judged after
+also recorded, so a test that catches the error still fails. The arming fixture keeps its
+own `pytest.MonkeyPatch`, so a test's undo or environment patch restores the fenced values,
+not the operator's. The hook sees this process only: a subprocess gets the fenced
+environment but not the hook. Paths are judged after
 symlinks resolve (a link inside tmp to a place outside is outside); a name relative to a
-`dir_fd` is resolved through `/proc/self/fd` and let through where that can't be read.
+`dir_fd` is resolved from the descriptor on Linux, macOS and Windows and let through
+where the descriptor can't be read.
 
 The run-level clear. The fence above empties each test's environment, but a fixture of
 wider scope, collection and the processes they start see the run's own. So at its
@@ -98,10 +104,15 @@ configure, before collection, before any fixture and before xdist starts a worke
 kit removes from its own process's environment what a harness or a Moxi program stamps
 into an agent's session, so a run started in one sees what a run in CI sees
 (`clear_run_env`). It removes every name starting with a harness's prefix
-(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`), the harness names outside them
-(`AGENT_ENV_NAMES`), and every `MOXI_` name but those the run needs: the kit's own
-`MOXI_TEST_` names, the start mark `MOXI_STARTED_BY`, the locators (`MOXI_HOME`, a
-`MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the run's inputs. A run's input is a
+(`AGENT_ENV_PREFIXES`: `CLAUDE`, `CODEX_`, `OPENCODE`, `GROK_`, `MUSE_`), and Claude
+Code's names outside its prefix (`AGENT_ENV_NAMES`). If the environment has a non-empty
+Grok or Muse marker (`HARNESS_MARKER_ENV`), it also removes the generic names those
+harnesses set (`MARKED_HARNESS_ENV`): Grok's pagers, color switches, git prompt,
+sequence editor and progress settings, and Muse's trace context. It removes every
+`MOXI_` name too, except those the run needs: the kit's own `MOXI_TEST_` names, the start
+mark `MOXI_STARTED_BY`,
+the locators (`MOXI_HOME`, a `MOXI_<NAME>_HOME` or `MOXI_<NAME>_RUNTIME_DIR`), and the
+run's inputs. A run's input is a
 name the command starting the run sets for it and a plugin of the run reads: that plugin
 lists it in a module-level tuple, `RUN_INPUT_ENV`, which the kit reads from every plugin
 pytest has registered by then (`-p` plugins, `pytest11` entry points, the conftests'
@@ -138,9 +149,10 @@ runs as `disk` and says so). Only the controlling process of a top-level run cho
 at its configure, after a sweep of what earlier runs left (`moxi_dev.temp.sweep`). It
 puts its root in `PYTEST_DEBUG_TEMPROOT` for pytest and hands the whole choice to each
 xdist worker through `workerinput`, so a worker never reads the setting, and the
-`--basetemp` xdist gives it never counts as one given to the run. A `--basetemp` given
-to the controller leaves the run to pytest: no root is set, nothing of pytest's is
-removed and nothing is swept. A run is nested when a fence is active in its process
+`--basetemp` xdist gives it never counts as one given to the run. A safe `--basetemp`
+given to the controller leaves the run to pytest: no root is set, nothing of pytest's
+is removed and nothing is swept. One that could clear a shared temp root stops with a
+usage error before pytest uses it. A run is nested when a fence is active in its process
 (pytester's in-process run) or its environment carries `MOXI_TEST_FENCED` (a child a
 fenced test started): it chooses nothing, records nothing, sweeps nothing and puts its
 short directories in the outer test's short directory. pytest's header gets one
@@ -161,6 +173,28 @@ Symlinks: Windows lets an account make one only with the symlink privilege or wi
 Developer Mode on. `can_symlink()` tries a real one once per process and keeps the
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
 `need_symlinks()` at the point it needs one, and is skipped where the account may not.
+
+Shown times. `time_settings(zone, clock)` sets the core's `time.zone` and `time.clock`
+in the test's own Moxi home, so a test checks a shown time under settings of its choice.
+It also has the C library read the machine's zone again, since the fence took away a `TZ`
+the run may have started with. `far_zone()` names a zone far from this process's own
+(Asia/Kolkata, or America/St_Johns on a machine near Kolkata's offset) and `far_clock()`
+the clock opposite the machine's, so a time formatted outside `moxi.times` reads wrong
+on any machine. `change_time_settings()` temporarily chooses a zone offset different
+from both the current one and `far_zone()` and chooses the other clock. `move_wall_clock`
+temporarily moves bound wall-clock functions forward by one day and seven hours in the
+modules and clock-bearing instances a test gives it; it also moves `moxi.times`, but not
+monotonic clocks. It does not move an import made inside a render's own body or a clock
+bound in a default argument, so those remain review checks.
+`pin_machine_time(monkeypatch, zone, clock, fell_back=...)` has the core
+read `zone` and `clock` as the machine's own for one test, the zone as a fallback to a
+fixed offset when `fell_back` is set, so `moxi.times.read()` answers the same on any
+machine; where the C library has `tzset`, a time shown in the machine's zone still
+follows the process's own. Where it has none (Windows), the core decides once per process
+whether the library's zone is the machine's; the helper gives that decision back at the
+test's end, so a pinned zone can't settle it for later tests. `assert_no_raw_times(text, clock)` refuses an ISO stamp, a
+time with `Z` or ` UTC`, and under `12-hour` a 24-hour time (an hour from 13 or with a
+leading zero and no AM or PM), under `24-hour` any AM or PM.
 
 The fsync seam: `os.fsync` (and `os.fdatasync`) is a no-op in every test that is not
 marked `honest_fsync`; the no-op still refuses a closed descriptor. Code must call
@@ -225,11 +259,20 @@ The gauge (`Gauge`). On Linux it reads the first line of `/proc/stat`, every CPU
 in clock ticks (user, nice, system, irq, softirq and steal are busy; idle and iowait are
 not), and this process's CPU time with its reaped children's, from `os.times`. Other
 work over an interval is the busy ticks' rise less this process's CPU time in ticks,
-divided by the interval's ticks per CPU. Where there is no `/proc/stat` (macOS) it falls
-back to the one-minute load average, read when the gate samples and after the call, the
-higher judged against the line in the load average's own units; it can miss a burst
-shorter than about 20 s. Where neither exists (Windows) there is no gauge, and every timed
-test the gate meets is "not measured: no gauge on this system".
+divided by the interval's ticks per CPU. On Windows (`systimes`) it reads
+`GetSystemTimes`, every CPU's idle, kernel and user time in seconds, whose kernel time
+includes idle: busy is kernel less idle plus user, and other work over an interval is the
+busy rise less the session's own CPU time, divided by the interval's seconds per CPU
+(`os.cpu_count`). The session's own CPU time is that of the Job Object named in
+`MOXI_TEST_TIMED_JOB`, which `moxi-dev timed` starts each session inside, so every process
+of the session counts as its own, those that ended included; the kit reads it when it
+finds the gauge, and a job it can't read or this process isn't in stops the run with a
+usage error naming the variable. With the variable unset it is this process's CPU time
+alone, so a child's work counts as other work. Where neither counter exists (macOS) it
+falls back to the one-minute load average, read when the gate samples and after the
+call, the higher judged against the line in the load average's own units; it can miss a
+burst shorter than about 20 s. Where there is none of the three, there is no gauge, and
+every timed test the gate meets is "not measured: no gauge on this system".
 
 A timed test reports what it measured through the `timed_reading` fixture, called once:
 `timed_reading(value, budget, unit)`, with `clock="child"` when a child process measured
@@ -267,8 +310,8 @@ Durations. Each run writes `durations.json`: every test's seconds by phase (`set
 `call`, `teardown`), its outcome and, for a test this run put back, `lifted` with its
 tiers, from the reports the main process sees (under xdist, the controller's), and,
 under `MOXI_TEST_TIMED=hold`, the `held` tests' ids. Under the idle gate each timed test
-has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `loadavg`
-or `none`), `other` (other work over its window, or at the gate's last sample when it
+has a `timed` entry: `outcome`, `clock` (`wall` or `child`), `gauge` (`stat`, `systimes`,
+`loadavg` or `none`), `other` (other work over its window, or at the gate's last sample when it
 never ran), `line`, `reading`, `budget` and `unit` (from `timed_reading`, else null),
 `failure` (a failure's text, kept when the gate voided it) and `waited_s`; and the file
 has a `gate` entry: the gauge, the line, the deadline, the gate's first sample and the
@@ -319,11 +362,12 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Se
 from enum import Enum
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from moxi import _harness_rows, writes
 from moxi.files import LOCK_FD_ENV
-from moxi.paths import ANCHOR_HOME_ENV, HOME_ENV
+from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
+                        publish_real_places, register_fence)
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
 from moxi.terminal import STARTED_BY_ENV
 
@@ -379,9 +423,15 @@ TIMED_MODES = ("hold", "only")
 #: A factor of at least 1 for every upper bound of a `timed` test (module doc, Timed
 #: tests).
 TIMED_SLACK_ENV = "MOXI_TEST_TIMED_SLACK"
+#: The name of the Job Object `moxi-dev timed` starts a pytest session inside on Windows,
+#: whose CPU time the `systimes` gauge counts as the session's own (module doc, The gauge).
+TIMED_JOB_ENV = "MOXI_TEST_TIMED_JOB"
 #: The descriptor, open on the run lock, that a scheduled tick hands the `moxi-dev timed`
 #: run it starts, which the run locks again in place of opening its own (`moxi_dev.timed`).
 TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
+#: On Windows, the token a scheduled tick writes on the run lock it holds for the whole
+#: tick, which the run it starts finds there in place of locking (`moxi_dev.timed`).
+TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"
 #: Tiers this run never puts back, comma-separated (module doc, Selection).
 LEAVE_OUT_ENV = "MOXI_TEST_LEAVE_OUT"
 #: The directory each process of a run writes its stacks to (module doc, Stacks).
@@ -420,8 +470,9 @@ HARNESS_HOMES = {
     "XDG_DATA_HOME": ".local/share",
     "XDG_STATE_HOME": ".local/state",
     "XDG_CACHE_HOME": ".cache",
-    "CLAUDE_CONFIG_DIR": ".claude",
-    "CODEX_HOME": ".codex",
+    **{row["own_dir_env"]: row["own_dir"].removeprefix("~/")
+       for row in _harness_rows.ROWS
+       if row["own_dir_env"] and row["own_dir"].startswith("~/")},
 }
 
 #: `1`: a proof row may drive the system's real supervisor (systemd, launchd, Task
@@ -435,7 +486,7 @@ RUN_PID_ENV = "MOXI_TEST_RUN_PID"
 #: Variables carried into the fence unchanged, when set.
 KEPT_ENV = ("PATH", "LANG", "LANGUAGE", "PYTEST_CURRENT_TEST", "PYTEST_VERSION",
             "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID",
-            REAL_SUPERVISOR_ENV, RUN_PID_ENV)
+            REAL_SUPERVISOR_ENV, RUN_PID_ENV, REAL_PLACES_ENV)
 
 #: Whether this is Windows, where the fence also moves the user's folders and keeps the
 #: system's variables, and the run-level clear matches names without case; tests replace
@@ -444,13 +495,39 @@ WINDOWS = os.name == "nt"
 
 #: The prefixes of the variables a harness keeps in an agent's session, which the
 #: run-level clear removes (module doc, The run-level clear): Claude Code's (`CLAUDECODE`,
-#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's and OpenCode's, the three
-#: harnesses the core's agent test knows.
-AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE")
-#: The names a harness sets outside its prefix, which the clear removes too: Claude Code
-#: sets `AI_AGENT`, and on its tool commands the other three.
+#: `CLAUDE_CODE_*`, `CLAUDE_CONFIG_DIR` and the rest), Codex's, OpenCode's, Grok's
+#: (`GROK_AGENT`, `GROK_SESSION_ID` on its shell commands, and its settings such as
+#: `GROK_SANDBOX`) and Muse's (`MUSE_SESSION_ID`, `MUSE_THREAD_ID`,
+#: `MUSE_HUMAN_CONFIRMATION` on its shell commands, `MUSE_RELEASE_INFO` from its launcher):
+#: the harnesses whose session variables the kit knows, each one the core's agent
+#: test knows. Every tool mark a built-in harness row ships starts with one of them.
+AGENT_ENV_PREFIXES = ("CLAUDE", "CODEX_", "OPENCODE", "GROK_", "MUSE_")
+#: Claude Code's names outside its prefix, which the clear removes on every run. It sets
+#: `AI_AGENT`, and on its tool commands `GIT_EDITOR`, `COREPACK_ENABLE_AUTO_PIN` and
+#: `NoDefaultCurrentDirectoryInExePath`.
 AGENT_ENV_NAMES = ("AI_AGENT", "GIT_EDITOR", "COREPACK_ENABLE_AUTO_PIN",
                    "NoDefaultCurrentDirectoryInExePath")
+#: Every built-in harness home variable and tool mark. These come from the core table even
+#: when their names do not follow one of the kit's broader harness prefixes.
+HARNESS_ENV_NAMES = tuple(dict.fromkeys(
+    name for row in _harness_rows.ROWS
+    for name in (row["own_dir_env"], *row["tool_marks"]) if name))
+#: The non-empty names that mark a run as started inside Grok or Muse. The clear reads
+#: them before it removes either harness's prefix.
+HARNESS_MARKER_ENV = ("GROK_AGENT", "GROK_SESSION_ID", "MUSE_SESSION_ID", "MUSE_THREAD_ID")
+#: Generic names Grok and Muse set outside their prefixes. The clear removes them only
+#: when one of `HARNESS_MARKER_ENV` is non-empty. Grok sets the pagers, color switches,
+#: git prompt, sequence editor and cargo, npm and pip progress settings. Muse passes its
+#: trace context. Grok's `GIT_EDITOR` is already in the always-cleared `AGENT_ENV_NAMES`.
+#: Left alone: `TERM` and `GPG_TTY`, which describe the terminal, and the build options
+#: `GRADLE_OPTS` and `MAVEN_OPTS`, which may hold a person's settings and credentials.
+MARKED_HARNESS_ENV = (
+    "PAGER", "GIT_PAGER", "GH_PAGER", "MANPAGER", "SYSTEMD_PAGER", "AWS_PAGER",
+    "NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE",
+    "GIT_TERMINAL_PROMPT", "GIT_SEQUENCE_EDITOR",
+    "CARGO_TERM_PROGRESS_WHEN", "CARGO_TERM_PROGRESS_WIDTH",
+    "NPM_CONFIG_PROGRESS", "PIP_PROGRESS_BAR", "TRACEPARENT", "TRACESTATE",
+)
 #: The prefix of every variable a Moxi program or module sets, which the clear removes
 #: but for `KEPT_MOXI_ENV`, the locators and the run's inputs.
 MOXI_ENV_PREFIX = "MOXI_"
@@ -461,7 +538,8 @@ TEST_PREFIX_ENV = "MOXI_TEST_"
 #: too, the one home for every module's roots, and what the core sets for a child it
 #: starts: the tag that names a run so its every process can be ended, the lifeline's
 #: descriptor and the core lock's descriptor.
-KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV)
+KEPT_MOXI_ENV = (STARTED_BY_ENV, HOME_ENV, RUN_TAG_ENV, LIFELINE_ENV, LOCK_FD_ENV,
+                 REAL_PLACES_ENV)
 #: The locators the clear keeps besides `MOXI_HOME`: a module's root, `MOXI_<NAME>_HOME`
 #: (`MOXI_ANCHOR_HOME` among them), or its runtime directory.
 KEPT_LOCATOR = re.compile(r"MOXI_[A-Z0-9_]+_(?:HOME|RUNTIME_DIR)")
@@ -506,7 +584,6 @@ _UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
 _KEPT_PREFIXES = ("LC_",)
 _GROUP = "moxi.modules"
 _MODULE_NAME = re.compile(r"[a-z0-9]+")
-_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _REAL_FSYNC = os.fsync
 _REAL_FDATASYNC = getattr(os, "fdatasync", None)
 
@@ -575,36 +652,6 @@ _INSTALLED = False
 _SHORT_DIRS: set[str] = set()
 
 
-def _fd_path(dir_fd: object) -> str | None:
-    if dir_fd is None or dir_fd == -1:
-        return os.getcwd()
-    try:
-        return os.readlink(f"/proc/self/fd/{int(dir_fd)}")  # type: ignore[call-overload]
-    except (OSError, ValueError, TypeError):
-        return None
-
-
-def _resolve(path: object, dir_fd: object = None, *, follow: bool = True) -> str | None:
-    """The real path a write to `path` lands on, or None when it can't be told."""
-    if path is None or isinstance(path, int):
-        return None
-    try:
-        text = os.fsdecode(path)  # type: ignore[arg-type]
-    except TypeError:
-        return None
-    if not text:
-        return None
-    if not os.path.isabs(text):
-        base = _fd_path(dir_fd)
-        if base is None:
-            return None
-        text = os.path.join(base, text)
-    if follow:
-        return os.path.realpath(text)
-    head, tail = os.path.split(os.path.normpath(text))
-    return os.path.join(os.path.realpath(head), tail)
-
-
 def _null_device(real: str) -> bool:
     """Whether a resolved path is the null device (module doc, Writes)."""
     if not WINDOWS:
@@ -618,32 +665,13 @@ def _null_device(real: str) -> bool:
     return ntpath.isabs(path) and ntpath.basename(path) == "nul"
 
 
-def _plain(real: str) -> str:
-    """On Windows, a long-form path (`\\\\?\\C:\\...`, `\\\\?\\UNC\\server\\share\\...`) as
-    the plain path it names; any other path as it is.
-
-    Past the prefix Windows takes each name literally, so a long form whose plain path
-    normalizes to something else (a `..`, a `.`, a `/`, a trailing separator) names no
-    plain path and is kept long, which no root matches."""
-    if not WINDOWS or not real.startswith("\\\\?\\"):
-        return real
-    rest = real[4:]
-    if rest[:4].upper() == "UNC\\":
-        plain = "\\\\" + rest[4:]
-    elif rest[:1].isalpha() and rest[1:3] == ":\\":
-        plain = rest
-    else:
-        return real
-    return plain if ntpath.normpath(plain) == plain else real
-
-
 def _under(real: str, roots: Iterable[str]) -> bool:
     """Whether a resolved path is one of `roots` or inside one, each judged as the plain
-    path it names (`_plain`)."""
-    real = _plain(real)
+    path it names (`moxi.writes.plain`)."""
+    real = writes.plain(real)
     sep = ntpath.sep if WINDOWS else os.sep
     return any(real == root or real.startswith(root + sep)
-               for root in map(_plain, roots))
+               for root in map(writes.plain, roots))
 
 
 def _allowed(real: str) -> bool:
@@ -652,37 +680,16 @@ def _allowed(real: str) -> bool:
     return _under(real, (*_GUARD.roots, *_SHORT_DIRS))
 
 
-def _write(event: str, path: object, dir_fd: object = None, *,
-           follow: bool = True) -> str | None:
-    real = _resolve(path, dir_fd, follow=follow)
-    if real is None or _allowed(real):
+def _on_write(event: str, args: tuple) -> str | None:
+    """The fence's refusal of a write event (`moxi.writes`) that lands outside the
+    test's tmp, or None."""
+    found = writes.from_event(event, args)
+    if found is None:
         return None
-    return f"{event} {real}: outside the test's tmp"
-
-
-def _on_open(args: tuple) -> str | None:
-    path, mode, flags = (tuple(args) + (None, None, None))[:3]
-    writes = ((isinstance(mode, str) and any(c in mode for c in "wax+"))
-              or (isinstance(flags, int) and bool(flags & _WRITE_FLAGS)))
-    return _write("open", path) if writes else None
-
-
-def _on_sqlite(args: tuple) -> str | None:
-    database = args[0] if args else None
-    if isinstance(database, bytes):
-        database = os.fsdecode(database)
-    if isinstance(database, PurePath):
-        database = str(database)
-    if not isinstance(database, str) or database in ("", ":memory:"):
-        return None
-    if database.startswith("file:"):
-        parts = urlsplit(database)
-        if parse_qs(parts.query).get("mode", [""])[-1] in ("ro", "memory"):
-            return None
-        database = parts.path
-        if not database:
-            return None
-    return _write("sqlite3.connect", database)
+    for real in found.paths:
+        if not _allowed(real):
+            return f"{found.call} {real}: outside the test's tmp"
+    return None
 
 
 def _loopback(host: object) -> bool:
@@ -703,89 +710,44 @@ def _loopback(host: object) -> bool:
     return bool(mapped and mapped.is_loopback)
 
 
-def _unix_path(address: object) -> object:
-    """A filesystem AF_UNIX address, or None (abstract or unnamed)."""
-    if isinstance(address, (str, bytes)) and address and address[:1] not in ("\0", b"\0"):
-        return address
+def _on_reach(event: str, args: tuple) -> str | None:
+    """The fence's refusal of a connect or send: off this machine, or to a filesystem
+    `AF_UNIX` socket outside the test's tmp; None while the network part is lifted."""
+    if not _GUARD.network:
+        return None
+    sock, address = (tuple(args) + (None, None))[:2]
+    family = getattr(sock, "family", None)
+    if family == getattr(socket, "AF_UNIX", object()):
+        if not isinstance(address, (str, bytes)) or not address \
+                or address[:1] in ("\0", b"\0"):
+            return None                         # abstract or unnamed
+        real = writes.plain(os.path.realpath(os.fsdecode(address)))
+        return None if _allowed(real) else f"{event} {real}: outside the test's tmp"
+    if family in (socket.AF_INET, socket.AF_INET6):
+        if isinstance(address, tuple) and address and not _loopback(address[0]):
+            return f"{event} {address[0]}:{address[1] if len(address) > 1 else ''}: " \
+                   "not a loopback address"
     return None
 
 
-def _on_reach(event: str) -> Callable[[tuple], str | None]:
-    def check(args: tuple) -> str | None:
-        sock, address = (tuple(args) + (None, None))[:2]
-        family = getattr(sock, "family", None)
-        if family == getattr(socket, "AF_UNIX", object()):
-            path = _unix_path(address)
-            return None if path is None or not _GUARD.network else _write(event, path)
-        if family in (socket.AF_INET, socket.AF_INET6) and _GUARD.network:
-            if isinstance(address, tuple) and address and not _loopback(address[0]):
-                return f"{event} {address[0]}:{address[1] if len(address) > 1 else ''}: " \
-                       "not a loopback address"
-        return None
-    return check
-
-
-def _on_bind(args: tuple) -> str | None:
-    sock, address = (tuple(args) + (None, None))[:2]
-    if getattr(sock, "family", None) != getattr(socket, "AF_UNIX", object()):
-        return None
-    path = _unix_path(address)
-    return None if path is None else _write("socket.bind", path, follow=False)
-
-
-def _arg(index: int, event: str, *, dir_fd: int | None = None,
-         follow: bool = True) -> Callable[[tuple], str | None]:
-    def check(args: tuple) -> str | None:
-        if len(args) <= index:
-            return None
-        fd = args[dir_fd] if dir_fd is not None and len(args) > dir_fd else None
-        return _write(event, args[index], fd, follow=follow)
-    return check
-
-
-def _both(event: str) -> Callable[[tuple], str | None]:
-    first = _arg(0, event, dir_fd=2, follow=False)
-    second = _arg(1, event, dir_fd=3, follow=False)
-    return lambda args: first(args) or second(args)
-
-
-_HANDLERS: dict[str, Callable[[tuple], str | None]] = {
-    "open": _on_open,
-    "os.mkdir": _arg(0, "os.mkdir", dir_fd=2, follow=False),
-    "os.rename": _both("os.rename"),
-    "os.remove": _arg(0, "os.remove", dir_fd=1, follow=False),
-    "os.rmdir": _arg(0, "os.rmdir", dir_fd=1, follow=False),
-    "os.symlink": _arg(1, "os.symlink", dir_fd=2, follow=False),
-    "os.link": _arg(1, "os.link", dir_fd=3, follow=False),
-    "os.truncate": _arg(0, "os.truncate"),
-    "os.chmod": _arg(0, "os.chmod", dir_fd=2),
-    "os.chown": _arg(0, "os.chown", dir_fd=3),
-    "os.utime": _arg(0, "os.utime", dir_fd=3),
-    "os.setxattr": _arg(0, "os.setxattr"),
-    "os.removexattr": _arg(0, "os.removexattr"),
-    "shutil.rmtree": _arg(0, "shutil.rmtree", dir_fd=1, follow=False),
-    "shutil.copyfile": _arg(1, "shutil.copyfile"),
-    "shutil.copytree": _arg(1, "shutil.copytree"),
-    "shutil.move": _arg(1, "shutil.move", follow=False),
-    "sqlite3.connect": _on_sqlite,
-    "tempfile.mkstemp": _arg(0, "tempfile.mkstemp"),
-    "tempfile.mkdtemp": _arg(0, "tempfile.mkdtemp"),
-    "socket.bind": _on_bind,
-    "socket.connect": _on_reach("socket.connect"),
-    "socket.sendto": _on_reach("socket.sendto"),
-    "socket.sendmsg": _on_reach("socket.sendmsg"),
-}
+#: The events the fence reads besides `moxi.writes.EVENTS`: those that reach a socket.
+_REACH_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
 
 
 def _audit(event: str, args: tuple) -> None:
     if not _GUARD.active:
         return
-    handler = _HANDLERS.get(event)
-    if handler is None or getattr(_LOCAL, "busy", False):
+    if event in writes.EVENTS:
+        handler = _on_write
+    elif event in _REACH_EVENTS:
+        handler = _on_reach
+    else:
+        return
+    if getattr(_LOCAL, "busy", False):
         return
     _LOCAL.busy = True
     try:
-        refusal = handler(args)
+        refusal = handler(event, args)
     finally:
         _LOCAL.busy = False
     if refusal:
@@ -797,6 +759,7 @@ def _install() -> None:
     global _INSTALLED
     if not _INSTALLED:
         sys.addaudithook(_audit)
+        register_fence(lambda: _GUARD.active)
         _INSTALLED = True
 
 
@@ -969,15 +932,21 @@ def run_inputs(plugins: Iterable[object]) -> frozenset[str]:
 def cleared_names(env: Mapping[str, str], inputs: Iterable[str] = (), *,
                   fold: bool | None = None) -> list[str]:
     """The names in `env` the run-level clear removes: every name under a harness's prefix
-    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, and every `MOXI_` name the kit doesn't keep
-    (`is_kept_moxi_name`) and no plugin lists among the run's `inputs`. With `fold`
-    (None: `WINDOWS`) names match without case, as Windows reads them."""
+    (`AGENT_ENV_PREFIXES`), `AGENT_ENV_NAMES`, the built-in rows' home variables and marks,
+    `MARKED_HARNESS_ENV` when a non-empty `HARNESS_MARKER_ENV` is present, and every
+    `MOXI_` name the kit doesn't keep (`is_kept_moxi_name`) and no plugin lists among the
+    run's `inputs`. With `fold` (None: `WINDOWS`) names match without case, as Windows
+    reads them."""
     fold = WINDOWS if fold is None else fold
 
     def norm(name: str) -> str:
         return name.upper() if fold else name
 
-    names = {norm(name) for name in AGENT_ENV_NAMES}
+    markers = {norm(name) for name in HARNESS_MARKER_ENV}
+    marked = any(value and norm(name) in markers for name, value in env.items())
+    names = {norm(name) for name in (*AGENT_ENV_NAMES, *HARNESS_ENV_NAMES)}
+    if marked:
+        names.update(norm(name) for name in MARKED_HARNESS_ENV)
     prefixes = tuple(norm(prefix) for prefix in AGENT_ENV_PREFIXES)
     kept = {norm(name) for name in inputs}
     found = []
@@ -1010,8 +979,12 @@ def name_run() -> str:
 
 def pytest_configure(config: pytest.Config) -> None:
     # First, before anything reads the environment, and before xdist starts a worker:
-    # every fixture, worker and child this run starts inherits the cleared environment,
-    # and the run's name. A worker keeps its controller's.
+    # publish the run's real places, so every fixture, worker and child this run
+    # starts inherits them through any environment copy. A run whose start already
+    # published them keeps that set; a worker retains its controller's.
+    publish_real_places()
+    # Then every fixture, worker and child this run starts inherits the cleared
+    # environment, and the run's name. A worker keeps its controller's.
     clear_run_env(config)
     if not hasattr(config, "workerinput"):
         name_run()
@@ -1303,10 +1276,49 @@ def touches_match(glob: str, path: str) -> bool:
     return any(regex.fullmatch("/".join(parts[:end])) for end in range(len(parts), 0, -1))
 
 
+_ARMING_FIXTURE = "_moxi_dev_fence"
+
+
+def _fixture_dependencies(item: pytest.Item, name: str) -> set[str]:
+    """Every fixture `name` needs, directly or through another fixture."""
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    found: set[str] = set()
+    pending = [name]
+    while pending:
+        current = pending.pop()
+        fixturedefs = definitions.get(current) or ()
+        if not fixturedefs:
+            continue
+        for dependency in fixturedefs[-1].argnames:
+            if dependency not in found:
+                found.add(dependency)
+                pending.append(dependency)
+    return found
+
+
+def _order_arming_fixture(item: pytest.Item) -> None:
+    """Put the arming fixture before each function fixture it does not depend on."""
+    names = item.fixturenames
+    if _ARMING_FIXTURE not in names:
+        return
+    dependencies = _fixture_dependencies(item, _ARMING_FIXTURE)
+    names.remove(_ARMING_FIXTURE)
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    position = len(names)
+    for at, name in enumerate(names):
+        fixturedefs = definitions.get(name) or ()
+        if name not in dependencies and fixturedefs and fixturedefs[-1].scope == "function":
+            position = at
+            break
+    names.insert(position, _ARMING_FIXTURE)
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Keep only a finding's tests when one is asked for, and put back the tier tests the
     run asks for, before pytest's own `-m` deselects (module doc, Selection)."""
+    for item in items:
+        _order_arming_fixture(item)
     chosen = config.stash.get(_SELECTION, None)
     if chosen is None:
         return
@@ -1582,9 +1594,9 @@ GATE_RESAMPLE_S = 10.0
 #: window without a sample of its own, in seconds.
 GATE_CHAIN_S = 1.0
 
-#: The gauges, as the record names them: the kernel's CPU counters, the one-minute load
-#: average, or none on this system.
-GAUGES = ("stat", "loadavg", "none")
+#: The gauges, as the record names them: the kernel's CPU counters, Windows' system times,
+#: the one-minute load average, or none on this system.
+GAUGES = ("stat", "systimes", "loadavg", "none")
 
 #: The clocks `timed_reading` takes: the test's own wall clock, or a child process that
 #: measured itself and printed its reading.
@@ -1652,6 +1664,47 @@ def _load_average() -> float | None:
         return None
 
 
+@functools.cache
+def _get_system_times() -> Callable[..., int] | None:
+    """`GetSystemTimes` bound through ctypes, None where there is no such call."""
+    if not WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    try:
+        call = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemTimes
+    except (AttributeError, OSError):
+        return None
+    call.restype = wintypes.BOOL
+    call.argtypes = [ctypes.POINTER(wintypes.FILETIME)] * 3
+    return call
+
+
+def _system_times() -> tuple[float, float, float] | None:
+    """Every CPU's idle, kernel and user time since the system started, in seconds, from
+    `GetSystemTimes` (whose kernel time includes idle); None where the call doesn't answer.
+    """
+    call = _get_system_times()
+    if call is None:
+        return None
+    import ctypes
+    from ctypes import wintypes
+    idle, kernel, user = (wintypes.FILETIME() for _ in range(3))
+    if not call(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    # A FILETIME counts 100 ns units in two 32-bit halves.
+    return tuple(((part.dwHighDateTime << 32) | part.dwLowDateTime) / 10_000_000
+                 for part in (idle, kernel, user))
+
+
+def _job_cpu_s(name: str) -> float:
+    """The CPU time, in seconds, of every process the Job Object `name` has held, read by
+    this process from inside it; `OSError` when it can't be read or this process isn't in
+    it."""
+    from moxi import _win
+    return _win.job_cpu_s(name)
+
+
 def _own_cpu_s() -> float:
     """This process's CPU time and its reaped children's, in seconds."""
     spent = os.times()
@@ -1705,11 +1758,13 @@ class GaugeReading:
 
     #: When it was taken, in Unix seconds.
     at: float
-    #: `stat`: the busy ticks and every tick over all CPUs, and the CPU count.
-    busy: int = 0
-    total: int = 0
+    #: The busy time and every CPU's time over all CPUs, `stat` in clock ticks and
+    #: `systimes` in seconds, and the CPU count.
+    busy: float = 0
+    total: float = 0
     cpus: int = 1
-    #: `stat`: this process's CPU time and its reaped children's, in seconds.
+    #: `stat`: this process's CPU time and its reaped children's; `systimes`: the
+    #: session's own CPU time (module doc, The gauge); in seconds.
     own_s: float = 0.0
     #: `loadavg`: the one-minute load average.
     load: float = 0.0
@@ -1721,12 +1776,28 @@ class Gauge:
 
     #: One of `GAUGES`.
     kind: str
+    #: `systimes`: the Job Object whose CPU time is the session's own, None for this
+    #: process's alone.
+    job: str | None = None
 
     @classmethod
-    def find(cls) -> Gauge:
-        """The gauge this system has: `stat`, else `loadavg`, else `none`."""
+    def find(cls, env: Mapping[str, str] | None = None) -> Gauge:
+        """The gauge this system has: `stat`, else `systimes`, else `loadavg`, else
+        `none`. On `systimes`, the job `env` (`os.environ` when not given) names in
+        `MOXI_TEST_TIMED_JOB` is read once here: `pytest.UsageError` naming the variable
+        when it can't be read or this process isn't in it."""
         if _read_proc_stat() is not None:
             return cls("stat")
+        if _system_times() is not None:
+            job = (os.environ if env is None else env).get(TIMED_JOB_ENV, "").strip() or None
+            if job is not None:
+                try:
+                    _job_cpu_s(job)
+                except OSError as exc:
+                    raise pytest.UsageError(
+                        f"{TIMED_JOB_ENV}={job}: this process can't read that job's CPU "
+                        f"time, or isn't in the job ({exc})") from exc
+            return cls("systimes", job=job)
         if _load_average() is not None:
             return cls("loadavg")
         return cls("none")
@@ -1738,6 +1809,15 @@ class Gauge:
             busy, total, cpus = stat_counts(_read_proc_stat() or "")
             return GaugeReading(at=at, busy=busy, total=total, cpus=cpus,
                                 own_s=_own_cpu_s())
+        if self.kind == "systimes":
+            times = _system_times()
+            if times is None:
+                raise OSError("GetSystemTimes did not answer")
+            idle_s, kernel_s, user_s = times
+            own_s = _job_cpu_s(self.job) if self.job is not None else _own_cpu_s()
+            return GaugeReading(at=at, busy=kernel_s - idle_s + user_s,
+                                total=kernel_s + user_s, cpus=os.cpu_count() or 1,
+                                own_s=own_s)
         if self.kind == "loadavg":
             return GaugeReading(at=at, load=_load_average() or 0.0)
         return GaugeReading(at=at)
@@ -1745,22 +1825,25 @@ class Gauge:
     def other(self, start: GaugeReading, end: GaugeReading) -> float:
         """Other work between two readings. `stat`: the busy ticks' rise less this
         process's CPU time in ticks, divided by the interval's ticks per CPU, in CPUs.
-        `loadavg`: the higher of the two load averages."""
+        `systimes`: the same in seconds, less the session's own CPU time. `loadavg`: the
+        higher of the two load averages."""
         if self.kind == "loadavg":
             return max(start.load, end.load)
-        if self.kind != "stat":
+        if self.kind not in ("stat", "systimes"):
             return 0.0
         total = end.total - start.total
         if total <= 0:
             return 0.0
-        own = (end.own_s - start.own_s) * _ticks_per_s()
+        own = end.own_s - start.own_s
+        if self.kind == "stat":
+            own *= _ticks_per_s()
         return max(0.0, end.busy - start.busy - own) / (total / end.cpus)
 
     def sample(self) -> tuple[GaugeReading, float]:
         """One sample before a test: its first reading, and other work over it. On
-        `stat` it lasts `GATE_SAMPLE_S`; the load average is read once."""
+        `stat` and `systimes` it lasts `GATE_SAMPLE_S`; the load average is read once."""
         start = self.read()
-        if self.kind != "stat":
+        if self.kind not in ("stat", "systimes"):
             return start, self.other(start, start)
         _pause(GATE_SAMPLE_S)
         return start, self.other(start, self.read())
@@ -1795,7 +1878,7 @@ class _Gate:
         self.config = config
         self.line = asked.line
         self.deadline = asked.deadline
-        self.gauge = Gauge.find()
+        self.gauge = Gauge.find(os.environ)
         #: The end of the previous timed test's window, when it read under the line.
         self.last: GaugeReading | None = None
         self.first_sample: float | None = None
@@ -2013,9 +2096,8 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def fence(request: pytest.FixtureRequest, tmp_path: Path,
-          tmp_path_factory: pytest.TempPathFactory,
-          monkeypatch: pytest.MonkeyPatch) -> Iterator[Fence]:
+def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
+                    tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fence]:
     """Fence the test in: its environment, its writes and its connects (module doc)."""
     _install()
     # A fence set up inside a fenced test (pytester's in-process run) puts the outer
@@ -2031,34 +2113,36 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
     env = _fenced_env(os.environ, home, runtime, short,
                       _SESSION.get("modules") or _modules())
     env["TMPDIR"] = env[FENCED_ENV] = str(short)
-    for key in [k for k in os.environ if k not in env]:
-        monkeypatch.delenv(key)
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setattr(tempfile, "tempdir", str(short))
-    monkeypatch.setattr(sys, "dont_write_bytecode", True)
-    if not request.node.get_closest_marker("honest_fsync"):
-        monkeypatch.setattr(os, "fsync", _quiet_fsync)
-        if _REAL_FDATASYNC is not None:
-            monkeypatch.setattr(os, "fdatasync", _quiet_fsync)
-    if not (request.node.get_closest_marker("honest_ports")
-            or request.node.get_closest_marker("live")):
-        _quiet_ports(monkeypatch)
+    patcher = pytest.MonkeyPatch()
     roots: list[str] = []
-    for root in (basetemp, short):
-        real = os.path.realpath(root)
-        if real not in roots:
-            roots.append(real)
-    _GUARD.roots = tuple(roots)
-    _GUARD.short = os.path.realpath(short)
-    _GUARD.network = not request.node.get_closest_marker("live")
-    _GUARD.reported = len(_GUARD.breaches)
-    _GUARD.active = True
     try:
+        for key in [k for k in os.environ if k not in env]:
+            patcher.delenv(key)
+        for key, value in env.items():
+            patcher.setenv(key, value)
+        patcher.setattr(tempfile, "tempdir", str(short))
+        patcher.setattr(sys, "dont_write_bytecode", True)
+        if not request.node.get_closest_marker("honest_fsync"):
+            patcher.setattr(os, "fsync", _quiet_fsync)
+            if _REAL_FDATASYNC is not None:
+                patcher.setattr(os, "fdatasync", _quiet_fsync)
+        if not (request.node.get_closest_marker("honest_ports")
+                or request.node.get_closest_marker("live")):
+            _quiet_ports(patcher)
+        for root in (basetemp, short):
+            real = os.path.realpath(root)
+            if real not in roots:
+                roots.append(real)
+        _GUARD.roots = tuple(roots)
+        _GUARD.short = os.path.realpath(short)
+        _GUARD.network = not request.node.get_closest_marker("live")
+        _GUARD.reported = len(_GUARD.breaches)
+        _GUARD.active = True
         yield Fence(home=home, runtime=runtime, short=short, env=dict(env),
                     roots=tuple(Path(r) for r in roots), anchor_home=Path(env[ANCHOR_HOME_ENV]))
     finally:
         late = _GUARD.breaches[_GUARD.reported:]
+        patcher.undo()
         _GUARD.restore(outer)
         shutil.rmtree(short, ignore_errors=True)
     if late:
@@ -2067,7 +2151,13 @@ def fence(request: pytest.FixtureRequest, tmp_path: Path,
 
 
 @pytest.fixture
-def uv_env(fence: Fence) -> dict[str, str]:
+def fence(_moxi_dev_fence: Fence) -> Fence:
+    """What the fence set up for this test."""
+    return _moxi_dev_fence
+
+
+@pytest.fixture
+def uv_env(_moxi_dev_fence: Fence) -> dict[str, str]:
     """An environment for a child process that runs uv (module doc): the fenced one, with
     uv's real cache and installed Pythons and no Python downloads. Pass it as the child's
     `env`; this process's own environment is left as the fence made it."""
@@ -2081,7 +2171,7 @@ RECORD_FORMAT = 1
 
 
 @pytest.fixture
-def terminal_record(fence: Fence) -> Callable[..., Path]:
+def terminal_record(_moxi_dev_fence: Fence) -> Callable[..., Path]:
     """A writer of the core's record of the terminal's environment, under the test's
     anchor (`MOXI_ANCHOR_HOME`), for a test whose code reads it, such as a page that
     checks before it writes.
@@ -2316,6 +2406,238 @@ def _statements(script: str) -> Iterator[str]:
         yield pending
 
 
+# --- shown times ------------------------------------------------------------------------
+
+#: A zone far from most machines' own, and the one used on a machine near it.
+FAR_ZONES = ("Asia/Kolkata", "America/St_Johns")
+_SETTINGS_CONTEXT_ZONES = ("Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Kathmandu",
+                           "Africa/Nairobi")
+_WALL_CLOCK_MOVE_S = 31 * 60 * 60
+_ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")
+_UTC_TIME = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z\b|\s?UTC\b)")
+_CLOCK_TIME = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?::\d{2})?(?![\d:])(\s*[AaPp][Mm]\b)?")
+
+
+def time_settings(zone: str, clock: str) -> None:
+    """Set the core's `time.zone` to `zone` and `time.clock` to `clock` in the test's
+    Moxi home (module doc)."""
+    import time
+
+    from moxi import config
+
+    os.environ.pop("TZ", None)
+    if hasattr(time, "tzset"):
+        time.tzset()
+    config.set_value("moxi", "time.zone", zone, by="test")
+    config.set_value("moxi", "time.clock", clock, by="test")
+
+
+def far_zone() -> str:
+    """A zone whose offset now is at least three hours from this process's own."""
+    import time
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if hasattr(time, "tzset"):
+        os.environ.pop("TZ", None)
+        time.tzset()
+    now = time.time()
+    own = time.localtime(now).tm_gmtoff
+    for name in FAR_ZONES:
+        offset = datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset().total_seconds()
+        if abs(offset - own) >= 3 * 3600:
+            return name
+    return FAR_ZONES[-1]
+
+
+def far_clock() -> str:
+    """The clock opposite the machine's own (`moxi.times`'s reader of it)."""
+    from moxi import _machine
+
+    return "24-hour" if _machine.readers()[1].read().value == "12-hour" else "12-hour"
+
+
+@contextlib.contextmanager
+def change_time_settings() -> Iterator[None]:
+    """Temporarily change the core's shown zone and clock to different values.
+
+    The chosen zone's current offset differs from both the offset in use and
+    `far_zone()`'s. The chosen clock is the other of 12-hour and 24-hour. Earlier file
+    values are restored on exit, and keys that were unset are unset again.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from moxi import config, times
+
+    before = config.load("moxi", config._core_schema())
+    shown = times.read()
+    now = time.time()
+    shown_zone = times.zone()
+    shown_offset = (datetime.fromtimestamp(now).astimezone().utcoffset()
+                    if shown_zone is None
+                    else datetime.fromtimestamp(now, shown_zone).utcoffset())
+    distant = far_zone()
+    distant_offset = datetime.fromtimestamp(now, ZoneInfo(distant)).utcoffset()
+    blocked = {shown_offset, distant_offset}
+    zone = next(name for name in _SETTINGS_CONTEXT_ZONES
+                if datetime.fromtimestamp(now, ZoneInfo(name)).utcoffset() not in blocked)
+    clock = "12-hour" if shown.clock == "24-hour" else "24-hour"
+    try:
+        time_settings(zone, clock)
+        yield
+    finally:
+        for key in ("time.zone", "time.clock"):
+            if before.source(key) == config.FILE:
+                config.set_value("moxi", key, before[key], by="test")
+            else:
+                config.unset("moxi", key, by="test")
+
+
+@contextlib.contextmanager
+def move_wall_clock(modules: Iterable[Any], *, instances: Iterable[Any] = ()) \
+        -> Iterator[None]:
+    """Temporarily move wall-clock bindings forward by one day and seven hours.
+
+    `modules` holds modules whose bound `time`, `datetime` and `date` functions or
+    classes move. `moxi.times` moves too. Each object in `instances` must have a `clock`
+    attribute, which is set to the moved `time.time`. Every binding is restored on exit,
+    and `time.monotonic` is unchanged. An import made inside the body under test and a
+    clock bound in a default argument do not move, so those uses remain review checks.
+    """
+    import datetime as datetime_module
+    import types
+
+    from moxi import times
+
+    real_time = time.time
+    real_time_ns = time.time_ns
+    real_localtime = time.localtime
+    real_gmtime = time.gmtime
+    real_strftime = time.strftime
+    real_datetime = datetime_module.datetime
+    real_date = datetime_module.date
+    def moved_time() -> float:
+        return real_time() + _WALL_CLOCK_MOVE_S
+
+    def moved_time_ns() -> int:
+        return real_time_ns() + _WALL_CLOCK_MOVE_S * 1_000_000_000
+
+    def moved_localtime(*args):
+        return real_localtime(*args) if args else real_localtime(moved_time())
+
+    def moved_gmtime(*args):
+        return real_gmtime(*args) if args else real_gmtime(moved_time())
+
+    def moved_strftime(pattern, *args):
+        return real_strftime(pattern, *args) if args else real_strftime(
+            pattern, moved_localtime())
+
+    class MovedDateTime(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(moved_time(), tz)
+
+        @classmethod
+        def utcnow(cls):
+            return cls.fromtimestamp(real_time() + _WALL_CLOCK_MOVE_S,
+                                     datetime_module.UTC).replace(tzinfo=None)
+
+    class MovedDate(real_date):
+        @classmethod
+        def today(cls):
+            moved = real_datetime.fromtimestamp(moved_time())
+            return cls(moved.year, moved.month, moved.day)
+
+    time_shim = types.ModuleType(time.__name__)
+    time_shim.__dict__.update(vars(time))
+    time_shim.time = moved_time
+    time_shim.time_ns = moved_time_ns
+    time_shim.localtime = moved_localtime
+    time_shim.gmtime = moved_gmtime
+    time_shim.strftime = moved_strftime
+
+    datetime_shim = types.ModuleType(datetime_module.__name__)
+    datetime_shim.__dict__.update(vars(datetime_module))
+    datetime_shim.datetime = MovedDateTime
+    datetime_shim.date = MovedDate
+
+    replacements = (
+        (time, time_shim),
+        (real_time, moved_time),
+        (real_time_ns, moved_time_ns),
+        (real_localtime, moved_localtime),
+        (real_gmtime, moved_gmtime),
+        (real_strftime, moved_strftime),
+        (datetime_module, datetime_shim),
+        (real_datetime, MovedDateTime),
+        (real_date, MovedDate),
+    )
+    targets, seen = [], set()
+    for module in (*modules, times):
+        if id(module) not in seen:
+            targets.append(module)
+            seen.add(id(module))
+
+    with pytest.MonkeyPatch.context() as moved:
+        for module in targets:
+            for name, value in tuple(vars(module).items()):
+                replacement = next((new for old, new in replacements if value is old), None)
+                if replacement is not None:
+                    moved.setattr(module, name, replacement)
+        for instance in instances:
+            if not hasattr(instance, "clock"):
+                raise AttributeError("a clock-bearing instance has no clock attribute")
+            moved.setattr(instance, "clock", moved_time)
+        yield
+
+
+class _PinnedReader:
+    """A machine reader of the core's that answers `value` whatever machine runs it."""
+
+    def __init__(self, value: str, *, fell_back: bool):
+        self.value, self.fell_back = value, fell_back
+
+    def marker(self) -> tuple:
+        return (self.value, self.fell_back)
+
+    def offsets(self) -> None:
+        return None
+
+    def read(self):
+        from moxi import _machine
+
+        return _machine.Answer(self.value, "the test's", fell_back=self.fell_back)
+
+
+def pin_machine_time(monkeypatch: pytest.MonkeyPatch, zone: str, clock: str = "24-hour",
+                     *, fell_back: bool = False) -> None:
+    """Have the core read `zone` and `clock` as the machine's own for one test, through
+    pytest's `monkeypatch`; `fell_back` says no source named the zone (module doc)."""
+    from moxi import _machine, times
+
+    pinned = (_PinnedReader(zone, fell_back=fell_back),
+              _PinnedReader(clock, fell_back=False))
+    monkeypatch.setattr(_machine, "readers", lambda: pinned)
+    monkeypatch.setattr(times, "_loaded", list(times._loaded))
+
+
+def assert_no_raw_times(text: str, clock: str) -> None:
+    """Refuse a time in `text` that `moxi.times` didn't format under `clock` (module
+    doc)."""
+    found = _ISO_STAMP.search(text) or _UTC_TIME.search(text)
+    if found is not None:
+        raise AssertionError(f"a raw time {found.group(0)!r} in {text!r}")
+    for found in _CLOCK_TIME.finditer(text):
+        hour, half = found.group(1), found.group(3)
+        if clock == "24-hour" and half:
+            raise AssertionError(f"a 12-hour time {found.group(0)!r} under 24-hour in "
+                                 f"{text!r}")
+        if clock == "12-hour" and not half and (int(hour) >= 13 or hour.startswith("0")):
+            raise AssertionError(f"a 24-hour time {found.group(0)!r} under 12-hour in "
+                                 f"{text!r}")
+
+
 __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "GATE_CHAIN_S", "GATE_RESAMPLE_S", "GATE_SAMPLE_S", "GAUGES", "Fence",
            "FenceError", "Gauge", "GaugeReading", "HARNESS_HOMES", "IDLE_ENV", "Idle",
@@ -2324,7 +2646,10 @@ __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
            "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
            "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
-           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "arm_stacks", "console_script", "fence",
-           "findings_of", "idle", "param_id", "selection", "served", "short_dir",
-           "stat_counts", "terminal_record", "timed_reading", "timed_slack",
-           "touches_match", "uv_env", "wait_for", "watch_parent", "write_sqlite"]
+           "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
+           "assert_no_raw_times", "change_time_settings", "console_script", "far_clock",
+           "far_zone", "fence", "findings_of", "idle", "move_wall_clock", "param_id",
+           "pin_machine_time", "selection", "served", "short_dir", "stat_counts",
+           "terminal_record", "timed_reading", "timed_slack", "time_settings",
+           "touches_match", "uv_env", "wait_for", "watch_parent",
+           "write_sqlite"]

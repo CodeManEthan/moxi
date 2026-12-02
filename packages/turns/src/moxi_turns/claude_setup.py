@@ -100,6 +100,11 @@ SKIPPED = ("Claude Code not found; skipped its plugin. Run moxi install turns ag
 PACKAGE_DIR = ("moxi_turns", "claude")
 #: The doctor row that compares the placed copy with the package.
 PLACED_ROW = "claude placed copy"
+#: The doctor row that reads the placed `endpoint.json`.
+ENDPOINT_ROW = "claude endpoint.json"
+#: How each doctor row that speaks of Claude's plugin, its endpoint or its runner says
+#: Claude Code isn't here (`installed`).
+NOT_INSTALLED = "Claude Code is not installed here"
 
 
 class SetupError(Exception):
@@ -338,6 +343,12 @@ def _claude() -> str | None:
     return shutil.which("claude")
 
 
+def installed() -> bool:
+    """Whether Claude Code is installed here: `claude` on PATH. SETUP skips its Claude
+    step without it, and the doctor's Claude rows and guard rows say so."""
+    return _claude() is not None
+
+
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(argv, capture_output=True, text=True, check=False,
                           timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL)
@@ -440,9 +451,9 @@ def _manifest_version(plugin_dir: Path) -> str | None:
 def setup() -> int:
     """turns' `SETUP`: its Claude step, which places the copy, writes `endpoint.json`
     there and installs both plugins. Skipped as a whole, returning 0, when `claude` is
-    not on PATH. Safe to repeat. Prints what it did; returns 0, or 1 when a part that
-    ran failed."""
-    if _claude() is None:
+    not on PATH (`installed`). Safe to repeat. Prints what it did; returns 0, or 1 when a
+    part that ran failed."""
+    if not installed():
         print(f"turns: {SKIPPED}")
         return 0
     try:
@@ -512,9 +523,13 @@ def rows() -> list:
     A missing or stale `endpoint.json` fails when the runner is installed at user scope,
     since every such session then runs without turns and nothing but SETUP rewrites the
     file; otherwise it warns, since only a user-scope install reads it. With no setup run
-    (or `claude` missing when it ran) no row fails: the plugin rows read the package."""
+    no row fails: the plugin rows read the package. With Claude Code not installed
+    (`installed`) the plugin, placed copy and `endpoint.json` rows read `off` in one
+    wording (`_not_installed_rows`), a copy left from before included."""
     from moxi.doctor import Row
 
+    if not installed():
+        return [*_not_installed_rows(Row, MODULE), _version_row(Row, MODULE)]
     out = []
     try:
         state, detail = placed_copy()
@@ -541,11 +556,10 @@ def rows() -> list:
         want = str(endpoint_command())
     except SetupError as exc:
         want = None
-        out.append(Row(MODULE, "claude endpoint.json", "fail",
-                       f"no endpoint command: {exc}"))
+        out.append(Row(MODULE, ENDPOINT_ROW, "fail", f"no endpoint command: {exc}"))
     if want is not None:
         if written is not None and written.get("command") == want:
-            out.append(Row(MODULE, "claude endpoint.json", "ok", f"names {want}"))
+            out.append(Row(MODULE, ENDPOINT_ROW, "ok", f"names {want}"))
         else:
             problem = ("missing" if written is None else
                        f"names {written.get('command')!r}, but the config and this "
@@ -554,6 +568,27 @@ def rows() -> list:
     out.extend(_installed_runner_rows(Row, MODULE))
     out.append(_version_row(Row, MODULE))
     return out
+
+
+def _not_installed_rows(row_type, module) -> list:
+    """The plugin, placed copy and `endpoint.json` rows with Claude Code not installed:
+    `off`, in `NOT_INSTALLED`'s words, with no fix, since SETUP would skip. A copy left
+    from before (one that can't be read included) is named and left unchecked; SETUP
+    neither rewrites nor removes it, and TEARDOWN removes it either way."""
+    try:
+        left = placed_copy()[0] != "none"
+    except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
+        log.info("the placed copy could not be read: %s", exc)
+        left = True
+    if left:
+        detail = (f"{NOT_INSTALLED}; turns' plugin copy from before is still in "
+                  f"{placed_root()}, unchecked until Claude Code is installed")
+    else:
+        detail = (f"{NOT_INSTALLED}, so turns places no plugin for it; moxi install turns "
+                  "places it once Claude Code is installed")
+    names = [f"claude plugin {plugin}" for plugin in (RUNNER, GATE)]
+    return [row_type(module, name, "off", detail)
+            for name in (*names, PLACED_ROW, ENDPOINT_ROW)]
 
 
 def _user_scope_entry() -> dict | None:
@@ -716,14 +751,14 @@ def _installed_runner_rows(row_type, module) -> list:
 def _endpoint_file_row(row_type, module, problem: str):
     installed = _user_scope_runner()
     if installed:
-        return row_type(module, "claude endpoint.json", "fail",
+        return row_type(module, ENDPOINT_ROW, "fail",
                    f"{problem}: {RUNNER}@{MARKETPLACE} is installed at user scope, so "
                    "every session it loads in runs without turns until the file is "
                    "rewritten", "moxi install turns")
     why = ("no user-scope install of the runner reads it" if installed is False else
            "only a user-scope install of the runner reads it, and `claude plugin list` "
            "could not say whether there is one")
-    return row_type(module, "claude endpoint.json", "warn",
+    return row_type(module, ENDPOINT_ROW, "warn",
                f"{problem}; {why}. A launch through launch_additions names its endpoint "
                f"in {ENDPOINT_ENV} and needs no file", "moxi install turns")
 
@@ -749,4 +784,5 @@ __all__ = ["MARKETPLACE", "RUNNER", "GATE", "ENDPOINT_FILE", "ENDPOINT_SCRIPT",
            "volatile_paths", "endpoint_command", "write_endpoint_file",
            "read_endpoint_file", "placed_copy", "launch_root", "place_copy",
            "claude_plugin_dirs", "launch_endpoint", "ENDPOINT_ENV",
-           "install_plugins", "setup", "teardown", "rows", "reach", "REACH_TIMEOUT_S"]
+           "install_plugins", "setup", "teardown", "rows", "reach", "REACH_TIMEOUT_S",
+           "ENDPOINT_ROW", "NOT_INSTALLED", "PLACED_ROW", "installed"]

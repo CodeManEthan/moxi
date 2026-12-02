@@ -4,6 +4,7 @@ little of it is read, and what is kept of that read beside the last-turn facts."
 from __future__ import annotations
 
 import os
+import threading
 
 import pytest
 
@@ -68,15 +69,21 @@ class Clock:
 
 @pytest.fixture
 def turns_read(monkeypatch):
-    """The arguments of every turn read the catalog makes, in order."""
+    """Every turn read the catalog makes, in order: the reader (a row's `window` or a
+    name's `last_turn_title`) and its arguments."""
     reads = []
-    real = catalog_module.window
 
-    def counted(source, **kw):
-        reads.append(kw)
-        return real(source, **kw)
+    def counting(name):
+        real = getattr(catalog_module, name)
 
-    monkeypatch.setattr(catalog_module, "window", counted)
+        def counted(source, **kw):
+            reads.append((name, kw))
+            return real(source, **kw)
+
+        monkeypatch.setattr(catalog_module, name, counted)
+
+    counting("window")
+    counting("last_turn_title")
     return reads
 
 
@@ -187,7 +194,7 @@ def test_one_turn_is_read_and_none_before_it(roots, turns_read):
     cat = Catalog(roots)
 
     assert cat.facts(only(cat)).name is None     # the last turn holds no name
-    assert turns_read == [{"turns": 1}]
+    assert turns_read == [("last_turn_title", {})]
     assert (cat.head_reads, cat.name_reads, cat.tail_reads) == (1, 1, 0)
 
 
@@ -217,16 +224,16 @@ def test_a_failed_turn_read_gives_no_name_and_is_tried_again(roots, monkeypatch)
     t.title("typed by hand")
     t.write()
     cat = Catalog(roots)
-    real = catalog_module.window
+    real = catalog_module.last_turn_title
 
     def broken(source, **kw):
         raise Unreadable("the file cannot be read")
 
-    monkeypatch.setattr(catalog_module, "window", broken)
+    monkeypatch.setattr(catalog_module, "last_turn_title", broken)
     assert cat.facts(only(cat)) == Facts(name=None, work_dir="/work/proj-a",
                                          started=START)
 
-    monkeypatch.setattr(catalog_module, "window", real)
+    monkeypatch.setattr(catalog_module, "last_turn_title", real)
     assert cat.facts(only(cat)).name == "typed by hand"
     assert cat.name_reads == 2
 
@@ -325,6 +332,52 @@ def test_only_a_name_is_kept_of_the_turn_read_for_it(roots):
     assert not cat._tails
 
 
+def test_a_name_asked_for_while_it_is_read_waits_for_that_read(roots, monkeypatch):
+    t = transcript(roots)
+    t.user("one", origin="human")
+    t.title("typed by hand")
+    t.write()
+    cat = Catalog(roots)
+    entry = only(cat)
+    reading, go_on, waiting = threading.Event(), threading.Event(), threading.Event()
+    real = catalog_module.read_name
+
+    def held(listed):
+        reading.set()
+        go_on.wait(10)
+        return real(listed)
+
+    class Watched(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    class Flight(catalog_module._Flight):
+        def __init__(self) -> None:
+            super().__init__()
+            self.done = Watched()
+
+    monkeypatch.setattr(catalog_module, "read_name", held)
+    monkeypatch.setattr(catalog_module, "_Flight", Flight)
+    names = []
+
+    def ask() -> None:
+        names.append(cat.facts(entry).name)
+
+    first = threading.Thread(target=ask)
+    first.start()
+    assert reading.wait(10)
+    second = threading.Thread(target=ask)
+    second.start()
+    assert waiting.wait(10)                      # the second ask waits on the first read
+    go_on.set()
+    first.join(10)
+    second.join(10)
+
+    assert names == ["typed by hand", "typed by hand"]
+    assert cat.name_reads == 1
+
+
 def test_only_the_most_recently_used_names_are_kept(roots):
     for n in (1, 2, 3):
         t = transcript(roots, n)
@@ -343,5 +396,5 @@ def test_only_the_most_recently_used_names_are_kept(roots):
     assert cat.name_reads == 4
 
 
-def test_a_catalog_keeps_five_thousand_names_unless_told():
-    assert NAME_MAX == 5000 and Catalog()._name_max == NAME_MAX
+def test_a_catalog_keeps_fifty_thousand_names_unless_told():
+    assert NAME_MAX == 50_000 and Catalog()._name_max == NAME_MAX

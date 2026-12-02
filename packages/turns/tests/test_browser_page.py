@@ -20,8 +20,8 @@ import pytest
 from playwright.sync_api import expect
 
 from moxi_turns.results import Agent
-from panel_kit import (MARKS, T, copied, full, group, harness, key_of, keys, launch,
-                       line, on, open_panel, own_panel, row, rows, small, started)
+from panel_kit import (MARKS, copied, full, group, harness, key_of, keys, launch, line, on,
+                       open_panel, own_panel, row, rows, shown, small, started, time_pattern)
 
 pytestmark = MARKS
 
@@ -50,46 +50,54 @@ def full_panel(full, turns_env, monkeypatch):
 
 # --- the contract and the phone's width -------------------------------------------------------
 
-def test_the_page_keeps_the_contract(full_panel, make_endpoint, ui_contexts, ui_component_check):
+def test_the_page_keeps_the_contract(full_panel, make_endpoint, ui_contexts, ui_times, ui_component_check):
     ep, _ = make_endpoint(harness(), session_id=SID)
     full_panel.listed({key_of(ep)})
-    page = ui_contexts(full_panel.shell).pages[0]
+    page = ui_times.context(full_panel.shell).pages[0]
     # With launcher installed the page reads launcher's running launches.
-    check = ui_component_check(page, "turns", "page", allow=("launcher",))
+    check = ui_component_check(page, "turns", "page", allow=("launcher",), keep=True)
     assert check.element == "moxi-turns-page"
     assert any("/m/turns/api/sessions" in url for url in check.requests), check.requests
+    expect(rows(check.locator)).to_have_count(1)
+    ui_times.check(check.locator)
 
 
-def test_the_page_fits_a_phone(full_panel, make_endpoint, ui_contexts, ui_width_check):
+def test_the_page_fits_a_phone(full_panel, make_endpoint, ui_contexts, ui_times, ui_width_check):
     long = "a-very-long-description-with-no-spaces-" * 6
     deep = harness("/srv/" + "deep/" * 40 + "project", trouble="t" * 200,
                    entries=[Agent("a" * 80, "subagent", "running", final=False, description=long)])
     one, _ = make_endpoint(deep, session_id="b" * 120)
     two, _ = make_endpoint(harness(), session_id=SID)
     full_panel.listed({key_of(one), key_of(two)})
-    page = ui_contexts(full_panel.shell).pages[0]
+    page = ui_times.context(full_panel.shell).pages[0]
     ui_width_check(page, module="turns")
-    expect(rows(page.locator("#moxi-panel > moxi-turns-page"))).to_have_count(2)
+    root = page.locator("#moxi-panel > moxi-turns-page")
+    expect(rows(root)).to_have_count(2)
     ui_width_check(page)
+    ui_times.check(root)
 
 
 # --- which sessions are running, by folder and start time -------------------------------------
 
-def test_which_sessions_are_running_named_by_cwd_and_start_time(panel, make_endpoint, ui_contexts):
+def test_which_sessions_are_running_named_by_cwd_and_start_time(panel, make_endpoint, ui_contexts, ui_times):
     older, _ = make_endpoint(harness("/srv/work/parser"), session_id=SID)
     newer, _ = make_endpoint(harness("/srv/work/kestrel-web/"), session_id=SID2)
     data = panel.listed({key_of(older), key_of(newer)}, reach="start")
     # The page server read the reach through the stand-in, never a real `claude`.
     assert "plugin list --json" in panel.stub.calls()
     assert data["reach"]["claude"] == "start"
-    page, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
+    page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     expect(root.locator("div[data-state]")).to_have_attribute("data-state", "up")
     expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("2 idle")
     # No since-time for either: the newest start first.
     expect(rows(root)).to_have_count(2)
     assert keys(root) == [key_of(newer), key_of(older)]
-    expect(row(root, key_of(newer))).to_have_attribute("name", started("kestrel-web"))
-    expect(row(root, key_of(older))).to_have_attribute("name", started("parser"))
+    # Each start in the shell's zone and clock, not the browser's.
+    start = {entry["key"]: entry["started"] for entry in data["sessions"]}
+    expect(row(root, key_of(newer))).to_have_attribute(
+        "name", started("kestrel-web", ui_times, start[key_of(newer)]))
+    expect(row(root, key_of(older))).to_have_attribute(
+        "name", started("parser", ui_times, start[key_of(older)]))
     for ep in (older, newer):
         expect(row(root, key_of(ep))).not_to_have_attribute("where", re.compile("."))
         expect(row(root, key_of(ep)).locator('[data-action="open"]')).to_have_text("Open")
@@ -102,15 +110,17 @@ def test_which_sessions_are_running_named_by_cwd_and_start_time(panel, make_endp
         expect(reach).to_contain_text("Interactive Claude Code sessions show here from their start, "
                                       "and ")
     expect(reach.locator("button")).to_have_count(0)
+    ui_times.check(root)
 
 
 # --- which is idle and since when, which is working and since when ----------------------------
 
-def test_which_is_idle_and_which_working_each_since_when(panel, make_endpoint, ui_contexts):
+def test_which_is_idle_and_which_working_each_since_when(panel, make_endpoint, ui_contexts, ui_times):
+    t = time_pattern(ui_times.clock)
     found, _ = make_endpoint(harness("/srv/work/found-idle"), session_id=SID)
     moving, fake = make_endpoint(harness("/srv/work/moving"), session_id=SID2)
     panel.listed({key_of(found), key_of(moving)})
-    page, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
+    page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("2 idle")
     # Found idle, with no turn seen to end and no ready: no since-time to give.
     for ep in (found, moving):
@@ -120,33 +130,35 @@ def test_which_is_idle_and_which_working_each_since_when(panel, make_endpoint, u
     working = group(root, "working")
     expect(working.locator('[data-line="label"]')).to_have_text("1 working")
     expect(working.locator(f'moxi-ui-row[data-key="{key_of(moving)}"]')).to_have_attribute(
-        "fact", re.compile(rf"^since {T}$"))
+        "fact", re.compile(rf"^since {t}$"))
     expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("1 idle")
+    ui_times.check(root)
 
     fake.end_turn()
     expect(working).to_have_count(0)
     expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("2 idle")
     # The turn ended while the panel was open: idle since it ended, and first, as the
     # latest change.
-    expect(row(root, key_of(moving))).to_have_attribute("fact", re.compile(rf"^since {T}$"))
+    expect(row(root, key_of(moving))).to_have_attribute("fact", re.compile(rf"^since {t}$"))
     expect(row(root, key_of(found))).not_to_have_attribute("fact", re.compile("."))
     assert keys(root) == [key_of(moving), key_of(found)]
     row(root, key_of(moving)).locator('[data-action="open"]').click()
     expect(line(root.locator('[data-part="opened"]'), "now")).to_have_text(
-        re.compile(rf"^idle since {T} · turn 1$"))
+        re.compile(rf"^idle since {t} · turn 1$"))
+    ui_times.check(root)
 
 
 # --- the planner's busy subagent, and both its agents opened ----------------------------------
 
 def test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened_row(
-        panel, make_endpoint, ui_contexts):
+        panel, make_endpoint, ui_contexts, ui_times):
     agents = [Agent("a1", "subagent", "running", final=False, description="Check the plan"),
               Agent("a2", "subagent", "done", final=True, description="Read the tests")]
     planner, _ = make_endpoint(harness("/srv/work/planner", name="claude", entries=agents),
                                session_id=SID3)
     quiet, _ = make_endpoint(harness("/srv/work/quiet"), session_id=SID)
-    panel.listed({key_of(planner), key_of(quiet)})
-    page, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
+    data = panel.listed({key_of(planner), key_of(quiet)})
+    page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     busy = row(root, key_of(planner))
     expect(busy).to_have_attribute("lead", "1 subagent busy")
     expect(busy).to_have_attribute("rest", "Check the plan")
@@ -166,8 +178,11 @@ def test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened
     expect(opened.locator('[data-line="not-known"]')).to_have_count(0)
     expect(opened.locator('[data-line="prompt-box"] .k')).to_have_text("Prompt box")
     expect(line(opened, "prompt-box")).to_have_text("empty")
-    expect(line(opened, "session")).to_have_text(
-        re.compile(rf"^Claude Code · started today {T} · /srv/work/planner$"))
+    # The start in the shell's zone and clock, not the browser's.
+    start = next(entry["started"] for entry in data["sessions"] if entry["key"] == key_of(planner))
+    expect(line(opened, "session")).to_have_text(re.compile(
+        rf"^Claude Code · started (?:today|yesterday) {re.escape(shown(start, ui_times))} · /srv/work/planner$"))
+    ui_times.check(root)
     expect(line(opened, "details")).to_have_text(re.compile(r"^pid \d+ · turns \S+$"))
     # The other row has no box and no agent: no prompt box line and no agents line when it
     # opens.
@@ -180,12 +195,8 @@ def test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened
 
 # --- what is wrong, and what it still holds ---------------------------------------------------
 
-#: A time of day with its seconds, as `can't read since` gives it.
-TS = r"\d{1,2}:\d\d:\d\d(?: [AP]M)?"
-
-
 def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
-        panel, make_endpoint, ui_contexts):
+        panel, make_endpoint, ui_contexts, ui_times):
     linked, linked_fake = make_endpoint(
         harness("/srv/work/linked", trouble="the host is loading the thread"), session_id=SID)
     # The live part throws, and the agent list the session gives is not whole.
@@ -196,7 +207,7 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
     panel.listed({key_of(linked), key_of(unread), key_of(well), key_of(busy)})
     linked_fake.start_turn()
     busy_fake.start_turn()
-    page, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
+    page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     problems = group(root, "problem")
     expect(problems.locator('[data-line="label"]')).to_have_text("2 problems")
     expect(problems.locator("moxi-ui-row")).to_have_count(2)
@@ -211,7 +222,7 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
     expect(trouble).to_have_attribute("rest", "the host is loading the thread")
     expect(trouble).to_have_attribute("rest-strong", "")
     # A problem row keeps its state on line one.
-    expect(trouble).to_have_attribute("fact", re.compile(rf"^working since {T}$"))
+    expect(trouble).to_have_attribute("fact", re.compile(rf"^working since {time_pattern(ui_times.clock)}$"))
     unread_row = row(root, key_of(unread))
     expect(unread_row).to_have_attribute("lead", "Moxi can't read its live state")
     expect(unread_row).to_have_attribute("rest", "the session gave no answer Moxi could use")
@@ -226,24 +237,29 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
         "not known · the list could not be read whole, so some may still run")
     expect(line(opened, "prompt-box")).to_have_text(
         "not known · it could not be read, so it may hold a draft")
-    expect(line(opened, "details")).to_have_text(re.compile(rf" · can't read since {TS}$"))
+    # With its seconds, and its day before it past midnight.
+    expect(line(opened, "details")).to_have_text(re.compile(
+        rf" · can't read since (?:yesterday )?{time_pattern(ui_times.clock, seconds=True)}$"))
+    ui_times.check(root)
 
 
-def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui_contexts):
+def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui_contexts, ui_times):
     # The live part answers a second late, past its bound.
     late, _ = make_endpoint(harness("/srv/work/late", name="claude", live_delay_s=1.0,
                                     live_wait_s=0.2), session_id=SID)
     panel.listed({key_of(late)})
-    _, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
+    _, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     late_row = row(root, key_of(late))
     expect(late_row).to_have_attribute("lead", "Moxi can't read its live state")
     expect(late_row).to_have_attribute("rest", "the session did not answer in time")
     expect(group(root, "problem").locator('[data-line="label"]')).to_have_text("1 problem")
+    expect(late_row).to_have_attribute("name", started("late", ui_times))
+    ui_times.check(root)
 
 
 # --- the prompt box: a draft, an empty box, a box not read ------------------------------------
 
-def test_a_draft_not_sent_is_news_and_a_box_not_read_is_not(panel, make_endpoint, ui_contexts):
+def test_a_draft_not_sent_is_news_and_a_box_not_read_is_not(panel, make_endpoint, ui_contexts, ui_times):
     drafted, _ = make_endpoint(harness("/srv/work/drafted", name="claude", draft=True),
                                session_id=SID)
     # The box read throws while the agent list reads: the box is not known.
@@ -253,12 +269,13 @@ def test_a_draft_not_sent_is_news_and_a_box_not_read_is_not(panel, make_endpoint
     data = panel.listed({key_of(drafted), key_of(unread), key_of(empty)})
     drafts = {entry["key"]: entry["facts"]["draft"] for entry in data["sessions"]}
     assert drafts == {key_of(drafted): True, key_of(unread): None, key_of(empty): False}
-    _, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
+    _, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("3 idle")
     expect(row(root, key_of(drafted))).to_have_attribute("lead", "draft not sent")
     # Neither a box not read nor an empty one is news: both rows are one line.
     for ep in (unread, empty):
         expect(row(root, key_of(ep))).not_to_have_attribute("lead", re.compile("."))
+    ui_times.check(root)
     boxes = {drafted: "draft not sent",
              unread: "not known · it could not be read, so it may hold a draft",
              empty: "empty"}
@@ -285,7 +302,7 @@ def records(panel):
         (panel.claude_dir / "sessions" / f"{pid}.json").unlink(missing_ok=True)
 
 
-def test_the_name_typed_in_claude_code_names_its_row(panel, records, make_endpoint, ui_contexts):
+def test_the_name_typed_in_claude_code_names_its_row(panel, records, make_endpoint, ui_contexts, ui_times):
     named, named_fake = make_endpoint(harness("/srv/work/kestrel-web", name="claude"),
                                       session_id=SID)
     # The same process's record names another session id: not this one's name.
@@ -295,22 +312,23 @@ def test_the_name_typed_in_claude_code_names_its_row(panel, records, make_endpoi
     # The name is read in the same pass as the facts, just after them; the page redraws
     # when it comes.
     launches = None if panel.is_small else [launch(SID, "kestrel-builder")]
-    _, root = open_panel(panel, ui_contexts, launches=launches)
+    _, root = open_panel(panel, ui_contexts, times=ui_times, launches=launches)
     # The typed name comes first, before a launch's; the launch still says where it runs.
     expect(row(root, key_of(named))).to_have_attribute("name", "billing-export")
     if not panel.is_small:
         expect(row(root, key_of(named))).to_have_attribute("where", "slot 2 · kestrel-web")
-    expect(row(root, key_of(other))).to_have_attribute("name", started("parser"))
+    expect(row(root, key_of(other))).to_have_attribute("name", started("parser", ui_times))
 
     # A name Claude Code made from the folder is not one typed: at the next read, which the
     # turn's start brings, the row goes back to its launch's name, or its folder's.
     records(named_fake.pid, SID, "kestrel-web", source="derived")
     named_fake.start_turn()
     expect(row(root, key_of(named))).to_have_attribute(
-        "name", started("kestrel-web") if panel.is_small else "kestrel-builder")
+        "name", started("kestrel-web", ui_times) if panel.is_small else "kestrel-builder")
+    ui_times.check(root)
 
 
-def test_a_session_found_idle_is_idle_since_its_last_turn_ended(panel, make_endpoint, ui_contexts):
+def test_a_session_found_idle_is_idle_since_its_last_turn_ended(panel, make_endpoint, ui_contexts, ui_times):
     found, fake = make_endpoint(harness("/srv/work/found-idle"), session_id=SID)
     # The turn ends before the page server lists the session, so it never sees the end.
     fake.start_turn()
@@ -322,18 +340,21 @@ def test_a_session_found_idle_is_idle_since_its_last_turn_ended(panel, make_endp
     # The endpoint's kept end, not a time the page server stamped.
     assert listed["facts"]["ended_at"] == kept
     assert listed["ended_at"] == kept
-    _, root = open_panel(panel, ui_contexts, launches=None if panel.is_small else [])
-    expect(row(root, key_of(found))).to_have_attribute("fact", re.compile(rf"^since {T}$"))
+    _, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
+    # The end in the shell's zone and clock, not the browser's.
+    expect(row(root, key_of(found))).to_have_attribute(
+        "fact", re.compile(rf"^since (?:yesterday )?{re.escape(shown(kept, ui_times))}$"))
+    ui_times.check(root)
 
 
 # --- the reach line, before and after an install ----------------------------------------------
 
 def test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload(
-        own_panel, make_endpoint, ui_contexts):
+        own_panel, make_endpoint, ui_contexts, ui_times):
     panel = own_panel("setup", small=True)
     ep, _ = make_endpoint(harness(), session_id=SID)
     panel.listed({key_of(ep)}, reach="setup")
-    page, root = open_panel(panel, ui_contexts, copying=True)
+    page, root = open_panel(panel, ui_contexts, times=ui_times, copying=True)
     reach = root.locator('[data-part="foot"] [data-line="reach"]')
     expect(reach).to_have_text(re.compile(
         r"^Interactive Claude Code sessions can't show here yet: run moxi install turns ?Copy\. "
@@ -353,11 +374,12 @@ def test_the_reach_line_asks_for_the_install_then_reads_start_with_no_reload(
     expect(reach).to_have_text(START_SMALL, timeout=20_000)
     expect(reach.locator("button")).to_have_count(0)
     assert page.evaluate("() => window.sameDocument") is True
+    ui_times.check(root)
 
 
 # --- launcher's names --------------------------------------------------------------------------
 
-def test_a_launch_names_its_row_and_where_it_runs(full_panel, make_endpoint, ui_contexts):
+def test_a_launch_names_its_row_and_where_it_runs(full_panel, make_endpoint, ui_contexts, ui_times):
     slotted, _ = make_endpoint(harness("/srv/work/kestrel-web"), session_id=SID)
     termed, _ = make_endpoint(harness("/srv/work/parser"), session_id=SID2)
     plain, _ = make_endpoint(harness("/srv/work/quiet"), session_id=SID3)
@@ -366,11 +388,12 @@ def test_a_launch_names_its_row_and_where_it_runs(full_panel, make_endpoint, ui_
                 launch(SID2, "parser-fix", target="terminal", slot=None, project=None, segment="parser"),
                 launch("dddddddd-4444-4444-8444-444444444444", "gone-one"),
                 launch(None, "no-id")]
-    _, root = open_panel(full_panel, ui_contexts, launches=launches)
+    _, root = open_panel(full_panel, ui_contexts, times=ui_times, launches=launches)
     expect(rows(root)).to_have_count(3)
     expect(row(root, key_of(slotted))).to_have_attribute("name", "kestrel-builder")
     expect(row(root, key_of(slotted))).to_have_attribute("where", "slot 2 · kestrel-web")
     expect(row(root, key_of(termed))).to_have_attribute("name", "parser-fix")
     expect(row(root, key_of(termed))).to_have_attribute("where", "terminal · parser")
-    expect(row(root, key_of(plain))).to_have_attribute("name", started("quiet"))
+    expect(row(root, key_of(plain))).to_have_attribute("name", started("quiet", ui_times))
     expect(row(root, key_of(plain))).not_to_have_attribute("where", re.compile("."))
+    ui_times.check(root)

@@ -8,9 +8,9 @@ again whenever it changed, so an edit takes effect at the next read.
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `harnesses`
 names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.sets`
 names at least one set, `subconscious.limit_s` is 1 to `LIMIT_S_MAX` (so a round's bound,
-`limit_s` plus 30 s, stays inside turns' longest timer), the subconscious's counts are at
-least their floor (`FLOORS`), `subconscious.fork_commands` names no empty command, and
-the chat recall's counts lie in their ranges (`RANGES`).
+`limit_s` plus 30 s, stays inside turns' longest timer), the counts in `FLOORS` are at
+least their floor, `subconscious.fork_commands` names no empty command, and the chat
+recall's counts lie in their ranges (`RANGES`).
 
 memory reads no environment variable of its own. Its folders move with the core's root
 variables like every module's (`moxi.paths.Layout`): `state_dir()` holds the session table,
@@ -34,10 +34,10 @@ SCHEMA_RESOURCE = "settings.toml"
 HARNESSES = ("claude", "codex", "opencode")
 #: The longest `subconscious.limit_s` the check takes, in seconds.
 LIMIT_S_MAX = 3600
-#: The least each of the subconscious's counts may be.
+#: The least each of these counts may be.
 FLOORS = {"subconscious.limit_s": 1, "subconscious.max_tools": 1,
-          "subconscious.max_rounds": 1, "subconscious.max_points": 1,
-          "subconscious.prefetch_hits": 0, "subconscious.on_demand_per_prompt": 0}
+          "subconscious.max_rounds": 1, "subconscious.on_demand_per_prompt": 0,
+          "recall.max_points": 1, "recall.prefetch_hits": 0}
 
 #: The inclusive range each of the chat recall's counts may take.
 RANGES = {"subconscious.chat.running_max": (1, 5),

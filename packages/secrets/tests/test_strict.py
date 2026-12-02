@@ -9,6 +9,7 @@ import string
 
 import corpus
 import pytest
+from conftest import needs_re2
 
 from moxi_secrets import _generate as gen
 from moxi_secrets import engine as eng_mod
@@ -211,6 +212,7 @@ def test_each_strict_regex_is_its_regex_without_the_end_condition():
     assert count == 151
 
 
+@needs_re2
 def test_the_strict_forms_find_the_same_spans_on_both_engines():
     re2_engine = eng_mod.Re2Engine(eng_mod.re2_module())
     py_engine = eng_mod.python()

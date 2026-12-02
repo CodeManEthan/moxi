@@ -8,6 +8,11 @@ import pytest
 
 from moxi_secrets import engine, fallback
 
+#: Whether google-re2 imports here. No wheel fits some Pythons (3.15), and there the
+#: scan runs on Python's re alone, so RE2's tests skip.
+HAS_RE2 = engine.re2_module() is not None
+needs_re2 = pytest.mark.skipif(not HAS_RE2, reason="google-re2 is not installed")
+
 
 def use_engine(name: str, monkeypatch) -> None:
     """Run the scan on RE2 ("re2") or with re2 hidden from import ("fallback")."""
@@ -18,6 +23,8 @@ def use_engine(name: str, monkeypatch) -> None:
 
 @pytest.fixture(params=["re2", "fallback"])
 def engine_name(request, monkeypatch):
+    if request.param == "re2" and not HAS_RE2:
+        pytest.skip("google-re2 is not installed")
     use_engine(request.param, monkeypatch)
     yield request.param
     engine.reset()

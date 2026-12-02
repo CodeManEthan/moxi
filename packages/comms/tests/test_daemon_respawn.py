@@ -23,6 +23,7 @@ import time
 import pytest
 from conftest import FakeClock, wait_until
 
+from moxi_dev.testing import time_settings
 from moxi_comms import claimfile, listener, paths
 from moxi_comms.adapters import respawn, word
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV
@@ -436,9 +437,10 @@ def test_the_new_adapters_note_is_printed_once_at_the_next_event():
     env = session_env_for(KEY)
     on_word = respawn.note_writer(KEY, session_dir, "1700000000")
     claimfile.write(KEY, record_for())
+    time_settings("UTC", "24-hour")
     on_word(word.BOUND, "")
     on_word(word.FAILED, "the adapter ended")
-    at = time.strftime("%H:%M", time.localtime(1700000000))
+    at = "2023-11-14 22:13"
     line = (f"comms: this session's comms adapter had stopped at {at}. A new one has "
             "bound planner again, and its mail resumes.")
     assert (session_dir / respawn.NOTE).read_text() == line + "\n"

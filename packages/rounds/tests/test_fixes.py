@@ -276,6 +276,9 @@ def test_next_says_what_the_verification_reads_and_owes(built):
     assert group["then"] == [f"moxi rounds verdict {ROUND} <your report>"]
     assert group["tier"] == "third"
     assert f"owes:  the newest report of B1, at {read_at[:7]}, is fold-first" in text
+    # The checker claims first, in the role the flow gives verify-build.
+    assert group["claim"] == f"moxi rounds claim {ROUND} B1 --role checker"
+    assert f"claim: moxi rounds claim {ROUND} B1 --role checker, first" in text
 
 
 def test_what_finish_waits_for_names_the_verification_owed(built):

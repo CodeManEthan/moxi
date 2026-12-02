@@ -21,10 +21,12 @@ clauses. The filters of memory's own search apply: project, time, harness, subag
 scratch, forks.
 
 **The windows.** The rows ranked are chosen by time, which no text decides: the newest
-`WINDOW` rows holding every word that still hold every word once redacted, and the
-newest `WINDOW` holding any word that still hold one once redacted; a row in both is
-ranked once. Each row read goes through the steps below in turn, until its window is
-full or `deadline` passes, when the walk stops, ranks what it kept and says `cut`.
+`WINDOW` rows holding every word that still hold every word once redacted, and, when
+fewer than the limit remain, the newest `WINDOW` holding any word that still hold one
+once redacted. The first window is ranked and shown first. The second is ranked on its
+own and fills the answer, leaving out rows already shown. Each row read goes through
+the steps below in turn, until its window is full or `deadline` passes, when the walk
+stops, ranks what it kept and says `cut`.
 
 **Each row's steps.**
 
@@ -43,9 +45,10 @@ full or `deadline` passes, when the walk stops, ranks what it kept and says `cut
    whose words matched only inside a hidden span or a cut path is dropped. The count of
    dropped rows goes to the call log only.
 
-The rows kept are ranked by bm25 over their redacted text, in a table holding only them,
-a tie going to the newer. So which rows are ranked, their order, and every count the
-answer holds are the same whether a word sits in a hidden span or in no row at all.
+Each window's rows are ranked by bm25 over their redacted text, in a table holding only
+that window, a tie going to the newer. So which rows are ranked, their order, and every
+count the answer holds are the same whether a word sits in a hidden span or in no row at
+all.
 
 `rows` counts the rows the filters and the writer clauses let through, words aside.
 """
@@ -110,6 +113,7 @@ class Found:
     writer: str | None
     failed: bool | None
     snippet: str
+    every_word: bool
 
 
 @dataclass
@@ -123,6 +127,7 @@ class Walked:
     cut: bool = False
     dropped: int = 0
     unscanned: int = 0
+    widened: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,11 +154,6 @@ class _Read:
     snippet: str
     every: bool
     any: bool
-
-
-def match_every(tokens: tuple[str, ...]) -> str:
-    """The FTS5 query holding every token: each quoted, joined by FTS5's implicit AND."""
-    return " ".join('"' + t.replace('"', '""') + '"' for t in tokens)
 
 
 def squeeze(text: str) -> str:
@@ -309,6 +309,7 @@ class _Probe:
 
     def rank(self, texts: list[str]) -> dict[int, float]:
         c = self.conn
+        c.execute("DELETE FROM ranked")
         c.executemany("INSERT INTO ranked (rowid, text) VALUES (?, ?)", enumerate(texts))
         return {rid: float(score) for rid, score in c.execute(
             "SELECT rowid, bm25(ranked) FROM ranked WHERE ranked MATCH ?", (self.any,))}
@@ -326,7 +327,8 @@ class _Walk:
         self.deadline = deadline
         self.clock = clock
         self.read: dict[tuple[str, int], _Read | None] = {}
-        self.kept: dict[tuple[str, int], tuple[_Candidate, _Read]] = {}
+        self.every: dict[tuple[str, int], tuple[_Candidate, _Read]] = {}
+        self.any_word: dict[tuple[str, int], tuple[_Candidate, _Read]] = {}
         self.cut = False
         self.unscanned = 0
 
@@ -347,6 +349,7 @@ class _Walk:
 
     def window(self, conn, expr: str, filters, hidden: _Hidden, probe: _Probe, *,
                every: bool) -> None:
+        kept = self.every if every else self.any_word
         held = 0
         for cand in _candidates(conn, expr, filters):
             if self.clock() >= self.deadline:
@@ -358,13 +361,14 @@ class _Walk:
             got = self._step(cand, probe)
             if got is None or not (got.every if every else got.any):
                 continue
-            self.kept.setdefault((cand.table, cand.rid), (cand, got))
+            kept.setdefault((cand.table, cand.rid), (cand, got))
             held += 1
             if held >= WINDOW:
                 return
 
-    def ranked(self, probe: _Probe) -> list[Found]:
-        kept = list(self.kept.values())
+    def _ranked(self, kept_by_key: Mapping[tuple[str, int], tuple[_Candidate, _Read]],
+                probe: _Probe, *, every_word: bool) -> list[tuple[tuple[str, int], Found]]:
+        kept = list(kept_by_key.values())
         scores = probe.rank([got.clean for _, got in kept])
 
         def order(i: int):
@@ -376,11 +380,22 @@ class _Walk:
         out = []
         for i in sorted(range(len(kept)), key=order)[:self.query.limit]:
             cand, got = kept[i]
-            out.append(Found(harness=cand.harness, session_id=cand.session_id,
-                             agent_id=cand.agent_id, time=cand.time, label=cand.label,
-                             kind=cand.kind, writer=cand.writer, failed=cand.failed,
-                             snippet=got.snippet))
+            key = (cand.table, cand.rid)
+            out.append((key, Found(harness=cand.harness, session_id=cand.session_id,
+                                   agent_id=cand.agent_id, time=cand.time, label=cand.label,
+                                   kind=cand.kind, writer=cand.writer, failed=cand.failed,
+                                   snippet=got.snippet, every_word=every_word)))
         return out
+
+    def ranked(self, probe: _Probe) -> tuple[list[Found], bool]:
+        every = self._ranked(self.every, probe, every_word=True)
+        if len(every) >= self.query.limit or len(self.query.tokens) == 1:
+            return [found for _, found in every], False
+        shown = {key for key, _ in every}
+        more = [(key, found) for key, found in
+                self._ranked(self.any_word, probe, every_word=False) if key not in shown]
+        more = more[:self.query.limit - len(every)]
+        return [found for _, found in every + more], bool(more)
 
 
 def _notes(conn, rebuild_at: float | None) -> list[str]:
@@ -430,26 +445,27 @@ def walk(query: Query, *, redact: Callable[[str], str], deadline: float, session
             out.rows = _count(conn, filters, hidden)
             out.notes = _notes(conn, rebuild_at)
             if query.tokens:
-                every, any_word = match_every(query.tokens), search.match(query.tokens)
+                every, any_word = search.match_every(query.tokens), search.match(query.tokens)
                 probe = _Probe(every, any_word)
                 try:
                     job = _Walk(query, redact, deadline, clock,
                                 snippet_between(sessions, env))
                     job.window(conn, every, filters, hidden, probe, every=True)
-                    if len(query.tokens) > 1 and not job.cut:
+                    if (len(query.tokens) > 1 and len(job.every) < query.limit
+                            and not job.cut):
                         job.window(conn, any_word, filters, hidden, probe, every=False)
-                    out.hits = job.ranked(probe)
+                    out.hits, out.widened = job.ranked(probe)
                 finally:
                     probe.close()
                 out.cut = job.cut
                 out.unscanned = job.unscanned
+                kept = set(job.every) | set(job.any_word)
                 out.dropped = sum(1 for key, got in job.read.items()
-                                  if got is not None and key not in job.kept)
+                                  if got is not None and key not in kept)
         except sqlite3.DatabaseError as exc:
             raise IndexUnreadable(f"{reader.path}: {exc}") from None
     return out
 
 
 __all__ = ["CUT_EDGE", "SHOWN_WRITERS", "WINDOW", "Found", "Query", "SchemaTooOld",
-           "Walked", "cut_snippet", "match_every", "path_cut", "snippet_between",
-           "squeeze", "walk"]
+           "Walked", "cut_snippet", "path_cut", "snippet_between", "squeeze", "walk"]

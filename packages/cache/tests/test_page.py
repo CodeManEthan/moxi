@@ -98,7 +98,8 @@ def put_reading(tick_at: float | None = None, listed_at: float | None = 0.0,
 def value(rows: list[dict], reading: dict | None = None, today: str = TODAY) -> dict:
     """The topic's value when the page server is up."""
     return {"state": "up", "detail": None, "today": today, "reading": reading,
-            "clocks": rows}
+            "clocks": rows, "harness_names": {"claude": "Claude Code",
+                                                "codex": "Codex", "opencode": "OpenCode"}}
 
 
 def conforms(sent, shape) -> bool:
@@ -250,7 +251,10 @@ def test_clocks_sends_every_record_in_exactly_the_declared_shape():
     before = time.time()
     status, body = run(get(served(), "/api/clocks"))
     assert status == 200
-    assert set(body) == {"now", "state", "detail", "today", "reading", "clocks"}
+    assert set(body) == {"now", "state", "detail", "today", "reading", "clocks",
+                         "harness_names"}
+    assert body["harness_names"] == {"claude": "Claude Code", "codex": "Codex",
+                                      "opencode": "OpenCode"}
     assert before <= body["now"] <= time.time()
     assert (body["state"], body["detail"], body["today"]) == ("up", None, TODAY)
     assert body["reading"] is None
@@ -539,7 +543,9 @@ def test_the_topic_publishes_the_error_and_then_up_once_the_listing_recovers(mon
         try:
             _, data = await stream.next(PROC_WAIT_S)
             assert data == {"state": "error", "detail": UNEXPECTED.format("PermissionError"),
-                            "today": TODAY, "reading": None, "clocks": []}
+                            "today": TODAY, "reading": None, "clocks": [],
+                            "harness_names": {"claude": "Claude Code", "codex": "Codex",
+                                              "opencode": "OpenCode"}}
             raising.pop(0)
             _, data = await stream.next(PROC_WAIT_S)
             assert data["detail"] == UNEXPECTED.format("RuntimeError")

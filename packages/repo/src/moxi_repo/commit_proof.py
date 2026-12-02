@@ -30,11 +30,14 @@ that doesn't match the tree being committed. Each refusal names `moxi repo rules
 work tree to run it in. A refused message is left as it is.
 
 **The line once read**: the line means nothing once the piece has read it, so the piece
-drops it from the message file, with the lines that continue its value, and the commit
-is made without it. A message that matched loses every line read; a replay loses every
-line read too; a clean merge loses the lines that hold the value for its tree. Lines in
-the subject's paragraph or in a prose paragraph are not read, so they stay. A commit
-the repo's committer makes is left as it is.
+drops it from the message file, with the lines that continue its value, and holds a
+pending pass in the work tree's git dir. The post-commit companion takes that pass and
+records the commit. If the pending pass cannot be written, the commit is refused; if the
+record append fails after the commit, the runner keeps a doctor record. A message that
+matched loses every line read; a replay loses every line read too; a clean merge loses
+the lines that hold the value for its tree. Lines in the subject's paragraph or in a
+prose paragraph are not read, so they stay. A commit the repo's committer makes is left
+as it is.
 
 The tree is read with the environment git gave the hook. Under `git commit <path>` and
 `git commit -a` git commits a temporary index and names it in `GIT_INDEX_FILE`; the tree
@@ -246,6 +249,15 @@ def replaying(git_dir: str | os.PathLike) -> bool:
     return any(os.path.lexists(os.path.join(git_dir, name)) for name in _REPLAY_STATE)
 
 
+def replay_pass(text: str, want: str, comment: str, separators: str) -> str:
+    """``line`` when a replay message has exactly one read line holding ``want``;
+    otherwise ``replay``."""
+    read, _ = read_lines(text, comment=comment, separators=separators)
+    if len(read) == 1 and read[0][1] == want:
+        return "line"
+    return "replay"
+
+
 def merge_heads(git_dir: str | os.PathLike) -> list[str]:
     """The commits being merged in the work tree whose git dir is `git_dir`; empty when
     no merge is in progress."""
@@ -273,13 +285,25 @@ def commit_msg(ctx) -> Outcome:
     """The piece: pass the commits that need no line, then refuse a message whose line is
     missing, doubled, malformed or not this tree's. A message it passes loses the lines
     it read, as the module's docstring says."""
+    top = ctx.root or os.getcwd()
     if ctx.committer:
-        return Outcome.ok()
+        tree, why = index_tree(top, hook_env=True)
+        if tree is None:
+            return Outcome.refuse(f"commit proof: in {top}, {why}, so the pending pass "
+                                  "cannot be written")
+        problem = _pending(ctx, tree, "committer")
+        return problem or Outcome.ok()
     comment, _, separators = git_settings(ctx)
     text = _message(ctx)
     if ctx.git_dir and replaying(ctx.git_dir):
+        tree, _ = index_tree(top, hook_env=True)
+        salt = salt_of(ctx.settings)
+        want = proof_value(salt, tree) if salt and tree else ""
+        if replay_pass(text, want, comment, separators) == "line":
+            problem = _pending(ctx, tree, "line")
+            if problem:
+                return problem
         return _passed(ctx, text, comment, separators)
-    top = ctx.root or os.getcwd()
     tree, why = index_tree(top, hook_env=True)
     if tree is None:
         return Outcome.refuse(f"commit proof: in {top}, {why}, so there is no tree to "
@@ -296,7 +320,24 @@ def commit_msg(ctx) -> Outcome:
                              separators=separators)
     if problems:
         return Outcome.refuse(*problems)
+    problem = _pending(ctx, tree, "line")
+    if problem:
+        return problem
     return _passed(ctx, text, comment, separators)
+
+
+def _pending(ctx, tree: str, how: str) -> Outcome | None:
+    """Write the pending pass for ``tree``, or the refusal that leaves the message."""
+    from moxi_repo.proof_record import _now, write_pending
+
+    head = ctx.git("rev-parse", "-q", "--verify", "HEAD^{commit}")
+    before = head.stdout.strip() if head.returncode == 0 else ""
+    entry = {"tree": tree, "how": how, "head": before, "at": _now()}
+    try:
+        write_pending(ctx.git_dir, entry)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        return Outcome.refuse(f"commit proof: could not write the pending pass: {exc}")
+    return None
 
 
 def _message(ctx) -> str:
@@ -319,5 +360,5 @@ def _passed(ctx, text: str, comment: str, separators: str, *,
 
 __all__ = ["COMMIT_PROOF", "PIECE_ID", "KEY", "check_message", "clean_merge", "commit_msg",
            "index_tree", "merge_heads", "new_salt", "proof_line", "proof_value",
-           "read_lines", "replaying", "rule_lines", "salt_of", "salt_problem",
+           "read_lines", "replay_pass", "replaying", "rule_lines", "salt_of", "salt_problem",
            "without_lines"]

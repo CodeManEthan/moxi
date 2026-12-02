@@ -63,6 +63,15 @@ label = "Ask Codex again after"
 group = "Limits"
 unit = "seconds"
 
+[limits.max_age_s]
+type = "int"
+default = 900
+doc = "Seconds a limits reading counts as current; 0 or more. A reading older than this is stale."
+read = "use"
+label = "A reading stays current for"
+group = "Limits"
+unit = "seconds"
+
 [limits.history_days]
 type = "int"
 default = 8
@@ -81,6 +90,23 @@ read = "use"
 label = "Project a limit from the last"
 group = "Limits"
 unit = "minutes"
+
+[notices.enabled]
+type = "bool"
+default = false
+doc = "Run the five-minute limit-notice timer. Its [[notice]] rows say which window marks and resets to announce."
+read = "use"
+label = "Limit notices"
+line = "Each [[notice]] row names a mark or reset and who comms tells."
+group = "Limits"
+
+[notice]  # noqa: MX4 -- the table of notice rows, not a switch
+type = "list"
+default = []
+doc = "Limit notices, each a [[notice]] row with harness, window, kind (mark or reset), percent for a mark, optional max_age_s, to, tell_live_agents, tell_directors, interrupt, expires, text, copy_to and copy_text. A row without text uses the shipped mark or reset words; a row without copy_text uses those words followed by who was told."
+read = "use"
+label = "Limit notice rows"
+group = "Limits"
 
 [marks.default]
 retired = "remove it: a session is warned only at the mark its launch stamps; set warn_at on the launch, its preset or the launcher's [defaults]"
@@ -110,40 +136,6 @@ doc = "The line given when a session passes the stop mark its launch set (the la
 read = "use"
 label = "The stop's words"
 group = "Marks"
-
-[restart_point.days]
-type = "int"
-default = 21
-doc = "Days of indexed sessions the restart-point measure reads; 1 or more."
-read = "use"
-label = "Measure from the last"
-group = "Restart point"
-unit = "days"
-
-[restart_point.interactive_only]
-type = "bool"
-default = true
-doc = "Measure the restart point from sessions a person ran at the keyboard only."
-read = "use"
-label = "Only sessions a person ran"
-group = "Restart point"
-
-[restart_point.interactive_originators]
-type = "list"
-items = "str"
-default = ["codex-tui", "Codex Desktop"]
-doc = "Codex originators that count as a person at the keyboard, besides a cli source."
-read = "use"
-label = "Codex programs that count as a person"
-group = "Restart point"
-
-[restart_point.measure_weekly]
-type = "bool"
-default = false
-doc = "Measure the restart point once a week on a timer."
-read = "use"
-label = "Measure the restart point each week"
-common = true
 
 [ceiling.enabled]
 type = "bool"
@@ -244,3 +236,19 @@ retired = "renamed: set limits.codex_pull_after_s instead"
 
 [ceiling.on]
 retired = "renamed: set ceiling.enabled instead"
+
+[restart_point.days]
+retired = "retired: the restart point is worked out live in each session from its own calls, so nothing measures past sessions; remove it"
+left_out = true
+
+[restart_point.interactive_only]
+retired = "retired: the restart point is worked out live in each session from its own calls, so nothing measures past sessions; remove it"
+left_out = true
+
+[restart_point.interactive_originators]
+retired = "retired: the restart point is worked out live in each session from its own calls, so nothing measures past sessions; remove it"
+left_out = true
+
+[restart_point.measure_weekly]
+retired = "retired: the restart point is worked out live in each session from its own calls, so nothing measures past sessions; remove it"
+left_out = true

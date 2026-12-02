@@ -277,9 +277,27 @@ def test_entries_not_judged_by_the_deadline_keep_their_status(tmp_path):
     assert got["a2"].last_write_at is None and got["a3"].last_write_at is None
 
 
-def test_with_no_record_path_nothing_is_judged(tmp_path):
+def test_with_no_record_path_nothing_is_judged_and_the_list_says_so(tmp_path):
     listed = Agents((waiting("a1"),), complete=True, at=NOW)
-    assert judge(listed, None, now=NOW) is listed
+    out = judge(listed, None, now=NOW)
+    assert out.entries == listed.entries and out.judged is False
+    assert out.busy() == 1                      # the unjudged entry keeps Claude's status
+
+
+def test_a_list_with_nothing_to_judge_reads_judged_with_or_without_a_record(tmp_path):
+    s = Session(tmp_path)
+    listed = Agents((Agent("r1", "subagent", "running", final=False),
+                     waiting("f1", is_fork=True),
+                     Agent("t1", "teammate", "waiting", final=False)), complete=True, at=NOW)
+    assert judge(listed, None, now=NOW) is listed and listed.judged is True
+    assert judge(listed, str(s.record), now=NOW).judged is True
+
+
+def test_a_judged_list_reads_judged_even_where_an_entry_keeps_its_status(tmp_path):
+    s = Session(tmp_path)
+    listed = Agents((waiting("missing"),), complete=True, at=NOW)
+    out = judge(listed, str(s.record), now=NOW)
+    assert out.judged is True and out.entries[0].state == "waiting"
 
 
 def test_the_subagents_dir_sits_beside_the_record():

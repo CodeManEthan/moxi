@@ -4,10 +4,13 @@ against the fake app-server client and turns' own ping; no Codex is started."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
+import os
 import re
+import shlex
 import sys
 import threading
 import time
@@ -19,16 +22,22 @@ import pytest
 from moxi_dev.testing import PROC_WAIT_S
 import moxi_turns
 from conftest import end_endpoint, write_config
-from moxi_turns import codex_hooks, listeners
+from moxi_turns import codex_hooks, codex_shell, listeners
 from moxi_turns.codex import CodexHarness
 from moxi_turns.endpoint import Endpoint
-from moxi_turns.guards import Allow, Deny, Found, Guard, Loaded, On, Prompt
+from moxi_turns.guards import (NO_NESTED_AGENTS_DENY, WHO, Allow, Deny, Found, Guard, Loaded,
+                               On, Prompt, removal)
 from moxi_turns.guards.run import GuardRunner, break_deny, break_line, glob_regex
 from test_codex_host import FakeAppServer, FakeClient
 
 CASES = json.loads((Path(moxi_turns.__file__).parent / "claude" / "moxi-turns" / "tests"
                     / "guard-cases.json").read_text())
 ME = __name__
+SH = codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+PWSH = codex_shell.HookShell(
+    codex_shell.POWERSHELL, "pwsh", ("-NoProfile", "-Command")
+)
+CMD = codex_shell.HookShell(codex_shell.CMD, "cmd.exe", ("/c",))
 
 
 # -- judges and listeners the tests name -------------------------------------------------
@@ -96,7 +105,7 @@ class PathClient(FakeClient):
         return result
 
 
-def host(turns_env, *, guards=None, registry=None, client=PathClient):
+def host(turns_env, *, guards=None, registry=None, client=PathClient, before_open=None):
     harness = None
     made = []
 
@@ -109,7 +118,10 @@ def host(turns_env, *, guards=None, registry=None, client=PathClient):
                            client_factory=clients, app_server_factory=ArgvAppServer,
                            guards=guards)
     endpoint = Endpoint(harness, session_id=None,
-                        registry=registry or listeners.Registry()).open()
+                        registry=registry or listeners.Registry())
+    if before_open is not None:
+        before_open(harness)
+    endpoint.open()
     harness.start()
     return endpoint, harness, made[0]
 
@@ -245,8 +257,8 @@ def verified_hash(label, one, matcher=None):
     ident = {"event_name": label, "hooks": [one]}
     if matcher is not None:
         ident["matcher"] = matcher
-    blob = json.dumps(ident, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
+    blob = json.dumps(ident, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def test_the_trust_hash_is_the_verified_form_with_and_without_a_matcher():
@@ -258,17 +270,37 @@ def test_the_trust_hash_is_the_verified_form_with_and_without_a_matcher():
     assert codex_hooks.trusted_hash("pre_tool_use", one, "*") != \
         codex_hooks.trusted_hash("pre_tool_use", one)
     assert codex_hooks.hook_key("pre_tool_use") == \
-        "/<session-flags>/config.toml:pre_tool_use:0:0"
+        f"{codex_hooks.key_source()}:pre_tool_use:0:0"
+
+
+@pytest.mark.parametrize("shell", (SH, PWSH, CMD), ids=("posix", "powershell", "cmd"))
+def test_a_non_ascii_hook_command_has_codexs_trust_hash_for_every_shell_form(shell):
+    command = codex_hooks.command(
+        ["C:\\users\\ü\\moxi-turns-ping.exe"], "C:\\run\\hooks.sock",
+        codex_hooks.PRE_TOOL, shell=shell,
+    )
+    one = codex_hooks.handler(command, codex_hooks.PRE_TOOL.timeout)
+    assert "ü" in command
+    assert codex_hooks.trusted_hash("pre_tool_use", one, "Bash") == \
+        verified_hash("pre_tool_use", one, "Bash")
+
+
+def test_the_session_flags_key_is_formed_as_codex_forms_it_on_each_system():
+    assert codex_hooks.key_source(windows=True) == "C:\\<session-flags>\\config.toml"
+    assert codex_hooks.key_source(windows=False) == "/<session-flags>/config.toml"
+    assert codex_hooks.hook_key("pre_tool_use") == \
+        f"{codex_hooks.key_source(windows=os.name == 'nt')}:pre_tool_use:0:0"
 
 
 def test_tool_hooks_join_the_flags_with_their_matcher_and_one_state_holds_every_key():
     argv, keys = codex_hooks.session_flags(
         ["/env/bin/moxi-turns-ping"], "/run/hooks.sock", pre_matcher="Bash|spawn_agent",
-        guard_wait_s=3, after_tool=True, after_wait_s=0.3)
+        guard_wait_s=3, after_tool=True, after_wait_s=0.3, shell=SH)
     parsed = hook_groups(argv)
+    assert all('"' not in word for word in argv)
     assert set(keys) == {codex_hooks.hook_key(e.label) for e in codex_hooks.EVENTS} | {
-        "/<session-flags>/config.toml:pre_tool_use:0:0",
-        "/<session-flags>/config.toml:post_tool_use:0:0"}
+        f"{codex_hooks.key_source()}:pre_tool_use:0:0",
+        f"{codex_hooks.key_source()}:post_tool_use:0:0"}
     assert parsed["state"] == {key: {"trusted_hash": h} for key, h in keys.items()}
     for event, label, matcher, wait in (("PreToolUse", "pre_tool_use", "Bash|spawn_agent",
                                          "4"),
@@ -286,9 +318,42 @@ def test_tool_hooks_join_the_flags_with_their_matcher_and_one_state_holds_every_
 
 
 def test_without_guards_or_rows_no_tool_hook_is_in_the_flags():
-    argv, keys = codex_hooks.session_flags(["ping"], "/run/hooks.sock")
+    argv, keys = codex_hooks.session_flags(["ping"], "/run/hooks.sock", shell=SH)
     assert len(keys) == len(codex_hooks.EVENTS)
     assert not {"PreToolUse", "PostToolUse"} & set(hook_groups(argv)["groups"])
+
+
+def test_session_flags_write_each_command_for_the_shell_given():
+    ping = ["/env/it's dir/moxi-turns-ping"]
+    for shell, prefix, windows in ((PWSH, "& '", None), (SH, None, False)):
+        argv, _keys = codex_hooks.session_flags(
+            ping, "/run/hooks.sock", pre_matcher="Bash", shell=shell
+        )
+        commands = [group["hooks"][0]["command"]
+                    for groups in hook_groups(argv)["groups"].values() for group in groups]
+        for command in commands:
+            if prefix is not None:
+                assert command.startswith(prefix)
+            else:
+                assert command == shlex.join(shlex.split(command))
+            assert codex_shell.split_command(command, windows=windows)[0] == ping[0]
+
+
+def test_a_host_word_the_shell_cant_carry_stops_the_launch(monkeypatch, turns_env):
+    ping = ["/env/50%/moxi-turns-ping"]
+    with pytest.raises(codex_shell.CommandFormError, match="50%"):
+        codex_hooks.session_flags(ping, "/run/hooks.sock", shell=CMD)
+
+    monkeypatch.setattr(codex_shell, "hook_shell", lambda env=None, **kw: CMD)
+    harness = CodexHarness(
+        turns_env, window=False, ping=ping,
+        client_factory=lambda **kw: PathClient(harness, **kw),
+        app_server_factory=ArgvAppServer,
+    )
+    endpoint = Endpoint(harness, session_id=None, registry=listeners.Registry())
+    with pytest.raises(codex_shell.CommandFormError, match="50%"):
+        endpoint.prepare()
+    assert harness.app_server is None
 
 
 # -- registration per launch -------------------------------------------------------------
@@ -350,7 +415,9 @@ def test_the_guard_list_in_turns_config_sets_the_matcher_and_the_pings_wait(turn
     endpoint, harness, _ = host(turns_env)
     try:
         [group] = _registered(harness)["groups"]["PreToolUse"]
-        assert group["matcher"] == "spawn_agent"
+        assert group["matcher"] == "spawn_agent|collaborationspawn_agent"
+        assert codex_selects(group["matcher"], "collaborationspawn_agent")
+        assert codex_selects(group["matcher"], "spawn_agent")
         assert group["hooks"][0]["command"].endswith("--wait-s 2.2 PreToolUse")
         # A later ready reads a larger wait, but no guard's bound passes the ping's.
         write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\n'
@@ -359,6 +426,59 @@ def test_the_guard_list_in_turns_config_sets_the_matcher_and_the_pings_wait(turn
         assert harness._guard_settings()[1] == 1200
     finally:
         end_endpoint(endpoint)
+
+
+def test_the_shipped_guards_refuse_a_subagents_spawn_by_either_name_and_its_rm(
+        monkeypatch, turns_env):
+    write_config(turns_env, '[guards]\nrun = ["turns.no-nested-agents"]\nremoval = true\n')
+    endpoint, harness, _ = host(turns_env)
+    try:
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash|spawn_agent|collaborationspawn_agent"
+        spawn = {"task_name": "t", "fork_turns": "all", "message": "gAAAA-sealed"}
+        for tool in ("collaborationspawn_agent", "spawn_agent"):
+            out = ping(monkeypatch, harness, "PreToolUse",
+                       pre(tool, spawn, agent_id="sub-1", agent_type="default"))
+            assert denied(out) == NO_NESTED_AGENTS_DENY, tool
+            assert ping(monkeypatch, harness, "PreToolUse", pre(tool, spawn)) is None, tool
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "cd t && rm -rf *"}))
+        assert denied(out) == removal.REASON_T_UNWATCHED
+        assert ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "ls"})) is None
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_claude_endpoint_and_a_codex_host_write_the_same_record(turns_env):
+    from claude_runner import FakeRunner, pipe_pair
+    from moxi_turns import protocol
+    from moxi_turns.claude_endpoint import ClaudeHarness
+    from moxi_turns.guards import seen
+
+    write_config(turns_env, "[guards]\nremoval = true\n")
+
+    def facts():
+        record = seen.read_record()
+        assert record is not None
+        seen.record_path().unlink()
+        return {k: record[k] for k in seen.FACTS}
+
+    endpoint, harness, _ = host(turns_env)
+    end_endpoint(endpoint)
+    by_host = facts()
+    rd, w = pipe_pair()
+    claude = ClaudeHarness(w, pid=os.getpid(), cwd="/work")
+    ep = Endpoint(claude, registry=listeners.Registry())
+    try:
+        ep.prepare()
+        claude.serve(str(ep.dir / protocol.MOD_SOCK))
+        assert claude.first_line()
+        FakeRunner(rd).wait_first()
+    finally:
+        ep.stop("the test ended")
+        w.close()
+    assert facts() == by_host == {"removal": True, "no_nested_agents": False,
+                                  "ask_step": False}
 
 
 # -- PreToolUse --------------------------------------------------------------------------
@@ -490,10 +610,8 @@ def test_another_threads_tool_hook_is_passed_untouched(monkeypatch, turns_env):
 
 def registered_ping(harness) -> list[str]:
     """The launch's `PreToolUse` command as words, less the ping's own path."""
-    import shlex
-
     [group] = _registered(harness)["groups"]["PreToolUse"]
-    return shlex.split(group["hooks"][0]["command"])[1:]
+    return codex_shell.split_command(group["hooks"][0]["command"])[1:]
 
 
 def run_ping(monkeypatch, words, data):
@@ -518,7 +636,10 @@ def test_the_refuse_table_holds_only_the_guards_that_declared_deny(turns_env):
     endpoint, harness, _ = host(turns_env, guards=strict_and_loose())
     try:
         words = registered_ping(harness)
-        table = json.loads(words[words.index("--refuse-unanswered") + 1])
+        raw = words[words.index("--refuse-unanswered") + 1]
+        table = codex_hooks.read_refuse_table(raw)
+        assert re.fullmatch(r"W3[A-Za-z0-9_=-]+", raw)
+        assert '"' not in raw
         assert table == [
             {"calls": ["apply_patch", "Bash"], "who": "any",
              "match": {"command": "^git push"}, "match_flags": ""},
@@ -536,6 +657,127 @@ def test_the_refuse_table_holds_only_the_guards_that_declared_deny(turns_env):
         assert "--refuse-unanswered" not in registered_ping(harness)
     finally:
         end_endpoint(endpoint)
+
+
+# -- stand-ins and the windowless host's refuse rule ---------------------------------------
+
+def refuse_rows(harness) -> list[dict]:
+    words = registered_ping(harness)
+    if "--refuse-unanswered" not in words:
+        return []
+    return codex_hooks.read_refuse_table(words[words.index("--refuse-unanswered") + 1])
+
+
+def test_the_ping_reads_a_refuse_table_in_either_form():
+    rows = [{"calls": ["Bash"], "who": WHO[0], "match": None, "match_flags": ""}]
+    as_json = json.dumps(rows)
+    as_b64 = base64.urlsafe_b64encode(as_json.encode()).decode()
+    for value in (as_json, as_b64):
+        assert codex_hooks.read_refuse_table(value) == rows
+        assert codex_hooks.refuses(value, pre("Bash", {"command": "ls"}))
+        assert not codex_hooks.refuses(value, pre("read_file"))
+
+
+SPAWN = {"task_name": "t", "fork_turns": "all", "message": "gAAAA-sealed"}
+
+
+def test_a_host_whose_config_doesnt_read_refuses_by_the_record_with_a_hook(
+        monkeypatch, turns_env):
+    from moxi_turns.guards import seen
+
+    # The endpoint read the config at its start; it breaks before the host loads guards.
+    # A host that looks up codex.program then refuses to start, so this one is handed its
+    # program, as a ready's reload would find the config broken.
+    def break_config(harness):
+        harness.binary = "codex"
+        write_config(turns_env, "[guards\n")
+    endpoint, harness, _ = host(turns_env, before_open=break_config)
+    try:
+        assert harness.guards.config_ok is False
+        assert [e.id for e in harness.guards.entries] == [
+            "stand-in:removal", "stand-in:no_nested_agents"]
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash|spawn_agent|collaborationspawn_agent"
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "rm -rf build"}))
+        assert denied(out) == seen.STAND_IN_REASONS["removal"]
+        for tool in ("collaborationspawn_agent", "spawn_agent"):
+            out = ping(monkeypatch, harness, "PreToolUse", pre(tool, SPAWN, agent_id="sub-1"))
+            assert denied(out) == seen.STAND_IN_REASONS["no_nested_agents"], tool
+            assert ping(monkeypatch, harness, "PreToolUse", pre(tool, SPAWN)) is None, tool
+        assert ping(monkeypatch, harness, "PreToolUse", pre("Bash", {"command": "ls"})) is None
+        # No window: a dead host refuses what the stand-ins cover.
+        rows = refuse_rows(harness)
+        assert [r["calls"] for r in rows] == [["Bash"],
+                                              ["spawn_agent", "collaborationspawn_agent"]]
+        table = json.dumps(rows)
+        assert codex_hooks.refuses(table, pre("Bash", {"command": "rm x"}))
+        assert codex_hooks.refuses(table, pre("collaborationspawn_agent", SPAWN,
+                                              agent_id="sub-1"))
+        assert not codex_hooks.refuses(table, pre("Bash", {"command": "ls"}))
+        # The config didn't read, so the record was not written.
+        assert seen.read_record() is None
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_windowless_host_carries_the_three_at_deny_in_its_refuse_rule(turns_env):
+    write_config(turns_env, '[guards]\nremoval = true\nrun = ["turns.no-nested-agents"]\n')
+    endpoint, harness, _ = host(turns_env)
+    try:
+        assert harness.guards.watched is False
+        by = {e.id: e.on_error for e in harness.guards.entries}
+        assert by == {"turns.removal": "deny", "turns.no-nested-agents": "deny"}
+        assert [r["calls"] for r in refuse_rows(harness)] == [
+            ["Bash"], ["spawn_agent", "collaborationspawn_agent"]]
+    finally:
+        end_endpoint(endpoint)
+
+
+def test_a_config_that_breaks_after_launch_falls_back_to_stand_ins_the_matcher_names(
+        monkeypatch, turns_env):
+    from moxi_turns.guards import seen
+
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    endpoint, harness, _ = host(turns_env)
+    try:
+        [group] = _registered(harness)["groups"]["PreToolUse"]
+        assert group["matcher"] == "Bash"
+        write_config(turns_env, "[guards\n")
+        harness.guards_ready()
+        assert [e.id for e in harness.guards.entries] == ["stand-in:removal"]
+        out = ping(monkeypatch, harness, "PreToolUse",
+                   pre("Bash", {"command": "rm -rf build"}))
+        assert denied(out) == seen.STAND_IN_REASONS["removal"]
+    finally:
+        end_endpoint(endpoint)
+
+
+def windowed_host(turns_env, *, config=None):
+    harness = CodexHarness(turns_env, window=True, ping=["/env/bin/moxi-turns-ping"],
+                           client_factory=lambda **kw: PathClient(harness, **kw),
+                           app_server_factory=ArgvAppServer)
+    endpoint = Endpoint(harness, session_id=None, registry=listeners.Registry())
+    if config is not None:
+        harness.binary = "codex"
+        write_config(turns_env, config)
+    endpoint.prepare()                    # attaches: the launch's hooks, no window yet
+    return endpoint, harness
+
+
+def test_a_windowed_host_keeps_today_s_refuse_rule_and_still_holds_the_stand_ins(
+        turns_env):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    endpoint, harness = windowed_host(turns_env)
+    assert harness.guards.watched is True
+    assert {e.id: e.on_error for e in harness.guards.entries} == {"turns.removal": "allow"}
+    assert refuse_rows(harness) == []
+
+    endpoint, harness = windowed_host(turns_env, config="[guards\n")
+    assert [e.id for e in harness.guards.entries] == ["stand-in:removal"]
+    [group] = _registered(harness)["groups"]["PreToolUse"]
+    assert group["matcher"] == "Bash"
+    assert refuse_rows(harness) == []
 
 
 def test_a_dead_host_refuses_a_call_a_deny_guard_covers_and_passes_the_rest(

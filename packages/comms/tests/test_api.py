@@ -1,5 +1,5 @@
-"""comms' interfaces 2 and 3 (`moxi_comms.api`): the announcement, the pins, and the library's
-send against a live rig.
+"""comms' interfaces 2 through 5 (`moxi_comms.api`): the announcement, the pins, and
+the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
 fails here first. The rig tests run on the local backend: the library opens the box's
@@ -14,7 +14,10 @@ verb's output for the same send.
 from __future__ import annotations
 
 import inspect
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 from conftest import wait_for_queue, wait_until, write_config
@@ -37,10 +40,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_and_3():
-    assert module.INTERFACES == frozenset({2, 3})
+def test_the_announcement_offers_interfaces_2_through_5():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 3
+    assert api.INTERFACE == 5
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -106,9 +109,13 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=3).api is api
     modules.reset()
-    assert not modules.load("comms", interface=1).ok
+    assert modules.load("comms", interface=4).api is api
     modules.reset()
-    assert not modules.load("comms", interface=4).ok
+    assert modules.load("comms", interface=5).api is api
+    modules.reset()
+    assert not modules.load("comms", interface=6).ok
+    modules.reset()
+    assert not modules.load("comms", interface=1).ok
 
 
 def test_interface_2_holds_its_names():
@@ -123,10 +130,17 @@ def test_interface_2_holds_its_names():
         "CODEX_RESUME",
         "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT", "HEADLESS", "parse_exit", "BACKEND_ENV", "CLAIM_SOCKET_ENV",
         "COMMAND_ENV", "DIRECTORS_ENV", "GLOBAL_ENV", "MOCK_BACKEND_ENV", "NAME_ENV",
-        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
+        "OPERATOR_ENV", "POLICY_DIRECTORS_ENV", "policy_directors", "queue_owner", "effective", "PROJECT_ENV", "SCOPE_ENV", "SECRET_PREFIX_ENV",
         "SHELL_REACH_ENV", "SHIM_SOCKET_ENV", "TOKEN_ENV", "TOKEN_STORE_ENV", "URL_ENV",
         "send_scoped", "scoped_sender", "scoped_state", "ScopedSender", "ScopedState",
-        "SCOPED_REASONS", "delivered_messages", "DeliveredMessage"}
+        "SCOPED_REASONS", "grant_sender", "claim", "deliver", "revoke_grant", "Claim",
+        "Delivery",
+        "GrantError", "GrantConflict",
+        "GrantRefused", "GRANT_CONFLICT", "GRANT_REFUSED",
+        "delivered_messages", "DeliveredMessage", "ring_chat", "Ringing",
+        "RINGING_STATES",
+        "tell", "retry_told", "told_records", "Told", "Send", "Try", "TELL_BOUND_S",
+        "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -135,12 +149,40 @@ def test_interface_2_holds_its_names():
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")
 
 
+def test_interfaces_4_and_5_are_the_teller_and_owner_route():
+    """The teller's calls, their keyword-only options and their defaults."""
+    params = inspect.signature(api.tell).parameters
+    assert list(params)[:5] == ["module", "name", "key", "to", "text"]
+    assert {name: p.default for name, p in params.items()
+            if p.kind is inspect.Parameter.KEYWORD_ONLY} == {
+        "to_live_agents": False, "to_directors": False, "to_queue_owner": False,
+        "split": False, "expires": None,
+        "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
+        "keep_days": 30, "fields": None, "why_nobody": "", "dry_run": False}
+    params = inspect.signature(api.retry_told).parameters
+    assert list(params) == ["module", "prefix", "recheck", "hold_s"]
+    assert list(inspect.signature(api.told_records).parameters) == ["module", "key",
+                                                                     "prefix"]
+    assert api.TELL_BOUND_S == 3600.0 and api.TELL_KEEP_DAYS == 30
+    assert api.SENDING_S == 120.0 and api.RETRIED == ("offline", "cache-unread")
+    assert api.TOLD_STATES == ("trying", "sent", "incomplete", "nobody", "would-send")
+    assert api.SEND_STATES == ("sent", "trying", "sending", "unknown", "unsent",
+                               "refused", "error", "would-send")
+    assert api.told_records("nothing-told") == ()
+
+
+def test_queue_owner_reads_the_qualified_setting():
+    write_config(None, '[policy]\nqueue_owner = "queue-lead@global"\n')
+    assert api.queue_owner() == "queue-lead"
+
+
 def test_the_send_and_check_signatures():
     for fn in (api.send, api.check):
         params = inspect.signature(fn).parameters
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
-                                "standing", "new_name", "interrupt", "expires"], fn
+                                "standing", "new_name", "interrupt", "expires", "ask",
+                                "asks", "on"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -148,6 +190,7 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
+        assert [params[n].default for n in ("ask", "asks", "on")] == [(), (), None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():
@@ -158,8 +201,8 @@ def test_the_outcomes_deliveries_and_exit_codes():
                               "unknown": 1}
     assert api.EXIT_CODES["cache-unread"] == moxi_exit.TEMPFAIL
     assert api.EXIT_CODES["unknown"] == moxi_exit.ERROR, "never try-again: it may be sent"
-    assert api.DELIVERIES == ("live", "held-cold", "held-flag", "waiting", "unbound",
-                              "operator")
+    assert api.DELIVERIES == ("live", "unchecked", "held-cold", "held-flag", "waiting",
+                              "unbound", "operator")
     assert [f.name for f in api.SendResult.__dataclass_fields__.values()] == [
         "outcome", "message_id", "recipients", "refusal", "notes", "said", "code"]
     assert list(api.Recipient.__dataclass_fields__) == ["qualified", "delivery",
@@ -226,6 +269,31 @@ def test_the_reads_and_names_are_pinned():
     assert params["timeout_s"].default == api.READ_DEADLINE
     assert params["with_roster"].default is False
     assert params["with_roster"].kind is inspect.Parameter.KEYWORD_ONLY
+
+
+def test_ring_chat_and_ringing_are_pinned():
+    params = inspect.signature(api.ring_chat).parameters
+    assert list(params) == ["by", "what", "identity"]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params.values())
+    assert params["identity"].default is None
+    assert list(api.Ringing.__dataclass_fields__) == ["state", "wait_s", "why"]
+    assert api.Ringing("too-soon", wait_s=5.0).wait_s == 5.0
+    assert api.RINGING_STATES == ("rung", "too-soon", "off", "failed")
+    with pytest.raises(AttributeError):
+        api.Ringing("rung").state = "off"
+
+
+def test_importing_the_api_imports_nothing_of_the_connector():
+    """`ring_chat` is offered without the connector: importing the api brings in neither
+    comms' provider package nor anything only comms' `connector` extra installs."""
+    code = ("import sys, moxi_comms.api\n"
+            "print(sorted(n for n in sys.modules if n.split('.')[0] in "
+            "('moxi_connector', 'moxi_secrets', 'stdnum') "
+            "or n.startswith('moxi_comms.connector')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 def test_api_tokens_holds_the_store_calls():
@@ -383,6 +451,28 @@ def test_a_held_send_says_held_flag_per_recipient(rig):
     (r,) = got.recipients
     assert (r.delivery, r.cold_at) == ("held-flag", None)
     assert r.reason == cli.HELD_NOTE.format(name="reviewer")
+
+
+def test_a_held_send_to_a_cold_recipient_says_it_is_cold_too(rig, monkeypatch):
+    """A flagged send's cold recipient reads `held-flag`, and its reason has the cold
+    line after the `--held` NOTE."""
+    from moxi_comms import cache
+    real = cache.clock_state
+    monkeypatch.setattr(cache, "clock_state", lambda adapter, session_id, **kw: (
+        cache.Clock(cache.COLD, age_s=2 * 3600.0, ttl_s=3600.0) if adapter == "claude-shim"
+        else real(adapter, session_id, **kw)))
+    rig.shim(name="planner")
+    rig.shim(name="reviewer")
+    with rig.session_holding(_sender(rig, "planner")) as path:
+        got = api.send(api.Sender.socket(path), ["reviewer"], "later", posture="none",
+                       held=True)
+    assert got.outcome == "sent", got
+    (r,) = got.recipients
+    assert r.delivery == "held-flag"
+    note, cold = r.reason.split("\n")
+    assert note == cli.HELD_NOTE.format(name="reviewer")
+    assert cold.startswith("held: reviewer's cache went cold 1h ago"), cold
+    assert cold in got.lines()
 
 
 def test_the_never_bound_refusal_and_new_name(rig):

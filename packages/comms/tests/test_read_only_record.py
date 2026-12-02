@@ -150,6 +150,8 @@ WRITES = {
     "post_as_user": lambda r, room, mid: r.post_as_user("pr-1", room, "hi"),
     "post_as_identity": lambda r, room, mid: r.post_as_identity("planner@proj", room, "hi"),
     "post_as_reserved": lambda r, room, mid: r.post_as_reserved("console", room, "hi"),
+    "post_as_granted": lambda r, room, mid: r.post_as_granted(
+        "builder-subconscious@acme", room, "hi", grant_id="g", invocation="inv-1"),
     "withdraw": lambda r, room, mid: r.withdraw(mid, "2026-11-12T00:00:00Z"),
     "meta_set": lambda r, room, mid: r.meta_set("x", "y"),
     "trim": lambda r, room, mid: r.trim(1, keep=()),

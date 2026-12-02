@@ -83,7 +83,8 @@ def test_a_providers_answer_reaches_the_caller_scrubbed(front, fake):
                              headers=bearer())).json()
         result = got["result"]
         assert result["isError"] and result["content"][0]["text"] == "Refused here."
-        assert result["structuredContent"] == {"refusal": "no", "why": "why"}
+        assert result["structuredContent"] == {
+            "refusal": "no", "why": "why", "message": "Refused here."}
         await f.close()
 
     asyncio.run(main())

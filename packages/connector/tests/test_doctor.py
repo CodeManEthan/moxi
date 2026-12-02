@@ -167,8 +167,9 @@ def test_rows_read_the_running_process(make_host, fake, config_file, monkeypatch
         rows = by_name(doctor.rows())
     assert {n: r.state for n, r in rows.items()} == {
         "switch": "ok", "process": "ok", "address": "ok", "port": "ok", "edge": "ok",
-        "providers": "ok", "mint gate": "ok", "demo bound": "ok"}
+        "providers": "ok", "mint gate": "ok", "demo bound": "ok", "startup": "warn"}
     assert rows["providers"].detail == "demo, 1 tool"
+    assert rows["startup"].detail == "startup isn't served: no module gives a section"
     rows = by_name(doctor.rows())
     assert rows["process"].state == "fail"
 

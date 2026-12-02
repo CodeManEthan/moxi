@@ -478,7 +478,7 @@ def test_under_majors_and_minors_the_export_and_the_list_hold_the_operator_s_min
     assert [row["id"] for row in rows] == ["B1.M1", "B1.M2"]
     # The minors are listed under a heading that does not call them major.
     listed = run(capsys, "list", "--waiting")
-    assert f"\ndecisions not yet ruled:\n  {ROUND} B1.M1: " in listed
+    assert f"\ndecisions to rule:\n  {ROUND} B1.M1: " in listed
     assert "major decisions" not in listed
     project_text = export.as_markdown(export.questions_of(ROUND.split("/")[0]))
     assert "## Decisions not yet ruled\n" in project_text

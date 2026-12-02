@@ -55,6 +55,9 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     settle: undefined as undefined | ((text: string) => Promise<Record<string, unknown>>),
     commands: [] as string[],
     stateWrites: [] as { key: string; value: unknown }[],
+    /** The session record an earlier load of the runner left in $.state (`session`), as
+     *  a reload finds it; undefined: the kit's own value. */
+    keptSession: undefined as unknown,
     lines: [] as string[],
     /** `$.tool.check`'s verdict per TaskStop task id; a default `allow`. A function may
      *  throw. */
@@ -153,6 +156,14 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
     w.stateWrites.push({ key: (e as { key: string }).key, value: (e as { value: unknown }).value })
     return next(e)
   })
+  on('state.get', async ($, e, next) => {
+    if ((e as { key: string }).key === 'session' && w.keptSession !== undefined) {
+      // The kit's own version, so a compare-and-set write over the seeded value lands.
+      const real = (await next(e)) as { value: { version: number } }
+      return { value: { value: w.keptSession, version: real.value.version } as never }
+    }
+    return next(e)
+  })
   on('session.usage', async () => {
     if (w.usage === null) throw new Error('no usage')
     return { value: w.usage as never }
@@ -245,7 +256,7 @@ export function world(on: On, options: { surfaces?: string[]; endpointJson?: str
       await clock.settle()
     },
     async hello(extra: Record<string, unknown> = {}) {
-      await this.line({ op: 'hello', leg: 5, mod_sock: SOCK, stop_wait_ms: 2000, listen_wait_ms: 2000, endpoint_version: '0.1.0', pid: 42, ...extra })
+      await this.line({ op: 'hello', leg: 6, mod_sock: SOCK, stop_wait_ms: 2000, listen_wait_ms: 2000, endpoint_version: '0.1.0', pid: 42, ...extra })
     },
     async end() {
       w.childDone = true

@@ -29,6 +29,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 #: The event projects' page and components read their routes again on.
 CHANGED = "moxi-projects-changed"
 NOT_ANSWERING = "Projects' page server isn't answering."
+#: Where a signed-in page lands before a test opens anything.
+LANDING_PATH = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").LANDING_PATH
 
 
 def panel_of(page):
@@ -144,8 +146,8 @@ def test_an_address_that_names_no_project_opens_the_list_and_says_so(small_page)
 
 
 def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page):
-    # The context opens on Home; the shell shows the page in the same document.
-    assert path_of(small_page) == "/m/ui/"
+    # The context opens on the kit's landing; the shell shows the page in the same document.
+    assert path_of(small_page) == LANDING_PATH
     shell_navigate(small_page, "projects")
     expect(list_part(small_page)).to_have_attribute("data-state", "up")
     entries = small_page.evaluate("() => history.length")
@@ -184,7 +186,7 @@ def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page)
     # No entry was added, so Back leaves the page.
     assert small_page.evaluate("() => history.length") == entries
     small_page.go_back()
-    expect_path(small_page, "/m/ui/")
+    expect_path(small_page, LANDING_PATH)
     expect(panel_of(small_page)).to_have_count(0)
 
 

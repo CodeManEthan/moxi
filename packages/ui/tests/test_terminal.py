@@ -218,6 +218,7 @@ def tool(bin_dir: Path, name: str) -> Path:
 
 
 def test_a_program_the_terminal_finds_and_the_page_doesnt_refuses(monkeypatch, tmp_path):
+    monkeypatch.setattr(terminal, "_writes_path", lambda: False)
     tool(tmp_path / "bin", "git")
     write_record({**os.environ, "PATH": str(tmp_path / "bin")})
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
@@ -225,6 +226,78 @@ def test_a_program_the_terminal_finds_and_the_page_doesnt_refuses(monkeypatch, t
     assert ("git isn't on PATH here, but the last run in a terminal found it, so nothing "
             "can check what git would commit") in line
     assert "Set PATH, with git's folder on it, " in line
+
+
+def test_the_path_fix_names_moxi_install_ui_where_moxi_writes_the_shells_path(
+        monkeypatch, tmp_path, at):
+    monkeypatch.setattr(terminal, "_writes_path", lambda: True)
+    tool(tmp_path / "bin", "git")
+    record = {**os.environ, "PATH": str(tmp_path / "bin")}
+    write_record(record)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+    line = without_anchor_clause(
+        terminal.check(store, programs={"git": "nothing can check what git would commit"}))
+    assert line.endswith(
+        "Type moxi install ui in your own terminal: it writes that terminal's PATH into "
+        "the browser shell's unit and restarts the shell; or run the command in a terminal."
+    )
+    assert "PATH, with git's folder on it" not in line
+
+    write_record({**record, "MOXI_HOME": at("terminal")})
+    monkeypatch.setenv("MOXI_HOME", at("page"))
+    line = terminal.check(store, programs={"git": "nothing can check what git would commit"})
+    place, step = terminal.where()
+    assert (f"Set MOXI_HOME to {at('terminal')} {place}, then {step}; for PATH, type moxi "
+            "install ui") in line
+
+
+def test_the_terminal_wording_names_moxi_install_ui_for_path(monkeypatch, tmp_path):
+    monkeypatch.setattr(terminal, "_writes_path", lambda: True)
+    tool(tmp_path / "bin", "git")
+    write_record({**os.environ, "PATH": str(tmp_path / "bin")})
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+
+    line = without_anchor_clause(
+        terminal.check(store, programs={"git": "why"}, for_page=False))
+    assert line.endswith(
+        "to give the browser shell the terminal's PATH, type moxi install ui in your own "
+        "terminal: it writes that terminal's PATH into the browser shell's unit and "
+        "restarts the shell."
+    )
+
+
+@pytest.mark.parametrize(("backend", "source", "raises", "expected"), [
+    (None, None, False, False),
+    (object(), None, False, True),
+    (object(), object(), False, False),
+    (object(), None, True, False),
+])
+def test_writes_path_asks_the_cores_units(monkeypatch, backend, source, raises, expected):
+    from moxi import units
+
+    monkeypatch.setattr(units, "backend", lambda: backend)
+    monkeypatch.setattr(units, "search_path", lambda *args, **kwargs: units.SearchPath(
+        None, "the user manager"))
+    if raises:
+        def broken_source():
+            raise RuntimeError("broken")
+
+        monkeypatch.setattr(units, "path_source", broken_source)
+    else:
+        monkeypatch.setattr(units, "path_source", lambda: source)
+    assert terminal._writes_path() is expected
+
+
+def test_writes_path_sees_a_stale_written_override(monkeypatch):
+    from moxi import units
+
+    monkeypatch.setattr(units, "backend", lambda: "systemd")
+    monkeypatch.setattr(units, "path_source", lambda: units.PathSource(
+        "your environment.d (50-path.conf)"))
+    monkeypatch.setattr(units, "search_path", lambda *args, **kwargs: units.SearchPath(
+        "/old", "the unit file, from your terminal record"))
+    assert terminal._writes_path()
 
 
 def test_a_program_only_the_page_finds_passes(monkeypatch, tmp_path):

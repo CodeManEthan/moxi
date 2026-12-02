@@ -9,7 +9,9 @@ Claude and for an endpoint that did not claim.
 
 The instructions are the launch's `instructions` value, or the text of its
 `instructions_file`, read at each start. turns cuts start context at the launcher's share
-and marks the cut.
+and marks the cut. The cut takes the end, so here the launch lines (session id and start
+posture) come right after the identity block and the instructions last; Claude's prompt
+file, which nothing cuts, puts the launch lines last.
 
 turns imports this module in the endpoint process at its first `start` ask, inside that
 ask's share of the listeners' time, and asks it at every start of every session, Claude's
@@ -59,7 +61,7 @@ def answer(event) -> str | None:
     if row is None:
         return None
     from . import handoffs
-    from .compose.common import identity_block, seat_text
+    from .compose.common import identity_block, launch_lines, seat_text
 
     values = row.values
     key = handoffs.key_of_row(row)
@@ -67,11 +69,14 @@ def answer(event) -> str | None:
     if key:
         with contextlib.suppress(handoffs.NoNotesDir):
             handoff_dir = handoffs.handoff_dir_of_row(row)
-    block = identity_block(
-        session_id=getattr(event, "session_id", None) or row.session_id, cwd=row.cwd,
-        posture=row.posture, project_key=row.project_key, identity=row.identity,
-        scope=row.scope, handoff_dir=handoff_dir)
-    return seat_text(block, instructions(values))
+    block = identity_block(cwd=row.cwd, project_key=row.project_key, identity=row.identity,
+                           scope=row.scope, handoff_dir=handoff_dir)
+    launch = launch_lines(session_id=getattr(event, "session_id", None) or row.session_id,
+                          posture=row.posture)
+    # The launch lines go ahead of the instructions here, unlike in Claude's prompt file:
+    # turns cuts an answer past the launcher's share from its end, and the session id and
+    # posture must outlive that cut.
+    return seat_text(f"{block}\n\n{launch}" if launch else block, instructions(values))
 
 
 __all__ = ["answer", "instructions"]

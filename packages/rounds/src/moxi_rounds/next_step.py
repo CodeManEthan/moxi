@@ -19,9 +19,11 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   step that is not waiting), and for the
   step that verifies the design the `pass` asked for, `why`, the two frozen `files` a
   re-check compares, and `instead`, what is done in place of a pass.
-- `ci` and `owes`: in the `check` group of a build whose repo declares `ci`, its newest
+- `ci`, `claim` and `owes`: in the `check` group of a build whose repo declares `ci`, its newest
   read of CI and what each form of the gate still owes at the tip. In the
-  `verify-build` group, `owes` says why the build's verification does not count at its
+  `verify-build` group, `claim` is the command its checker runs first, naming the
+  step's role from the round's flow, so the build records who verifies it, and `owes`
+  says why the build's verification does not count at its
   tip, with the range a re-check reads, and once a report of the build is on record
   the group's tier is the one a re-check is held to. While the target's move owes the
   build a re-check, the group of the step whose report owes it, the build's
@@ -77,7 +79,6 @@ from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                tracing, versions)
 from . import numbers as counted
 from . import settings as own
-from . import shown as showings
 from . import state as states
 from .errors import BadArgument
 
@@ -94,10 +95,9 @@ SCHEMAS = (*report_block.KINDS, ANSWER)
 #: The kinds of warning.
 DESIGN_MOVED = "design-changed"
 BELOW_TIER = model_tiers.BELOW_TIER
-NOT_SHOWN = "not-shown"
 STALE_ROW = "stale-row"
 HOLDS_STAGE = "holds-stage"
-READ_BACK_UNKNOWN = "read-back-unknown"
+PROJECT_LOG_UNREADABLE = "project-log-unreadable"
 MANY_STAGES = "many-stages"
 UNSIZED = "unsized-slice"
 
@@ -271,6 +271,9 @@ def _verify_build(found: showing.Shown, step: steps.Step) -> dict:
             **_checklist_of(found, step, checklist.BUILDING, verifies=True)}
     if build is None or build.ended is not None:
         return said
+    role = (step.entry or {}).get("by")
+    if isinstance(role, str) and role:
+        said["claim"] = f"moxi rounds claim {found.name} {step.stage} --role {role}"
     said["reads"] = [f"the diff {build.base[:7]}..{build.branch}", *said["reads"]]
     if drift.newest_verdict(found.state, build) is not None:
         said["tier"] = model_tiers.held_to(found.state.steps, steps.VERIFY_BUILD,
@@ -314,6 +317,12 @@ def _finish(found: showing.Shown, step: steps.Step) -> dict:
                     "merges it"]
     queue = queue_file.read(build.repo)
     member = queue.member(found.name, step.stage)
+    if member is not None and member.state == queue_file.HELD:
+        said["held"] = {
+            "reason": member.reason or "comparison did not prove the failure new",
+            "retry": f"moxi rounds finish {found.name} {step.stage}",
+            "leave": f"moxi rounds finish {found.name} {step.stage} --leave"}
+        return said
     if member is not None and member.waiting:
         said["queue"] = {"repo": build.repo, "position": queue.position(found.name,
                                                                         step.stage),
@@ -478,19 +487,9 @@ def _warnings(found: showing.Shown) -> list[dict]:
                         "held to"))
     if found.register is None:
         warnings.append(_warning(
-            READ_BACK_UNKNOWN, "what the operator has read back is not known: "
-                               f"{found.register_unreadable.reason}"))
-    else:
-        unseen = [one for one in state.rulings
-                  if not showings.is_shown(one, found.register)]
-        if unseen:
-            said = showings.one_line(
-                f"{name} {one.id} {one.rules if one.text is None else one.text}"
-                for one in unseen)
-            ids = ",".join(one.id for one in unseen)
-            warnings.append(_warning(
-                NOT_SHOWN, f"not yet shown to the operator: {said}",
-                f"moxi rounds mark {name} {ids} --shown --record PTR"))
+            PROJECT_LOG_UNREADABLE,
+            "the project's log cannot be read, so its standing rulings and the "
+            f"round's trace cannot be checked: {found.register_unreadable.reason}"))
     for one in tracing.stale(state, found.register):
         warnings.append(_warning(
             STALE_ROW, "the design's row cites a ruling that stands no longer: "
@@ -615,8 +614,14 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")
-    lines += [commission_block.line(one) for one in group.get("changed", ())]
+    lines += [line for one in group.get("changed", ())
+              for line in commission_block.lines(one)]
     if group["built"]:
+        if group.get("held") is not None:
+            held = group["held"]
+            lines.append(f"held: {held['reason']}; other builds keep landing")
+            lines.append(f"do:    retry it: {held['retry']}")
+            lines.append(f"do:    leave it: {held['leave']}")
         if "pass" in group:
             lines.append(_pass_line(group))
             lines += [f"do:    {line}" for line in group["instead"]]
@@ -624,6 +629,8 @@ def _group_lines(said: dict, group: dict) -> list[str]:
             lines.append(f"questions: {', '.join(group['questions'])}")
         if group.get("export") is not None:
             lines.append(f"export: {group['export']}")
+        if group.get("claim") is not None:
+            lines.append(f"claim: {group['claim']}, first")
         if group["write"] is not None or group["reads"]:
             lines.append(f"reads: {'; '.join(group['reads']) or 'nothing named'}")
         if group["write"] is not None:
@@ -693,5 +700,5 @@ def as_json(said: dict) -> str:
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
            "groups", "read",
-           "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "NOT_SHOWN", "STALE_ROW",
-           "HOLDS_STAGE", "READ_BACK_UNKNOWN"]
+           "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
+           "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

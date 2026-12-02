@@ -12,8 +12,8 @@ const state = (filters = {}, more = [], program = []) => ({
   depth: { more: more.map(([group, pages]) => ({ group, pages })), program: program.map(([group, pages]) => ({ group, pages })) },
 });
 
-const read = (search) => {
-  const { filters, depth, dropped } = readAddress(search);
+const read = (search, options = {}) => {
+  const { filters, depth, dropped } = readAddress(search, options);
   return { filters, depth, dropped };
 };
 
@@ -128,12 +128,38 @@ test("each invalid value is dropped and named, as written", () => {
     ["?when=2026-02-30..", "when=2026-02-30.."],
     ["?when=2026-11-1..2026-11-05", "when=2026-11-1..2026-11-05"],
     ["?utm=1", "utm=1"],
+    // Without projects the list has no Project filter to set.
+    ["?project=atlas", "project=atlas"],
   ];
   for (const [search, named] of cases) {
     const back = read(search);
     assert.deepEqual(back.dropped, [named], search);
     assert.deepEqual(back.filters, NO_FILTERS, search);
   }
+});
+
+test("with projects a project is taken and written after the folder's place, and a folder is dropped", () => {
+  const withProjects = { projects: true };
+  for (const one of [state({ project: "atlas" }), state({ project: "kestrel.web_2", harness: "codex", find: "atlas" },
+                                                         [["recent", 1]])]) {
+    const text = addressText(one);
+    const back = read(text, withProjects);
+    assert.deepEqual(back.dropped, [], text);
+    assert.deepEqual([back.filters, back.depth], [one.filters, one.depth], text);
+    assert.equal(addressText(back), text);
+  }
+  assert.equal(addressText(state({ project: "atlas", harness: "claude", when: { kind: "today" } })),
+               "?project=atlas&harness=claude&when=today");
+  assert.equal(addressText(state({ project: "" })), "");
+  const folder = read("?folder=/work/atlas&harness=claude", withProjects);
+  assert.deepEqual(folder.dropped, ["folder=/work/atlas"]);
+  assert.deepEqual(folder.filters, { ...NO_FILTERS, harness: "claude" });
+  for (const bad of ["?project=", `?project=${"k".repeat(257)}`]) {
+    const back = read(bad, withProjects);
+    assert.equal(back.dropped.length, 1, bad);
+    assert.deepEqual(back.filters, NO_FILTERS, bad);
+  }
+  assert.equal(read(`?project=${"k".repeat(256)}`, withProjects).filters.project, "k".repeat(256));
 });
 
 test("a bad more or program item is dropped and the good ones beside it are kept", () => {

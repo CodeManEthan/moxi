@@ -22,14 +22,6 @@ export interface FeedState<V> {
   loading: boolean;
 }
 
-// -- times --------------------------------------------------------------------------------
-
-/** A UTC time as the page shows it: `2026-11-03 14:05 UTC`. */
-export function when(iso: string): string {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(:\d{2}(\.\d+)?)?Z$/.exec(iso);
-  return match ? `${match[1]} ${match[2]} UTC` : iso;
-}
-
 function failureLine(failure: Failure | null): string {
   if (failure === null) return "no answer";
   return failure.said ? `${failure.why} (${failure.said})` : failure.why;
@@ -52,21 +44,6 @@ export function flagLine(row: Row): string {
   if (!row.has_switch) return "no switch: on while its module is installed";
   if (row.switch !== null) return `switch ${row.switch}: ${word}`;
   return `flag: ${word}`;
-}
-
-/** A timer's last run, or how long a daemon has run or since when it was stopped. */
-export function timeLine(row: Row): string | null {
-  if (row.kind === "timer") {
-    const last = row.last_run;
-    if (last === null) return row.schedule ? `${row.schedule}; no run recorded` : "no run recorded";
-    const at = last.at ? ` at ${when(last.at)}` : "";
-    const schedule = row.schedule ? `${row.schedule}; ` : "";
-    return `${schedule}last run ${last.text ?? HIDDEN}${at}`;
-  }
-  if (row.state === "active" && row.since) return `running since ${when(row.since)}`;
-  if (row.stopped) return `stopped by hand at ${when(row.stopped)}`;
-  if (row.since) return `${row.state ?? "state unknown"} since ${when(row.since)}`;
-  return null;
 }
 
 /** A running daemon's last health check, or null when there is none to show. */

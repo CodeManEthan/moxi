@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   BUCKETS, bucketOf, commandWords, counts, countsLine, FACTS, FALLBACK, filtered, grouped, lastReadLine, lastRunLine,
   listShape, MOXI, named, NO_PROJECT, noServiceBelongs, NO_SUPERVISOR, NOT_ANSWERING, NOTHING_ADDED, NOTHING_DOWN, OTHER, pageState,
@@ -9,11 +11,8 @@ import {
 } from "../src/list-model.ts";
 import { moduleRow, row, rows, timer } from "./fixtures.mjs";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
-const WHEN = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, clock: UTC };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
+const WHEN = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, times: UTC };
 
 const verdict = (state, cause, more = {}) =>
   ({ state, reason: "the reason", fix: null, unknown: cause === "unknown", cause, ...more });
@@ -188,7 +187,7 @@ test("groups without projects: Yours, then Moxi; no key shown; an empty group is
 });
 
 test("the timing words", () => {
-  const t = (every, at = null, days = null) => timingWords({ every, at, days });
+  const t = (every, at = null, days = null) => timingWords({ every, at, days }, WHEN);
   assert.equal(t("1h"), "every hour");
   assert.equal(t("6h"), "every 6 hours");
   assert.equal(t("15m"), "every 15 minutes");
@@ -200,24 +199,24 @@ test("the timing words", () => {
   assert.equal(t(null, ["09:00"], ["fri", "mon"]), "Mon and Fri at 09:00");
   assert.equal(t(null, ["09:00", "17:30"], ["mon", "wed", "fri"]), "Mon, Wed and Fri at 09:00 and 17:30");
   assert.equal(t(null, []), null);
-  assert.equal(timingWords(null), null);
+  assert.equal(timingWords(null, WHEN), null);
 });
 
 test("line one's dim words: his doc or command, Moxi's module, the timing, spends usage", () => {
   const plain = { projects: true, risen: false };
-  assert.equal(whereOf(row(), plain), "serves the docs");
-  assert.equal(whereOf(row({ doc: null }), plain), "python3 -m http.server");
-  assert.equal(whereOf(row({ doc: null, argv: ["C:\\Tools\\sync.exe", "--all", "a b"] }), plain), 'sync.exe --all "a b"');
+  assert.equal(whereOf(row(), plain, WHEN), "serves the docs");
+  assert.equal(whereOf(row({ doc: null }), plain, WHEN), "python3 -m http.server");
+  assert.equal(whereOf(row({ doc: null, argv: ["C:\\Tools\\sync.exe", "--all", "a b"] }), plain, WHEN), 'sync.exe --all "a b"');
   // The phone gets neither: the gateway nulls both.
-  assert.equal(whereOf(row({ doc: null, argv: null }), plain), null);
-  assert.equal(whereOf(moduleRow({ id: "slots/server", module: "slots", name: "server" }), plain), "slots");
-  assert.equal(whereOf(timer({ doc: null, launches_session: true }), plain), "python3 -m http.server · every 5 minutes · spends usage");
+  assert.equal(whereOf(row({ doc: null, argv: null }), plain, WHEN), null);
+  assert.equal(whereOf(moduleRow({ id: "slots/server", module: "slots", name: "server" }), plain, WHEN), "slots");
+  assert.equal(whereOf(timer({ doc: null, launches_session: true }), plain, WHEN), "python3 -m http.server · every 5 minutes · spends usage");
   // A risen row's dim is its project key; a risen Moxi row keeps its module.
   const up = { projects: true, risen: true };
-  assert.equal(whereOf(row({ project: "atlas-api" }), up), "atlas-api");
-  assert.equal(whereOf(row({ project: null }), up), "serves the docs");
-  assert.equal(whereOf(row({ project: "atlas-api" }), { projects: false, risen: true }), "serves the docs");
-  assert.equal(whereOf(moduleRow(), up), "cache");
+  assert.equal(whereOf(row({ project: "atlas-api" }), up, WHEN), "atlas-api");
+  assert.equal(whereOf(row({ project: null }), up, WHEN), "serves the docs");
+  assert.equal(whereOf(row({ project: "atlas-api" }), { projects: false, risen: true }, WHEN), "serves the docs");
+  assert.equal(whereOf(moduleRow(), up, WHEN), "cache");
   assert.equal(commandWords(["/bin/true"]), "true");
   assert.equal(commandWords(null), null);
   assert.equal(systemWord("win32"), "Windows");
@@ -337,4 +336,15 @@ test("a module whose declarations failed is one line at the foot", () => {
                                                        { module: "tunnel", reason: null }] })),
                    ["notes: UNITS_FROM failed: boom; its static daemons and timers are listed",
                     "tunnel: hidden here; its static daemons and timers are listed"]);
+});
+
+test("times and schedules follow a shown zone and clock opposite to the process", () => {
+  const kolkata = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, times: timesFor({ zone: "Asia/Kolkata", clock: "12-hour" }),
+                    inMachineZone: false };
+  const fact = rowFact(of("running", "ok", { since: "2026-11-03T09:15:00Z" }), kolkata).fact;
+  assert.equal(fact, "running since 2:45 PM");
+  const timing = timingWords({ every: null, at: ["09:00", "17:30"], days: ["mon"] }, kolkata);
+  assert.equal(timing, "Mondays at 9:00 AM and 5:30 PM machine time");
+  assert.equal(timingWords({ every: null, at: ["17:30"], days: null }, WHEN), "daily at 17:30");
+  for (const text of [fact, timing]) noRawTimes(text, "12-hour");
 });

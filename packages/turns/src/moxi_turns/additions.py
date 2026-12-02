@@ -716,8 +716,10 @@ def codex_legacy_policy(env: Mapping[str, str]) -> tuple[str, ...]:
     missing or does not read gives none: the doctor warns only on what it can see."""
     import tomllib
     from pathlib import Path
+    from moxi import harnesses as harness_table
 
-    home = env.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    home = harness_table.own_dir("codex", env)
+    assert home is not None
     try:
         with open(Path(home) / "config.toml", "rb") as fh:
             data = tomllib.load(fh)

@@ -217,17 +217,16 @@ def _module_of(raw: str) -> str | None:
 
 
 def document(mount: Mount, mode: str | None = None, name: str | None = None) -> Static:
-    """The gateway's shell document: the desktop's, its root carrying `data-gateway`,
-    `data-gateway-acts` and, while acts aren't mounted, `data-gateway-reason`, as they stand
-    now, and its head linking the manifest."""
+    """The gateway's shell document: the desktop's, with its zone and clock, its root also
+    carrying `data-gateway`, `data-gateway-acts` and, while acts aren't mounted,
+    `data-gateway-reason`, as they stand now, and its head linking the manifest."""
     mode = config.theme_mode() if mode is None else mode
     name = config.theme_palette() if name is None else name
-    data = _document.body(mode, name)
-    root = _document.root(mode, name)
-    attributes = b' data-gateway="on" data-gateway-acts="%s"' % (b"on" if mount.mounted else b"off")
+    attributes = {**_document.time_attributes(), "data-gateway": "on",
+                  "data-gateway-acts": "on" if mount.mounted else "off"}
     if not mount.mounted and mount.reason:
-        attributes += b' data-gateway-reason="%s"' % mount.reason.encode("ascii")
-    data = data.replace(root, root[:-1] + attributes + b">", 1)
+        attributes["data-gateway-reason"] = mount.reason
+    data = _document.body(mode, name, attributes)
     data = data.replace(b"</head>", b'<link rel="manifest" href="/manifest.webmanifest">\n</head>', 1)
     return 200, _headers([("Content-Type", "text/html; charset=utf-8"),
                           ("Content-Length", str(len(data)))]), data

@@ -21,13 +21,14 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
 
 def test_show_json_gives_every_key_a_label(capsys):
     keys = show_json(capsys)
-    assert len(keys) == 13
+    assert len(keys) == 17
     assert all(key["label"] for key in keys.values())
     assert keys["snapshot.push"]["label"] == "Push snapshots to"
     assert keys["snapshot.timer"]["label"] == "Snapshot on a timer"
     assert keys["snapshot.push"]["line"] == "A git remote. Not set: no push."
     assert {name: key["unit"] for name, key in keys.items() if key["unit"]} == {
-        "max_mib": "MiB", "snapshot.interval_minutes": "minutes"}
+        "max_mib": "MiB", "snapshot.interval_minutes": "minutes",
+        "export.inline_files": "files"}
     guard = keys.pop("guard.home_paths")
     assert guard["common"] is True and guard["hurts"]["when"] == "off"
     assert guard["label"] == "Home-paths guard" and "nothing warns" in guard["line"]

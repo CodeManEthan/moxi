@@ -4,6 +4,7 @@ any process inside a live session, or one it can't place."""
 
 from __future__ import annotations
 
+import builtins
 import os
 import socket as sock
 import sys
@@ -236,12 +237,16 @@ def test_a_peer_whose_ancestor_cant_be_read_is_refused(console):
 # --------------------------------------------------------------------------- the walk
 
 class Table(ProcView):
-    def __init__(self, table):
+    def __init__(self, table, *, gone=()):
         super().__init__()
         self.table = table
+        self.gone_pids = set(gone)
 
     def stat(self, pid):
         return self.table.get(pid)
+
+    def gone(self, pid):
+        return pid in self.gone_pids
 
 
 def test_the_strict_walk_raises_on_a_process_it_cant_read_before_the_top():
@@ -253,6 +258,40 @@ def test_the_strict_walk_raises_on_a_process_it_cant_read_before_the_top():
     assert e.value.pid == 10
 
 
+def test_the_strict_walk_ends_at_a_gone_parent():
+    view = Table({30: (20, "30"), 20: (10, "20")}, gone={10})
+    files = [("k", [Root(99, "99", TREE)])]
+    assert sessions_of(30, files, view, strict=True) == []
+
+
+def test_the_strict_walk_finds_a_root_below_a_gone_parent():
+    view = Table({30: (20, "30"), 20: (10, "20")}, gone={10})
+    assert sessions_of(
+        30, [("k", [Root(20, "20", TREE)])], view, strict=True) == ["k"]
+
+
+def test_the_walk_stops_before_a_newer_process_reusing_the_parent_pid():
+    view = Table({30: (20, "30"), 20: (1, "31"), 1: (0, "1")})
+    files = [("k", [Root(20, "31", TREE)])]
+    assert list(view.ancestry(30, strict=True)) == [(30, "30")]
+    assert sessions_of(30, files, view, strict=True) == []
+
+
+def test_the_walk_continues_when_parent_and_child_start_times_equal():
+    view = Table({30: (20, "100"), 20: (1, "100"), 1: (0, "1")})
+    assert list(view.ancestry(30, strict=True)) == [(30, "100"), (20, "100"), (1, "1")]
+
+
+@pytest.mark.parametrize(
+    ("child_start", "parent_start"),
+    [("not-a-number", "20"), ("30", "not-a-number")],
+)
+def test_the_walk_continues_when_a_start_time_cannot_be_parsed(child_start, parent_start):
+    view = Table({30: (20, child_start), 20: (1, parent_start), 1: (0, "1")})
+    assert list(view.ancestry(30, strict=True)) == [
+        (30, child_start), (20, parent_start), (1, "1")]
+
+
 def test_the_strict_walk_ends_at_a_process_with_no_parent():
     view = Table({30: (20, "c"), 20: (1, "b"), 1: (0, "a")})
     assert sessions_of(30, [("k", [Root(99, "z", TREE)])], view, strict=True) == []
@@ -262,6 +301,73 @@ def test_the_strict_walk_ends_at_a_process_with_no_parent():
 def test_the_strict_walk_meets_a_root_before_an_unreadable_ancestor():
     view = Table({30: (20, "c"), 20: (10, "b")})
     assert sessions_of(30, [("k", [Root(20, "b", TREE)])], view, strict=True) == ["k"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "gone"),
+    [("NoSuchProcess", True), ("AccessDenied", False)],
+)
+def test_the_psutil_reader_distinguishes_gone_from_unreadable(monkeypatch, exc, gone):
+    import psutil
+
+    def process(pid):
+        raise getattr(psutil, exc)(pid)
+
+    monkeypatch.setattr(psutil, "Process", process)
+    read = PsutilView().read_stat(40)
+    assert read.value is None
+    assert read.gone is gone
+
+
+@pytest.mark.parametrize(("gone", "readable_parent"), [(True, False), (False, True)])
+def test_the_psutil_reader_needs_both_zombie_fields_to_call_it_gone(
+        monkeypatch, gone, readable_parent):
+    import psutil
+
+    class Zombie:
+        def ppid(self):
+            if readable_parent:
+                return 1
+            raise psutil.ZombieProcess(40)
+
+        def create_time(self):
+            raise psutil.ZombieProcess(40)
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: Zombie())
+    read = PsutilView().read_stat(40)
+    assert read.value is None
+    assert read.gone is gone
+
+
+@pytest.mark.parametrize(("kill_exc", "gone"),
+                         [(ProcessLookupError(), True), (PermissionError(), False)])
+def test_the_proc_reader_confirms_a_missing_real_pid_dir(monkeypatch, kill_exc, gone):
+    def missing(_path, *args, **kwargs):
+        raise FileNotFoundError
+
+    def check(_pid, _sig):
+        raise kill_exc
+
+    real_open = builtins.open
+
+    def open_stat(path, *args, **kwargs):
+        if str(path) == "/proc/40/stat":
+            raise FileNotFoundError
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", missing)
+    monkeypatch.setattr(os, "kill", check)
+    monkeypatch.setattr(builtins, "open", open_stat)
+    read = ProcView(root="/proc").read_stat(40)
+    assert read.gone is gone
+
+
+def test_the_proc_reader_keeps_tmp_dir_missing_behavior(tmp_path):
+    present = tmp_path / "40"
+    present.mkdir()
+    view = ProcView(root=str(tmp_path))
+    assert not view.read_stat(40).gone
+    assert view.read_stat(41).gone
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"),

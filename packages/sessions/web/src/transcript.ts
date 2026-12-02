@@ -27,7 +27,7 @@ import type { WindowAnswer } from "./feed.ts";
 import type { SessionAnswer } from "./list-feed.ts";
 import { dayWords, folderWords, lastSegment, LOCAL, rowName, sessionPath } from "./list.ts";
 import type { Zone } from "./list.ts";
-import { sessionLine } from "./opened.ts";
+import { boxResumeRoute, RESUME, sessionLine } from "./opened.ts";
 import { headerFields, HIDDEN } from "./views.ts";
 import type { FeedState, Field, Target } from "./views.ts";
 
@@ -63,6 +63,9 @@ export interface HeadView {
   /** The word that shows and hides the header's other facts. */
   details: string | null;
   refresh: string;
+  /** The link that opens Home's box on this session. Null for a subagent, and where
+   * launcher can't resume the session. */
+  box: { text: string; route: string } | null;
   /** The account's home folder, for wording a folder among the details. */
   home: string | null;
 }
@@ -73,9 +76,11 @@ export interface HeadView {
  * The name is never the session's id and never a title its harness made up: it is the
  * name the list gives the row. The second line names the harness by its id and the
  * model, then from the start to the last change, each with its day; a part that was not
- * read is left out.
+ * read is left out. `resumable` says launcher can resume the session, which draws the link
+ * into Home's box on it; a subagent has none.
  */
-export function headView(target: Target, feed: FeedState<SessionAnswer> | null, zone: Zone = LOCAL): HeadView {
+export function headView(target: Target, feed: FeedState<SessionAnswer> | null,
+                         { zone = LOCAL, resumable = false }: { zone?: Zone; resumable?: boolean } = {}): HeadView {
   const answer = feed?.value ?? null;
   const view: HeadView = {
     mode: "plain",
@@ -85,6 +90,7 @@ export function headView(target: Target, feed: FeedState<SessionAnswer> | null, 
     facts: null,
     details: null,
     refresh: REFRESH,
+    box: resumable && target.agent === null ? { text: RESUME, route: boxResumeRoute(target.session) } : null,
     home: answer?.home ?? null,
   };
   if (target.agent !== null || feed === null) return view;

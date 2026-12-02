@@ -4,7 +4,7 @@ Two surfaces render text comms did not write into a context comms does not own: 
 (`cards.py`, `moxi comms whois`) and a delivered message body (`adapters/claude_shim.py`,
 the digest a session reads as a turn). Both put somebody else's prose next to comms'
 own lines, and in both the reader is a model that has no structural way to tell the two
-apart. So both get the same three things, and they live here because a second copy of
+apart. So both get the same four things, and they live here because a second copy of
 them is a second thing to forget:
 
   * **A two-space INDENT on every body line.** This is the whole forgery defense, and it
@@ -18,6 +18,12 @@ them is a second thing to forget:
     surface owns its own closing line (`cards.FOOTER`, `claude_shim.end_line`); what is
     shared is that there is one, that it sits at column zero, and that every comms-
     authored line renders inside the envelope rather than after it.
+  * **One meaning of "line".** Every character a reader could take for a line break
+    breaks a line: those `str.splitlines` breaks on (`\n`, `\r\n` as one break, a lone
+    `\r`, U+000B, U+000C, U+001C to U+001E, U+0085) and the Unicode line and paragraph
+    separators, U+2028 and U+2029. `lines` is the one split; in a body each break starts a
+    new indented line, and `one_line` removes them from text that sits on a line of
+    comms' own. So no character of somebody else's text can start a line at column zero.
   * **A control- and format-character scrub.** Rendered text is not a terminal program
     and not a typographic trick. `Cc` takes the escape sequences and the C1 CSI; `Cf`
     takes the bidi overrides and isolates, the zero-widths and the BOM -- the characters
@@ -28,19 +34,24 @@ The pushed surface -- a body pasted unsolicited into a session that may be runni
 permissions bypassed -- needs this at least as much as the pull-only card surface does.
 Sharing the code is what keeps the two from drifting apart.
 
-This module imports nothing from the package (`unicodedata` and nothing else), which is
-what lets both a leaf reader and an adapter on the delivery path use it: `cards.py`'s
-import closure is a fence (`test_cards.py::test_only_the_cli_imports_the_card_reader`),
-and a shared helper that pulled anything behind it would have broken it.
+This module imports nothing from the package (`re`, `unicodedata` and nothing else),
+which is what lets both a leaf reader and an adapter on the delivery path use it:
+`cards.py`'s import closure is a fence
+(`test_cards.py::test_only_the_cli_imports_the_card_reader`), and a shared helper that
+pulled anything behind it would have broken it.
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
 #: Body lines sit here; comms' own lines sit at column zero. See the module docstring --
 #: this is the forgery defense, not decoration.
 INDENT = "  "
+
+#: Every line break `lines` splits on, `\r\n` matched as one break.
+BREAK = re.compile("\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 
 # Every C0 control character except the newline text is split on, plus DEL and the C1
 # range. C1 is here because U+009B is a single-character CSI on its own.
@@ -75,11 +86,25 @@ def indent(line: str) -> str:
     return f"{INDENT}{line}" if line.strip() else ""
 
 
-def body(text: str) -> list[str]:
-    """A whole untrusted body as the lines to render: scrubbed, indented, in order.
+def lines(text: str) -> list[str]:
+    """`text` split on every line break `BREAK` names, `\\r\\n` as one. Like
+    `str.split("\\n")`, and unlike `str.splitlines`, it keeps a trailing empty line
+    (`"a\\n"` gives `a` and an empty line), and an empty text gives one empty line."""
+    return BREAK.split(text)
 
-    `\\r` goes with the split so a CRLF body does not carry a stray return into the
-    render, and an empty body yields one empty line rather than nothing -- the envelope
-    stays two lines around a gap, never a frame line with a footer welded to it.
+
+def one_line(text: str) -> str:
+    """`text` for a line of comms' own: scrubbed, with every line break removed too, so
+    a name, room or audience that holds one can't split the line it sits on."""
+    return scrub(BREAK.sub("", text))
+
+
+def body(text: str) -> list[str]:
+    """A whole untrusted body as the lines to render: split on every line break
+    (`lines`), each line scrubbed and indented, in order.
+
+    A CRLF body splits as an LF one does, so no stray return reaches the render, and an
+    empty body yields one empty line rather than nothing -- the envelope stays two lines
+    around a gap, never a frame line with a footer welded to it.
     """
-    return [indent(scrub(line.rstrip("\r"))) for line in text.split("\n")]
+    return [indent(scrub(line)) for line in lines(text)]

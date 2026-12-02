@@ -1,15 +1,17 @@
-// The page's frame as the view places it: the first `Reading…`, the limits, the block
-// that stands in for everything else while nothing is counted, Cost, the foot and the dim
-// lines under it. Worked out with no DOM from the page's reads as they stand. Every
-// piece is the words the page shows, or null (or an empty list) when no read carries
-// its fact: the view places what it is given and decides nothing.
+// The page's frame as the view places it: the first `Reading…`, the tab strip with its
+// meter, the band above it, the block that stands in for everything else while nothing
+// is counted, Cost, the status line at the foot and the dim lines over it. Worked out with
+// no DOM from the page's reads as they stand. Every piece is the words the page shows, or
+// null (or an empty list) when no read carries its fact: the view places what it is given
+// and decides nothing.
 
 import { CAPTION, COST_DAYS, costRows, countWords, PRICES_LINK, sessionsRead, whyNotWhole } from "./cost-model.ts";
 import type { CostRow, Sum } from "./cost-model.ts";
-import { addDays, dayPart, isDay, LOCAL, whenWord } from "./days.ts";
+import { addDays, atWords, dayPart, isDay, seconds, spanShort, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
-import type { DayRow, IndexEvent, Lane, Limits, PassOutcome, Report, Status } from "./feed.ts";
-import { harnessName, inSentence, limitLabel, limitsModel } from "./limits-model.ts";
+import type { DayRow, IndexEvent, Lane, Limits, ModelRow, PassOutcome, Report, Status, Window } from "./feed.ts";
+import { SESSION_HARNESSES } from "./harnesses.ts";
+import { harnessName, inSentence, isMain, limitLabel, limitsModel, percentWords } from "./limits-model.ts";
 import type { LimitsModel } from "./limits-model.ts";
 
 /** One read as the frame takes it; a `Feed` is one. A failed read keeps its last value. */
@@ -45,13 +47,25 @@ export interface FrameFacts {
   pass: string | null;
   /** Today's dearest sessions, already worded (`most to planner $4.21`), or null. */
   most: string | null;
-  /** The sum of the range in force under its filters; null while no range is read. */
-  range: Sum | null;
+  /** The whole sum of the sessions the Sessions tab lists; null on another tab, while
+   * it lists the running sessions, and until its list is read. */
+  listed: Sum | null;
   others: OtherRead[];
   /** The address names nothing the page has. */
   unknownAddress: boolean;
   /** The page server's time, epoch seconds. */
   now: number;
+  /** The tab that is open, as `tabOf` names it. */
+  tab: string;
+  /** Whether the place filter and its tab are by folder: projects is not installed. */
+  folders: boolean;
+  /** The models with tokens and no price over the last 30 days; null until read. */
+  unpriced: string[] | null;
+  /** The minutes the recent pace is fitted over, from the leading window's readings;
+   * null until they are read. */
+  recentMinutes: number | null;
+  /** The open session tabs, labelled. */
+  sessionTabs: { key: string; label: string; title: string | null }[];
 }
 
 /** What shows in place of Cost and everything under it while nothing is counted. */
@@ -60,7 +74,7 @@ export interface Nothing {
   state: "empty" | "none";
   title: string;
   text: string;
-  /** `Read new sessions`; null while a pass runs and when the page cannot run one. */
+  /** `Read sessions now`; null while a pass runs and when the page cannot run one. */
   act: string | null;
   /** `Reading new sessions…`, in the act's place while a pass runs. */
   running: string | null;
@@ -104,6 +118,14 @@ export interface FootLine {
 export interface Frame {
   /** `Reading…`, until the first of the page's reads has answered. */
   reading: string | null;
+  strip: Strip;
+  /** The meter at the strip's right end; null on Overview and with no leading window. */
+  meter: StripMeter | null;
+  band: Band | null;
+  /** The fill line, whether or not the band holds it, for Overview's own line. */
+  fill: FillLine | null;
+  leading: Leading;
+  status: StatusLine | null;
   limits: LimitsModel;
   nothing: Nothing | null;
   cost: Cost | null;
@@ -121,12 +143,16 @@ export const COST = "Cost";
 export const READ_NEW = "Read new sessions";
 export const READING_NEW = "Reading new sessions…";
 export const NOTHING_COUNTED = "Nothing counted yet";
+export const NOT_READ_YET = "Usage hasn't read any sessions yet";
+export const READ_NOW = "Read sessions now";
 export const WHAT_USAGE_DOES = "Usage adds up what your sessions cost from the transcripts on this machine, "
   + "and shows your plan limits once a session has reported them.";
 export const INDEX_COMMAND = "moxi usage index";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const NO_SUCH_VIEW = "There is no such view here.";
+/** The foot line's start on Sessions when the sessions it lists have a total not whole. */
+export const LISTED_NOT_WHOLE = "These sessions' total is not whole";
 /** The reason a window carries when turns is not installed: said nowhere on the page. */
 export const NO_TURNS = "turns is not installed";
 /** How old the last pass may be when the page opens before the page asks for one, in s. */
@@ -179,7 +205,7 @@ function lastPass(status: Status | null, event: IndexEvent | null): number | nul
   return times.length ? Math.max(...times) : null;
 }
 
-const ORDER = ["claude", "codex", "opencode"];
+const ORDER = SESSION_HARNESSES;
 const place = (harness: string): number => (ORDER.indexOf(harness) + ORDER.length + 1) % (ORDER.length + 1);
 
 /** How many files each harness's lanes hold, for those that hold any: Claude, Codex,
@@ -192,6 +218,17 @@ export function filesByHarness(lanes: Lane[]): { harness: string; files: number 
   }
   return [...counts].filter(([, files]) => files > 0).map(([harness, files]) => ({ harness, files }))
     .sort((a, b) => place(a.harness) - place(b.harness) || (a.harness < b.harness ? -1 : 1));
+}
+
+/** What an index with no request says usage reads: `It reads the sessions Claude, Codex
+ * and OpenCode keep on this machine.`, naming the harnesses the status answer's lanes
+ * name, in the files' order. */
+export function readsWords(lanes: Lane[]): string {
+  const names = [...new Set(lanes.map((lane) => lane.harness ?? lane.lane))]
+    .sort((a, b) => place(a) - place(b) || (a < b ? -1 : 1)).map(harnessName);
+  if (names.length === 0) return "It reads the sessions kept on this machine.";
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `It reads the sessions ${list} ${names.length === 1 ? "keeps" : "keep"} on this machine.`;
 }
 
 /** `81 files: Claude 72, Codex 8, OpenCode 1`, or null with no file. */
@@ -267,6 +304,238 @@ function readLine(what: string, read: Read<unknown>): string | null {
   return why === null ? null : `${what} can't be read: ${why.replace(/\.$/, "")}.`;
 }
 
+// --- the leading window ----------------------------------------------------------------
+
+/** The plan windows' lengths a main limit is led by, in minutes. */
+export const FIVE_HOUR = 300;
+export const WEEK = 10_080;
+
+/** Whether a limits row is one the page leads with or lines under the head: a fresh
+ * 5-hour or 7-day window of its harness's main limit, with its percent, reset and
+ * reading time. Home's Usage row takes the same rows. */
+export function isTaken(row: Window): boolean {
+  return row.state === "fresh" && isMain(row) && (row.window_minutes === FIVE_HOUR || row.window_minutes === WEEK)
+    && row.used_percent !== null && seconds(row.resets_at) !== null && seconds(row.observed_at) !== null;
+}
+
+/** The window the page leads with, and the other main windows under it. */
+export interface Leading {
+  lead: Window | null;
+  /** The lead's harness's other window, then each other harness's, the harness read
+   * most recently first; in each harness the 7-day window before the 5-hour. */
+  others: Window[];
+}
+
+/**
+ * The leading window: the harness whose taken rows hold the newest reading leads, with
+ * its 7-day window when that is fresh, else its 5-hour. No harness is named first: a
+ * reading's time alone decides (when its figures were last reported), so whichever harness
+ * reported last leads. With no taken
+ * row there is none, and the page leads with cost.
+ */
+export function leading(limits: Limits | null): Leading {
+  const taken = (limits?.rows ?? []).filter(isTaken);
+  if (taken.length === 0) return { lead: null, others: [] };
+  const newest = new Map<string, number>();
+  for (const row of taken) {
+    const at = (seconds(row.seen_at) ?? seconds(row.observed_at)) as number;
+    newest.set(row.harness, Math.max(newest.get(row.harness) ?? -Infinity, at));
+  }
+  const harnesses = [...newest.keys()].sort((a, b) => (newest.get(b) as number) - (newest.get(a) as number));
+  const ordered = harnesses.flatMap((harness) => taken.filter((row) => row.harness === harness)
+    .sort((a, b) => (b.window_minutes ?? 0) - (a.window_minutes ?? 0)));
+  const [lead, ...others] = ordered;
+  return { lead, others };
+}
+
+/** A window as a sentence names it: `week` and `5-hour` for a main limit, else its
+ * label (`weekly Opus`). */
+export function windowWord(row: Pick<Window, "harness" | "limit_id" | "window_minutes" | "label">): string {
+  if (isMain(row) && row.window_minutes === WEEK) return "week";
+  if (isMain(row) && row.window_minutes === FIVE_HOUR) return "5-hour";
+  return inSentence(limitLabel(row));
+}
+
+/** What is left of a window, as the page says it: 100 less the used percent the page
+ * shows, which is rounded down, so the two always add to 100. */
+export function leftOf(used: number): number {
+  return 100 - Math.floor(Math.min(100, Math.max(0, used)));
+}
+
+/** The meter at the strip's right end: `Claude 38% left`, its bar, and `resets 11:00 PM`
+ * unless the window fills before then. */
+export interface StripMeter {
+  name: string;
+  left: string;
+  /** The used percent, rounded down, for the bar. */
+  value: number;
+  /** How much of the window's time has gone, 0 to 100; null when its start is not known. */
+  tick: number | null;
+  /** `warn` while the window fills before it resets. */
+  tone: "warn" | null;
+  resets: string | null;
+  /** The bar's accessible name. */
+  label: string;
+  /** `16 h 51 m to the reset`, for the meter's hover. */
+  title: string | null;
+}
+
+/** The narrowest page, in CSS px, whose strip holds the meter at its right end beside the
+ * five fixed tabs and `+ Open…`. */
+export const METER_BESIDE_MIN_PX = 880;
+
+/** Whether the meter sits at the strip's right end on a page `width` px wide; on a
+ * narrower page it takes a line under the strip, so the tabs keep the strip's width. */
+export function meterBeside(width: number): boolean {
+  return width >= METER_BESIDE_MIN_PX;
+}
+
+export function stripMeter(lead: Window | null, now: number, today: string | null, clock: Clock ): StripMeter | null {
+  if (lead === null || lead.used_percent === null) return null;
+  const used = Math.floor(Math.min(100, Math.max(0, lead.used_percent)));
+  const resets = seconds(lead.resets_at);
+  const opened = seconds(lead.opened);
+  const full = seconds(lead.full_at);
+  const early = full !== null && resets !== null && full < resets;
+  const tick = opened !== null && resets !== null && resets > opened
+    ? Math.floor(Math.min(100, Math.max(0, 100 * (now - opened) / (resets - opened)))) : null;
+  const name = harnessName(lead.harness);
+  const left = `${percentWords(100 - used)} left`;
+  return {
+    name, left, value: used, tick, tone: early ? "warn" : null,
+    resets: early || resets === null ? null : `resets ${whenWord(resets, today, clock)}`,
+    label: `${name} ${left} of the ${windowWord(lead)}${tick === null ? "" : `, ${tick}% of the window gone`}`,
+    title: resets === null ? null : `${spanShort(resets - now)} to the reset`,
+  };
+}
+
+/** The recent pace as a sentence names it, from the minutes it is fitted over: `the last
+ * hour's` at 60, else `the last 45 minutes'`. */
+export function recentWords(minutes: number): string {
+  return minutes === 60 ? "the last hour's" : `the last ${minutes} minutes'`;
+}
+
+/** The fill line: the window that fills soonest before it resets, among the fresh
+ * windows the limits answer holds. */
+export interface FillLine {
+  /** `Claude's week fills at 6:20 PM`. */
+  lead: string;
+  /** ` at the last hour's pace, 4 h 40 m before the 11:00 PM reset`. */
+  rest: string;
+  text: string;
+  key: string;
+}
+
+export function fillLine(limits: Limits | null, recentMinutes: number | null, today: string | null,
+                         clock: Clock ): FillLine | null {
+  const early = (limits?.rows ?? []).filter((row) => row.state === "fresh").map((row) => ({
+    row, full: seconds(row.full_at), resets: seconds(row.resets_at),
+  })).filter((item): item is { row: Window; full: number; resets: number } =>
+    item.full !== null && item.resets !== null && item.full < item.resets)
+    .sort((a, b) => a.full - b.full);
+  if (early.length === 0) return null;
+  const { row, full, resets } = early[0];
+  const lead = `${harnessName(row.harness)}'s ${windowWord(row)} fills ${atWords(full, today, clock)}`;
+  const pace = recentMinutes === null ? "" : ` at ${recentWords(recentMinutes)} pace`;
+  const reset = dayPart(resets, today, clock);
+  const rest = `${pace}, ${spanShort(resets - full)} before the ${reset === null ? "" : `${reset} `}${clock.clock(resets)} reset`;
+  return { lead, rest, text: `${lead}${rest}`, key: `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}` };
+}
+
+/** The band above the strip: one line at a time, what went wrong with the index first,
+ * then the fill line. */
+export interface Band {
+  kind: "index" | "fill";
+  /** What the line stands for: the index's trouble (`pass`, `index`, `lane:<lane>`,
+   * `held`) or the window that fills (`<harness>/<limit_id>/<minutes>`). */
+  key: string;
+  /** The trouble's own words, as a dim line would have said it; null on the fill line. */
+  source: string | null;
+  /** The line's heavy start. */
+  lead: string;
+  rest: string | null;
+  /** `Read again` on the index line; `See the pace` on the fill line, on every tab
+   * but Overview. */
+  act: string | null;
+}
+
+export const READ_AGAIN = "Read again";
+export const SEE_PACE = "See the pace";
+export const STILL_CURRENT = "The plan limits are still current.";
+
+/** The status line at the foot of every tab. */
+export interface StatusLine {
+  /** `Sessions read today 6:08 AM, 15,452 files`, or `Reading new sessions…`; null when
+   * neither a pass nor a file is known. */
+  read: string | null;
+  /** Each harness's files, for the read's hover: `15,452 files: Claude 14,757, Codex 695`. */
+  files: string | null;
+  running: boolean;
+  lastPass: number | null;
+  act: string | null;
+  prices: string;
+  keys: string;
+}
+
+export const PRICES_WORDS = "Costs are API list prices, not a bill";
+export const KEYS_WORDS = "1–5 views, / open a session, w close tab";
+
+/** One tab of the strip. */
+export interface Tab {
+  key: string;
+  label: string;
+  /** The accessible name where it differs from the label: `Prices, one model has no
+   * price`. */
+  name: string | null;
+  /** `Prices ●`'s mark. */
+  mark: boolean;
+  closable: boolean;
+  /** The hover: a session's full name and start. */
+  title: string | null;
+}
+
+/** The tab strip: the fixed tabs (Overview alone while nothing is counted), then the
+ * open session tabs, then whether `+ Open…` is drawn. */
+export interface Strip {
+  tabs: Tab[];
+  open: string | null;
+}
+
+export const OPEN_SESSION = "+ Open…";
+const FIXED_LABELS: Record<string, string> = {
+  overview: "Overview", windows: "Windows", sessions: "Sessions", projects: "Projects", prices: "Prices",
+};
+
+/** The fixed tabs as the install has them, and the session tabs after. */
+export function stripModel(input: { folders: boolean; unpriced: string[] | null; counted: boolean;
+                                    sessions: { key: string; label: string; title: string | null }[] }): Strip {
+  const fixed: Tab[] = Object.entries(FIXED_LABELS).map(([key, label]) => {
+    const words = key === "projects" && input.folders ? "Folders" : label;
+    const missing = key === "prices" ? (input.unpriced ?? []).length : 0;
+    return {
+      key, label: words, mark: missing > 0, closable: false, title: null,
+      name: missing === 0 ? null : `${words}, ${missing === 1 ? "one model has" : `${missing} models have`} no price`,
+    };
+  });
+  if (!input.counted) return { tabs: fixed.slice(0, 1), open: null };
+  return {
+    tabs: [...fixed, ...input.sessions.map((tab) => ({ key: tab.key, label: tab.label, name: null, mark: false,
+                                                       closable: true, title: tab.title }))],
+    open: OPEN_SESSION,
+  };
+}
+
+/** The models with tokens and no price over the last 30 days, which `Prices ●` stands
+ * for: the path of their read. */
+export function unpricedPath(today: string): string {
+  return `api/models?since=${addDays(today, -29) ?? today}&until=${today}`;
+}
+
+/** The models of a models answer that have no price; null while it has not answered. */
+export function unpricedOf(report: Report<ModelRow> | null): string[] | null {
+  return report === null ? null : report.unpriced_models;
+}
+
 /**
  * The frame at `facts.now`.
  *
@@ -278,7 +547,7 @@ function readLine(what: string, read: Read<unknown>): string | null {
  * - A status that cannot be read hides nothing: Cost and the pieces under it are drawn
  *   from their own reads, and a line says the status could not be read.
  */
-export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
+export function frameModel(facts: FrameFacts, clock: Clock ): Frame {
   const { limits, status, daily, event, now } = facts;
   const state = status.value;
   const today = newestDay(limits.value?.today, state?.today, daily.value?.today);
@@ -295,9 +564,9 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
   } else if (empty) {
     const day = last === null ? null : dayPart(last, today, clock);
     const looked = last === null ? ""
-      : ` It found no sessions when it last looked, ${day === null ? "" : `${day} `}at ${clock.time(last)}.`;
-    nothing = { state: "empty", title: NOTHING_COUNTED, text: `${WHAT_USAGE_DOES}${looked}`,
-                act: running ? null : READ_NEW, running: running ? READING_NEW : null, command: null };
+      : ` It found no sessions when it last looked, ${day === null ? "" : `${day} `}at ${clock.clock(last)}.`;
+    nothing = { state: "empty", title: NOT_READ_YET, text: `${readsWords(state.lanes)}${looked}`,
+                act: running ? null : READ_NOW, running: running ? READING_NEW : null, command: null };
   }
 
   const rows = up ? costRows(daily.value) : [];
@@ -305,22 +574,52 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
     : { label: COST, rows, most: facts.most, caption: CAPTION, prices: PRICES_LINK, read: sessionsRead(last, today, clock) };
 
   let foot: Foot | null = null;
+  let statusLine: StatusLine | null = null;
   if (up && state !== null) {
     const files = filesWords(state.lanes);
     const lead = running ? READING_NEW : last === null ? null : `Sessions read ${whenWord(last, today, clock)}`;
     const parts = [lead, files].filter((part): part is string => part !== null);
     foot = { line: parts.length ? parts.join(" · ") : null, running, lastPass: last, act: running ? null : READ_NEW };
+    const held = state.lanes.reduce((total, lane) => total + lane.files, 0);
+    const count = held > 0 ? countWords(held, "file") : null;
+    const read = running ? READING_NEW : last === null ? count
+      : `Sessions read ${whenWord(last, today, clock, true)}${count === null ? "" : `, ${count}`}`;
+    statusLine = { read, files, running, lastPass: last, act: running ? null : READ_NEW, prices: PRICES_WORDS,
+               keys: KEYS_WORDS };
   }
 
-  const lines: FootLine[] = [];
-  if (state !== null && !none) {
-    lines.push(...laneLines(state));
-    const held = heldLine(state);
-    if (held !== null) lines.push(held);
+  // What went wrong with the index: a pass the page asked for that did not start, what
+  // the last pass left to say, a lane not read, files held back. The first rises into
+  // the band; the rest stay dim lines.
+  const troubles: FootLine[] = [];
+  const ended = event !== null && !event.running && event.note ? event.note : state?.index.note ?? null;
+  const note = none || ended === null || /^no pass ran first/.test(ended) ? null : ended;
+  if (facts.pass !== null && facts.pass !== note && !(none && /moxi usage index/.test(facts.pass))) {
+    troubles.push({ key: "pass", text: facts.pass });
   }
-  if (up && facts.range !== null) {
-    const why = whyNotWhole(facts.range);
-    if (why !== null) lines.push({ key: "range", text: `This range's total is not whole: ${why}` });
+  if (note !== null) troubles.push({ key: "index", text: note });
+  if (state !== null && !none) {
+    troubles.push(...laneLines(state));
+    const held = heldLine(state);
+    if (held !== null) troubles.push(held);
+  }
+  const lead = leading(limits.value);
+  const fill = fillLine(limits.value, facts.recentMinutes, today, clock);
+  const fresh = (limits.value?.rows ?? []).some((row) => row.state === "fresh");
+  const first = troubles[0];
+  const sentence = (text: string): string => /[.!?]$/.test(text) ? text : `${text}.`;
+  const band: Band | null = first !== undefined
+    ? { kind: "index", key: first.key, source: first.text,
+        lead: sentence(first.text.charAt(0).toUpperCase() + first.text.slice(1)),
+        rest: fresh ? STILL_CURRENT : null, act: running || none ? null : READ_AGAIN }
+    : fill === null ? null
+      : { kind: "fill", key: fill.key, source: null, lead: fill.lead, rest: fill.rest,
+          act: facts.tab === "overview" ? null : SEE_PACE };
+
+  const lines: FootLine[] = troubles.slice(1);
+  if (up && facts.tab === "sessions" && facts.listed !== null) {
+    const why = whyNotWhole(facts.listed);
+    if (why !== null) lines.push({ key: "listed", text: `${LISTED_NOT_WHOLE}: ${why}` });
   }
   (limits.value?.notes ?? []).forEach((note, i) => lines.push({ key: `note:${i}`, text: note }));
   lines.push(...windowLines(limits.value, state));
@@ -334,17 +633,17 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
     const text = report && (none || state === null && status.loading) ? null : readLine(what, read);
     if (text !== null) lines.push({ key: `read:${i}`, text });
   });
-  // What a pass that ended left to say, and the pass the page asked for that did not start.
-  const ended = event !== null && !event.running && event.note ? event.note : state?.index.note ?? null;
-  const note = none || ended === null || /^no pass ran first/.test(ended) ? null : ended;
-  if (note !== null) lines.push({ key: "index", text: note });
-  if (facts.pass !== null && facts.pass !== note && !(none && /moxi usage index/.test(facts.pass))) {
-    lines.push({ key: "pass", text: facts.pass });
-  }
   if (facts.unknownAddress) lines.push({ key: "address", text: NO_SUCH_VIEW });
 
   return {
     reading: limits.loading && status.loading && daily.loading ? READING : null,
+    strip: stripModel({ folders: facts.folders, unpriced: facts.unpriced, counted: nothing === null,
+                        sessions: facts.sessionTabs }),
+    meter: facts.tab === "overview" || nothing !== null ? null : stripMeter(lead.lead, now, today, clock),
+    band,
+    fill,
+    leading: lead,
+    status: statusLine,
     limits: limitsModel(limits.value, now, clock),
     nothing,
     cost,
@@ -353,4 +652,60 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
     lines,
     today,
   };
+}
+
+// --- + Open… ---------------------------------------------------------------------------
+
+/** One session `+ Open…` offers. */
+export interface FinderItem {
+  harness: string;
+  session: string;
+  name: string;
+  /** `running`, or the session's cost. */
+  note: string | null;
+}
+
+export const FINDER_TITLE = "Open a session as a tab";
+export const FINDER_FIND = "Name, folder or project";
+export const FINDER_FOOT = "Enter opens the first. Running ones first, then this window's dearest.";
+export const FINDER_FOOT_DAYS = "Enter opens the first. Running ones first, then the last 7 days' dearest.";
+export const FINDER_NONE = "No session matches.";
+/** How many sessions `+ Open…` lists. */
+export const FINDER_TOP = 12;
+/** The fewest characters a search takes, as `/api/sessions`' `q` does. */
+export const FIND_MIN = 2;
+
+/** The read `+ Open…` lists from: the dearest sessions since the leading window opened
+ * (`opened`, ISO 8601), else over the last 7 days; with a search of two characters or
+ * more, the sessions of the last 90 days whose name, folder or project holds it. */
+export function finderPath(opened: string | null, today: string, find: string): string {
+  const text = find.trim();
+  const keys: [string, string][] = text.length >= FIND_MIN
+    ? [["since", addDays(today, -89) ?? today], ["q", text]]
+    : [["since", opened ?? addDays(today, -6) ?? today]];
+  keys.push(["top", String(FINDER_TOP)]);
+  return `api/sessions?${new URLSearchParams(keys).toString()}`;
+}
+
+/** What `+ Open…` lists: the running sessions whose name holds the search, then the
+ * read's sessions not already listed, each once. */
+export function finderItems(running: { harness: string; session: string; name: string }[],
+                            rows: { harness: string; session: string; name: string; cost: string | null }[],
+                            find: string): FinderItem[] {
+  const text = find.trim().toLowerCase();
+  const seen = new Set<string>();
+  const out: FinderItem[] = [];
+  for (const one of running) {
+    const key = `${one.harness}/${one.session}`;
+    if (seen.has(key) || (text !== "" && !one.name.toLowerCase().includes(text))) continue;
+    seen.add(key);
+    out.push({ harness: one.harness, session: one.session, name: one.name, note: "running" });
+  }
+  for (const row of rows) {
+    const key = `${row.harness}/${row.session}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ harness: row.harness, session: row.session, name: row.name, note: row.cost });
+  }
+  return out;
 }

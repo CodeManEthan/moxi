@@ -9,10 +9,12 @@ A question lives in one log. Two calls carry one to the other log of the same pr
 
 **What is carried.** The sentence, where it came from, who asked it and when, the
 operator's pointer when the question is the operator's own, the options it offers and the keys
-retired from it, the answers prepared for it, and its state as it reads now: open, or parked. A parked question that
+retired from it, the answers prepared for it, a mark that the operator answered it or
+replied in a way that may answer it, the messages that put it, and its state as it
+reads now: open, or parked. A parked question that
 waits for another round still waits for it; a wait for a stage of the round it leaves
 is not carried, since the stage is not one of the log it arrives in. A ruled or
-withdrawn question is not moved.
+withdrawn question is not moved. An answered question stays answered where it arrives.
 
 **What it holds up afterwards.** On the project's list, nothing: the record keeps, as
 `held`, what it held up in the round it left. In a round, every stage unless the
@@ -371,7 +373,25 @@ def _arrival(question: state.Question, held: state.State, *, new_id: str, source
         fields["until"] = question.until
     if held_up is not None:
         fields["held"] = questions.stored(held_up)
+    answered = _kept_mark(question.answered)
+    if answered is not None:
+        fields["answered"] = answered
+    elif (replied := _kept_mark(question.replied)) is not None:
+        fields["replied"] = replied
+    if question.put:
+        fields["put"] = list(question.put)
     return fields
+
+
+def _kept_mark(mark: state.Mark | None) -> dict[str, object] | None:
+    """A mark as the arrival event carries it, or None when the question has none."""
+    if mark is None:
+        return None
+    kept: dict[str, object] = {"record": mark.record, "told": mark.told,
+                               "by": mark.by, "at": mark.at}
+    if mark.words is not None:
+        kept["words"] = mark.words
+    return kept
 
 
 def _carry(home: folders.Home, slug: str, question_id: str, *, into_round: bool,

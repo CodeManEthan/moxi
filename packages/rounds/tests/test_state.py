@@ -559,58 +559,21 @@ def test_a_question_read_without_a_ruling_is_as_if_that_ruling_was_never_made():
     assert found.questions == [question]
 
 
-# -- rulings marked as shown -------------------------------------------------------------
+# -- old showing records ----------------------------------------------------------------
 
-def test_a_mark_makes_the_rulings_it_names_shown_and_changes_nothing_else():
+def test_an_old_showing_event_changes_nothing_and_stays_in_the_history():
     recorded = [opened(),
                 event(2, "ruling.recorded", id="C1", kind="substance", text="One."),
                 event(3, "ruling.recorded", id="C2", kind="substance", text="Two."),
                 event(4, "ruling.recorded", id="C3", kind="substance", text="Three.")]
     before = state.fold(recorded)
-    mark = event(5, "ruling.shown", ids=["C1", "C3", "C9"], record="comms:20")
+    old = event(5, "ruling.shown", ids=["C1", "C3"], record="comms:20")
 
-    after = state.fold([*recorded, mark])
+    after = state.fold([*recorded, old])
 
-    assert [one.shown for one in after.rulings] == ["comms:20", None, "comms:20"]
-    assert [dataclasses.replace(one, shown=None) for one in after.rulings] == (
-        before.rulings)
-    assert dataclasses.replace(after, rulings=before.rulings,
-                               history=before.history) == before
-
-
-def test_the_first_mark_of_a_ruling_is_the_one_kept():
-    found = state.fold([
-        opened(), event(2, "ruling.recorded", id="C1", kind="substance", text="One."),
-        event(3, "ruling.shown", ids=["C1"], record="comms:20"),
-        event(4, "ruling.shown", ids=["C1"], record="comms:30")])
-
-    assert found.rulings[0].shown == "comms:20"
-
-
-@pytest.mark.parametrize("fields", [
-    {"ids": ["C1"]}, {"ids": ["C1"], "record": ""}, {"ids": ["C1"], "record": 20},
-    {"record": "comms:20"}, {"ids": "C1", "record": "comms:20"}])
-def test_only_a_pointer_and_a_list_of_ids_make_a_mark(fields):
-    found = state.fold([
-        opened(), event(2, "ruling.recorded", id="C1", kind="substance", text="One."),
-        event(3, "ruling.shown", **fields)])
-
-    assert found.rulings[0].shown is None
-
-
-def test_a_mark_outlasts_the_replacing_and_the_taking_back_of_its_ruling():
-    found = state.fold([
-        opened(), event(2, "ruling.recorded", id="C1", kind="substance", text="One."),
-        event(3, "ruling.shown", ids=["C1"], record="comms:20"),
-        event(4, "ruling.recorded", id="C2", kind="substance", text="Two.",
-              supersedes="C1"),
-        event(5, "ruling.recorded", id="C3", kind="process", rules="revoke:C2",
-              revokes="C2")])
-
-    assert [(one.id, one.shown, one.replaced_by, one.revoked_by)
-            for one in found.rulings] == [
-        ("C1", "comms:20", "C2", None), ("C2", None, None, "C3"),
-        ("C3", None, None, None)]
+    assert after.rulings == before.rulings
+    assert dataclasses.replace(after, history=before.history) == before
+    assert after.history[-1] == old
 
 
 # -- the flow a round follows, and the skips that stand ----------------------------------

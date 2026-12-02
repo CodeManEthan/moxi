@@ -92,8 +92,13 @@ def test_each_launch_answers_the_first_kind_that_holds(conn, preset_kind, projec
     assert kind in api.KINDS
 
 
-def test_the_kinds_are_five_and_fork_comes_first():
-    assert api.KINDS == ("fork", "scratch", "seat", "project", "one-off")
+def test_a_fresh_child_launch_reads_child(conn):
+    launch(conn, child_of="parent-session", child="sub", lifetime="until-report")
+    assert api.launch_kind(CLAUDE_ID) == "child"
+
+
+def test_the_kinds_are_six_and_fork_comes_first():
+    assert api.KINDS == ("fork", "child", "scratch", "seat", "project", "one-off")
 
 
 def test_a_row_made_before_the_place_rows_were_recorded_reads_by_its_columns(conn):
@@ -244,10 +249,9 @@ def test_the_launcher_offers_interface_1_with_the_kind_read(conn):
     try:
         found = modules.load("launcher", interface=1)
         assert found.state == modules.PRESENT, found.reason
-        assert found.interfaces == frozenset({1, 2, 3, 4})
+        assert found.interfaces == frozenset({1, 2, 3, 4, 5})
         assert found.api.launch_kind(CLAUDE_ID) == "scratch"
         assert found.api.launch_kinds([CLAUDE_ID]) == {CLAUDE_ID: "scratch"}
-        assert modules.load("launcher", interface=5).state == modules.BROKEN
+        assert modules.load("launcher", interface=6).state == modules.BROKEN
     finally:
         modules.reset()
-

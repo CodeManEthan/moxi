@@ -58,11 +58,11 @@ def conn():
 
 
 def parked(conn, rid, sid, slot, *, harness="claude", identity_name=None, posture="",
-           env=None):
+           env=None, **more):
     store.insert(conn, request_id=rid, by="ann", harness=harness, target="slot",
                  cwd="/tmp", values={"posture": posture} if posture else {},
                  argv=[harness], env=env or {}, posture=posture,
-                 session_id=sid, slot=str(slot), identity=identity_name)
+                 session_id=sid, slot=str(slot), identity=identity_name, **more)
     store.set_state(conn, rid, "ready")
     return store.add_entry(conn, park_id="p1", kind="park", by="ann", slot=slot,
                            request_id=rid, session_id=sid, harness=harness,
@@ -197,6 +197,19 @@ def test_restore_drops_a_recalls_fork_and_releases_its_slot(conn, rig):
     assert now.state == "dropped" and now.detail.startswith(restore.RECALL_FORK)
     assert rig.slot(5)["hold"] is None
     assert result.exit_code == 0, result.lines
+    assert result.lines[-1] == "restored 1 of 1 parked session"
+
+
+def test_restore_drops_a_child_session_and_releases_its_slot(conn, rig):
+    parked(conn, "r3", SID3, 3)
+    kid = parked(conn, "c5", SID5, 5, child_of=SID3, child="sub")
+    rig.plan(slots={"3": reserved("missing", "r3"), "5": reserved("ended", "c5")})
+    launch = Launch()
+    result = go(conn, launch=launch)
+    assert [r.resume_of for r in launch.requests] == ["r3"]
+    now = store.get_entry(conn, kid.entry_id)
+    assert now.state == "dropped" and now.detail.startswith(restore.CHILD)
+    assert rig.slot(5)["hold"] is None
     assert result.lines[-1] == "restored 1 of 1 parked session"
 
 

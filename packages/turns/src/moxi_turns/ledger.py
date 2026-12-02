@@ -57,6 +57,8 @@ class Turn:
     outcome: str | None = None
     #: The turn's final text as the harness gave it at its end, or None where it gave none.
     answer: str | None = None
+    #: The harness's error for this turn, or None where it gave none.
+    error: str | None = None
     #: The turn's events wait for a decision about which delivery, if any, it took:
     #: the ledger has it open or ended, `watch()` has not seen it yet.
     held: bool = False

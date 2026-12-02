@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+from moxi import paths as core_paths
 from moxi_sessions import doctor, retention as kept, setup
 from moxi_sessions.api import retention
 
@@ -17,6 +18,8 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "own-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    if core_paths._WINDOWS:
+        monkeypatch.setenv("USERPROFILE", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -42,6 +45,7 @@ def codex_config(home, text: str) -> str:
 
 def test_one_answer_per_harness_in_order(home):
     assert [item.harness for item in retention()] == ["claude", "codex", "opencode"]
+    assert "except an ended Claude Code shell's kept output tail" in kept.HEAD
 
 
 # --- Claude Code ---------------------------------------------------------------------------

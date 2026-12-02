@@ -24,11 +24,12 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { api, readLater } from "/m/ui/client.js";
+import { api, readLater, times } from "/m/ui/client.js";
+import type { SwitchChange } from "/m/ui/client.js";
 
 import type { Projects } from "./feed.ts";
 import {
-  addBody, adoptKind, answerNow, DAYS, emptyForm, fullPathHint, GO, KIND_WORDS, kindToAsk, moreLine, onOffSays,
+  addBody, adoptKind, answerNow, atLabel, DAYS, emptyForm, fullPathHint, GO, KIND_WORDS, kindToAsk, moreLine, onOffSays,
   PANEL_TITLE, parseUnit, turnOnSays, UNIT_WAIT_MS, unitRoute, unitSays, WAYS, WRAPS_SAYS,
 } from "./panel-model.ts";
 import type { AddForm, Asked, Way } from "./panel-model.ts";
@@ -77,13 +78,8 @@ const STYLES = css`
             font-size: 13px; pointer-events: none; }
   .hint { margin-top: 5px; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
   .hint b { font-weight: 400; color: var(--moxi-text); }
-  /* A choice of two or three, the one taken outlined. */
-  .tri { display: flex; flex-wrap: wrap; margin: 2px 0 2px -7px; font-size: 13px; line-height: 1; }
-  .tri button { padding: 5px 7px; border: 1px solid transparent; border-radius: 6px; background: none;
-                color: var(--moxi-text-dim); }
-  .tri button[aria-checked="true"] { color: var(--moxi-text);
-                                     border-color: var(--moxi-border-strong); }
-  .tri button:hover:not(:disabled) { color: var(--moxi-text); }
+  /* A choice of two or three, its segments' padding hung into the margin. */
+  .tri { display: flex; margin: 2px 0 2px -7px; }
   .way { margin-bottom: 4px; }
   .trow { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; }
   .trow .d { display: block; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; }
@@ -124,6 +120,7 @@ export class ServicesPanel extends LitElement {
     said: { attribute: false },
     projects: { attribute: false },
     withProjects: { attribute: false },
+    inMachineZone: { attribute: false },
   };
 
   /** The way the address names. */
@@ -136,6 +133,8 @@ export class ServicesPanel extends LitElement {
   projects: { value: Projects | null; failure: string | null } | null = null;
   /** Whether projects is installed, so the panel asks for one. */
   withProjects = false;
+  /** Whether times are shown in the machine's own zone, which a schedule runs in. */
+  inMachineZone = true;
 
   #form: AddForm = emptyForm();
   #more = false;
@@ -239,7 +238,7 @@ export class ServicesPanel extends LitElement {
   #submit = (event: Event): void => {
     event.preventDefault();
     if (this.busy) return;
-    const built = addBody(this.#form, answerNow(this.#asked, this.#form), this.#asks);
+    const built = addBody(this.#form, answerNow(this.#asked, this.#form), this.#asks, times);
     this.dispatchEvent(new CustomEvent(PANEL_SEND, { detail: built }));
   };
 
@@ -264,12 +263,12 @@ export class ServicesPanel extends LitElement {
     </aside>`;
   }
 
-  /** A choice of two or three as a row of radio buttons, the one taken outlined. */
+  /** A choice of two or three as the kit's segmented switch. */
   #choice(name: string, label: string, options: { value: string; label: string }[], value: string,
           pick: (value: string) => void) {
-    return html`<div class="tri ${name}" role="radiogroup" aria-label=${label} data-choice=${name}>${options.map((option) =>
-      html`<button type="button" role="radio" aria-checked=${option.value === value ? "true" : "false"}
-        data-value=${option.value} ?disabled=${this.busy} @click=${() => pick(option.value)}>${option.label}</button>`)}</div>`;
+    return html`<moxi-ui-switch class="tri ${name}" label=${label} data-choice=${name} value=${value} ?disabled=${this.busy}
+      @moxi-switch-change=${(event: CustomEvent<SwitchChange>) => pick(event.detail.value)}>${options.map((option) =>
+      html`<moxi-ui-segment value=${option.value}>${option.label}</moxi-ui-segment>`)}</moxi-ui-switch>`;
   }
 
   #input(name: Text, label: string, form: AddForm, mono = false) {
@@ -301,7 +300,7 @@ export class ServicesPanel extends LitElement {
     return html`${this.#choice("schedule", "Schedule", [{ value: "every", label: "every" }, { value: "at", label: "at times" }],
         form.schedule, (schedule) => this.#set({ schedule: schedule as AddForm["schedule"] }))}
       ${form.schedule === "every" ? this.#input("every", "Every, such as 5m or 2h", form)
-        : html`${this.#input("at", "At, 24-hour times such as 09:00, 17:30", form)}
+        : html`${this.#input("at", atLabel(times, this.inMachineZone), form)}
           <p class="f">Days (none for every day)</p>
           <div class="days" role="group" aria-label="Days">${DAYS.map((day) => html`<label><input type="checkbox" name="days"
             value=${day} ?disabled=${this.busy} .checked=${live(form.days.includes(day))}

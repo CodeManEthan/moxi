@@ -69,9 +69,12 @@ def style(locator, name: str) -> str:
 
 def check_words(page, route: str) -> None:
     """The turns at `route` say which result failed and which message is an error, in
-    words that are heavier than, and the colour of, an ordinary message's text."""
+    words that are heavier than, and the colour of, an ordinary message's text. A
+    subagent's route reads its turns in the session page's reading pane."""
     page.goto(f"/m/sessions/{route}")
     panel = page.locator(PANEL)
+    if route.count("/") == 2:
+        panel = panel.locator("moxi-sessions-pane")
     records = panel.locator('ol[data-part="records"]')
     expect(panel.locator('section[data-part="window"]')).to_have_attribute("data-state", "up")
     expect(records.locator(WORD)).to_have_text(["Failed", "Error"])

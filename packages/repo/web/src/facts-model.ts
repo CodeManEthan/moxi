@@ -17,11 +17,12 @@
 // A repo with any of the first three is broken. An answer whose `state` isn't `up`, and a
 // failed read, report nothing (null). A repo belongs to the project its `project` names.
 
+import type { Times } from "/m/ui/client.js";
+
 import { encodeName } from "./frame-model.ts";
 import type { RecordRow, RepoRow, Repos } from "./feed.ts";
 import { runOrder, shownNames } from "./rows-model.ts";
-import { firstLine, homeForm, LOCAL, recordSeconds, whenWord } from "./words.ts";
-import type { Clock } from "./words.ts";
+import { firstLine, homeForm, recordSeconds, whenWord } from "./words.ts";
 
 /** The event a facts component dispatches, with its report as the `detail`. */
 export const FACTS_EVENT = "moxi-project-facts";
@@ -124,7 +125,7 @@ interface Said {
 }
 
 /** The repo's lines by the table above, the broken ones first, each in repo's order. */
-export function repoSaid(repo: RepoRow, today: string | null, clock: Clock = LOCAL): Said[] {
+export function repoSaid(repo: RepoRow, today: string | null, times: Times): Said[] {
   const broke: Said[] = [];
   const said: Said[] = [];
   for (const problem of repo.problems) {
@@ -138,7 +139,7 @@ export function repoSaid(repo: RepoRow, today: string | null, clock: Clock = LOC
     const text = clip(firstLine(record.text));
     if (recordWeight(record, repo) === "broke") {
       const at = recordSeconds(record.at);
-      const lead = at === null ? BROKE : `${BROKE} at ${whenWord(at, today, clock)}`;
+      const lead = at === null ? BROKE : `${BROKE} at ${whenWord(at, today, times)}`;
       broke.push({ parts: [{ text: lead, heavy: true }, { text }], broke: true, at });
     } else {
       said.push({ parts: [{ text }], broke: false, at: null });
@@ -200,7 +201,7 @@ export function projectRoute(key: string): string {
  * repo's folder.
  */
 export function factsReport(value: Repos | null, given: readonly Given[], open: string | null,
-                            { clock = LOCAL }: { clock?: Clock } = {}): Report | null {
+                            { times }: { times: Times }): Report | null {
   if (value === null || value.state !== "up") return null;
   const keys = new Set(given.map((project) => project.key));
   const by = new Map<string, RepoRow[]>();
@@ -211,12 +212,12 @@ export function factsReport(value: Repos | null, given: readonly Given[], open: 
   const projects: Record<string, ProjectFacts> = {};
   for (const [key, repos] of by) {
     const facts: ProjectFacts = {};
-    const each = repos.map((repo) => ({ repo, said: repoSaid(repo, value.today, clock) }));
+    const each = repos.map((repo) => ({ repo, said: repoSaid(repo, value.today, times) }));
     const parts: Part[] = [];
     for (const { said } of each) {
       if (!said.some((one) => one.broke)) continue;
       const at = newest(said);
-      parts.push({ text: at === null ? BROKE : `${BROKE} at ${whenWord(at, value.today, clock)}`, heavy: true, rank: BROKEN });
+      parts.push({ text: at === null ? BROKE : `${BROKE} at ${whenWord(at, value.today, times)}`, heavy: true, rank: BROKEN });
     }
     if (parts.length) facts.parts = capped(parts);
     if (key === open) {

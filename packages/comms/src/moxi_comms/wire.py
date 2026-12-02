@@ -50,8 +50,11 @@ VERSIONS = (1, 1)
 #: method that withdraws a message, so a daemon that lists `delete` instead is older.
 #: `scoped-senders` is a `send` under a module's scoped sender (`scoped.py`), held to its
 #: parent alone; a client sends under one only when the hello lists it.
+#: `granted-senders` is a `send` under a granted sender (`grants.py`), to its recipient
+#: alone, carrying the invocation id in `report`; a client sends under one only when
+#: the hello lists it.
 CAPABILITIES = frozenset({"remove", "expiry", "interrupt", "reserved-names", "mcp",
-                          "connector", "scoped-senders"})
+                          "connector", "scoped-senders", "granted-senders"})
 
 # -- error codes -------------------------------------------------------------------------
 NAME_HELD = 1101
@@ -70,6 +73,7 @@ MCP_TOKEN_TAKEN = 1113
 MCP_TOKEN_REVOKED = 1114
 SCOPED_CONFLICT = 1115
 SCOPED_RECIPIENT = 1116
+GRANT_REFUSED = 1117
 STOPPING = 1150
 FAILED = 1151
 BUSY = 1152
@@ -83,7 +87,8 @@ CODE_NAMES = {
     UNKNOWN_MESSAGE: "unknown-message", UNKNOWN_ADAPTER: "unknown-adapter",
     NOT_BOUND: "not-bound", MCP_TOKEN_TAKEN: "mcp-token-taken",
     MCP_TOKEN_REVOKED: "mcp-token-revoked", SCOPED_CONFLICT: "scoped-conflict",
-    SCOPED_RECIPIENT: "scoped-recipient", STOPPING: "stopping", FAILED: "failed",
+    SCOPED_RECIPIENT: "scoped-recipient", GRANT_REFUSED: "grant-refused",
+    STOPPING: "stopping", FAILED: "failed",
     BUSY: "busy", STORE_BUSY: "store-busy",
 }
 

@@ -8,9 +8,11 @@
 // held up by git's index lock, any other open commit record) and the first that holds is
 // its item; each branch whose push failed is one more.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { EventRow, ProblemRow, RecordRow, RepoRow, Repos, SpecRow } from "./feed.ts";
 import {
-  canRefuse, type Clock, counted, eventWords, firstLine, homeForm, LOCAL, moduleOf, pieceName, recordSeconds,
+  canRefuse, counted, eventWords, firstLine, homeForm, moduleOf, pieceName, recordSeconds,
   refuseWord, repoName, whenWord,
 } from "./words.ts";
 
@@ -90,9 +92,9 @@ export function isGone(repo: RepoRow): boolean {
 }
 
 /** The time a fact says, worded: bare, or `since <t>`. */
-export function timeWords(item: Pick<Item, "time" | "since">, today: string | null, clock: Clock = LOCAL): string | null {
+export function timeWords(item: Pick<Item, "time" | "since">, today: string | null, times: Times): string | null {
   if (item.time === null) return null;
-  const when = whenWord(item.time, today, clock);
+  const when = whenWord(item.time, today, times);
   return item.since ? `since ${when}` : when;
 }
 
@@ -101,7 +103,7 @@ interface Context {
   name: string;
   home: string | null;
   today: string | null;
-  clock: Clock;
+  times: Times;
   /** Records merged into an item. */
   merged: Set<RecordRow>;
 }
@@ -112,7 +114,7 @@ function item(ctx: Context, weight: Weight, source: Source, title: string,
            record: null, problem: null, spec: null, ...rest };
 }
 
-const at = (ctx: Context, time: number): string => whenWord(time, ctx.today, ctx.clock);
+const at = (ctx: Context, time: number): string => whenWord(time, ctx.today, ctx.times);
 
 /** The open record of `kind` that `match` picks, not yet merged. */
 function openRecord(ctx: Context, kind: string, match: (record: RecordRow) => boolean): RecordRow | null {
@@ -157,11 +159,11 @@ function problemItem(ctx: Context, problem: ProblemRow): Item | null {
 
 /** `<module> was uninstalled at <t> and left its piece`, for a piece whose module repo
  * saw go; null when repo noted no time. */
-export function leftWords(ctx: Pick<Context, "today" | "clock">, problem: Pick<ProblemRow, "piece" | "uninstalled_at">): string | null {
+export function leftWords(ctx: Pick<Context, "today" | "times">, problem: Pick<ProblemRow, "piece" | "uninstalled_at">): string | null {
   const module = problem.piece === null ? null : moduleOf(problem.piece);
   const when = problem.uninstalled_at ?? null;
   if (module === null || when === null) return null;
-  return `${module} was uninstalled at ${whenWord(when, ctx.today, ctx.clock)} and left its piece`;
+  return `${module} was uninstalled at ${whenWord(when, ctx.today, ctx.times)} and left its piece`;
 }
 
 function chainItem(ctx: Context, event: EventRow): Item | null {
@@ -253,9 +255,9 @@ function specsItem(ctx: Context): Item | null {
 }
 
 /** One repo's items, in the table's order. */
-export function repoItems(repo: RepoRow, { home = null, today = null, clock = LOCAL }:
-  { home?: string | null; today?: string | null; clock?: Clock } = {}): Item[] {
-  const ctx: Context = { repo, name: repoName(repo, home), home, today, clock, merged: new Set() };
+export function repoItems(repo: RepoRow, { home = null, today = null, times }:
+  { home?: string | null; today?: string | null; times: Times }): Item[] {
+  const ctx: Context = { repo, name: repoName(repo, home), home, today, times, merged: new Set() };
   const out: Item[] = [];
   const push = (found: Item | null): void => {
     if (found !== null) out.push(found);
@@ -313,9 +315,9 @@ export function leadOrder(a: Lead | Item, b: Lead | Item): number {
 }
 
 /** Every repo's items, in the order `Hooks` lists them. */
-export function itemsOf(value: Pick<Repos, "repos" | "today">, { home = null, clock = LOCAL }:
-  { home?: string | null; clock?: Clock } = {}): Item[] {
-  return value.repos.flatMap((repo) => repoItems(repo, { home, today: value.today, clock })).sort(itemOrder);
+export function itemsOf(value: Pick<Repos, "repos" | "today">, { home = null, times }:
+  { home?: string | null; times: Times }): Item[] {
+  return value.repos.flatMap((repo) => repoItems(repo, { home, today: value.today, times })).sort(itemOrder);
 }
 
 /** Past this many items, the warnings fold to one line. */

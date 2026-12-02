@@ -454,7 +454,7 @@ def test_a_project_tree_is_left_as_it_was(app):
     assert teardown.teardown(say=lambda line: None) == 0
     assert not os.path.lexists(skills_dir / "review")
     assert not os.path.lexists(skills_dir / ".gitignore")
-    assert not os.path.lexists(app / ".agents" / "skills" / ".gitignore")
+    assert not os.path.lexists(app / ".codex" / "skills" / ".gitignore")
     assert untracked(app) == []
     assert ignores.records(ledger.read()) == {}
 

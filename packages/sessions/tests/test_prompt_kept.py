@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -588,7 +589,7 @@ def test_what_is_kept_of_a_file_is_one_reads(roots, cat):
         kept, st, data = kept_of(cat, t), path.stat(), path.read_bytes()
         assert kept == Kept(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, len(data),
                             hashlib.sha256(data[-WINDOW:]).digest(),
-                            Said(kept.prompt.at, "you", f"prompt {n}"))
+                            Said(kept.prompt.at, "you", f"prompt {n}"), n + 2)
 
 
 def test_only_the_most_recently_used_prompts_are_kept_and_a_dropped_one_is_read_whole(
@@ -800,8 +801,9 @@ def listed_of(roots, n: int = 1):
     return entry_of(cat, n).listed
 
 
-def decoded(raw: bytes, listed, monkeypatch) -> Said | None:
-    """What the decode alone finds in a line, with the look at its bytes taken away."""
+def decoded(raw: bytes, listed, monkeypatch) -> tuple[Said | None, int]:
+    """What the decode alone finds in a line, with the look at its bytes taken away: the
+    typed message and how many of its messages a person wrote."""
     with monkeypatch.context() as patch:
         patch.setattr(claude, "may_be_typed", lambda raw: True)
         return catalog_module._typed(raw, listed)
@@ -819,7 +821,8 @@ def test_the_look_at_a_lines_bytes_hides_no_message_the_decode_reads_as_typed(
             found = decoded(raw, listed, monkeypatch)
             assert found == want, name
             assert catalog_module._typed(raw, listed) == found, (name, entry)
-            if found is not None:
+            if found != (None, 0):
+                assert found[0] is not None and found[1] == 1, name
                 assert claude.may_be_typed(raw), name
                 typed += 1
             elif not claude.may_be_typed(raw):
@@ -878,3 +881,209 @@ def test_a_typed_record_becomes_the_prompt_however_it_is_written(roots, monkeypa
     with monkeypatch.context() as patch:
         patch.setattr(claude, "may_be_typed", lambda raw: True)
         assert read_prompt(entry_of(fresh).listed).kept.prompt == found
+
+
+# --- the count of what a person wrote, and the start hooks ------------------------------------
+
+def count(cat: Catalog, n: int = 1) -> int | None:
+    """The catalog's count for the session, checked against a whole read."""
+    found = cat.details(entry_of(cat, n)).prompts
+    assert found == read_prompt(entry_of(cat, n).listed).kept.prompts
+    return found
+
+
+def test_the_count_is_a_whole_reads_through_growth_and_a_shrink(roots, cat):
+    t = transcript(roots)
+    t.user("the first prompt", origin="human")
+    filler(t)
+    t.write()
+    assert count(cat) == 1
+
+    t.user("the second prompt", origin="human")
+    t.user("a peer's mail", origin="peer")
+    data = t.flush().read_bytes()
+    assert count(cat) == 2
+    assert cat.prompt_whole == 1                     # the growth was read on
+
+    cut = data.rindex(b"\n", 0, data.rindex(b"\n", 0, len(data) - 1)) + 1
+    with open(t.path, "r+b") as fh:
+        fh.truncate(cut)                             # without its last two lines
+    later(t.path)
+    assert count(cat) == 1
+    assert cat.prompt_whole == 2
+
+
+def test_a_program_session_and_one_that_cannot_be_read_have_no_count(roots, cat):
+    t = transcript(roots, entrypoint="sdk-cli")
+    t.user("a program's prompt", origin="human")
+    t.write()
+    assert cat.details(entry_of(cat)).prompts is None
+
+    u = transcript(roots, 2)
+    u.user("a prompt", origin="human")
+    u.write()
+    entry = entry_of(cat, 2)
+    u.path.unlink()
+    assert cat.details(entry).prompts is None
+
+
+def test_start_hooks_are_read_again_from_the_start_when_the_file_was_written_again(
+        roots, cat):
+    t = transcript(roots)
+    t.hook_added("the first rules", event="SessionStart")
+    t.write()
+    assert [h["text"] for h in cat.start_hooks(entry_of(cat))] == ["the first rules"]
+
+    t.lines = []
+    t.hook_added("other rules", event="SessionStart")
+    t.user("a prompt", origin="human")
+    t.hook_added("a turn's text")
+    t.add_raw("x" * 200)
+    t.path.unlink()                                  # a new file at the same path
+    t.write()
+
+    assert [h["text"] for h in cat.start_hooks(entry_of(cat))] == ["other rules"]
+
+
+def test_start_hooks_keep_no_more_than_the_opened_sessions_bound(roots, cat,
+                                                                 monkeypatch):
+    monkeypatch.setattr(catalog_module, "OPENED_MAX", 2)
+    for n in (1, 2, 3):
+        t = transcript(roots, n)
+        t.hook_added(f"rules {n}", event="SessionStart")
+        t.write()
+        cat.start_hooks(entry_of(cat, n))
+    assert len(cat._starts) == 2
+
+
+def start_texts(cat: Catalog, n: int = 1) -> list[str]:
+    return [h["text"] for h in cat.start_hooks(entry_of(cat, n))]
+
+
+def started(roots, rules: str, *, settled: bool, padding: int = 0) -> ClaudeTranscript:
+    """A transcript with one start hook, `rules`, then `padding` lines that hold no
+    hook; with `settled`, a first turn after them."""
+    t = transcript(roots)
+    t.hook_added(rules, event="SessionStart")
+    for _ in range(padding):
+        t.add_raw("x" * 200)
+    if settled:
+        t.user("a prompt", origin="human")
+        t.hook_added("a turn's text")
+    return t
+
+
+def at_the_same_inode(kept: dict, path) -> None:
+    """Take the file now at `path` for the one kept of it, as when the file system gives
+    a new file the inode of the one it replaced."""
+    st = os.stat(path)
+    kept[str(path)] = replace(kept[str(path)], dev=st.st_dev, ino=st.st_ino)
+
+
+@pytest.mark.parametrize("settled", [True, False], ids=["settled", "open"])
+def test_start_hooks_of_a_file_written_again_in_place_and_ending_longer_are_read_whole(
+        roots, cat, settled):
+    t = started(roots, "the first rules", settled=settled)
+    before = t.write().stat()
+    assert start_texts(cat) == ["the first rules"]
+
+    other = started(roots, "other rules", settled=settled, padding=3)
+    rewrite(t.path, other.text().encode())
+    after = t.path.stat()
+    assert (after.st_ino, after.st_size > before.st_size) == (before.st_ino, True)
+
+    assert start_texts(cat) == ["other rules"]
+
+
+@pytest.mark.parametrize("settled", [True, False], ids=["settled", "open"])
+def test_start_hooks_of_a_file_replaced_by_one_with_its_inode_are_read_whole(
+        roots, cat, settled):
+    t = started(roots, "the first rules", settled=settled)
+    t.write()
+    assert start_texts(cat) == ["the first rules"]
+
+    started(roots, "other rules", settled=settled, padding=3).write()
+    at_the_same_inode(cat._starts, t.path)
+
+    assert start_texts(cat) == ["other rules"]
+
+
+def test_settled_start_hooks_of_a_file_that_only_grew_are_not_read_again(roots, cat):
+    t = started(roots, "the rules", settled=True)
+    data = t.write().read_bytes()
+    assert start_texts(cat) == ["the rules"]
+    kept = cat._starts[str(t.path)]
+    assert kept.settled and kept.offset < WINDOW
+    assert kept.digest == hashlib.sha256(data[:kept.offset]).digest()
+
+    done = cat.start_reads
+    t.hook_added("a later turn's text")
+    t.flush()
+    later(t.path)
+    assert start_texts(cat) == ["the rules"]
+    assert cat.start_reads == done
+    assert cat._starts[str(t.path)].offset == kept.offset
+
+
+def test_open_start_hooks_are_read_on_from_the_kept_offset_past_the_window(roots, cat):
+    t = started(roots, "the rules " + "x" * WINDOW, settled=False)
+    data = t.write().read_bytes()
+    start_texts(cat)
+    kept = cat._starts[str(t.path)]
+    assert kept.offset == len(data) > WINDOW
+    assert kept.digest == hashlib.sha256(data[-WINDOW:]).digest()
+    # A row only the kept read holds: it stands when the read goes on from the offset.
+    cat._starts[str(t.path)] = replace(kept, hooks=({"text": "kept"},))
+
+    t.hook_added("more rules", event="SessionStart")
+    t.user("a prompt", origin="human")
+    t.flush()
+
+    assert start_texts(cat) == ["kept", "more rules"]
+
+
+def notice(task: str) -> str:
+    return (f"<task-notification>\n<task-id>{task}</task-id>\n"
+            "<status>completed</status>\n</task-notification>")
+
+
+def ended(cat: Catalog) -> set[str]:
+    return set(cat._kept_ends(entry_of(cat).listed.source).found)
+
+
+@pytest.mark.parametrize("how", ["in place", "inode reused"])
+def test_subagent_ends_of_a_file_written_again_are_read_whole(roots, cat, how):
+    t = transcript(roots)
+    t.user(notice("a0190b00000000a1"), origin="task-notification")
+    before = t.write().stat()
+    assert ended(cat) == {"a0190b00000000a1"}
+
+    other = transcript(roots)
+    other.user(notice("a0190b00000000a2"), origin="task-notification")
+    for _ in range(3):
+        other.add_raw("x" * 200)
+    if how == "in place":
+        rewrite(t.path, other.text().encode())
+        assert t.path.stat().st_ino == before.st_ino
+    else:
+        other.write()
+        at_the_same_inode(cat._ends, t.path)
+    assert t.path.stat().st_size > before.st_size
+
+    assert ended(cat) == {"a0190b00000000a2"}
+
+
+def test_subagent_ends_of_a_file_that_only_grew_are_read_on(roots, cat):
+    t = transcript(roots)
+    t.user(notice("a0190b00000000a1"), origin="task-notification")
+    data = t.write().read_bytes()
+    assert ended(cat) == {"a0190b00000000a1"}
+    kept = cat._ends[str(t.path)]
+    assert kept.digest == hashlib.sha256(data[-min(len(data), WINDOW):]).digest()
+    # An id only the kept read holds: it stands when the read goes on from the offset.
+    cat._ends[str(t.path)] = replace(kept, found={"kept": ("note", None, None, False, 0)})
+
+    t.user(notice("a0190b00000000a2"), origin="task-notification")
+    t.flush()
+
+    assert ended(cat) == {"kept", "a0190b00000000a2"}

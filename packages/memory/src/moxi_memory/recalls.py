@@ -13,9 +13,8 @@ Everything lives under `subconscious/` in memory's state directory:
 
 A recall's line holds (`LINE_FIELDS`): its id (`recall`), the session and its harness,
 its state, the reason for a `lost` or `off` state and the error behind it, how it started (`start`: `prompt`,
-`asked` or `chat`), the first `HEAD_CHARS` characters of its prompt or topic (`head`), its route,
-the comms name its answers go to once the session's binding has ended (`comms_name`, on
-a route that answers by comms), the fork's id, the child's process identity (`child`: pid and start time) and that of
+`asked` or `chat`), the first `HEAD_CHARS` characters of its prompt or topic (`head`), its
+route, the fork's id, the child's process identity (`child`: pid and start time) and that of
 the process that took the line over when its owner was gone (`taker`), the current
 round's ref and whether turns still keeps that round's end for memory (`kept`), the
 first search's hit count (`prefetch_hits`, sessions and notes files) and its count in
@@ -23,9 +22,7 @@ each part, the project's (`project_hits`) and the one beyond it (`beyond_hits`),
 for a part it had none of (a line written before the parts holds `widened`, whether that
 search went past the project, and no counts per part), the child's start-up
 time, whether the recall was hurried or ran past its limit, each round's text and when
-it came back (`rounds`), and when the line was first and last written. On a route that
-answers by comms, the id comms gave the newest answer it took (`message_id`) is on the
-line, and each sent answer's id on its round's entry. A chat recall's
+it came back (`rounds`), and when the line was first and last written. A chat recall's
 line (start `chat`, route `headless`) also holds its agent's Claude Code session id
 (`headless_session`, written before the agent starts), the number of the
 conversation's call that started it (`call`), and the launch request id of its current
@@ -35,10 +32,9 @@ request id that ran it (`request`) and what it cost (`cost_usd`).
 A line's state says where the recall's answer is (`LINE_STATES`): `open` while its child
 runs a round and holds no answer for it yet, `back` once an answer came back, `lost`
 when none did, `discarded` when a person ended it, and `off` for a session whose
-subconscious could not run. A person may discard only a line in a state of
-`DISCARDABLE`, an answer memory still holds to send; on Claude Code's subagent route the
-harness brings every answer back itself, so no line of it is ever in one. A discarded
-line names who discarded it and when (`discarded_by`, `discarded_at`).
+subconscious could not run. A stored line from memory's retired comms route can be
+`sending`; a person may discard only that state (`DISCARDABLE`). A discarded line names
+who discarded it and when (`discarded_by`, `discarded_at`).
 
 Standard library at import; the core is imported at the first read or write.
 """
@@ -68,7 +64,7 @@ LOST = "lost"
 DISCARDED = "discarded"
 OFF = "off"
 LINE_STATES = (OPEN, SENDING, BACK, LOST, DISCARDED, OFF)
-#: The states a person may discard a line in: an answer memory still holds to send.
+#: The states a person may discard a stored line in.
 DISCARDABLE: tuple[str, ...] = (SENDING,)
 #: How a recall started: a prompt, the agent's own request, or a chat's `recall` call.
 PROMPT = "prompt"
@@ -82,7 +78,7 @@ FENCE = "fence"
 HEAD_CHARS = 80
 #: The fields of a recall's line.
 LINE_FIELDS = ("recall", "session", "harness", "state", "reason", "error", "start", "head",
-               "route", "comms_name", "fork", "child", "taker", "ref", "kept", "prefetch_hits",
+               "route", "fork", "child", "taker", "ref", "kept", "prefetch_hits",
                "project_hits", "beyond_hits", "widened", "startup_s", "hurried",
                "past_limit", "past_bound", "rounds", "sending_at",
                "send_tries", "send_reason", "sent_at", "message_id", "discarded_by",
@@ -193,18 +189,6 @@ def headless_sessions() -> frozenset[tuple[str, str]]:
                      for line in all_lines() if line.get("headless_session"))
 
 
-def message_ids() -> frozenset[str]:
-    """The comms message id of every answer the log says was sent by comms: the
-    line's `message_id` and each round's. memory's index leaves these messages out
-    where comms delivered them; like `fork_ids`, this read is why the log is never
-    swept."""
-    out = set()
-    for line in all_lines():
-        entries = [line, *(e for e in line.get("rounds") or [] if isinstance(e, dict))]
-        out.update(str(e["message_id"]) for e in entries if e.get("message_id"))
-    return frozenset(out)
-
-
 def _write(session_id: str, lines: list[dict]) -> None:
     from moxi import files
 
@@ -263,20 +247,6 @@ def note_off(session_id: str, reason: str, *, harness: str | None = None,
         return True
 
 
-def sent_lines(session_id: str, *, skip: str | None = None) -> frozenset[str]:
-    """Every non-blank line, stripped, of every answer the session's log holds (each
-    round's text), leaving out recall `skip`'s: what memory sent to the session."""
-    out = set()
-    for line in read_lines(session_id):
-        if line.get("recall") is None or line.get("recall") == skip:
-            continue
-        for entry in line.get("rounds") or []:
-            text = entry.get("text") if isinstance(entry, dict) else None
-            if isinstance(text, str):
-                out.update(t.strip() for t in text.splitlines() if t.strip())
-    return frozenset(out)
-
-
 def head(text: str) -> str:
     """The first `HEAD_CHARS` characters of a prompt or topic, on one line."""
     return " ".join(str(text).split())[:HEAD_CHARS]
@@ -286,5 +256,4 @@ __all__ = ["DIR_NAME", "LOG", "LOCKS", "OPEN", "SENDING", "BACK", "LOST", "DISCA
            "LINE_STATES", "DISCARDABLE", "PROMPT", "ASKED", "CHAT", "HEADLESS", "FENCE", "HEAD_CHARS",
            "LINE_FIELDS", "is_safe", "headless_sessions",
            "subconscious_dir", "log_path", "session_lock", "read_lines", "logged_sessions",
-           "all_lines", "fork_ids", "message_ids", "find_line", "put_line", "note_off",
-           "sent_lines", "head"]
+           "all_lines", "fork_ids", "find_line", "put_line", "note_off", "head"]

@@ -172,22 +172,43 @@ def test_a_gateway_read_has_its_marked_values_changed_and_nothing_else(tmp_path:
     ("/home/someone/code/proj-b", "proj-b"),
     ("hooks /home/someone/code/proj-b", "hooks proj-b"),
     ("hooks ~/code/proj-b", "hooks proj-b"),
-    ("spec /home/someone/a nightly", "spec a nightly"),
-    ("from /srv/a to ~/b/c", "from a to c"),
-    ("a\t/srv/x\n/srv/y", "a\tx\ny"),
     ("guard", "guard"),
     ("", ""),
     ("git push", "git push"),
-    # Cut at the first space: the part after it is sent as it is.
-    ("hooks /home/someone/My Projects/x", "hooks My Projects/x"),
-    ("hooks /home/someone/code/proj-b/", "hooks proj-b"),
-    ("hooks ~someone/code/x", "hooks x"),
-    ("hooks ~someone", "hooks ~"),
-    ("hooks ~", "hooks ~"),
-    ("hooks ~/", "hooks ~"),
-    ("hooks /", "hooks /"),
-    ("hooks //", "hooks /"),
-    # A path also starts after : or =.
+    # A drive letter with its separator starts a path; either separator goes on.
+    ("hooks C:\\Users\\someone\\x", "hooks x"),
+    ("hooks c:/Users/someone/x", "hooks x"),
+    ("root=D:\\work\\app", "root=app"),
+    ("C:/Users\\someone/x", "x"),
+    # UNC, rooted, long and WSL forms.
+    ("hooks \\\\server\\share\\x", "hooks x"),
+    ("hooks \\work\\x", "hooks x"),
+    ("hooks \\\\?\\C:\\Users\\someone\\x", "hooks x"),
+    ("hooks \\\\wsl$\\Ubuntu\\home\\someone\\x", "hooks x"),
+    ("hooks \\\\server\\share", "hooks share"),
+    # A folder name may hold spaces: the path runs through the last later word that
+    # holds a separator, else to the end of its own word.
+    ("hooks C:\\Users\\Ann Lee\\repo", "hooks repo"),
+    ("hooks C:\\Users\\Ann B Lee\\repo", "hooks repo"),
+    ("repo C:\\Users\\Ann B Lee\\x project add", "repo x project add"),
+    ("hooks /home/someone/My Projects/x", "hooks x"),
+    ("hooks /home/ann/My Big Projects/x", "hooks x"),
+    ("hooks /Users/someone/Library/Application Support/x", "hooks x"),
+    ("hooks C:\\Program Files\\x is dirty", "hooks x is dirty"),
+    ("hooks C:\\Program Files (x86)\\Git\\x", "hooks x"),
+    ("hooks C:\\Users\\someone\\My ~Stuff\\x", "hooks x"),
+    ("hooks C:\\Users\\Ann Lee", "hooks Ann Lee"),
+    # A path, then plain words.
+    ("hooks /home/someone/x is dirty", "hooks x is dirty"),
+    ("spec /home/someone/a nightly", "spec a nightly"),
+    ("hooks /a/x then ~", "hooks x then ~"),
+    # A path starts after any character but a letter, a digit, _, . or -.
+    ('hooks "C:\\x\\y"', 'hooks "y"'),
+    ('hooks "/home/someone/x"', 'hooks "x"'),
+    ("hooks (/srv/x)", "hooks (x)"),
+    ("hooks (/home/someone/x)", "hooks (x)"),
+    ('hooks "C:\\Users\\Ann Lee\\x"', 'hooks "x"'),
+    ("hooks '/srv/x',", "hooks 'x',"),
     ("hooks root=/home/someone/x", "hooks root=x"),
     ("run:/x", "run:x"),
     ("key=/x", "key=x"),
@@ -195,14 +216,48 @@ def test_a_gateway_read_has_its_marked_values_changed_and_nothing_else(tmp_path:
     ("start list: run:~/bin/ctx", "start list: run:ctx"),
     ("hooks key=~someone", "hooks key=~"),
     ("run:/", "run:/"),
-    # Any other word is a path only when it starts with / or ~.
-    ('hooks "/home/someone/x"', 'hooks "/home/someone/x"'),
-    ("hooks (/home/someone/x)", "hooks (/home/someone/x)"),
+    # A trailing separator is dropped first; a root sends itself and a home sends ~.
+    ("C:\\x\\", "x"),
+    ("hooks /home/someone/code/proj-b/", "hooks proj-b"),
+    ("/", "/"),
+    ("\\", "\\"),
+    ("C:\\", "C:\\"),
+    ("~", "~"),
+    ("~someone", "~"),
+    ("hooks ~someone", "hooks ~"),
+    ("hooks ~", "hooks ~"),
+    ("hooks /", "hooks /"),
+    ("hooks //", "hooks /"),
+    ("hooks ~/", "hooks ~"),
+    ("hooks ~someone/code/x", "hooks x"),
+    # Every word up to the last one holding a separator goes with the path.
+    ("hooks /a/x /b/y", "hooks y"),
+    ("hooks /a/x and /b/y", "hooks y"),
+    ("a\t/srv/x\n/srv/y", "a\ty"),
+    ("from /srv/a to ~/b/c", "from c"),
+    ("hooks /x code/y", "hooks y"),
+    ("hooks /srv/x and/or more", "hooks or more"),
+    ("Should the hook at ~/.claude/hooks/x.py read/write the cache?",
+     "Should the hook at write the cache?"),
+    ("hooks /a/x C:foo\\bar", "hooks bar"),
+    # Edges of the start rule.
+    ("lag ~5s", "lag ~"),
+    ("hooks https://example.com/a/b", "hooks https:b"),
+    ("hooks file:///C:/Users/ann/x", "hooks file:x"),
+    ("hooks ${HOME}/x", "hooks ${HOME}x"),
+    ("hooks C:foo\\bar", "hooks C:foo\\bar"),
+    # Relative paths, variables and plain words are sent as they are.
+    ("code/proj-b", "code/proj-b"),
     ("hooks code/proj-b", "hooks code/proj-b"),
     ("hooks ../proj-b", "hooks ../proj-b"),
+    ("..\\proj-b", "..\\proj-b"),
     ("hooks $HOME/x", "hooks $HOME/x"),
-    ("hooks C:\\Users\\someone\\x", "hooks C:\\Users\\someone\\x"),
     ("a/b", "a/b"),
+    ("a\\b", "a\\b"),
+    ("hooks é/x", "hooks é/x"),
+    ("hooks Users\\ann\\x", "hooks Users\\ann\\x"),
+    ("extension ui tunnel", "extension ui tunnel"),
+    ("project:alpha", "project:alpha"),
 ])
 def test_scrub_cuts_each_host_path_to_its_last_component(text: str, sent: str) -> None:
     assert scrub(text) == sent
@@ -217,6 +272,14 @@ def test_a_scrubbed_value_is_its_text_scrubbed_and_anything_else_passes_as_it_is
         "type": "table", "mark": None, "nullable": False, "items": {"name": out}}}
     assert redact_value([{"name": "/srv/a"}, {"name": "b"}], rows, KEY) == [
         {"name": "a"}, {"name": "b"}]
+
+
+def test_a_table_with_data_keys_redacts_each_value_by_its_one_shape() -> None:
+    out = {"type": "table", "mark": None, "nullable": False,
+           "items": {"type": "string", "mark": "path", "nullable": False,
+                     "items": None}}
+    assert redact_value({"first": "/srv/a", "second": "/srv/b"}, out, KEY) == {
+        "first": handle("/srv/a", KEY), "second": handle("/srv/b", KEY)}
 
 
 def test_a_read_that_isnt_json_or_is_too_large_is_a_502_and_errors_pass_as_sent(
@@ -292,15 +355,19 @@ KEPT = {"at": "2026-11-15T08:00:00Z", "running": False, "error": "/var/lib/someo
                  {"module": "repo", "name": "spec ~/code/proj-c nightly", "state": "ok",
                   "detail": "last commit at 08:00", "fix": None},
                  {"module": "turns", "name": "start list: run:/var/lib/someone/bin/ctx",
-                  "state": "warn", "detail": "not a program", "fix": None}]}
-#: What the phone gets of `KEPT`.
+                  "state": "warn", "detail": "not a program", "fix": None},
+                 {"module": "ui", "name": "gateway", "state": "off",
+                  "detail": "gateway.enabled is off", "fix": None, "needs": "ui[gateway]"}]}
+#: What the phone gets of `KEPT`: a row's `needs` goes as sent.
 KEPT_ON_THE_PHONE = {**KEPT, "error": None, "rows": [
     {"module": "repo", "name": "hooks proj-b", "state": "warn", "detail": None, "fix": None},
     {"module": "turns", "name": "guard", "state": "fail", "detail": None, "fix": None},
     {"module": "repo", "name": "spec proj-c nightly", "state": "ok", "detail": None,
      "fix": None},
     {"module": "turns", "name": "start list: run:ctx", "state": "warn", "detail": None,
-     "fix": None}]}
+     "fix": None},
+    {"module": "ui", "name": "gateway", "state": "off", "detail": None, "fix": None,
+     "needs": "ui[gateway]"}]}
 
 
 def test_the_phones_checks_send_each_name_scrubbed_and_no_text_of_the_checks_own(
@@ -321,6 +388,49 @@ def test_the_phones_ui_checks_topic_sends_each_name_scrubbed() -> None:
         phone = Reader(push.gateway_app(lambda: KEY), ask("ui.checks")).start()
         assert (await _seen(desk, "ui.checks"))["ui.checks"] == KEPT
         assert (await _seen(phone, "ui.checks"))["ui.checks"] == KEPT_ON_THE_PHONE
+        for reader in (desk, phone):
+            reader.leave()
+            await reader.task
+        await push.aclose()
+
+    asyncio.run(asyncio.wait_for(body(), 30))
+
+
+#: A kept doctor run whose rows name Windows paths: a drive letter through a folder name
+#: with a space in it, and a UNC share. The forms are the same on every system.
+KEPT_WINDOWS = {"at": "2026-11-15T08:00:00Z", "running": False,
+                "error": "C:\\Users\\someone\\doctor.log",
+                "rows": [{"module": "repo", "name": "hooks C:\\Users\\someone\\My Code\\proj-b",
+                          "state": "warn",
+                          "detail": "C:\\Users\\someone\\My Code\\proj-b has no hooks",
+                          "fix": None},
+                         {"module": "repo", "name": "spec \\\\server\\someone\\proj-c nightly",
+                          "state": "ok", "detail": None, "fix": None}]}
+#: What the phone gets of `KEPT_WINDOWS`.
+KEPT_WINDOWS_ON_THE_PHONE = {**KEPT_WINDOWS, "error": None, "rows": [
+    {"module": "repo", "name": "hooks proj-b", "state": "warn", "detail": None, "fix": None},
+    {"module": "repo", "name": "spec proj-c nightly", "state": "ok", "detail": None,
+     "fix": None}]}
+
+
+def test_the_phones_checks_cut_a_windows_path_in_a_name(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    gate.page_answer = (200, JSON, json.dumps(KEPT_WINDOWS).encode())
+    answer = gate.get("/m/ui/api/checks")
+    assert answer.status == 200
+    assert answer.json() == KEPT_WINDOWS_ON_THE_PHONE
+    for word in (b"someone", b"Users", b"server", b"Code"):
+        assert word not in answer.body, word
+
+
+def test_the_phones_ui_checks_topic_cuts_a_windows_path_in_a_name() -> None:
+    async def body():
+        push = Push(FakeStarters([]), mounts=MOUNTS, client=FakeClient())
+        push.publish("checks", KEPT_WINDOWS)
+        desk = Reader(push, ask("ui.checks")).start()
+        phone = Reader(push.gateway_app(lambda: KEY), ask("ui.checks")).start()
+        assert (await _seen(desk, "ui.checks"))["ui.checks"] == KEPT_WINDOWS
+        assert (await _seen(phone, "ui.checks"))["ui.checks"] == KEPT_WINDOWS_ON_THE_PHONE
         for reader in (desk, phone):
             reader.leave()
             await reader.task

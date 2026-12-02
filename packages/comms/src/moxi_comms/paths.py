@@ -129,6 +129,13 @@ def cursors_dir(env=None) -> Path:
     return state_dir(env) / "cursors"
 
 
+def told_dir(env=None) -> Path:
+    """STATE/comms/told -- the teller's record (`teller`): one JSON-lines file per module,
+    `<module>.jsonl`, and its lock, `<module>.lock`. This machine's own, as every try it
+    records was made from here."""
+    return state_dir(env) / "told"
+
+
 def tokens_dir(env=None) -> Path:
     """STATE/comms/tokens -- the per-holder token store.
 

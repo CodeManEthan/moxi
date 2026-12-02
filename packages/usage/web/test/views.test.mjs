@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  costAge, costDays, flags, fmtAgo, fmtCost, fmtPercent, fmtSpan, fmtTokens, meter, pricesPath, provenanceLine,
+  costAge, costDays, flags, fmtAgo, fmtCost, fmtMoment, fmtPercent, fmtSpan, fmtTokens, meter, pricesPath, provenanceLine,
   rateAsks, rateLine, readout, reconcileLines, requestNotes, shiftDay, termCell, tierPrice, tierText,
 } from "../src/views.ts";
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 const sums = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0,
   cache_write_1h: 0, output: 0, tokens: 0, unpriced_tokens: 0, unknown_rows: 0, cost: 0,
@@ -80,7 +82,7 @@ const window_ = (extra = {}) => ({ harness: "claude", limit_id: "claude", label:
   dollars: [], unknown: [], ...extra });
 
 test("a meter's fill, tone, reset, age and fill time", () => {
-  const m = meter(window_(), NOW);
+  const m = meter(window_(), NOW, UTC);
   assert.equal(m.title, "claude 5h");
   assert.equal(m.fill, 0.4);
   assert.equal(m.percent, "40%");
@@ -88,15 +90,30 @@ test("a meter's fill, tone, reset, age and fill time", () => {
   assert.match(m.reset, /^resets in 2h 05m \(/);
   assert.equal(m.age, "read 2m ago");
   assert.equal(m.full, "no fill time: resets first");
-  assert.equal(meter(window_({ used_percent: 80 }), NOW).tone, "warn");
-  assert.equal(meter(window_({ used_percent: 95 }), NOW).tone, "error");
-  assert.equal(meter(window_({ used_percent: 130 }), NOW).fill, 1);
-  assert.match(meter(window_({ full_at: "2026-11-02T11:00:00Z", projection: null }), NOW).full, /^full in 1h 00m/);
+  assert.equal(meter(window_({ used_percent: 80 }), NOW, UTC).tone, "warn");
+  assert.equal(meter(window_({ used_percent: 95 }), NOW, UTC).tone, "error");
+  assert.equal(meter(window_({ used_percent: 130 }), NOW, UTC).fill, 1);
+  assert.match(meter(window_({ full_at: "2026-11-02T11:00:00Z", projection: null }), NOW, UTC).full, /^full in 1h 00m/);
+});
+
+test("a meter's age follows the last report when the reading names one", () => {
+  assert.equal(meter(window_({ seen_at: "2026-11-02T09:59:30Z" }), NOW, UTC).age, "read 30s ago");
+  assert.equal(meter(window_({ seen_at: "2026-11-02T09:59:58Z" }), NOW, UTC).age, "read just now");
+});
+
+test("a meter says when a window stopped being reported", () => {
+  const reported = Date.parse("2026-11-02T07:00:00Z") / 1000;
+  const m = meter(window_({ state: "reset", reason: "not reported since the last reading: newer readings of this limit name no such window",
+                            resets_at: "2026-11-02T08:00:00Z", observed_at: "2026-11-02T07:00:00Z" }), NOW, UTC);
+  assert.equal(m.status, `not reported since ${fmtMoment(reported, UTC)}`);
+  assert.equal(m.reset, null);
+  assert.equal(m.age, null);
+  assert.equal(m.reason, null);
 });
 
 test("a window with no reading is muted and says why", () => {
   const m = meter(window_({ state: "unavailable", used_percent: null, resets_at: null, observed_at: null,
-                            projection: null, reason: "turns is not installed" }), NOW);
+                            projection: null, reason: "turns is not installed" }), NOW, UTC);
   assert.equal(m.tone, "muted");
   assert.equal(m.fill, 0);
   assert.equal(m.percent, "—");
@@ -238,7 +255,7 @@ const req = (n, extra = {}) => ({ n, ts: 1_700_000_000 + n * 60, model: "m-a", t
 const total = (extra = {}) => ({ ...sums(), marks: [], turns: 1, claimed_elsewhere: 0, copied_marks: 0, marks_known: true, ...extra });
 
 test("a request's readout and the notes under its chart", () => {
-  const line = readout(req(5, { turn: 2, unknown: ["output"] }));
+  const line = readout(req(5, { turn: 2, unknown: ["output"] }), UTC);
   assert.match(line, /^#5 · .* · turn 2 · m-a · context 5.00k · 2.5% of 200,000 · input 100, .*output \? · \$0\.01$/);
   assert.deepEqual(requestNotes([req(1)], total({ turns: null, claimed_elsewhere: 2, copied_marks: 1, marks_known: false })), [
     "2 requests of this agent are counted under another file",

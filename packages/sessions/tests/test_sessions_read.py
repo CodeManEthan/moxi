@@ -219,7 +219,7 @@ def test_without_harness_the_one_harness_that_holds_it_is_read(env, capsys, harn
     session = harness_session(env, harness)
     code, out, err = run(capsys, "read", session, "--turns", "1")
     assert code == 0, err
-    assert out.startswith(f"{view.HARNESS_LABELS[harness]} session {session}")
+    assert out.startswith(f"{view.harness_label(harness)} session {session}")
     assert questions(out) == ["question 2"]
     data = json.loads(run(capsys, "read", session, "--json")[1])
     assert data["harness"] == harness and data["session"] == session
@@ -258,7 +258,7 @@ def test_a_named_harness_is_the_one_read(env, capsys, harness):
     session = same_id_in_claude_and_codex(env)
     code, out, err = run(capsys, "read", session, "--harness", harness)
     assert code == 0, err
-    assert out.startswith(f"{view.HARNESS_LABELS[harness]} session {session}")
+    assert out.startswith(f"{view.harness_label(harness)} session {session}")
     assert ("question from claude" in out) is (harness == "claude")
 
 
@@ -272,6 +272,18 @@ def test_a_named_harness_that_holds_none_is_not_found_where_another_holds_it(env
 def test_an_id_that_is_not_one_is_refused(env, capsys):
     code, _, err = run(capsys, "read", "../etc/passwd")
     assert code == 2 and "is not a session id" in err
+
+
+def test_session_lines_name_harnesses_from_the_core_table():
+    from moxi import config
+
+    config.add_item("moxi", "harnesses", {"name": "copilot",
+                                            "display_name": "Copilot CLI"}, by="test")
+    assert [view.harness_label(name) for name in ("claude", "codex", "opencode")] == [
+        "Claude Code", "Codex", "OpenCode"]
+    assert view.harness_label("grok") == "Grok Build"
+    assert view.harness_label("copilot") == "Copilot CLI"
+    assert view.harness_label("unlisted") == "unlisted"
 
 
 def test_a_compressed_rollout_alone_exits_1_with_the_reason(env, capsys):

@@ -890,6 +890,17 @@ def test_every_hold_verb_is_refused_while_keep_warm_is_off(conn, fn, args):
     assert conn.execute("SELECT count(*) FROM warm_holds").fetchone()[0] == 0
 
 
+def test_an_old_cover_event_does_not_enable_holds(conn):
+    conn.execute(MADE_OFF)
+    store.add_event(conn, "keep-warm-cover",
+                    {"state": "on", "session_id": SID, "by": "page"},
+                    request_id="r1", session_id=SID)
+    with pytest.raises(relaunch.Refused) as refused:
+        verb(keepwarm.hold, conn, "review")
+    assert refused.value.code == "off"
+    assert store.open_holds(conn, "r1") == []
+
+
 @pytest.mark.parametrize("name", ["", " lead", "trail ", "x" * 129, "tab\there"])
 def test_a_bad_hold_name_is_a_usage_refusal(conn, name):
     with pytest.raises(relaunch.Refused) as refused:

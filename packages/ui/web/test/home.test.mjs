@@ -16,8 +16,8 @@ test("a report: its parts in order, the heavy ones, the time, and what it leaves
   assert.deepEqual(readReport({ parts: [{ text: "2 running", heavy: true }, { text: " · one goes cold" }, { text: 3 }, {}, null],
                                 time: "read 19:08" }),
                    { parts: [{ text: "2 running", heavy: true }, { text: " · one goes cold", heavy: false }],
-                     time: "read 19:08", needs: 0, opens: false, open: false });
-  assert.deepEqual(readReport({ parts: [] }), { parts: [], time: "", needs: 0, opens: false, open: false });
+                     time: "read 19:08", needs: 0, opens: false, open: false, bare: false });
+  assert.deepEqual(readReport({ parts: [] }), { parts: [], time: "", needs: 0, opens: false, open: false, bare: false });
 });
 
 test("needs counts only as a number above 0, and open only with opens", () => {
@@ -25,6 +25,13 @@ test("needs counts only as a number above 0, and open only with opens", () => {
   for (const needs of [0, -1, "10", NaN, Infinity, true]) assert.equal(readReport({ parts: [], needs }).needs, 0);
   assert.equal(readReport({ parts: [], open: true }).open, false);
   assert.equal(readReport({ parts: [], opens: true, open: true }).open, true);
+});
+
+test("bare counts only on a row held open", () => {
+  assert.equal(readReport({ parts: [], opens: true, open: true, bare: true }).bare, true);
+  assert.equal(readReport({ parts: [], opens: true, bare: true }).bare, false);
+  assert.equal(readReport({ parts: [], bare: true }).bare, false);
+  assert.equal(readReport({ parts: [], opens: true, open: true, bare: "yes" }).bare, false);
 });
 
 test("a row shows only once its component has reported", () => {

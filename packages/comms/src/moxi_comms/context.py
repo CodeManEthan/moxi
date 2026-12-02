@@ -16,6 +16,11 @@ the adapter's frame line says it per message.
 The director sentence lives in `DIRECTOR_LINE` and is added, in the same paragraph, only
 for a session with at least one launch-declared director (`layer_one_block`).
 
+The line that teaches a send's questions (`asks.TAUGHT`, in the tools' words
+`asks.TAUGHT_TOOL`) is added after it, in the same paragraph, only while a module answers
+`moxi.comms.asks` and `[asks] person_answers` is `require` (`asks.taught`), read when the
+block is rendered.
+
 **Which comms to run.** Every session comms launches is told once in its layer one, after
 the block, which comms to run, by absolute path: `MOXI_COMMS_PATH_LINE`, filled with the
 launching install's own command (`own_comms`). The agent's shell builds its PATH from the
@@ -105,10 +110,15 @@ def layer_one_form(env) -> str | None:
 def layer_one_block(directors=(), form: str | None = None) -> str:
     """The block for a session: `CONTEXT_BLOCK`, or `TOOLS_BLOCK` for a tools `form`,
     with `DIRECTOR_LINE` after one space when the session has at least one declared
-    director."""
+    director, then the taught line (`asks.TAUGHT`, or `asks.TAUGHT_TOOL` for a tools
+    `form`) after one space while a module answers `moxi.comms.asks`."""
+    from . import asks
+
     block = CONTEXT_BLOCK if form is None else TOOLS_BLOCK
     if any(directors or ()):
-        return f"{block} {DIRECTOR_LINE}"
+        block = f"{block} {DIRECTOR_LINE}"
+    if asks.taught():
+        block = f"{block} {asks.TAUGHT if form is None else asks.TAUGHT_TOOL}"
     return block
 
 

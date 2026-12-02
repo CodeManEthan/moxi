@@ -3,6 +3,7 @@
 // it with a stubbed `read` and clock.
 
 import type { ApiResult } from "/m/ui/client.js";
+import { setHarnessNames } from "./harness-names.ts";
 
 /** The last `session.ready` an endpoint raised. */
 export interface Ready {
@@ -142,6 +143,7 @@ export function parseList(data: unknown): SessionList | null {
   if (detail !== null && detail !== undefined && typeof detail !== "string") return null;
   const rows = sessions.filter((row): row is Session =>
     typeof row === "object" && row !== null && typeof (row as Session).key === "string");
+  setHarnessNames((data as Record<string, unknown>).harness_names);
   return { listed, detail: detail ?? null, home: typeof home === "string" && home !== "" ? home : null,
            reach: parseReach(reach), sessions: rows };
 }

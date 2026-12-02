@@ -145,7 +145,7 @@ def test_the_core_s_shared_modules_pass(repo):
     assert run(repo) == {}
 
 
-@pytest.mark.parametrize("module", ["uninstall", "catalogue", "_settle", "_vendor"])
+@pytest.mark.parametrize("module", ["uninstall", "strays", "_settle", "_vendor"])
 def test_the_core_s_own_modules_are_refused(repo, module):
     repo.src("core.py", f"import moxi.{module}\n")
     assert f"moxi_alpha.core -> moxi.{module} (l.1)" in run(repo)[INTERNALS]

@@ -29,18 +29,20 @@ from urllib.parse import urlencode
 import pytest
 
 import moxi.store
-from moxi import modules
+from moxi import modules, times
+from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_sessions import api as sessions
-from moxi_usage import index, limits, models, page, pagehandlers, readings, reports, store
+from moxi_usage import (index, limits, models, page, pagehandlers, readings, reports, store,
+                        thresholds)
+from moxi_usage import api as usage_api
 from moxi_usage.readings import Reading
 
 from conftest import doc, write_config
 from test_reports import (at, one_session_index, request, requests_index, source,
                           table)
-from test_thresholds import EXACT as MARKS_EXACT
-from test_thresholds import table as marks_table
-from test_thresholds import write_params
+from test_restart_point import MODEL as POINT_MODEL
+from test_restart_point import table as point_table
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "T" * 43
@@ -150,15 +152,15 @@ def scope(path: str, query: bytes = b"", method: str = "GET") -> dict:
 
 
 async def ask(app, path: str, query: dict | None = None, *,
-              method: str = "GET") -> tuple[int, dict | None]:
+              method: str = "GET", body: dict | None = None) -> tuple[int, dict | None]:
     sent = {"status": 0, "body": b""}
     asked = [False]
-    body = b"{}" if method == "POST" else b""
+    request_body = json.dumps(body or {}).encode("utf-8") if method == "POST" else b""
 
     async def receive():
         if not asked[0]:
             asked[0] = True
-            return {"type": "http.request", "body": body, "more_body": False}
+            return {"type": "http.request", "body": request_body, "more_body": False}
         await asyncio.sleep(3600)
 
     async def send(message):
@@ -256,8 +258,11 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
     assert {path: (r["kind"], set(r["query"]), r["stream"]) for path, r in routes.items()} == {
         "/api/limits": ("read", set(), False),
         "/api/window": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/readings": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/per-percent": ("read", {"harness", "limit_id", "minutes"}, False),
+        "/api/periods": ("read", {"harness", "limit_id", "minutes", "count"}, False),
         "/api/daily": ("read", {"by", *FILTERS}, False),
-        "/api/sessions": ("read", {"top", "skip", "sort", "order", *FILTERS}, False),
+        "/api/sessions": ("read", {"top", "skip", "sort", "order", "q", *FILTERS}, False),
         "/api/session": ("read", {"session", *FILTERS}, False),
         "/api/projects": ("read", {"by", *FILTERS}, False),
         "/api/models": ("read", FILTERS, False),
@@ -265,21 +270,32 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/requests": ("read", {"session", "agent", *FILTERS}, False),
         "/api/prices": ("read", {"models", "providers", "q"}, False),
         "/api/status": ("read", set(), False),
-        "/api/restart-point": ("read", {"model"}, False),
+        "/api/restart-point": ("read", {"harness", "session", "agent"}, False),
         "/api/cost": ("read", set(), False),
         "/api/summary": ("read", set(), False),
         "/api/pass": ("act", set(), False),
+        "/api/model-price": ("act", set(), False),
         "/api/events": ("read", set(), True),
     }
     assert {path for path, route in routes.items() if route["gateway"]} == {"/api/summary"}
     assert not any(route["confirmed"] for route in routes.values())
     assert routes["/api/session"]["query"]["session"]["required"]
     assert all(key["required"] for key in routes["/api/window"]["query"].values())
+    for path in ("/api/readings", "/api/per-percent"):
+        assert all(key["required"] for key in routes[path]["query"].values())
     assert routes["/api/requests"]["query"]["session"]["required"]
-    assert routes["/api/restart-point"]["query"]["model"]["required"]
+    assert routes["/api/restart-point"]["query"]["harness"]["required"]
+    assert routes["/api/restart-point"]["query"]["session"]["required"]
+    assert not routes["/api/restart-point"]["query"]["agent"]["required"]
     assert not routes["/api/terms"]["query"]["session"]["required"]
     assert list(routes["/api/events"]["topics"]) == ["limits", "index"]
     assert routes["/api/pass"]["body"] == {}
+    price = routes["/api/model-price"]["body"]
+    assert set(price) == {"id", "input", "output", "cache_read", "cache_write_5m",
+                          "cache_write_1h"}
+    assert all(price[name]["required"] for name in ("id", "input", "output"))
+    assert not any(price[name]["required"] for name in
+                   ("cache_read", "cache_write_5m", "cache_write_1h"))
     assert page.HARNESSES == reports.HARNESSES
 
 
@@ -318,12 +334,13 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
         "total.duplicate_rows[].of_path"}
     for path in ("/api/limits", "/api/daily", "/api/models", "/api/cost", "/api/summary",
                  "/api/terms", "/api/requests", "/api/prices", "/api/restart-point",
-                 "/api/pass", "/api/events"):
+                 "/api/pass", "/api/model-price", "/api/events"):
         assert marked(path, "path") == set(), path
-    assert marked("/api/restart-point", "redact") == {"reason"}
+    assert marked("/api/restart-point", "redact") == {
+        "reason", "marks[].reason"}
     assert marked("/api/sessions", "redact") == {"filters[].value", "index.note",
-                                                 "rows[].name"}
-    assert {"rows[].title", "ref.name"} <= marked("/api/session", "redact")
+                                                 "rows[].name", "rows[].marks_reason"}
+    assert {"rows[].title", "ref.name", "marks_reason"} <= marked("/api/session", "redact")
     assert marked("/api/window", "redact") == {"readings.last.session.name",
                                                "used.rows[].name"}
 
@@ -354,15 +371,26 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_3_and_no_other():
+def test_usage_offers_interfaces_1_to_8_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3}
-    for interface in (1, 2, 3):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=4).ok
+    assert not modules.load("usage", interface=9).ok
+    # what interface 7 adds is usage's state-root variable
+    assert api.STATE_HOME_ENV == "MOXI_USAGE_STATE_HOME"
+    # what interface 6 adds is there to call: the room answer
+    assert callable(api.room) and callable(api.rule) and callable(api.check_rule)
+    assert api.windows("claude") == ("5h", "7d")
+    assert api.windows("grok") == ()
+    # what interface 5 adds is there to call: the page's reads of a window and a session
+    assert callable(api.readings) and callable(api.per_percent) and callable(api.periods)
+    assert callable(api.session_resume) and "dollars" in api.Resume.__dataclass_fields__
+    # what interface 4 adds is there to call: a session's own restart point
+    assert callable(api.session_restart_point)
     # what interface 3 adds is there to call: the stop's stamps and the multiple form
     assert (api.STOP_AT_ENV, api.STOP_HANDOFFS_ENV) == ("MOXI_USAGE_STOP_AT",
                                                         "MOXI_USAGE_STOP_HANDOFFS")
@@ -452,9 +480,9 @@ def test_a_range_is_two_days_included_and_an_empty_day_leaves_its_end_open(seede
     assert get("/api/daily", since="", utc="true")["since"] is None
 
 
-def test_days_are_the_servers_local_days_without_utc(seeded):
+def test_days_are_the_servers_days_in_the_shown_zone_without_utc(seeded):
     body = get("/api/daily")
-    assert body["tz"] == "local"
+    assert body["tz"] == times.read().zone_name
     expected = reports.report("daily", fresh=False).as_dict()
     assert [row["period"] for row in body["rows"]] == [row["day"] for row in expected["rows"]]
 
@@ -481,7 +509,8 @@ def test_sessions_send_the_top_by_cost_and_how_many_more(seeded):
     first = body["rows"][0]
     assert set(first) == {"harness", "session_id", "name", "folder", "started", "known",
                           "cwd", "project", "models", "first_ts", "last_ts", "turns",
-                          "subagent_share", "context", *ROW_KEYS}
+                          "subagent_share", "context", "marks", "marks_reason",
+                          *ROW_KEYS}
     s1 = next(row for row in body["rows"] if row["session_id"] == "s1")
     assert (s1["cwd"], s1["harness"]) == ("/w/app", "claude")
     assert s1["models"] == ["m-a", "m-b", "mystery-9"]
@@ -623,6 +652,7 @@ def test_a_file_with_no_session_id_is_a_row_with_a_null_id_and_no_context(many):
     assert [(row["harness"], row["cwd"], row["requests"]) for row in loose] == [
         ("claude", "/w/loose-a", 1), ("claude", "/w/loose-b", 1)]
     assert all(row["context"] is None for row in loose)
+    assert all(row["marks"] == [] and row["marks_reason"] is None for row in loose)
     assert not any("title" in row for row in body["rows"])
     # nothing reads such a row by an id: the report's own key for it finds no session
     assert get("/api/session", session="file:1")["context"] is None
@@ -655,9 +685,14 @@ def windows(monkeypatch):
         conn.close()
 
 
+def bare(context):
+    """A context without its resume cost, which the resume tests check."""
+    return None if context is None else {k: v for k, v in context.items() if k != "resume"}
+
+
 def test_a_sessions_context_is_its_main_files_newest_request_against_its_window(windows):
     body = get("/api/sessions", utc="true")
-    found = {row["session_id"]: row["context"] for row in body["rows"]}
+    found = {row["session_id"]: bare(row["context"]) for row in body["rows"]}
     assert found == {
         "th1": {"tokens": 51_680, "window": 258_400},     # the window the harness reported
         "s1": {"tokens": 40_000, "window": 200_000},      # the model table's; not the agent's
@@ -687,13 +722,14 @@ def test_one_context_read_is_made_per_row_sent(windows, monkeypatch):
 
 
 def test_one_session_carries_its_context_whatever_the_range(windows):
-    assert get("/api/session", session="s1", harness="claude")["context"] == {
+    assert bare(get("/api/session", session="s1", harness="claude")["context"]) == {
         "tokens": 40_000, "window": 200_000}
-    assert get("/api/session", session="th1")["context"] == {
+    assert bare(get("/api/session", session="th1")["context"]) == {
         "tokens": 51_680, "window": 258_400}
     before = get("/api/session", session="s1", until="2026-09-30")
-    assert before["rows"] == [] and before["context"] == {"tokens": 40_000,
-                                                          "window": 200_000}
+    assert before["rows"] == [] and bare(before["context"]) == {"tokens": 40_000,
+                                                                "window": 200_000}
+    assert before["context"] == get("/api/session", session="s1")["context"]
     assert get("/api/session", session="s1", harness="codex")["context"] is None
     assert get("/api/session", session="nobody")["context"] is None
     assert get("/api/session", session="s3")["context"] is None
@@ -837,7 +873,7 @@ def test_models_send_the_price_provenance_without_its_source(seeded):
 def test_cost_sends_today_and_the_six_days_before_it(seeded, monkeypatch):
     monkeypatch.setattr(pagehandlers, "_today", lambda: dt.date(2026, 10, 3))
     body = get("/api/cost")
-    assert body["today"] == "2026-10-03" and body["tz"] == "local"
+    assert body["today"] == "2026-10-03" and body["tz"] == times.read().zone_name
     local = dt.datetime(2026, 9, 27).astimezone().timestamp()
     assert body["since"] == local and body["until"] is None
     expected = reports.report("daily", since="2026-09-27", fresh=False)
@@ -869,6 +905,7 @@ def test_status_cuts_the_lane_facts_and_held_reasons_to_declared_lists(seeded):
     finally:
         conn.close()
     body = get("/api/status")
+    assert body["harness_names"]["grok"] == "Grok Build"
     by_lane = {lane["lane"]: lane for lane in body["lanes"]}
     assert set(by_lane) == {"claude", "codex", "opencode"}
     claude, codex = by_lane["claude"], by_lane["codex"]
@@ -1154,69 +1191,220 @@ def test_an_index_from_a_newer_usage_is_a_422_with_its_text():
 
 # --- the restart point ------------------------------------------------------------------------
 
+PARENT = "0190d000-0000-7000-8000-00000000f0a1"
+FORK = "0190d000-0000-7000-8000-00000000f0a2"
+HELPER = "a0190d00000000f0"
+
+
 @pytest.fixture
-def priced_marks(monkeypatch):
-    """The model table the thresholds' tests price their measured rows with."""
-    monkeypatch.setattr(models, "table", lambda *a, **k: marks_table())
+def priced_point(monkeypatch):
+    """The model table the live restart point's tests price their calls with."""
+    monkeypatch.setattr(models, "table", lambda *a, **k: point_table())
 
 
-def test_the_restart_point_is_the_first_mark_of_the_models_main_sessions(priced_marks):
-    path = write_params()
-    before = path.read_bytes(), path.stat().st_mtime_ns, sorted(path.parent.iterdir())
-    for model in MARKS_EXACT:
-        assert get("/api/restart-point", model=model) == {
-            "model": model, "tokens": MARKS_EXACT[model]["1x"], "borrowed_from": None,
-            "reason": None}
-    # a bracket or date suffix reads the base model's row, and the answer names that row
-    assert get("/api/restart-point", model="claude-opus-5-5[1m]") == {
-        "model": "claude-opus-5-5", "tokens": MARKS_EXACT["claude-opus-5-5"]["1x"],
-        "borrowed_from": None, "reason": None}
-    assert (path.read_bytes(), path.stat().st_mtime_ns,
-            sorted(path.parent.iterdir())) == before
+def call(t, tokens, *, read, request_id, write=0, write_1h=0):
+    """One prompt and the request answering it, `tokens` its whole prompt."""
+    t.user("go")
+    t.assistant("ok", usage=usage(input_tokens=tokens - read - write, cache_read=read,
+                                  cache_write=write, cache_write_1h=write_1h),
+                model=POINT_MODEL, request_id=request_id)
 
 
-def test_the_restart_point_is_null_with_its_reason_when_there_is_no_measure(priced_marks):
-    from moxi_usage import thresholds
-
-    body = get("/api/restart-point", model="claude-opus-5-5")
-    assert body["model"] == "claude-opus-5-5" and body["tokens"] is None
-    assert "has not been measured" in body["reason"]
-    # asking wrote nothing: no measure's file, and no folder for one
-    assert not thresholds.params_path().exists()
-    assert not thresholds.params_path().parent.exists()
+#: The parent's calls, as (context, read): a warm start, then steady growth.
+PARENT_CALLS = [(30_000, 12_000), (34_000, 29_000), (37_000, 33_000), (40_000, 36_000)] + [
+    (40_000 + 2_000 * n, 38_000 + 2_000 * n) for n in range(1, 11)]
 
 
-def test_the_restart_point_is_null_with_its_reason_for_a_model_the_measure_lacks(
-        priced_marks):
-    write_params()
-    body = get("/api/restart-point", model="gpt-x")
-    assert body == {"model": "gpt-x", "tokens": None, "borrowed_from": None,
-                    "reason": "the restart-point measure has no main row for gpt-x"}
-    # a measure's file that does not read is a reason too, not a refusal
-    body = get("/api/restart-point", model="claude-opus-5")
-    assert body["tokens"] == MARKS_EXACT["claude-opus-5"]["1x"]
-    write_params("not json")
-    body = get("/api/restart-point", model="claude-opus-5")
-    assert body["tokens"] is None and "is not JSON" in body["reason"]
+def parent_and_fork():
+    """A parent session and a fork of it that carries the parent's first six requests,
+    then a synthetic line, a sidechain request and three calls of its own. The parent is
+    the larger file, so the requests the two share are counted (`won`) under it."""
+    root = Path(sessions.root("claude"))
+    parent = ClaudeTranscript(root, session_id=PARENT)
+    fork = ClaudeTranscript(root, session_id=FORK)
+    for n, (tokens, read) in enumerate(PARENT_CALLS):
+        write = 1_000 if n == 0 else 0
+        call(parent, tokens, read=read, request_id=f"req_p{n}", write=write,
+             write_1h=write)
+        if n < 6:
+            call(fork, tokens, read=read, request_id=f"req_p{n}", write=write,
+                 write_1h=write)
+    fork.synthetic()
+    aside = fork.request(request_id="req_aside", model=POINT_MODEL,
+                         usage_block=usage(input_tokens=5_000, cache_read=0))
+    aside.text("aside", isSidechain=True)
+    for n, tokens in enumerate((60_000, 70_000, 75_000)):
+        call(fork, tokens, read=tokens - 4_000, request_id=f"req_f{n}")
+    helper = parent.subagent(HELPER)
+    for n, tokens in enumerate((20_000, 22_000, 23_000, 24_000, 30_000)):
+        call(helper, tokens, read=tokens - 1_000, request_id=f"req_h{n}")
+    parent.write()
+    fork.write()
+    index.pass_(projects=None, workers=1)
 
 
-def test_the_restart_point_needs_a_model():
-    status, _ = asyncio.run(ask(served(), "/api/restart-point", {}))
-    assert status == 400
-    body = get("/api/restart-point", model="")
-    assert body == {"model": "", "tokens": None, "borrowed_from": None,
-                    "reason": "no model is known for the session"}
+def answer_of(found):
+    """What `/api/restart-point` answers for a `SessionPoint` the transcript gives."""
+    point = found.point
+    return {"harness": found.harness, "session": found.session_id, "model": point.model,
+            "marks": [{"mark": name, "tokens": mark.tokens, "reason": mark.reason}
+                      for name, mark in point.marks.items()],
+            "reason": point.reason}
 
 
-def test_the_restart_point_of_a_model_that_borrows_a_row_names_the_lender(monkeypatch):
-    from test_thresholds import borrow_table, with_opus
+def test_a_forks_restart_point_from_the_index_is_the_one_its_transcript_gives(
+        priced_point):
+    parent_and_fork()
+    conn = store.connect(create=False)
+    try:
+        won = dict(conn.execute(
+            "SELECT r.won, COUNT(*) FROM requests r JOIN files f ON f.id = r.file_id"
+            " WHERE f.session_id = ? AND r.synthetic = 0 GROUP BY 1", (FORK,)).fetchall())
+    finally:
+        conn.close()
+    assert won == {0: 6, 1: 4}, "the fork's carried requests are counted under the parent"
+    body = get("/api/restart-point", harness="claude", session=FORK)
+    found = usage_api.session_restart_point(FORK, harness="claude")
+    assert found.point.calls == 9 and found.point.available
+    assert body == answer_of(found)
+    assert body["model"] == POINT_MODEL and body["reason"] is None
+    one, half, two = (mark["tokens"] for mark in body["marks"])
+    assert 0 < one < half < two
+    # the parent and its agent read the same way
+    assert (get("/api/restart-point", harness="claude", session=PARENT)
+            == answer_of(usage_api.session_restart_point(PARENT, harness="claude")))
+    agent = get("/api/restart-point", harness="claude", session=PARENT, agent=HELPER)
+    assert agent == answer_of(usage_api.session_restart_point(
+        PARENT, agent_id=HELPER, harness="claude"))
+    assert agent != get("/api/restart-point", harness="claude", session=PARENT,
+                        agent="main")
 
-    monkeypatch.setattr(models, "table", lambda *a, **k: borrow_table())
-    write_params(with_opus())
-    assert get("/api/restart-point", model="claude-fable-5-2[1m]") == {
-        "model": "claude-fable-5-2", "tokens": 140_380,
-        "borrowed_from": "claude-opus-5-5", "reason": None}
-    assert get("/api/restart-point", model="claude-opus-5-5")["borrowed_from"] is None
+
+def test_the_index_read_folds_a_shared_request_once_and_keeps_the_write_split():
+    conn = store.open_index()
+    t = at("2026-10-01T12:00")
+    copy = [request("r1", t, model="m-a", input_tokens=30_000, cache_read=10_000,
+                    cache_write=3_000, cache_write_1h=1_000),
+            request("r2", t + 60, input_tokens=32_000, cache_read=sessions.UNKNOWN,
+                    cache_write=sessions.UNKNOWN, cache_write_1h=sessions.UNKNOWN)]
+    source(conn, "/a/s9.jsonl", copy, lane="archive:a", rank=3, session_id="s9")
+    source(conn, "/p/s9.jsonl", [*copy, request("r3", t + 120, input_tokens=0),
+                                 request("r4", t + 180, input_tokens=33_000,
+                                         sidechain=True)],
+           session_id="s9")
+    conn.close()
+    calls = reports.reader_calls("claude", "s9")
+    assert calls == [thresholds.Call(30_000, 10_000, 2_000, 1_000, "m-a"),
+                     thresholds.Call(32_000, None, None, None, "m-a")]
+    assert reports.reader_calls("codex", "s9") is None
+    assert reports.reader_calls("claude", "s9", agent="nobody") is None
+
+
+def test_the_restart_point_says_why_there_is_none(priced_point):
+    no_index = get("/api/restart-point", harness="claude", session=PARENT)
+    assert no_index == {
+        "harness": "claude", "session": PARENT, "model": None,
+        "marks": [{"mark": name, "tokens": None, "reason": pagehandlers.NO_READER}
+                  for name in ("1x", "1.5x", "2x")],
+        "reason": pagehandlers.NO_READER}
+    parent_and_fork()
+    assert get("/api/restart-point", harness="codex",
+               session=PARENT)["reason"] == pagehandlers.NO_READER
+    assert get("/api/restart-point", harness="claude", session=PARENT,
+               agent="nobody")["reason"] == pagehandlers.NO_READER
+    # a model the table cannot price: every mark says why
+    unpriced = ClaudeTranscript(Path(sessions.root("claude")), session_id=FORK[:-2] + "ff")
+    unpriced.user("go")
+    unpriced.assistant("ok", usage=usage(input_tokens=1_000, cache_read=20_000),
+                       model="claude-unpriced-1")
+    unpriced.write()
+    index.pass_(projects=None, workers=1)
+    body = get("/api/restart-point", harness="claude", session=unpriced.session_id)
+    assert body["model"] == "claude-unpriced-1" and body["reason"]
+    assert {mark["reason"] for mark in body["marks"]} == {body["reason"]}
+    assert all(mark["tokens"] is None for mark in body["marks"])
+
+
+def test_each_session_row_sent_carries_the_marks_its_restart_point_gives(priced_point):
+    parent_and_fork()
+    body = get("/api/sessions", utc="true")
+    rows = {row["session_id"]: row for row in body["rows"]}
+    for sid in (PARENT, FORK):
+        point = get("/api/restart-point", harness="claude", session=sid)
+        assert rows[sid]["marks"] == [{"mark": mark["mark"], "tokens": mark["tokens"]}
+                                      for mark in point["marks"]]
+        assert [mark["mark"] for mark in rows[sid]["marks"]] == ["1x", "1.5x", "2x"]
+        assert rows[sid]["marks_reason"] is None
+        # one session's answer carries the marks its row does, whatever the range
+        one = get("/api/session", session=sid, harness="claude", until="2000-01-01")
+        assert (one["marks"], one["marks_reason"]) == (rows[sid]["marks"], None)
+        assert get("/api/session", session=sid)["marks"] == rows[sid]["marks"]
+
+
+def test_a_session_whose_point_gives_no_marks_carries_none_and_why(priced_point):
+    parent_and_fork()
+    unpriced = ClaudeTranscript(Path(sessions.root("claude")), session_id=FORK[:-2] + "ff")
+    unpriced.user("go")
+    unpriced.assistant("ok", usage=usage(input_tokens=1_000, cache_read=20_000),
+                       model="claude-unpriced-1")
+    unpriced.write()
+    index.pass_(projects=None, workers=1)
+    row = next(row for row in get("/api/sessions", utc="true")["rows"]
+               if row["session_id"] == unpriced.session_id)
+    point = get("/api/restart-point", harness="claude", session=unpriced.session_id)
+    assert row["marks"] == [] and row["marks_reason"] == point["reason"]
+    assert row["marks_reason"]
+    one = get("/api/session", session=unpriced.session_id, harness="claude")
+    assert (one["marks"], one["marks_reason"]) == ([], point["reason"])
+    # a session the index doesn't hold under the harness asked
+    assert get("/api/session", session=PARENT, harness="codex")["marks_reason"] == (
+        pagehandlers.NO_READER)
+    # no harness holds a session of that id: no marks and no reason
+    nobody = get("/api/session", session="nobody")
+    assert (nobody["marks"], nobody["marks_reason"]) == ([], None)
+
+
+def test_one_marks_read_is_made_per_row_sent(priced_point, monkeypatch):
+    parent_and_fork()
+    asked = []
+    real = reports._file_calls
+
+    def counted(conn, files, agent):
+        asked.append((list(files), agent))
+        return real(conn, files, agent)
+
+    monkeypatch.setattr(reports, "_file_calls", counted)
+    body = get("/api/sessions", utc="true", top="1", skip="1")
+    assert len(body["rows"]) == 1 and body["count"] == 2
+    assert len(asked) == 1 and asked[0][1] == "main"
+    asked.clear()
+    get("/api/sessions", utc="true", sort="context", top="1")
+    assert len(asked) == 1, "the context sort reads every context but only the marks sent"
+
+
+def test_the_files_table_is_read_once_for_every_row_sents_marks(priced_point, monkeypatch):
+    # Finding a session's main file works its session and agent out per file, so each
+    # read scans the files table; a page of 500 rows reads it once, not 500 times.
+    parent_and_fork()
+    asked = []
+    real = reports._reader_files
+
+    def counted(conn, keys, agent):
+        keys = list(keys)
+        asked.append((sorted(keys), agent))
+        return real(conn, keys, agent)
+
+    monkeypatch.setattr(reports, "_reader_files", counted)
+    body = get("/api/sessions", utc="true")
+    assert len(body["rows"]) == 2 and all(row["marks"] for row in body["rows"])
+    assert asked == [(sorted(("claude", row["session_id"]) for row in body["rows"]), "main")]
+
+
+def test_the_restart_point_needs_a_harness_and_a_session():
+    for query in ({}, {"harness": "claude"}, {"session": PARENT},
+                  {"harness": "nobody", "session": PARENT}):
+        status, _ = asyncio.run(ask(served(), "/api/restart-point", query))
+        assert status == 400, query
 
 
 # --- limits ---------------------------------------------------------------------------------
@@ -1356,11 +1544,29 @@ def test_the_summary_takes_the_fresh_main_windows_of_the_harness_read_last():
     assert set(body) == {"now", "limits", "cost"} and body["cost"] is None
     assert body["limits"] == {
         "harness": "claude", "observed_at": limits.iso(now - MINUTE),
+        "seen_at": limits.iso(now - MINUTE),
         "windows": [
             {"window": "5h", "used_percent": 49.0, "resets_at": limits.iso(now + 3600),
              "full_at": None},
             {"window": "7d", "used_percent": 12.0, "resets_at": limits.iso(now + 4 * 86400),
              "full_at": None}]}
+
+
+def test_the_summary_counts_from_the_last_report_of_the_figures():
+    now = time.time()
+    reset = now + 3600
+    result = [{"kind": "five_hour", "percentUsed": 49, "resetsAt": reset}]
+    readings.add_claude(result, observed_at=now - 10 * MINUTE, session_id="s", now=now)
+    readings.add_claude(result, observed_at=now - MINUTE, session_id="s", now=now)
+    put_readings(window_reading("codex", 7.0, ago=5 * MINUTE, now=now))
+    found = get("/api/summary")["limits"]
+    assert found["harness"] == "claude"
+    assert found["observed_at"] == limits.iso(now - 10 * MINUTE)
+    assert found["seen_at"] == limits.iso(now - MINUTE)
+    five = [row for row in get("/api/limits")["rows"]
+            if row["harness"] == "claude" and row["label"] == "5h"][0]
+    assert five["observed_at"] == limits.iso(now - 10 * MINUTE)
+    assert five["seen_at"] == limits.iso(now - MINUTE)
 
 
 def test_a_newer_codex_reading_wins_over_an_older_claude_one():
@@ -1833,6 +2039,20 @@ def test_the_page_asks_for_sessions_names_through_interface_5():
     assert tuple(int(part) for part in metadata.version("moxi-sessions").split(".")[:3]) >= least
 
 
+def test_the_ui_extra_asks_for_the_kit_the_page_draws_with():
+    # The page draws the context bar's several mark ticks with the kit's meter, and its
+    # strip, harness switch, popovers and sparklines with the kit's tabs, switch, popover and
+    # spark: 0.2.9 is the first moxi-ui with them all, and an older meter reads several
+    # ticks as no number.
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    [needed] = [line for line in project["optional-dependencies"]["ui"] if line.startswith("moxi-ui")]
+    floor = re.fullmatch(r"moxi-ui>=(\d+)\.(\d+)\.(\d+),<0\.3", needed)
+    assert floor is not None, needed
+    least = tuple(int(part) for part in floor.groups())
+    assert least >= (0, 2, 9)
+    assert tuple(int(part) for part in metadata.version("moxi-ui").split(".")[:3]) >= least
+
+
 def test_an_answer_of_200_rows_asks_the_sessions_module_once(monkeypatch, names):
     monkeypatch.setattr(models, "table", lambda *a, **k: table())
     conn = store.open_index()
@@ -2083,6 +2303,359 @@ def test_the_poller_outlives_a_gather_that_raises(monkeypatch, caplog):
     with caplog.at_level(logging.ERROR, logger="moxi.usage.page"):
         asyncio.run(go())
     assert len([r for r in caplog.records if r.exc_info]) == 1
+
+
+# --- adding a model price ------------------------------------------------------------------
+
+PRICE_BODY = {"id": "new-model-1", "input": "1.25", "output": "6.5",
+              "cache_read": "0.125", "cache_write_5m": "1.5625",
+              "cache_write_1h": "2.5"}
+
+
+def save_price(**changed) -> tuple[int, dict | None]:
+    body = {**PRICE_BODY, **changed}
+    return asyncio.run(ask(served(), "/api/model-price", method="POST", body=body))
+
+
+def test_a_model_price_is_saved_and_read_back_from_model_facts():
+    path = write_config("""
+        [[model]]
+        id = "mine-1"
+        input = 2.0
+        output = 8.0
+    """)
+    layout = Layout("usage")
+    outside = (layout.data_dir(), layout.state_dir(), layout.cache_dir())
+    assert not any(root.exists() for root in outside)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert facts.provenance.layer == "override"
+    assert usage_api.model_facts("mine-1").input == 2.0
+    assert path.exists() and not any(root.exists() for root in outside)
+
+
+# The user's own config, laid out and commented by hand. The comment above `[prices]`
+# belongs to that table, so a new row goes in after the last row's sub-table and before it.
+HAND_ROWS = """\
+# my usage config
+[index]
+workers = 2  # two is enough
+
+# my own prices, kept by hand
+[[model]]
+id = "mine-1"   # the first
+input = 1.0
+output = 2.0
+# no cache prices yet
+
+[[model]]
+# a prefix row
+id = "mine-pre-2"
+match = "prefix"
+input = 3
+output = 4.0  # trailing note
+from = 2026-01-01
+note = "a dated price"
+
+[model.tiers.long]
+above_tokens = 200000
+input = 6.0
+output = 8.0
+
+"""
+HAND_TAIL = """\
+# the price file
+[prices]
+max_age_days = 60   # warn sooner
+"""
+NEW_ROW = """\
+[[model]]
+id = "new-model-1"
+input = 1.25
+output = 6.5
+cache_read = 0.125
+cache_write_5m = 1.5625
+cache_write_1h = 2.5
+"""
+
+
+def test_a_model_price_joins_the_users_own_rows_as_one_more_table():
+    path = write_config(HAND_ROWS + HAND_TAIL)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    assert path.read_text(encoding="utf-8") == HAND_ROWS + NEW_ROW + "\n" + HAND_TAIL
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert facts.provenance.layer == "override"
+    assert usage_api.model_facts("mine-1").output == 2.0
+    assert usage_api.model_facts("mine-pre-2-turbo").input == 3.0
+
+
+def test_a_first_model_price_is_written_as_a_table():
+    path = write_config("# my usage config\n[index]\nworkers = 2  # two is enough\n")
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    assert path.read_text(encoding="utf-8") == (
+        "# my usage config\n[index]\nworkers = 2  # two is enough\n\n" + NEW_ROW)
+    assert usage_api.model_facts("new-model-1").output == 6.5
+
+
+def test_a_model_that_already_has_a_user_row_has_its_prices_replaced():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 2.0
+        output = 8.0
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert path.read_text(encoding="utf-8").count('id = "new-model-1"') == 1
+
+
+def test_a_save_for_a_model_with_only_a_past_dated_row_adds_a_row_and_keeps_the_old_one():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 9.0
+        output = 19.0
+        cache_read = 0.9
+        cache_write_5m = 11.0
+        cache_write_1h = 12.0
+        to = 2026-11-01
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    dated = [row for row in rows if "to" in row]
+    undated = [row for row in rows if "to" not in row]
+    assert len(dated) == 1 and len(undated) == 1
+    assert (dated[0]["input"], dated[0]["output"]) == (9.0, 19.0)
+    assert (undated[0]["input"], undated[0]["output"], undated[0]["cache_read"],
+            undated[0]["cache_write_5m"], undated[0]["cache_write_1h"]) == (
+                1.25, 6.5, 0.125, 1.5625, 2.5)
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+    past = usage_api.model_facts(
+        "new-model-1", at=dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc).timestamp())
+    assert (past.input, past.output) == (9.0, 19.0)
+
+
+def test_a_save_for_a_model_with_only_a_prefix_row_adds_an_exact_row():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        match = "prefix"
+        input = 9.0
+        output = 19.0
+        cache_read = 0.9
+        cache_write_5m = 11.0
+        cache_write_1h = 12.0
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    prefix = [row for row in rows if row.get("match") == "prefix"]
+    exact = [row for row in rows if row.get("match", "exact") == "exact"]
+    assert len(prefix) == 1 and len(exact) == 1
+    assert (prefix[0]["input"], prefix[0]["output"]) == (9.0, 19.0)
+    assert (exact[0]["input"], exact[0]["output"]) == (1.25, 6.5)
+    assert usage_api.model_facts("new-model-1-turbo").input == 9.0
+    assert usage_api.model_facts("new-model-1").input == 1.25
+
+
+def test_a_save_replaces_the_undated_row_beside_a_dated_one():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 9.0
+        output = 19.0
+        cache_read = 0.9
+        cache_write_5m = 11.0
+        cache_write_1h = 12.0
+        to = 2026-11-01
+
+        [[model]]
+        id = "new-model-1"
+        input = 2.0
+        output = 8.0
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    dated = [row for row in rows if "to" in row]
+    undated = [row for row in rows if "to" not in row]
+    assert (dated[0]["input"], dated[0]["output"]) == (9.0, 19.0)
+    assert (undated[0]["input"], undated[0]["output"], undated[0]["cache_read"],
+            undated[0]["cache_write_5m"], undated[0]["cache_write_1h"]) == (
+                1.25, 6.5, 0.125, 1.5625, 2.5)
+
+
+def test_a_save_replaces_the_dated_row_that_covers_today():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        window = 200000
+        from = 2026-11-01
+        note = "current price period"
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 1
+    assert rows[0]["window"] == 200000
+    assert rows[0]["from"] == dt.date(2026, 11, 1)
+    assert rows[0]["note"] == "current price period"
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+
+
+def test_a_save_replaces_the_covering_dated_row_before_an_undated_one():
+    path = write_config("""
+        [[model]]
+        id = "new-model-1"
+        input = 9.0
+        output = 19.0
+
+        [[model]]
+        id = "new-model-1"
+        input = 2.0
+        output = 8.0
+        from = 2026-11-01
+        to = 2099-01-01
+    """)
+
+    assert save_price() == (200, {"model": "new-model-1", "saved": True})
+
+    rows = tomllib.loads(path.read_text(encoding="utf-8"))["model"]
+    assert len(rows) == 2
+    assert (rows[0]["input"], rows[0]["output"]) == (9.0, 19.0)
+    assert "from" not in rows[0] and "to" not in rows[0]
+    assert (rows[1]["input"], rows[1]["output"], rows[1]["cache_read"],
+            rows[1]["cache_write_5m"], rows[1]["cache_write_1h"]) == (
+                1.25, 6.5, 0.125, 1.5625, 2.5)
+    assert (rows[1]["from"], rows[1]["to"]) == (dt.date(2026, 11, 1), dt.date(2099, 1, 1))
+    facts = usage_api.model_facts("new-model-1")
+    assert (facts.input, facts.output, facts.cache_read, facts.cache_write_5m,
+            facts.cache_write_1h) == (1.25, 6.5, 0.125, 1.5625, 2.5)
+
+
+def test_a_save_with_only_input_and_output_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = asyncio.run(ask(
+        served(), "/api/model-price", method="POST",
+        body={"id": "new-model-1", "input": "1.25", "output": "6.5"}))
+
+    assert status == 422
+    assert body == {"refused": "Every box needs a number. Use 0 for a class the model never bills."}
+    assert path.read_bytes() == before
+
+
+def test_a_save_with_an_empty_cache_box_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(cache_read="")
+
+    assert status == 422
+    assert body == {"refused": "Every box needs a number. Use 0 for a class the model never bills."}
+    assert path.read_bytes() == before
+
+
+def test_a_negative_model_price_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(input="-0.01")
+
+    assert status == 422 and body == {"refused": "Input must be a number of 0 or more"}
+    assert path.read_bytes() == before
+
+
+def test_a_non_number_model_price_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(cache_read="nothing")
+
+    assert status == 422
+    assert body == {"refused": "Cache read must be a number of 0 or more"}
+    assert path.read_bytes() == before
+
+
+def test_a_non_number_cache_write_price_names_its_box():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(cache_write_5m="nothing")
+
+    assert status == 422
+    assert body == {"refused": "Cache write, 5 min must be a number of 0 or more"}
+    assert path.read_bytes() == before
+
+
+def test_an_empty_model_id_is_refused_without_a_write():
+    path = write_config("[index]\nworkers = 2\n")
+    before = path.read_bytes()
+
+    status, body = save_price(id="  ")
+
+    assert status == 422 and body == {"refused": "the model id cannot be empty"}
+    assert path.read_bytes() == before
+
+
+def test_a_config_error_is_refused_with_its_message_and_without_a_write():
+    path = write_config("""
+        [[model]]
+        id = "broken-1"
+        input = 2.0
+    """)
+    before = path.read_bytes()
+
+    status, body = save_price()
+
+    assert status == 422 and "gives prices or tiers but no output" in body["refused"]
+    assert path.read_bytes() == before
+
+
+def test_an_edit_between_the_model_price_draft_and_write_wins(monkeypatch):
+    path = write_config("[index]\nworkers = 2\n")
+    changed = "[index]\nworkers = 3\n"
+    draft_text = moxi.config.draft_text
+
+    def edit_after_draft(module, changes, **kwargs):
+        drafted = draft_text(module, changes, **kwargs)
+        if changes:
+            path.write_text(changed, encoding="utf-8")
+        return drafted
+
+    monkeypatch.setattr(moxi.config, "draft_text", edit_after_draft)
+
+    status, body = save_price()
+
+    assert status == 409 and body == {"conflict": "the config changed; try again"}
+    assert path.read_text(encoding="utf-8") == changed
 
 
 # --- the pass -------------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 """How long each harness keeps the transcripts sessions reads: `retention()`.
 
-sessions reads transcripts where each harness keeps them, so nothing outlives a harness's
-own cleanup, and every reader of sessions loses what a harness deletes. `retention()` reads
-each harness's setting as it is set and changes nothing:
+sessions reads transcripts where each harness keeps them. Except for an ended Claude Code
+shell's kept output tail, every reader of sessions loses what a harness deletes.
+`retention()` reads each harness's setting as it is set and changes nothing:
 
 * Claude Code: `cleanupPeriodDays` in `settings.json` under `${CLAUDE_CONFIG_DIR:-~/.claude}`.
   Claude Code deletes transcripts older than that many days; unset, 30.
@@ -34,6 +34,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from moxi import harnesses as harness_table
+
 from .shape import CLAUDE, CODEX, OPENCODE
 
 #: Claude Code's setting, and the days it keeps transcripts when the setting is unset.
@@ -44,8 +46,8 @@ CODEX_KEY = "features.local_thread_store_compression"
 #: Where Codex moves an archived thread's rollout, under its home.
 CODEX_ARCHIVE = "archived_sessions"
 #: The line that comes before the harnesses' lines.
-HEAD = ("sessions reads transcripts where each harness keeps them, so nothing outlives a "
-        "harness's own cleanup.")
+HEAD = ("sessions reads transcripts where each harness keeps them; except an ended Claude "
+        "Code shell's kept output tail, nothing outlives a harness's own cleanup.")
 
 
 @dataclass(frozen=True)
@@ -80,29 +82,18 @@ class Retention:
     archive_dirs: tuple[str, ...] = ()
 
 
-def _home(env: Mapping[str, str]) -> str:
-    return env.get("HOME") or str(Path.home())
-
-
-def _under(variable: str, default: str, env: Mapping[str, str]) -> Path:
-    home = _home(env)
-    value = env.get(variable)
-    if not value:
-        return Path(home) / default
-    if value == "~" or value.startswith("~/"):
-        value = home + value[1:]
-    return Path(value)
-
-
 def claude_settings(env: Mapping[str, str] | None = None) -> Path:
     """Claude Code's user settings file: `${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`."""
-    env = os.environ if env is None else env
-    return _under("CLAUDE_CONFIG_DIR", ".claude", env) / "settings.json"
+    home = harness_table.own_dir(CLAUDE, env)
+    assert home is not None
+    return home / "settings.json"
 
 
 def codex_home(env: Mapping[str, str] | None = None) -> Path:
     """Codex's home: `${CODEX_HOME:-~/.codex}`."""
-    return _under("CODEX_HOME", ".codex", os.environ if env is None else env)
+    home = harness_table.own_dir(CODEX, env)
+    assert home is not None
+    return home
 
 
 def _why(exc: Exception) -> str:
@@ -222,18 +213,16 @@ def _opencode() -> Retention:
                      brief="OpenCode: no setting read")
 
 
-#: How the lines name a harness that has archive folders.
-_LABELS = {CLAUDE: "Claude Code", CODEX: "Codex"}
-
-
-def _with_archives(item: Retention) -> Retention:
+def _with_archives(item: Retention, env: Mapping[str, str] | None = None) -> Retention:
     """`item` with the archive folders sessions' config names for its harness, named and
     never opened."""
     from moxi.config import ConfigError
 
     from .archives import archive_dirs
 
-    label = _LABELS[item.harness]
+    from moxi.harnesses import display_name
+
+    label = display_name(item.harness, env)
     try:
         asked_dirs = archive_dirs(item.harness)
     except ConfigError as exc:
@@ -257,7 +246,7 @@ def retention(env: Mapping[str, str] | None = None) -> tuple[Retention, ...]:
     Reads two small files and lists one folder; opens no archive folder and writes
     nothing."""
     env = os.environ if env is None else env
-    return (_with_archives(_claude(env)), _with_archives(_codex(env)), _opencode())
+    return (_with_archives(_claude(env), env), _with_archives(_codex(env), env), _opencode())
 
 
 def lines(env: Mapping[str, str] | None = None) -> list[str]:

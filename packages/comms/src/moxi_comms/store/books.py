@@ -152,6 +152,24 @@ class Ended:
     cursor: str | None
 
 
+@dataclass(frozen=True)
+class ExpiryNotice:
+    """One expired recipient's durable queue-owner obligation."""
+
+    message_id: str
+    expired_recipient: str
+    source_author: str | None
+    source_sent_at: str | None
+    expired_at: str
+    state: str
+    owner: str | None
+    attempted_at: str | None
+    delivery: str | None
+    reason: str | None
+    resolved_at: str | None
+    resolved_by: str | None
+
+
 class Books:
     """comms.db's delivery tables, for the daemon."""
 
@@ -182,6 +200,11 @@ class Books:
     @property
     def is_open(self) -> bool:
         return self._conn is not None
+
+    @property
+    def env(self):
+        """The environment mapping this store's paths use, or None for the process's."""
+        return self._env
 
     def _write(self):
         if self._conn is None:
@@ -339,8 +362,7 @@ class Books:
                     continue
                 conn.execute("DELETE FROM queue WHERE name = ? AND message_id = ?",
                              (name, mid))
-                conn.execute("INSERT OR IGNORE INTO dropped(message_id, name, reason, at) "
-                             "VALUES (?, ?, ?, ?)", (mid, name, reason, at))
+                _record_drop(conn, mid, name, reason, at)
                 out.append(str(mid))
         return out
 
@@ -369,8 +391,7 @@ class Books:
                     continue
                 conn.execute("DELETE FROM queue WHERE name = ? AND message_id = ?",
                              (name, mid))
-                conn.execute("INSERT OR IGNORE INTO dropped(message_id, name, reason, at) "
-                             "VALUES (?, ?, ?, ?)", (mid, name, EXPIRED, at))
+                _record_drop(conn, mid, name, EXPIRED, at)
                 out.append((name, str(mid)))
         return out
 
@@ -466,6 +487,53 @@ class Books:
                                      "message_id = ?", (name, int(message_id))).fetchone()
         return None if row is None else row[0]
 
+    def reconcile_expiry_notices(self) -> int:
+        """Make pending obligations for expired drops an older writer left unaccounted."""
+        with self._lock, self._write() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO expiry_notices(message_id, expired_recipient, "
+                "source_author, source_sent_at, expired_at) "
+                "SELECT d.message_id, d.name, m.author_display, m.timestamp, d.at "
+                "FROM dropped d LEFT JOIN messages m ON m.id = d.message_id "
+                "WHERE d.reason = 'expired'")
+            return cur.rowcount
+
+    def expiry_notices(self, *, include_resolved: bool = False) -> list[ExpiryNotice]:
+        """Expiry obligations newest first, unresolved unless asked for every row."""
+        sql = ("SELECT message_id, expired_recipient, source_author, source_sent_at, "
+               "expired_at, state, owner, attempted_at, delivery, reason, resolved_at, "
+               "resolved_by FROM expiry_notices")
+        if not include_resolved:
+            sql += " WHERE resolved_at IS NULL"
+        sql += " ORDER BY expired_at DESC, message_id DESC, expired_recipient"
+        with self._lock:
+            rows = self._conn.execute(sql).fetchall()
+        return [ExpiryNotice(str(row[0]), *row[1:]) for row in rows]
+
+    def has_pending_expiry_notice(self) -> bool:
+        """Whether an unresolved expiry obligation is waiting for another attempt."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM expiry_notices WHERE state = 'pending' AND "
+                "resolved_at IS NULL LIMIT 1").fetchone()
+        return row is not None
+
+    def note_expiry_attempt(self, message_id, expired_recipient: str, *, state: str,
+                            owner: str | None, delivery: str | None = None,
+                            reason: str | None = None) -> bool:
+        """Record the newest owner attempt for one unresolved expiry obligation."""
+        from .schema import EXPIRY_NOTICE_STATES
+
+        if state not in EXPIRY_NOTICE_STATES:
+            raise ValueError(f"unknown expiry notice state: {state}")
+        with self._lock, self._write() as conn:
+            return conn.execute(
+                "UPDATE expiry_notices SET state = ?, owner = ?, attempted_at = ?, "
+                "delivery = ?, reason = ? WHERE message_id = ? AND "
+                "expired_recipient = ? AND resolved_at IS NULL",
+                (state, owner or None, self._now(), delivery, reason, int(message_id),
+                 expired_recipient)).rowcount > 0
+
     # ------------------------------------------------------------------ digests
     def open_digest(self, name: str, binding_id, ids, *, expires=None) -> Opened:
         """The adapter is about to put `ids` in one digest. Rows of withdrawn or expired
@@ -492,8 +560,7 @@ class Books:
                 if why is not None:
                     conn.execute("DELETE FROM queue WHERE name = ? AND message_id = ?",
                                  (name, mid))
-                    conn.execute("INSERT OR REPLACE INTO dropped(message_id, name, reason, "
-                                 "at) VALUES (?, ?, ?, ?)", (mid, name, why, at))
+                    _record_drop(conn, mid, name, why, at, replace=True)
                     dropped.append({"id": str(mid), "reason": why})
                     continue
                 kept.append(mid)
@@ -596,6 +663,23 @@ def _digest(row) -> dict:
     return {"id": row[0], "name": row[1], "binding_id": row[2], "opened_at": row[3],
             "ids": ids, "text": row[5], "started_at": row[6], "ended_at": row[7],
             "outcome": row[8]}
+
+
+def _record_drop(conn, mid: int, name: str, reason: str, at: str, *,
+                 replace: bool = False) -> None:
+    """Write one drop and, for expiry, its owner obligation in the same transaction."""
+    verb = "REPLACE" if replace else "IGNORE"
+    conn.execute(f"INSERT OR {verb} INTO dropped(message_id, name, reason, at) "
+                 "VALUES (?, ?, ?, ?)", (mid, name, reason, at))
+    if reason != EXPIRED:
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO expiry_notices(message_id, expired_recipient, "
+        "source_author, source_sent_at, expired_at) "
+        "SELECT d.message_id, d.name, m.author_display, m.timestamp, d.at "
+        "FROM dropped d LEFT JOIN messages m ON m.id = d.message_id "
+        "WHERE d.message_id = ? AND d.name = ? AND d.reason = 'expired'",
+        (mid, name))
 
 
 def _why_dropped(conn, mid: int, now: float, expires=None) -> str | None:

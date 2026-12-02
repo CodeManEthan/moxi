@@ -1382,11 +1382,12 @@ class OpenCodeAdapter(HarnessAdapter):
     def retry_delay(self) -> float:
         return FLUSH_RETRY
 
-    def deliver(self, text: str, high: int, identity, count: int):
+    def deliver(self, text: str, high: int, identity, count: int, *, report=None):
         """Post the digest into the idle session. `REQUEUE` when nothing was admitted
         (no connection, the session not idle, a 5xx or 429, or a refusal); the receipt
         is comms' message id, also when the post had no answer, since the server may
-        have admitted it."""
+        have admitted it. `report` is the invocation id of a granted send. This port
+        posts the digest text; it has no turns hand-in to give the id to."""
         sid = self.session_id
         try:
             status, body = self.http.json("GET", "/session/status")

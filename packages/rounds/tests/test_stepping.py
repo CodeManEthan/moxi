@@ -326,7 +326,7 @@ def test_a_change_of_flow_is_corrected_by_another_and_never_taken_back(rounds):
         rule("revoke:C1", record="comms:13")
     with pytest.raises(Refused, match="a ruling of flow:fix is not ruled a second "
                                       "time"):
-        ruling.rule(ROUND, text="Back to the small flow.", record="comms:13",
+        ruling.rule(ROUND, text="Back to the small flow.", said="the operator's words", record="comms:13",
                     by="planner", supersedes="C1")
     with pytest.raises(BadArgument, match="a change of flow replaces none before it"):
         rule("flow:small", record="comms:13", supersedes="C1")

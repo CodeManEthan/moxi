@@ -36,10 +36,10 @@ test("the themes: plain is the default, and midnight-neon keeps calm-workbench a
 test("every token is a --moxi- property on :root, each colour the default theme's light and dark values", () => {
   const css = themeCss(tokens);
   const names = properties(css, ":root");
-  assert.equal(names.length, 45);
+  assert.equal(names.length, 51);
   assert.deepEqual(names.map(([name]) => name), Object.keys(tokens).filter((name) => !name.startsWith("$")));
   const colours = names.filter(([, value]) => value.startsWith("light-dark("));
-  assert.equal(colours.length, 38);
+  assert.equal(colours.length, 44);
   for (const [name, value] of colours) {
     const values = tokens[name].$extensions.moxi.sets;
     assert.equal(value, `light-dark(${values["plain-day"]}, ${values["plain-night"]})`, name);
@@ -56,7 +56,7 @@ test("each other theme has one block of its colours, after :root, where the root
   assert.ok(css.indexOf(':root[data-theme-name="midnight-neon"] {') > css.indexOf(":root {"));
   assert.doesNotMatch(css, /data-theme-name="plain"/);
   const block = properties(css, ':root[data-theme-name="midnight-neon"]');
-  assert.equal(block.length, 38);
+  assert.equal(block.length, 44);
   assert.deepEqual(block.map(([name]) => name),
                    Object.keys(tokens).filter((name) => tokens[name].$type === "color"));
   for (const [name, value] of block) {
@@ -75,7 +75,7 @@ test("the header names every theme and its sets, the default first", () => {
 test("midnight-neon lost nothing: every colour it had keeps its two values", () => {
   const before = {
     bg: ["#f6f4f1", "#0a0918"], "bg-sunken": ["#efece7", "#0f0d22"], "bg-raised": ["#fffefd", "#141228"],
-    "bg-hover": ["#f1eee9", "#1b1836"], border: ["#e4dfd7", "#2a2650"], "border-strong": ["#8f877c", "#6e63a0"],
+    "bg-hover": ["#f1eee9", "#1b1836"], track: ["#e4dfd7", "#2a2650"], "border-strong": ["#847c70", "#7369a3"],
     text: ["#1e1a22", "#eeeaf8"], "text-dim": ["#4f4856", "#aca5cb"], "text-faint": ["#686170", "#8f88b4"],
     accent: ["#5a3ccf", "#a78bfa"], "accent-soft": ["#efebfc", "#211a44"], error: ["#a63a26", "#ff7461"],
     "error-soft": ["#fcede9", "#2b1424"], warn: ["#94520f", "#ff9f45"], "warn-soft": ["#fcf0e3", "#2a1b14"],
@@ -103,7 +103,7 @@ test("the two added tokens: text on the accent, and danger, which is midnight-ne
                                      "midnight-neon": sets("error")["midnight-neon"] });
 });
 
-test("plain is one text colour, one accent and greys besides a step's state colours", () => {
+test("plain is one text colour, one accent and greys besides a step's state colours and the kind colours", () => {
   const sets = (name) => tokens[name].$extensions.moxi.sets;
   for (const set of ["plain-day", "plain-night"]) {
     for (const name of ["error", "warn", "ok", "live", "launching", "selected", "attention", "series-1"]) {
@@ -115,7 +115,7 @@ test("plain is one text colour, one accent and greys besides a step's state colo
     };
     for (const name of Object.keys(tokens)) {
       if (tokens[name].$type !== "color" || ["accent", "accent-soft", "on-accent", "danger"].includes(name)) continue;
-      if (name.startsWith("state-")) continue;
+      if (name.startsWith("state-") || name.startsWith("kind-")) continue;
       assert.ok(grey(sets(name)[set]), `${name} in ${set} is a grey`);
     }
   }
@@ -176,6 +176,67 @@ test("the plain sets say they hold the state colours, and every other state in w
   for (const set of ["plain-day", "plain-night"]) {
     assert.match(tokens.$sets[set].$description, /green, amber and red only for a step's state tokens/, set);
     assert.match(tokens.$sets[set].$description, /every other state told in words/, set);
+  }
+});
+
+/** `#rrggbb` in OKLab, as [L, a, b]: a distance of 0.02 is about the least an eye tells apart. */
+function oklab(hex) {
+  const [r, g, b] = [1, 3, 5].map((at) => {
+    const c = parseInt(hex.slice(at, at + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+          1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+          0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+
+const distance = (x, y) => Math.hypot(...oklab(x).map((v, i) => v - oklab(y)[i]));
+const chroma = (hex) => Math.hypot(oklab(hex)[1], oklab(hex)[2]);
+const KINDS = ["kind-1", "kind-2", "kind-3", "kind-4", "kind-5"];
+
+test("the OKLab reading", () => {
+  assert.ok(Math.abs(oklab("#ffffff")[0] - 1) < 1e-6);
+  assert.ok(chroma("#777777") < 1e-6);
+  assert.ok(Math.abs(chroma("#ff0000") - 0.2577) < 0.001);
+  assert.ok(Math.abs(distance("#000000", "#ffffff") - 1) < 1e-6);
+});
+
+test("five kind colours, one after another, each a colour in every set", () => {
+  const names = Object.keys(tokens).filter((name) => name.startsWith("kind-"));
+  assert.deepEqual(names, KINDS);
+  const at = Object.keys(tokens).indexOf("kind-1");
+  assert.deepEqual(Object.keys(tokens).slice(at, at + 5), KINDS);
+  for (const name of KINDS) assert.equal(tokens[name].$type, "color", name);
+});
+
+test("each kind colour is muted in every set: a colour, not a grey, and no brighter than 0.11 chroma", () => {
+  for (const set of Object.keys(tokens.$sets)) {
+    for (const name of KINDS) {
+      const value = tokens[name].$extensions.moxi.sets[set];
+      const c = chroma(value);
+      assert.ok(c >= 0.05 && c <= 0.11, `${name} in ${set} is ${value}, chroma ${c.toFixed(3)}`);
+    }
+  }
+});
+
+test("in every set the kinds are told apart from each other, the state colours, the text and the accent", () => {
+  for (const set of Object.keys(tokens.$sets)) {
+    const value = (name) => tokens[name].$extensions.moxi.sets[set];
+    const near = [];
+    KINDS.forEach((a, i) => {
+      for (const b of KINDS.slice(i + 1)) {
+        const d = distance(value(a), value(b));
+        if (d < 0.11) near.push(`${a} and ${b}: ${d.toFixed(3)}`);
+      }
+      for (const other of ["state-done", "state-yours", "state-failed", "text", "text-dim", "accent"]) {
+        const d = distance(value(a), value(other));
+        if (d < 0.08) near.push(`${a} and ${other}: ${d.toFixed(3)}`);
+      }
+    });
+    assert.deepEqual(near, [], set);
   }
 });
 

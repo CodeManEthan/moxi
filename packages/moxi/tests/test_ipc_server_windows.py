@@ -74,13 +74,37 @@ def fake_windows(monkeypatch):
 
 def test_a_pipes_lock_is_its_name_in_the_modules_runtime_dir(fake_windows, runtime):
     address = ipc.address("demo", "a-b")
-    assert address == r"\\.\pipe\moxi-demo-a-b-0123abcd"
+    runtime_hash = ipc._runtime_hash("demo")
+    assert address == rf"\\.\pipe\moxi-demo-a-b-0123abcd-{runtime_hash}"
     assert _sweep.lock_path(address) == str(runtime / "demo" / "a-b.lock")
 
 
 def test_a_pipe_address_moxi_did_not_make_has_no_lock(fake_windows):
     with pytest.raises(ValueError):
         _sweep.lock_path(r"\\.\pipe\somebody-else")
+    with pytest.raises(ValueError):
+        _sweep.lock_path(r"\\.\pipe\moxi-demo-a-0123abcd")
+
+
+def test_a_pipes_lock_refuses_another_runtime(fake_windows, runtime, tmp_path):
+    address = ipc.address(
+        "demo", "a", {"MOXI_DEMO_RUNTIME_DIR": str(tmp_path / "other")})
+    address_hash = ipc._pipe_parts(address)[2]
+    process_hash = ipc._runtime_hash("demo")
+    with pytest.raises(ValueError) as caught:
+        _sweep.lock_path(address)
+    assert address_hash in str(caught.value) and process_hash in str(caught.value)
+
+
+def test_serve_refuses_another_runtime(fake_windows, runtime, tmp_path, monkeypatch):
+    monkeypatch.setattr(_server, "_PLATFORM", "win32")
+    address = ipc.address(
+        "demo", "a", {"MOXI_DEMO_RUNTIME_DIR": str(tmp_path / "other")})
+    address_hash = ipc._pipe_parts(address)[2]
+    process_hash = ipc._runtime_hash("demo")
+    with pytest.raises(ValueError) as caught:
+        asyncio.run(ipc.serve(address, echo))
+    assert address_hash in str(caught.value) and process_hash in str(caught.value)
 
 
 def test_a_windows_sweep_with_no_lock_file_is_absent_and_makes_nothing(fake_windows,
@@ -89,12 +113,56 @@ def test_a_windows_sweep_with_no_lock_file_is_absent_and_makes_nothing(fake_wind
     assert not runtime.exists()
 
 
-def test_a_windows_sweep_of_a_free_lock_is_absent_and_removes_nothing(fake_windows,
-                                                                      runtime):
+def test_a_windows_sweep_of_a_free_lock_is_absent_and_removes_it(fake_windows, runtime):
     lock = runtime / "demo" / "a.lock"
     lock.parent.mkdir(parents=True)
     lock.write_bytes(b"")
     assert ipc.sweep(ipc.address("demo", "a")) == "absent"
+    assert not lock.exists()
+
+
+def test_a_windows_sweep_of_an_old_form_free_lock_is_absent_and_removes_it(fake_windows,
+                                                                            runtime):
+    lock = runtime / "demo" / "a.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"")
+    old = r"\\.\pipe\moxi-demo-a-0123abcd"
+    assert ipc.sweep(old) == "absent"
+    assert not lock.exists()
+
+
+def test_a_windows_sweep_of_an_old_form_held_lock_is_live(fake_windows, runtime):
+    lock = runtime / "demo" / "a.lock"
+    child, _pid = holder(lock)
+    try:
+        assert ipc.sweep(r"\\.\pipe\moxi-demo-a-0123abcd") == "live"
+    finally:
+        child.stdin.close()
+        child.wait(30)
+
+
+def test_a_windows_sweep_of_another_runtime_is_live_and_untouched(fake_windows, runtime,
+                                                                  tmp_path):
+    other = tmp_path / "other"
+    lock = other / "demo" / "a.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"foreign")
+    address = ipc.address("demo", "a", {"MOXI_DEMO_RUNTIME_DIR": str(other)})
+    assert ipc.sweep(address) == "live"
+    assert lock.read_bytes() == b"foreign"
+
+
+def test_a_windows_sweep_that_loses_the_delete_race_reports_live(fake_windows, runtime,
+                                                                 monkeypatch):
+    lock = runtime / "demo" / "a.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"")
+
+    def opened(_path):
+        raise PermissionError("the server opened it")
+
+    monkeypatch.setattr(_sweep.os, "unlink", opened)
+    assert ipc.sweep(ipc.address("demo", "a")) == "live"
     assert lock.exists()
 
 
@@ -396,6 +464,40 @@ def test_serve_on_a_pipe_answers_and_keeps_its_lock_in_a_private_dir(pipe_servin
     assert os.path.dirname(_sweep.lock_path(srv.address)) == str(socket_dir)
     assert _win._only_user(socket_dir, _win._token_sid(_win._TOKEN_USER))
     assert ipc.sweep(srv.address) == "live"
+
+
+@WINDOWS
+def test_two_homes_of_one_user_serve_the_same_endpoint_at_once(tmp_path, monkeypatch):
+    left_root = tmp_path / "left"
+    right_root = tmp_path / "right"
+    left_env = {"MOXI_DEMO_RUNTIME_DIR": str(left_root)}
+    right_env = {"MOXI_DEMO_RUNTIME_DIR": str(right_root)}
+    left_address = ipc.address("demo", "same", left_env)
+    right_address = ipc.address("demo", "same", right_env)
+    assert left_address != right_address
+
+    async def left_handler(conn, method, params):
+        return "left"
+
+    async def right_handler(conn, method, params):
+        return "right"
+
+    monkeypatch.setenv("MOXI_DEMO_RUNTIME_DIR", str(left_root))
+    left = ServerThread(left_address, left_handler)
+    try:
+        monkeypatch.setenv("MOXI_DEMO_RUNTIME_DIR", str(right_root))
+        right = ServerThread(right_address, right_handler)
+        try:
+            left_raw = PipeRaw(left_address)
+            right_raw = PipeRaw(right_address)
+            left_raw.send(req(1, "go"))
+            right_raw.send(req(2, "go"))
+            assert left_raw.json()["result"] == "left"
+            assert right_raw.json()["result"] == "right"
+        finally:
+            right.close()
+    finally:
+        left.close()
 
 
 @WINDOWS

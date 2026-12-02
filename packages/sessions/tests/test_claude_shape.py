@@ -14,7 +14,7 @@ import json
 import pytest
 
 from moxi_sessions import claude
-from moxi_sessions.shape import (UNKNOWN, Malformed, Marker, Message, Other, Request,
+from moxi_sessions.shape import (UNKNOWN, Hook, Malformed, Marker, Message, Other, Request,
                                  ToolCall, ToolResult)
 from moxi_sessions.testing import ClaudeTranscript, usage
 
@@ -291,6 +291,79 @@ def test_other_lines_say_whether_their_kind_is_known(transcript):
         "system/brand_new_subtype"]
 
 
+# --- hooks ------------------------------------------------------------------------------
+
+def test_text_hooks_added_is_one_hook_record_per_text(transcript):
+    transcript.hook_added("the roster", "the notes folder", event="SessionStart")
+    transcript.hook_added("context 190k", event="PostToolUse", label="PostToolUse:Bash")
+    transcript.hook_added("a plugin's word", event="PostToolUse", label="tool.call")
+    transcript.hook_added("no name", label=None)
+    hooks = read(transcript.write())
+    assert all(type(h) is Hook and h.outcome == "added" for h in hooks)
+    assert [(h.event, h.label, h.text) for h in hooks] == [
+        ("SessionStart", "SessionStart", "the roster"),
+        ("SessionStart", "SessionStart", "the notes folder"),
+        ("PostToolUse", "PostToolUse:Bash", "context 190k"),
+        ("PostToolUse", "tool.call", "a plugin's word"),
+        ("UserPromptSubmit", None, "no name")]
+    assert hooks[0].at == hooks[1].at and hooks[0].raw_kind == "attachment"
+    assert isinstance(hooks[0].time, float)
+
+
+def test_a_blocked_stop_and_a_denied_permission_are_refusals(transcript):
+    transcript.hook_blocked("answer the message before you stop")
+    transcript.permission_decision("toolu_1", "deny")
+    transcript.permission_decision("toolu_2", "allow")
+    records = read(transcript.write())
+    blocked, denied, allowed = records
+    assert (blocked.kind, blocked.event, blocked.label, blocked.outcome, blocked.text) == (
+        "hook", "Stop", "Stop", "refused", "answer the message before you stop")
+    assert "a-hook" not in repr([getattr(blocked, f) for f in ("event", "label", "text")])
+    assert (denied.kind, denied.event, denied.label, denied.outcome, denied.text) == (
+        "hook", "PermissionRequest", None, "refused", "")
+    assert type(allowed) is Other and allowed.recognised is True
+
+
+def test_other_hook_attachments_stay_other(transcript):
+    for kind in ("hook_success", "hook_non_blocking_error", "hook_system_message",
+                 "hook_cancelled"):
+        transcript.attachment({"type": kind, "hookName": "Stop", "hookEvent": "Stop",
+                               "content": "x"})
+    assert [type(r) for r in read(transcript.write())] == [Other] * 4
+
+
+def test_a_refused_tool_call_is_its_result_and_a_hook_refusal(transcript):
+    transcript.user("go")
+    req = transcript.request()
+    call = req.tool_use("Bash", {"command": "rm -rf build"})
+    transcript.tool_result(call, "PreToolUse:Bash hook error: Refused before it ran.",
+                           is_error=True)
+    call2 = req.tool_use("Bash", {"command": "cat log"})
+    transcript.tool_result(call2, "PreToolUse:Bash hook error: but this one ran fine")
+    records = read(transcript.write())
+    results = [r for r in records if r.kind == "tool_result"]
+    hooks = [r for r in records if r.kind == "hook"]
+    assert len(results) == 2 and results[0].is_error is True
+    assert len(hooks) == 1
+    hook = hooks[0]
+    assert records.index(hook) == records.index(results[0]) + 1
+    assert (hook.event, hook.label, hook.outcome, hook.text) == (
+        "PreToolUse", "PreToolUse:Bash", "refused", "Refused before it ran.")
+    assert hook.at == results[0].at and hook.turn_id == results[0].turn_id
+
+
+def test_a_hook_row_prints_what_the_hook_did_and_its_text(transcript):
+    from moxi_sessions.view import lines, view_row
+
+    transcript.hook_added("one\ntwo", event="SessionStart")
+    transcript.hook_blocked("not yet")
+    added, blocked = (view_row(r) for r in read(transcript.write()))
+    assert lines(added)[0].endswith("Hook added (SessionStart)")
+    assert lines(added)[1:] == ["  one", "  two"]
+    assert lines(blocked)[0].endswith("Hook refused (Stop)")
+    assert added["text_bytes"] == 7 and added["truncated"] is False
+
+
 # --- malformed lines --------------------------------------------------------------------
 
 def test_lines_that_will_not_read_are_malformed_with_why(transcript):
@@ -432,6 +505,10 @@ def every_kind_transcript(root) -> ClaudeTranscript:
     t.synthetic()
     t.add_raw("{broken")
     t.other("attachment")
+    t.hook_added("a hook's word")
+    t.hook_blocked("not yet")
+    call = t.request().tool_use("Bash", {"command": "x"})
+    t.tool_result(call, "PreToolUse:Bash hook error: no", is_error=True)
     t.compaction()
     t.assistant("after compaction")
     t.other("progress", data={"message": {"message": {"usage": usage()}}})
@@ -442,7 +519,8 @@ def every_kind_transcript(root) -> ClaudeTranscript:
 
 
 @pytest.mark.parametrize("kinds", [{"request"}, {"marker"}, {"request", "marker"},
-                                   {"limits"}, {"request", "message"}])
+                                   {"limits"}, {"request", "message"}, {"hook"},
+                                   {"hook", "request"}])
 def test_the_kinds_filter_gives_the_same_records_final_and_closed(projects, kinds):
     t = every_kind_transcript(projects)
     path = t.write()

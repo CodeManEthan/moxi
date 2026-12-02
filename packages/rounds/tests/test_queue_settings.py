@@ -1,13 +1,12 @@
-"""A queue project's settings: `land`, the check's `scoped` command, and the project's
-`director`, read from its own table else `[defaults]`, with a director's name held to a
-name's shape by `moxi config rounds check`."""
+"""A queue project's settings: `land`, the check's `scoped` command,
+`batches_at_once`, and the project's `director`."""
 
 from __future__ import annotations
 
 import pytest
 from moxi import config
 
-from moxi_rounds import settings
+from moxi_rounds import ci, settings
 
 SCOPED = ('check = { command = "make check", scoped = "make check BASE={base}", '
           'timeout_s = 60 }')
@@ -41,6 +40,28 @@ def test_land_is_not_a_defaults_key():
     assert "defaults.land" in str(error)
 
 
+def test_batches_at_once_defaults_to_one_and_a_project_overrides_it(write_config):
+    write_config('[defaults]\nbatches_at_once = 2\n' +
+                 project('batches_at_once = 3') + project("", "proj-b"))
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "batches_at_once") == 3
+    assert settings.build_setting(read, "proj-b", "batches_at_once") == 2
+
+
+@pytest.mark.parametrize("text, key, words", [
+    ('[defaults]\nbatches_at_once = true\n', "defaults.batches_at_once", "not an int"),
+    ('[defaults]\nbatches_at_once = 0\n', "defaults.batches_at_once",
+     "whole number of at least 1"),
+    (project('batches_at_once = false'), "projects.proj-a.batches_at_once", "not an int"),
+    (project('batches_at_once = -1'), "projects.proj-a.batches_at_once",
+     "whole number of at least 1"),
+])
+def test_batches_at_once_is_a_whole_number_of_at_least_one(text, key, words):
+    error = refusal(text)
+    assert error.key == key
+    assert words in error.problem
+
+
 def test_a_queue_project_whose_check_names_no_scoped_command_is_refused():
     error = refusal(project('land = "queue"\ncheck = { command = "make check" }'))
     assert error.key == "projects.proj-a.land"
@@ -61,6 +82,56 @@ def test_the_scoped_command_is_read_with_the_check(write_config):
 def test_a_scoped_command_that_is_no_command_line_is_refused(scoped, words):
     error = refusal(project(f'check = {{ command = "make", scoped = {scoped} }}'))
     assert error.key == "projects.proj-a.check.scoped" and words in error.problem
+
+
+def ci_with_reach(reach: str) -> str:
+    return ('check = { command = "make" }\n'
+            'ci = { workflows = ["ci.yml"], local = "none", '
+            f"reach = {reach} }}")
+
+
+@pytest.mark.parametrize("reach, key, words", [
+    ('"echo"', "projects.proj-a.ci.reach", "not a table"),
+    ("{ timeout_s = 30 }", "projects.proj-a.ci.reach.command", "is missing"),
+    ("{ command = 3 }", "projects.proj-a.ci.reach.command", "is not a string"),
+    ('{ command = "" }', "projects.proj-a.ci.reach.command", "no words"),
+    ('{ command = "   " }', "projects.proj-a.ci.reach.command", "no words"),
+    ("{ command = \"echo 'x\" }", "projects.proj-a.ci.reach.command", "does not split"),
+    ('{ command = "echo", timeout_s = true }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", timeout_s = 0 }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", timeout_s = -1 }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", timeout_s = "30" }', "projects.proj-a.ci.reach.timeout_s",
+     "above 0"),
+    ('{ command = "echo", extra = 1 }', "projects.proj-a.ci.reach.extra",
+     "is not a key of reach"),
+])
+def test_a_reach_that_is_not_a_command_is_refused(reach, key, words):
+    error = refusal(project(ci_with_reach(reach)))
+    assert error.key == key and words in error.problem
+
+
+def test_reach_left_out_declares_none(write_config):
+    write_config(project('check = { command = "make" }\n'
+                         'ci = { workflows = ["ci.yml"], local = "none" }'))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.reach is None and found.reach_timeout_s is None
+
+
+def test_reach_defaults_its_timeout_and_keeps_the_base_placeholder(write_config):
+    write_config(project(ci_with_reach('{ command = "pick {base}" }')))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None
+    assert found.reach == ("pick", "{base}")
+    assert found.reach_timeout_s == 300
+
+
+def test_reach_takes_a_fractional_timeout(write_config):
+    write_config(project(ci_with_reach('{ command = "pick {base}", timeout_s = 1.5 }')))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.reach_timeout_s == 1.5
 
 
 def test_ci_local_takes_no_scoped_command():

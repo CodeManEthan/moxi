@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
-  harnessStep, keptFill, keptForPick, lastKey, lastValue, lastWhen, parseLast, pickedHarnessFill, refusalNote, WHOSE, withoutFill,
+  harnessStep, keptFill, keptForPick, lastFor, lastKey, lastValue, lastWhen, parseLast, pickedHarnessFill, refusalNote, WHOSE, withoutFill,
 } from "../src/fill-model.ts";
 import { changes, offRows, turnedOn, valueNow, withOption } from "../src/options-model.ts";
 import { filledFields, NO_PRESET, parseForm } from "../src/panel.ts";
@@ -359,4 +359,22 @@ test("a filled row the user edits is his change and leaves the item; Clear puts 
   assert.deepEqual(valueNow(dirs, { ...fill, ...options }), []);
   assert.equal(fillFace(fillRows(fill, fields, "")), null);
   assert.deepEqual(changes(fields, options).map((change) => change.name), ["permission_mode"]);
+});
+
+test("while a project preset is applied, Home fills no earlier or default comms identity", () => {
+  const catalog = [...CATALOG, IDENTITY, SCOPE];
+  const form = formOf("claude", ["harness", "claude"], ["model", null], ["identity", null], ["scope", null]);
+  const fields = filledFields(catalog, form, NO_PRESET);
+  const withIdent = parseLast({
+    state: "up", detail: null, at: AT, harness: "claude",
+    values: [{ name: "model", value: "opus", items: null }],
+    identities: [{ harness: "claude", identity: "kestrel-lead", at: AT, refused: null, note: null }],
+  });
+  const forProject = lastFor(withIdent, "project");
+  assert.deepEqual(fillOf(forProject, fields, form), { model: "opus" });
+  assert.deepEqual(fillOf(lastFor(withIdent, ""), fields, form),
+                   { model: "opus", identity: "kestrel-lead" });
+  // Switching from no preset to a project preset drops any already-filled identity rows.
+  assert.deepEqual(keptFill({ model: "opus", identity: "kestrel-lead", scope: null }, fields, form, "project"),
+                   { model: "opus" });
 });

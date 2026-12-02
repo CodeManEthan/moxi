@@ -1,0 +1,148 @@
+# The Grok CLI flag catalog. One table per row, keyed by the launcher's name for it;
+# moxi_launcher.catalog documents the fields. Grok is a plain harness: the general
+# composer launches it from this file alone. Modes: interactive (grok, in a terminal or a
+# slot, its first turn on the command line) and single (grok --prompt-file, headless, its
+# first turn in a run file). `moxi doctor` checks the rows against the installed
+# grok --help.
+
+[cwd]
+type = "path"
+default = ""
+owned = true
+doc = "The directory Grok works in: the launch's own."
+fork = "copy"
+flag = "--cwd"
+modes = ["interactive", "single"]
+
+[model]
+type = "string"
+default = ""
+values = ["grok-4.7"]
+doc = "The model."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "-m"
+aliases = ["--model"]
+modes = ["interactive", "single"]
+
+[effort]
+type = "string"
+default = ""
+values = ["low", "medium", "high"]
+doc = "The reasoning effort, for a reasoning model."
+fork = "copy"
+group = "model"
+label = "Effort / reasoning"
+flag = "--reasoning-effort"
+aliases = ["--effort"]
+modes = ["interactive", "single"]
+
+[permission_mode]
+type = "enum"
+default = "default"
+values = ["default", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "plan"]
+posture = true
+doc = "The permission mode."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Permission mode"
+danger = ["bypassPermissions"]
+flag = "--permission-mode"
+modes = ["interactive", "single"]
+
+[sandbox_profile]
+type = "string"
+default = ""
+posture = true
+doc = "The sandbox profile for file and network access."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Sandbox profile"
+flag = "--sandbox"
+modes = ["interactive", "single"]
+
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another directory the session's tools may reach; may be given more than once."
+fork = "copy"
+group = "access"
+sub = "Reach"
+label = "Extra folders"
+flag = "--add-dir"
+modes = ["interactive", "single"]
+
+[subagents]
+type = "bool"
+default = true
+unset = true
+doc = "Whether Grok may start subagents; off composes --no-subagents."
+fork = "copy"
+group = "tools"
+label = "Subagents"
+flag = "--no-subagents"
+modes = ["interactive", "single"]
+
+[max_turns]
+type = "int"
+default = 0
+unset = 0
+doc = "The most agent turns the session takes; 0 leaves Grok's own limit."
+fork = "copy"
+group = "lifecycle"
+label = "Max turns"
+flag = "--max-turns"
+modes = ["interactive", "single"]
+
+[output_format]
+type = "enum"
+default = ""
+values = ["plain", "json", "streaming-json", "streaming-messages-json"]
+doc = "The output format of a headless launch."
+fork = "copy"
+group = "runs-in"
+label = "Output format"
+flag = "--output-format"
+modes = ["single"]
+
+[catalog]
+harness = "grok"
+checked = "1.0.92"
+composer = "plain"
+command = "grok"
+links = ["slots", "projects"]
+# grok reads --sandbox from GROK_SANDBOX too; taken out so a caller's value can't set the
+# sandbox_profile posture row past the posture check.
+env_remove = ["GROK_SANDBOX"]
+
+[catalog.modes.interactive]
+words = "grok"
+args = []
+targets = ["terminal", "slot"]
+prompt = "argv"
+
+[catalog.modes.single]
+words = "grok --prompt-file"
+args = []
+targets = ["headless"]
+prompt = "file"
+prompt_flag = "--prompt-file"
+
+[catalog.help.grok]
+command = ["grok", "--help"]
+modes = ["interactive", "single"]
+others = [
+  "--agent", "--agents", "--continue", "--debug", "--debug-file", "--disable-web-search",
+  "--fork-session", "--fullscreen", "--help", "--include-partial-messages",
+  "--json-schema", "--leader-socket", "--memory-flush", "--minimal", "--no-alt-screen",
+  "--no-memory", "--no-plan", "--oauth", "--prompt-json", "--restore-code", "--resume",
+  "--rules", "--session-id", "--single", "--system-prompt-file",
+  "--system-prompt-override", "--verbatim", "--version", "--worktree", "--worktree-ref",
+  "-c", "-h", "-p", "-r", "-s", "-v", "-w",
+  "--allow", "--deny", "--tools", "--disallowed-tools", "--always-approve",
+]

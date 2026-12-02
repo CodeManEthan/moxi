@@ -19,7 +19,7 @@ The lookup ladder for a model id, the first match winning:
 1. `<synthetic>`, a harness's stand-in for a request no model made, is free.
 2. The id as it is.
 3. The id under a provider prefix the table uses: the request's provider, then
-   `anthropic/` and `openai/`.
+   `anthropic/`, `openai/`, `xai/` and `meta/` (Grok and Muse record bare ids).
 4. An id with a bracket suffix (`claude-opus-5-5[1m]`): the base id's facts (by steps 2,
    3, 5 and 6) with the supplement's variant for that suffix laid over them, or the base
    id's facts alone when there is no variant for it.
@@ -52,7 +52,7 @@ SHIPPED = Path(__file__).resolve().parent / "data" / "models.json"
 SNAPSHOT_FILE = "models-snapshot.json"
 SYNTHETIC = "<synthetic>"
 #: The prefixes step 3 tries after the request's own provider.
-PROVIDER_PREFIXES = ("anthropic", "openai")
+PROVIDER_PREFIXES = ("anthropic", "openai", "xai", "meta")
 CACHE_FIELDS = ("cache_read", "cache_write_5m", "cache_write_1h")
 FACT_FIELDS = (*PRICE_FIELDS, *LIMIT_FIELDS)
 

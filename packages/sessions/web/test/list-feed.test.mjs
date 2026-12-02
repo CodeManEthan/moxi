@@ -22,6 +22,7 @@ const SESSION = {
   shape: 1, ...ROW, reply: { at: 1000, text: "Done.", truncated: false },
   subagents: [{ description: "Read the logs", agent_type: "scout", started: 960, last_at: 990, last: "Found it." }],
   more: 0, resume: { command: "claude --resume s1", folder: "/work/proj-a" }, today: "2026-11-08", home: "/home/alice",
+  prompts: 7,
 };
 
 test("a list answer of shape 1 is read with its three kinds of group", () => {
@@ -100,12 +101,40 @@ test("an opened session is read, with its reply, subagents, count of the rest an
   assert.equal(parseSession(undated), null);
 });
 
-test("the folders are read with their counts and how many were left off", () => {
+test("an opened session keeps how many prompts a person typed, null where the harness marks none", () => {
+  assert.equal(parseSession(SESSION).prompts, 7);
+  assert.equal(parseSession({ ...SESSION, prompts: 0 }).prompts, 0);
+  assert.equal(parseSession({ ...SESSION, prompts: null }).prompts, null);
+  const { prompts: _, ...older } = SESSION;
+  assert.equal(parseSession(older).prompts, null);
+  assert.equal(parseSession({ ...SESSION, prompts: "7" }), null);
+});
+
+test("the folders are read with their counts and how many were left off, and the projects beside them", () => {
   const folders = { shape: 1, folders: [{ folder: "/work/proj-a", count: 2, changed: 1000 },
-                                        { folder: "/work/proj-b", count: 1, changed: null }], more: 3 };
+                                        { folder: "/work/proj-b", count: 1, changed: null }], more: 3,
+                    projects: [{ key: "atlas", count: 3, changed: 1000 }], projects_detail: null };
   assert.deepEqual(parseFolders(folders), folders);
+  const off = { ...folders, projects: null, projects_detail: "projects is not installed" };
+  assert.deepEqual(parseFolders(off), off);
+  // An answer from a server that names no projects reads as one with none read.
+  const { projects: _projects, projects_detail: _detail, ...older } = folders;
+  assert.deepEqual(parseFolders(older), { ...older, projects: null, projects_detail: null });
   for (const bad of [{ ...folders, shape: 0 }, { ...folders, more: null }, { ...folders, folders: [{ folder: "/work" }] },
-                     { ...folders, folders: null }]) {
+                     { ...folders, folders: null }, { ...folders, projects: [{ key: "atlas" }] },
+                     { ...folders, projects: "atlas" }, { ...folders, projects_detail: 3 }]) {
     assert.equal(parseFolders(bad), null, JSON.stringify(bad));
   }
+});
+
+test("a row's project is a key or nothing", () => {
+  const row = { harness: "claude", session: "s1", changed: 1, started: null, subagents: null, folder: "/work/a",
+                name: null, prompt: null };
+  const listOf = (over) => ({ shape: 1, now: 2, today: "2026-11-08", all: 1, total: 1, unreadable: null, roots: [],
+                              harnesses: [], home: null, groups: [{ key: "recent", count: 1, before: null,
+                                                                    rows: [{ ...row, ...over }] }] });
+  assert.notEqual(parseList(listOf({ project: "atlas" })), null);
+  assert.notEqual(parseList(listOf({ project: null })), null);
+  assert.notEqual(parseList(listOf({})), null);
+  assert.equal(parseList(listOf({ project: 7 })), null);
 });

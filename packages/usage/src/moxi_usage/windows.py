@@ -11,6 +11,8 @@ always have.
   limit beside it when it is not a harness's main one.
 * `row_state(used_percent, resets_at, now)` gives `fresh`, `reset` or `unavailable`, with
   a reason for the last two. Times are epoch seconds.
+* `windows(harness)` gives the main windows that harness's reader can give, or none
+  when it has no reader.
 """
 
 from __future__ import annotations
@@ -45,6 +47,10 @@ MAIN_LIMIT = {CLAUDE: PLAN_LIMIT, CODEX: CODEX_LIMIT}
 LABELS = {FIVE_HOUR: "5h", SEVEN_DAY: "7d"}
 
 NO_PERCENT = "the reading has no percent for this window"
+
+#: The main windows each reader can give. A harness absent from here has no reader.
+#: A reader added later adds its harness to this map and nothing else.
+READERS = {CLAUDE: ("5h", "7d"), CODEX: ("5h", "7d")}
 
 
 def claude_window(kind: str) -> tuple[str, int | None]:
@@ -87,6 +93,14 @@ def row_state(used_percent: float | None, resets_at: float | None,
     return FRESH, None
 
 
+def windows(harness: str) -> tuple[str, ...]:
+    """The main windows this harness's reader can give, or none when it has no reader.
+
+    This is what the reader can give, not what every account reports.
+    """
+    return READERS.get(harness, ())
+
+
 def label(minutes: int | None, limit_id: str, slot: str | None = None) -> str:
     """A row's label: `5h`, `7d` or `<n>m` from its duration, with the limit beside it
     when it is not a main one; the kind when the duration is unknown."""
@@ -100,4 +114,5 @@ def label(minutes: int | None, limit_id: str, slot: str | None = None) -> str:
 
 __all__ = ["CLAUDE", "CODEX", "PLAN_LIMIT", "CODEX_LIMIT", "FIVE_HOUR", "SEVEN_DAY",
            "CLAUDE_KINDS", "FRESH", "RESET", "UNAVAILABLE", "ROW_STATES", "NO_PERCENT",
-           "MAIN_LIMIT", "LABELS", "claude_window", "percent", "row_state", "label"]
+           "MAIN_LIMIT", "LABELS", "READERS", "claude_window", "percent", "row_state",
+           "windows", "label"]

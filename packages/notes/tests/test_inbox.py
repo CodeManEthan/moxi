@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import os
 import re
+from zoneinfo import ZoneInfo
 
 import pytest
+from moxi_dev.testing import assert_no_raw_times, time_settings
+
+from moxi import times
 
 from moxi_notes import api
 from moxi_notes.errors import BadSlug, Refused
@@ -117,3 +123,29 @@ def test_the_inbox_verbs(capsys):
     assert code == 3 and "no inbox one-off" in err and "fix:" in err
     code, _out, err = moxi_cmd("notes", "inbox", "add", "Bad")
     assert code == 3 and "not an inbox slug" in err
+
+
+#: 2026-11-08 19:12:30 UTC: the next day, 00:42, in Asia/Kolkata.
+AT_S = 1794165150
+
+
+@pytest.mark.parametrize("clock, at", [("12-hour", "2026-11-09 12:42 AM"),
+                                       ("24-hour", "2026-11-09 00:42")])
+def test_inbox_list_shows_when_a_one_off_changed_in_the_setting(clock, at):
+    time_settings("Asia/Kolkata", clock)
+    path = api.make_inbox("one-off")
+    os.utime(path, (AT_S, AT_S))
+    code, out, err = moxi_cmd("notes", "inbox", "list")
+    assert (code, out) == (0, f"one-off  {path}  {at}\n"), err
+    assert_no_raw_times(out.replace(str(path), ""), clock)
+    code, out, _ = moxi_cmd("notes", "inbox", "list", "--json")
+    assert code == 0 and '"modified": "2026-11-08T19:12:30Z"' in out
+
+
+def test_inbox_list_follows_the_machines_zone_when_the_setting_is_machine():
+    time_settings("machine", "24-hour")
+    path = api.make_inbox("one-off")
+    os.utime(path, (AT_S, AT_S))
+    shown = dt.datetime.fromtimestamp(AT_S, ZoneInfo(times.read().zone_name))
+    code, out, _ = moxi_cmd("notes", "inbox", "list")
+    assert (code, out) == (0, f"one-off  {path}  {shown:%Y-%m-%d %H:%M}\n")

@@ -13,11 +13,16 @@
 // whatever it opened shows. A quiet mark, a wide mark and every mark of a small rail are
 // no button and send nothing.
 //
-// The three state colours are the custom properties at the top of the mark's stylesheet,
-// each set from its own state token in the theme. Nothing else here names a state colour.
+// A mark flagged `moving` draws a pulsing ring round its marker, and one flagged `stalled`
+// a still dashed ring with a pause sign; with the reduced-motion setting the moving ring
+// is drawn still and solid.
+//
+// The three state colours and the two motion colours are the custom properties at the
+// top of the mark's stylesheet, each set from its own token in the theme. Nothing else
+// here names one.
 
-import { HERE, isMarkKey, MARK_ATTRIBUTES, MARK_EVENT, markName, railLine, RAIL_ATTRIBUTES, stateOf } from "./rail-model.ts";
-import type { CellLine, MarkState, Stretch } from "./rail-model.ts";
+import { HERE, isMarkKey, MARK_ATTRIBUTES, MARK_EVENT, markName, motionOf, railLine, RAIL_ATTRIBUTES, stateOf } from "./rail-model.ts";
+import type { CellLine, MarkState, Motion, Stretch } from "./rail-model.ts";
 
 const RAIL = "moxi-ui-rail";
 const MARK = "moxi-ui-mark";
@@ -28,6 +33,8 @@ const MARK_CSS = `
   --moxi-rail-done: var(--moxi-state-done);
   --moxi-rail-yours: var(--moxi-state-yours);
   --moxi-rail-failed: var(--moxi-state-failed);
+  --moxi-rail-moving: var(--moxi-live);
+  --moxi-rail-stalled: var(--moxi-warn);
   display: block; flex: none; position: relative; box-sizing: border-box;
   width: var(--moxi-rail-cell, 56px); height: 34px; font-size: 11px; color: var(--moxi-text);
 }
@@ -45,11 +52,13 @@ const MARK_CSS = `
 
 /* The marker: a button, or a picture when the mark is quiet or the rail small. */
 .mk { position: absolute; z-index: 1; left: 50%; top: 2px; width: 34px; height: 30px; margin: 0 0 0 -17px;
-      padding: 0; border: 0; border-radius: 6px; background: none; font: inherit; color: inherit; }
+      padding: 0; border: 0; border-radius: 6px; background: none; font: inherit; color: inherit;
+      --mark-bg: var(--moxi-rail-bg, var(--moxi-bg)); }
 button.mk { cursor: pointer; }
-button.mk:hover { background: var(--moxi-bg-sunken); }
+button.mk:hover { background: var(--moxi-bg-sunken); --mark-bg: var(--moxi-bg-sunken); }
 button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 0; }
-.open button.mk { background: var(--moxi-accent-soft); box-shadow: inset 0 0 0 1.5px var(--moxi-accent); }
+.open button.mk { background: var(--moxi-accent-soft); box-shadow: inset 0 0 0 1.5px var(--moxi-accent);
+                  --mark-bg: var(--moxi-accent-soft); }
 .mk svg { position: absolute; left: 9px; top: 6px; width: 16px; height: 16px; overflow: visible; }
 .word { position: absolute; top: 21px; left: 50%; transform: translateX(-50%); font-size: 11px; line-height: 11px;
         color: var(--moxi-text-dim); white-space: nowrap; pointer-events: none; }
@@ -57,7 +66,7 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .s-failed .word { color: var(--moxi-rail-failed); }
 .s-yours .word { color: var(--moxi-rail-yours); font-weight: 600; }
 .count { position: absolute; left: 23px; top: 2px; font-size: 11px; line-height: 11px; font-weight: 700;
-         color: var(--moxi-text-dim); pointer-events: none; }
+         color: var(--moxi-text-dim); white-space: nowrap; pointer-events: none; }
 .s-yours .count { color: var(--moxi-rail-yours); }
 .here { position: absolute; left: 50%; top: -1px; margin-left: -4px; width: 0; height: 0;
         border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--moxi-text); }
@@ -74,6 +83,20 @@ button.mk:focus-visible { outline: 2px solid var(--moxi-accent); outline-offset:
 .p-todo { fill: var(--moxi-bg); stroke: var(--moxi-border-strong); stroke-width: 1.2; }
 .p-child { fill: var(--moxi-bg); stroke: var(--moxi-text-dim); stroke-width: 1.3; }
 .p-child-dot { fill: var(--moxi-text-dim); }
+
+/* The motion drawn round a marker: a pulsing ring while it moves, a still dashed ring and
+   a pause sign while it is stalled. With reduced motion the moving ring holds still. */
+.p-moving { fill: none; stroke: var(--moxi-rail-moving); stroke-width: 1.4;
+            animation: moxi-rail-pulse 1.6s ease-in-out infinite; }
+.p-stalled { fill: none; stroke: var(--moxi-rail-stalled); stroke-width: 1.4; stroke-dasharray: 2.4 1.6; }
+.p-pause-bg { fill: var(--mark-bg); }
+.p-pause { fill: var(--moxi-rail-stalled); }
+/* The ring passes under the word and the count, which keep the marker's background. */
+.moving .word, .stalled .word, .moving .count, .stalled .count { padding: 0 1px; border-radius: 2px;
+                                                                 background: var(--mark-bg); }
+.moving .count, .stalled .count { margin-left: -1px; }
+@keyframes moxi-rail-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { .p-moving { animation: none; } }
 
 /* A wide mark: its own children over the line, which they hide where they stand. */
 .wide { position: absolute; z-index: 1; inset: 0; display: flex; align-items: center; min-width: 0; overflow: hidden; }
@@ -133,6 +156,17 @@ const SHAPES: Readonly<Record<MarkState, ReadonlyArray<readonly [string, Record<
           ["circle", { cx: "8", cy: "8", r: "1.8" }, "p-child-dot"]],
 };
 
+/** What each motion draws round its marker, in the marker's 16 by 16 box: the ring, past
+ * the widest shape, and for a stalled mark a pause sign on its upper left, clear of the
+ * `here` sign, the count and the word. */
+const MOTION_SHAPES: Readonly<Record<Motion, ReadonlyArray<readonly [string, Record<string, string>, string]>>> = {
+  moving: [["circle", { cx: "8", cy: "8", r: "7.9" }, "p-moving"]],
+  stalled: [["circle", { cx: "8", cy: "8", r: "7.9" }, "p-stalled"],
+            ["rect", { x: "-1.4", y: "-1.4", width: "6.4", height: "6.4", rx: "1.2" }, "p-pause-bg"],
+            ["rect", { x: "-0.2", y: "-0.4", width: "1.5", height: "4.4" }, "p-pause"],
+            ["rect", { x: "2.3", y: "-0.4", width: "1.5", height: "4.4" }, "p-pause"]],
+};
+
 /** What the rail tells each of its marks: its line and how the rail is drawn. */
 interface Layout {
   line: CellLine;
@@ -158,11 +192,11 @@ function span(cls: string, text?: string): HTMLSpanElement {
   return node;
 }
 
-function shape(state: MarkState): SVGSVGElement {
+function shape(state: MarkState, motion: Motion | null): SVGSVGElement {
   const svg = document.createElementNS(SVG, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("aria-hidden", "true");
-  for (const [tag, attrs, cls] of SHAPES[state]) {
+  for (const [tag, attrs, cls] of [...SHAPES[state], ...(motion === null ? [] : MOTION_SHAPES[motion])]) {
     const node = document.createElementNS(SVG, tag);
     for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
     node.setAttribute("class", cls);
@@ -263,10 +297,12 @@ export function defineRail(): void {
       };
       const wide = this.hasAttribute("wide");
       const state = wide ? null : stateOf(get("state"));
+      const motion = state === null ? null : motionOf((name) => this.hasAttribute(name));
       this.#setStates(small, vertical);
 
       const classes = ["cell"];
       if (state !== null) classes.push(`s-${state}`);
+      if (motion !== null) classes.push(motion);
       if (small) classes.push("small");
       if (vertical) classes.push("vertical");
       if (this.hasAttribute("open")) classes.push("open");
@@ -293,7 +329,7 @@ export function defineRail(): void {
         const name = markName(get);
         const drawn: Node[] = [];
         if (!small && !vertical && this.hasAttribute("here")) drawn.push(span("here"));
-        drawn.push(shape(state));
+        drawn.push(shape(state, motion));
         const count = text("count");
         if (!small && !vertical && count !== null) drawn.push(span("count", count));
         const word = text("word");
@@ -307,8 +343,12 @@ export function defineRail(): void {
           mk.setAttribute("role", "img");
           mk.removeAttribute("aria-expanded");
         }
-        if (name === null) mk.removeAttribute("aria-label");
-        else mk.setAttribute("aria-label", name);
+        // The name is the marker's hover title too, so the pointer reads what a screen
+        // reader says.
+        for (const attr of ["aria-label", "title"]) {
+          if (name === null) mk.removeAttribute(attr);
+          else mk.setAttribute(attr, name);
+        }
         parts.push(mk);
       }
       if (vertical && !wide) {

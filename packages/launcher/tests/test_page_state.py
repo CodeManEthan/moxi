@@ -253,6 +253,35 @@ def test_a_query_the_sessions_list_cant_take_is_refused(conn):
     assert status == 422 and said["refused"] == "limit is 1 or more"
 
 
+def test_a_session_asked_alone_is_the_one_entry_that_id_belongs_to(conn):
+    launched(conn, "r1", session_id=SID, at="2026-01-01T00:00:00.000000Z",
+             project_key="billing-export")
+    launched(conn, "r2", at="2026-01-02T00:00:00.000000Z")
+    status, said, _ = get("/api/sessions", f"session={SID}")
+    assert status == 200 and said["state"] == "up" and said["detail"] is None
+    [row] = said["sessions"]
+    assert row["request_id"] == "r1" and row["session_id"] == SID
+    assert row["project_key"] == "billing-export"
+    assert set(row) == set(page.PAST.items)
+    # The newest launch that holds the id, a resume of the first, is the one a resume acts on.
+    launched(conn, "r3", session_id=SID, at="2026-01-03T00:00:00.000000Z", resume_of="r1")
+    _, again, _ = get("/api/sessions", f"session={SID}")
+    assert [entry["request_id"] for entry in again["sessions"]] == ["r3"]
+
+
+def test_a_session_no_launch_holds_reads_as_none(conn):
+    launched(conn, "r1", session_id=SID)
+    status, said, _ = get("/api/sessions", "session=not-a-session")
+    assert status == 200 and said == {"state": "up", "detail": None, "sessions": []}
+    status, said, _ = get("/api/sessions", "session=%20")
+    assert status == 200 and said["sessions"] == []
+
+
+def test_a_session_asked_with_anything_else_is_refused(conn):
+    status, said, _ = get("/api/sessions", f"session={SID}&limit=1")
+    assert status == 422 and said["refused"] == "session is asked alone, without limit"
+
+
 # --- /api/events ----------------------------------------------------------------------------
 
 def scope(path: str, query: bytes) -> dict:

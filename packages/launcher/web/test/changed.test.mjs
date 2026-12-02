@@ -240,7 +240,8 @@ test("a value that can do harm in the form's own fill is never among those turne
   }
 });
 
-/** The values each catalog file says can do harm, as `{row: [value, ...]}`. */
+/** The values the catalog files say can do harm, as `{row: [value, ...]}`: two harnesses that both
+ *  name a value under the same row give it once, as the sentences are keyed by row and value. */
 function declaredDanger() {
   const folder = new URL("../../src/moxi_launcher/catalog/", import.meta.url);
   const out = {};
@@ -250,7 +251,7 @@ function declaredDanger() {
       const head = /^\[([A-Za-z0-9_]+)\]\s*$/.exec(line);
       if (head !== null) row = head[1];
       const danger = /^danger\s*=\s*(\[.*\])\s*$/.exec(line);
-      if (danger !== null) out[row] = [...(out[row] ?? []), ...JSON.parse(danger[1])];
+      if (danger !== null) out[row] = [...new Set([...(out[row] ?? []), ...JSON.parse(danger[1])])];
     }
   }
   return out;

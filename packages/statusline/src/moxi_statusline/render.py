@@ -45,6 +45,7 @@ import sys
 #: compiles them, the doctor checks their bytecode, and a test holds the list true.
 RENDER_IMPORTS = (
     "moxi",
+    "moxi._guard",
     "moxi._mark",
     "moxi.config",
     "moxi.modules",

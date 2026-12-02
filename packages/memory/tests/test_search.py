@@ -179,6 +179,84 @@ def test_ranking_is_bm25_then_newest_then_row_id():
     assert hits[1].time > hits[2].time      # a tie goes to the newer row
 
 
+# -- every word first, topped up ---------------------------------------------------------
+
+def any_word_snippets(words):
+    """The snippets of the any-word search alone, best first, read from the index."""
+    with index.open_read() as reader:
+        return [snippet for (snippet,) in reader.conn.execute(
+            "SELECT snippet(rows_fts, 0, ?, ?, ?, ?) FROM rows_fts WHERE rows_fts MATCH ? "
+            "ORDER BY bm25(rows_fts)",
+            (search.SNIPPET_OPEN, search.SNIPPET_CLOSE, search.SNIPPET_CUT,
+             search.SNIPPET_TOKENS, search.match(search.cut(words))))]
+
+
+def test_every_word_is_quoted_and_joined_by_fts5s_implicit_and():
+    assert search.match_every(('a"b', "c")) == '"a""b" "c"'
+
+
+def test_the_row_with_every_word_comes_first_then_rows_with_any_word():
+    t = claude(1, step=60.0)
+    t.user("zebra zebra zebra zebra")
+    t.user("a zebra met an okapi by the long winding river at dusk")
+    t.user("okapi okapi okapi")
+    t.write()
+    run()
+    result = api.search("zebra okapi")
+    assert [h.every_word for h in result.hits] == [True, False, False]
+    assert "«okapi»" in result.hits[0].snippet and "«zebra»" in result.hits[0].snippet
+    assert result.widened
+    assert any_word_snippets("zebra okapi")[0] != result.hits[0].snippet
+
+
+def test_every_word_hits_that_fill_the_limit_are_not_widened():
+    t = claude(1)
+    t.user("zebra okapi one")
+    t.user("zebra okapi two")
+    t.user("zebra alone")
+    t.write()
+    run()
+    result = api.search("zebra okapi", limit=2)
+    assert len(result.hits) == 2 and all(h.every_word for h in result.hits)
+    assert not result.widened
+
+
+def test_widened_only_when_a_hit_holding_some_words_was_added():
+    t = claude(1)
+    t.user("zebra okapi together")
+    t.user("nothing to do with either")
+    t.write()
+    run()
+    result = api.search("zebra okapi")
+    assert [h.every_word for h in result.hits] == [True]
+    assert not result.widened
+    one = api.search("zebra")               # one word is one search
+    assert [h.every_word for h in one.hits] == [True] and not one.widened
+
+
+def test_with_no_row_holding_every_word_the_list_is_any_words():
+    t = claude(1, step=60.0)
+    t.user("zebra zebra here")
+    t.user("an okapi there")
+    t.write()
+    run()
+    result = api.search("zebra okapi")
+    assert result.widened and not any(h.every_word for h in result.hits)
+    assert [h.snippet for h in result.hits] == any_word_snippets("zebra okapi")
+
+
+def test_a_filled_list_counts_every_tier_once():
+    t = claude(1)
+    call = t.request().tool_use("Bash", {"command": "ls"})
+    t.tool_result(call, "zebra okapi in the output")
+    t.user("zebra by itself")
+    t.write()
+    run()
+    result = api.search("zebra okapi", results=True)
+    assert [(h.tier, h.every_word) for h in result.hits] == [(2, True), (1, False)]
+    assert result.widened
+
+
 # -- the answer -------------------------------------------------------------------------
 
 def test_an_empty_answer_says_how_many_rows_were_searched():

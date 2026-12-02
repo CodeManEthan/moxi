@@ -258,7 +258,7 @@ def test_no_gate_reads_an_answer(rounds, tmp_path, blocks):
 def test_a_ruled_or_withdrawn_question_takes_no_answer(rounds, tmp_path, capsys, item,
                                                        was):
     ask("a", "b")
-    ruling.rule(ROUND, item=item, text="Live invoices only.", record="comms:12",
+    ruling.rule(ROUND, item=item, text="Live invoices only.", said="the operator's words", record="comms:12",
                 by="planner")
     before = logs(rounds)
 
@@ -447,7 +447,7 @@ def test_prepared_is_for_a_question_on_record(rounds, tmp_path, capsys):
 
 def test_a_refused_answer_raises_and_writes_nothing(rounds, tmp_path):
     ask("a", "b")
-    ruling.rule(ROUND, item="Q1", text="Live only.", record="comms:12", by="planner")
+    ruling.rule(ROUND, item="Q1", text="Live only.", said="the operator's words", record="comms:12", by="planner")
     before = logs(rounds)
 
     with pytest.raises(Refused):

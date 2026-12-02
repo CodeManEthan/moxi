@@ -1,0 +1,524 @@
+"""Rebuilding a project's generated files in a merge that stopped on them.
+
+A project names its generated files in `generated_files` (`settings.generated_files`):
+`paths`, globs matched as `drift_ignore`'s are (a glob with a `/` against the whole path,
+`*` crossing `/`; one with none against the last part); `commands`, the command lines
+that remake them; and `timeout_s`, how long the commands may run in all. Two merges use
+the rebuild here: the lander's candidate build (`batching`) and `moxi rounds merge-target`
+in a build's worktree (`merging`). No other merge rounds makes rebuilds.
+
+`rebuild(place, generated_files, message)` runs in a checkout where a merge is under way
+(`MERGE_HEAD` set), in this order:
+
+1. Read the unmerged paths (`git diff --name-only -z --diff-filter=U`). When one of them
+   matches no glob of `paths` it is a source conflict: nothing runs and nothing changes
+   (`SOURCE`).
+2. Write each unmerged path as git's merge left it (`restore_conflicts`: `git checkout
+   -m`, its conflict markers and all; a path one side removed, the other side's bytes),
+   so bytes a hand build or a killed rebuild left there count for nothing, and note
+   them. End every live process carrying the tag an earlier rebuild left in the
+   checkout's git folder (`end_leftovers`), write a fresh tag there, then run
+   `commands` in order, in the checkout, each split into words as a check's command is,
+   its first word found on `PATH` as `shutil.which` finds it, with no shell, output
+   captured, the tag in its environment and its leftovers ended when it ends
+   (`moxi.proc.run`'s `tag` and `end_leftovers`), within `timeout_s` in all. Each must
+   exit 0. The tag file is removed once the commands are over.
+3. Read what the commands changed against the index the merge left (`git diff
+   --name-only -z`, and the untracked files git does not ignore). Every such path must
+   match `paths`: one that doesn't means a command wrote a source.
+4. Every path that was unmerged must have been removed, or rewritten into what the
+   commands made: bytes other than git's merge left there, with no conflict markers
+   (`has_conflict_markers`).
+5. Stage the changed paths (`git add --all --pathspec-from-file=- --pathspec-file-nul`,
+   each path given literally, on stdin). No unmerged path may be left.
+6. Take the commit line (`commit_line`) and commit with `git commit -m`, the message
+   given and the line in its last paragraph: the merge commit itself, both parents from
+   `MERGE_HEAD`, under `finishing.MERGE_TIMEOUT_S`. git runs the repo's commit hooks
+   (`pre-commit`, `prepare-commit-msg`, `commit-msg`, `post-commit`); one that refuses
+   fails the rebuild.
+
+Any failure is `FAILED`, with a one-line reason and the failing step's whole output, and
+leaves the checkout as the failure found it: the caller puts it back (the lander aborts
+and cleans; `merging` restores what `snapshot` saved). A git command that fails, a file
+that can't be read or written (the tag's among them), and an error reading or ending an
+earlier rebuild's processes are failures too, never raised.
+
+**The commit line.** A rebuilt merge's tree is not what `git merge-tree` makes of its two
+heads, so it carries the `Commit-Check:` line for its own staged tree where the repo
+module gives one: rounds loads repo through `moxi.modules.load` and takes the one line of
+repo's `api.rules(<checkout>)` that starts `Commit-Check:`, reading no other. With repo
+not installed, no commit-proof piece registered, or `rules` raising, there is no line, and
+the commit is made without one; the reason `rules` gave is kept for a hook's refusal.
+
+**Leftovers.** A rebuild's processes carry its tag. For a rounds process killed outright,
+the tag stays in the checkout's git folder, and the next pass ends every live process
+whose environment carries it before it resets, merges or rebuilds there; on Windows the
+run's job ended them with the rounds process. A process that can't be ended is named, and
+nothing is done in that checkout.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from moxi import files, proc
+
+from . import drift
+from .errors import UnfencedTest
+from .gitreads import Git, GitError, git_env
+
+#: The file in a checkout's git folder that holds the tag of the rebuild running there.
+TAG_FILE = "moxi-rounds-rebuild-tag"
+#: The command a builder runs to merge the target into a build's branch in a project
+#: with generated files.
+MERGE_TARGET = "moxi rounds merge-target"
+#: How a rebuild ended: committed, stopped by a source conflict, or failed.
+COMMITTED, SOURCE, FAILED = "committed", "source", "failed"
+#: The line a rebuilt merge's message carries for its own staged tree.
+CHECK_TRAILER = "Commit-Check:"
+#: How long a tagged leftover gets to end after it is asked to, before it is killed.
+LEFTOVER_GRACE_S = 5.0
+
+_WINDOWS = sys.platform == "win32"
+
+
+@dataclass(frozen=True)
+class Rebuilt:
+    """What `rebuild` did: `state` (`COMMITTED`, `SOURCE` or `FAILED`); `commit`, the
+    merge commit made; `staged`, every path it staged; `sources` and `generated_paths`, the
+    unmerged paths outside and inside `paths`; `failure`, one line saying why it failed;
+    `output`, the failing step's whole output; and `no_line`, why the commit carries no
+    `Commit-Check:` line, when it doesn't."""
+
+    state: str
+    commit: str | None = None
+    staged: tuple[str, ...] = ()
+    sources: tuple[str, ...] = ()
+    generated_paths: tuple[str, ...] = ()
+    failure: str | None = None
+    output: str = ""
+    no_line: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.state == COMMITTED
+
+
+@dataclass
+class Snapshot:
+    """What a merge left in a checkout before a rebuild, for `restore`: the index
+    entries of every path (`entries`, path to its `ls-files -s` lines), the bytes of each
+    path whose working tree differs from the index (`bytes_of`, None where it is
+    absent), and the untracked files git does not ignore (`untracked`)."""
+
+    entries: dict[str, list[str]] = field(default_factory=dict)
+    bytes_of: dict[str, bytes | None] = field(default_factory=dict)
+    untracked: frozenset[str] = frozenset()
+
+
+# -- paths -------------------------------------------------------------------------------
+
+def is_generated(path: str, globs: Sequence[str]) -> bool:
+    """Whether `path`, as git names it with `/`, matches a glob of `globs`."""
+    return drift.is_shared(path, globs)
+
+
+def merge_way(target: str, *, has_generated_files: bool) -> str:
+    """How a builder is told to merge `target` into the build's branch: by
+    `moxi rounds merge-target` in a project with generated files, else by hand."""
+    if has_generated_files:
+        return f"{MERGE_TARGET} in the build's worktree"
+    return f"git merge --no-ff {target} in the build's worktree"
+
+
+def _zlist(out: str) -> list[str]:
+    return [one for one in out.split("\0") if one]
+
+
+def unmerged(git: Git) -> list[str]:
+    """The paths a stopped merge left unmerged in the checkout."""
+    return _zlist(git._run("diff", "--name-only", "-z", "--diff-filter=U")[1])
+
+
+def changed(git: Git) -> list[str]:
+    """The paths whose working tree differs from the index, then the untracked files git
+    does not ignore."""
+    tracked = _zlist(git._run("diff", "--name-only", "-z")[1])
+    untracked = _zlist(git._run("ls-files", "-z", "--others", "--exclude-standard")[1])
+    return list(dict.fromkeys((*tracked, *untracked)))
+
+
+def stage(git: Git, paths: Sequence[str]) -> None:
+    """Stage `paths` as they are in the working tree, removals included, each given
+    literally on stdin, so no command line grows with them."""
+    if not paths:
+        return
+    listed = "".join(f":(literal){one}\0" for one in paths)
+    git._run("add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul",
+             stdin_data=listed)
+
+
+_OPENS = re.compile(rb"^<{7,}(?:[ \t\r]|$)", re.MULTILINE)
+_CLOSES = re.compile(rb"^>{7,}(?:[ \t\r]|$)", re.MULTILINE)
+
+
+def has_conflict_markers(data: bytes) -> bool:
+    """Whether `data` holds a conflict as git writes one: a line opening it with seven or
+    more `<` and a later line closing it with as many `>`. A line of `=` alone, as a
+    heading's underline, is not one."""
+    opened = _OPENS.search(data)
+    return opened is not None and _CLOSES.search(data, opened.end()) is not None
+
+
+def restore_conflicts(git: Git, paths: Sequence[str]) -> None:
+    """Write each unmerged path of `paths` into the working tree as git's merge left it:
+    one with both sides by `git checkout -m` (its conflict with markers; a binary one
+    ours), one a side removed by the other side's stage. Its index entries stay as they
+    are, and no hook runs."""
+    wanted = set(paths)
+    stages: dict[str, set[str]] = {}
+    for line in _zlist(git._run("ls-files", "-u", "-z")[1]):
+        info, _tab, path = line.partition("\t")
+        if path in wanted:
+            stages.setdefault(path, set()).add(info.split()[2])
+    both = [one for one, held in stages.items() if {"2", "3"} <= held]
+    if both:
+        listed = "".join(f":(literal){one}\0" for one in both)
+        with tempfile.TemporaryDirectory() as no_hooks_dir:
+            git._run("-c", f"core.hooksPath={no_hooks_dir}", "checkout", "-m",
+                     "--pathspec-from-file=-", "--pathspec-file-nul", stdin_data=listed)
+    for side in ("2", "3"):
+        kept = [one for one, held in stages.items() if held & {"2", "3"} == {side}]
+        if kept:
+            git._run("checkout-index", "--force", f"--stage={side}", "-z", "--stdin",
+                     stdin_data="".join(one + "\0" for one in kept))
+
+
+def _read(place: Path, path: str) -> bytes | None:
+    try:
+        return (place / path).read_bytes()
+    except OSError:
+        return None
+
+
+# -- the tag and its leftovers -----------------------------------------------------------
+
+def git_dir(place: Path) -> Path:
+    """The checkout's own git folder."""
+    out = Git(place)._run("rev-parse", "--absolute-git-dir")[1].strip()
+    return Path(out)
+
+
+def _tagged(tag: str) -> list:
+    """The live processes whose environment carries `tag`, this one left out."""
+    import psutil
+
+    found = []
+    me = os.getpid()
+    for process in psutil.process_iter():
+        if process.pid == me:
+            continue
+        env = proc.process_env(process.pid)
+        if env is None or env.get(proc.RUN_TAG_ENV) != tag:
+            continue
+        try:
+            if process.status() != psutil.STATUS_ZOMBIE:
+                found.append(process)
+        except psutil.Error:
+            continue
+    return found
+
+
+def end_leftovers(place: Path) -> list[int]:
+    """End every live process carrying the tag an earlier rebuild left in the checkout
+    at `place`, then remove the tag file. Gives the pids it could not end, and leaves the
+    tag file while there is one; empty when none is left."""
+    import psutil
+
+    tag_file = git_dir(place) / TAG_FILE
+    try:
+        tag = tag_file.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return []
+    if tag and not _WINDOWS:
+        processes = _tagged(tag)
+        for one in processes:
+            try:
+                one.terminate()
+            except psutil.Error:
+                pass
+        _gone, alive = psutil.wait_procs(processes, timeout=LEFTOVER_GRACE_S)
+        for one in alive:
+            try:
+                one.kill()
+            except psutil.Error:
+                pass
+        psutil.wait_procs(alive, timeout=LEFTOVER_GRACE_S)
+        left = [one.pid for one in _tagged(tag)]
+        if left:
+            return left
+    tag_file.unlink(missing_ok=True)
+    return []
+
+
+def leftovers_line(left: Sequence[int]) -> str:
+    """What is said of tagged processes of an earlier rebuild that could not be
+    ended."""
+    return ("a process of an earlier rebuild of the generated files still runs there "
+            f"and could not be ended (pid {', '.join(map(str, left))})")
+
+
+# -- the commit line ---------------------------------------------------------------------
+
+def commit_line(place: Path) -> tuple[str | None, str | None]:
+    """The `Commit-Check:` line the repo module gives for the staged tree of the work
+    tree at `place`, and why there is none when there isn't: repo not installed, no
+    commit-proof piece registered there, or `rules` raising."""
+    from moxi import modules
+
+    if not modules.available("repo"):
+        return None, "the repo module is not installed"
+    found = modules.load("repo", interface=1)
+    if not found.ok:
+        return None, f"the repo module did not load: {found.reason}"
+    try:
+        lines = found.api.rules(place)
+    except UnfencedTest:
+        raise
+    except Exception as exc:  # noqa: BLE001 - every failure of rules means no line
+        return None, f"moxi repo rules gave no line: {exc}"
+    line = next((one for one in lines if one.startswith(CHECK_TRAILER)), None)
+    if line is None:
+        return None, "moxi repo rules gives no Commit-Check line in this repo"
+    return line, None
+
+
+def with_line(message: str, line: str | None) -> str:
+    """`message` with `line` as its last paragraph, when there is one."""
+    return message if line is None else f"{message.rstrip()}\n\n{line}\n"
+
+
+# -- the rebuild -------------------------------------------------------------------------
+
+def _words(command: str) -> list[str] | None:
+    """The words of `command` with its first found on `PATH`; None when it isn't."""
+    words = shlex.split(command)
+    found = shutil.which(words[0])
+    return None if found is None else [found, *words[1:]]
+
+
+def _first(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
+
+
+def _said(done) -> str:
+    return "\n".join(part.strip() for part in (done.stdout or "", done.stderr or "")
+                     if isinstance(part, str) and part.strip())
+
+
+def _failed(failure: str, output: str = "", **fields) -> Rebuilt:
+    return Rebuilt(FAILED, failure=failure, output=output, **fields)
+
+
+def run_commands(place: Path, generated_files: Mapping) -> tuple[str | None, str]:
+    """Run the commands of `generated_files` in order in the checkout at `place`, tagged,
+    within its `timeout_s` in all. Gives why they failed (None when every one exited 0)
+    and the failing command's output."""
+    left = end_leftovers(place)
+    if left:
+        return leftovers_line(left), ""
+    tag_file = git_dir(place) / TAG_FILE
+    tag = f"rounds-rebuild-{uuid.uuid4().hex}"
+    files.atomic_write(tag_file, tag + "\n", mode=0o644)
+    deadline = time.monotonic() + float(generated_files["timeout_s"])
+    try:
+        for command in generated_files["commands"]:
+            argv = _words(command)
+            if argv is None:
+                return (f"{command!r} can't start: {shlex.split(command)[0]} is not "
+                        "found on PATH"), ""
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return (f"the commands ran past their {generated_files['timeout_s']} s "
+                        f"before {command!r}"), ""
+            try:
+                done = proc.run(argv, timeout_s=remaining, cwd=place, env=git_env(),
+                                stdin_data="", tag=tag, end_leftovers=True)
+            except subprocess.TimeoutExpired as exc:
+                out = "\n".join(part for part in (exc.output, exc.stderr)
+                                if isinstance(part, str) and part.strip())
+                return (f"{command!r} ran past the commands' {generated_files['timeout_s']} s"
+                        ), out
+            except OSError as exc:
+                return f"{command!r} can't start: {exc}", ""
+            output = _said(done)
+            if done.returncode != 0:
+                first = _first(output)
+                return (f"{command!r} exited {done.returncode}"
+                        + (f": {first}" if first else "")), output
+    finally:
+        tag_file.unlink(missing_ok=True)
+    return None, ""
+
+
+def rebuild(place: str | os.PathLike, generated_files: Mapping,
+            message: str) -> Rebuilt:
+    """Rebuild the generated files of the merge under way in the checkout at `place`
+    and commit it with `message`, by the steps of this module's docstring.
+    `generated_files` is the project's `settings.generated_files`. A failure leaves the checkout as it
+    found it after the step that failed."""
+    import psutil
+
+    place = Path(place)
+    git = Git(place)
+    globs = list(generated_files["paths"])
+    conflicted: tuple[str, ...] = ()
+    try:
+        stopped = unmerged(git)
+        sources = tuple(one for one in stopped if not is_generated(one, globs))
+        conflicted = tuple(one for one in stopped if is_generated(one, globs))
+        if sources:
+            return Rebuilt(SOURCE, sources=sources, generated_paths=conflicted)
+        restore_conflicts(git, conflicted)
+        before = {one: _read(place, one) for one in conflicted}
+        why, output = run_commands(place, generated_files)
+        if why is not None:
+            return _failed(why, output, generated_paths=conflicted)
+        now = changed(git)
+        wrote = [one for one in now if not is_generated(one, globs)]
+        if wrote:
+            return _failed("a command wrote a path outside generated_files.paths: "
+                           + ", ".join(wrote), generated_paths=conflicted)
+        after = {one: _read(place, one) for one in conflicted}
+        same = [one for one in conflicted if after[one] == before[one]]
+        if same:
+            return _failed("the commands left a conflicted path as git's merge left it: "
+                           + ", ".join(same), generated_paths=conflicted)
+        marked = [one for one in conflicted
+                  if after[one] is not None and has_conflict_markers(after[one])]
+        if marked:
+            return _failed("the commands left conflict markers in a conflicted path: "
+                           + ", ".join(marked), generated_paths=conflicted)
+        stage(git, now)
+        left = unmerged(git)
+        if left:
+            return _failed("a path is still unmerged after the rebuild: "
+                           + ", ".join(left), generated_paths=conflicted)
+        line, no_line = commit_line(place)
+        code, said = _commit(place, with_line(message, line))
+    except GitError as exc:
+        return _failed(exc.reason, generated_paths=conflicted)
+    except OSError as exc:
+        return _failed(f"the rebuild could not read or write a file: {exc}",
+                       generated_paths=conflicted)
+    except psutil.Error as exc:
+        return _failed(f"the processes of an earlier rebuild could not be read or ended: "
+                       f"{exc}", generated_paths=conflicted)
+    if code != 0:
+        first = _first(said)
+        why = "the commit was refused" + (f": {first}" if first else "")
+        if no_line is not None:
+            why += f" ({no_line})"
+        return _failed(why, said, generated_paths=conflicted, staged=tuple(now),
+                       no_line=no_line)
+    head = git._run("rev-parse", "--verify", "HEAD")[1].strip()
+    return Rebuilt(COMMITTED, commit=head, staged=tuple(now), generated_paths=conflicted,
+                   no_line=no_line)
+
+
+def _commit(place: Path, message: str) -> tuple[int, str]:
+    """Conclude the merge under way with `message`, as `finishing.MergeGit.merge` runs
+    its merge: the exit code and what git printed."""
+    from .finishing import MERGE_TIMEOUT_S
+
+    argv = ["git", "-C", str(place), "commit", "--quiet", "-m", message]
+    try:
+        done = proc.run(argv, timeout_s=MERGE_TIMEOUT_S, env=git_env(), stdin_data="")
+    except subprocess.TimeoutExpired:
+        return 124, f"the commit gave no answer in {MERGE_TIMEOUT_S:g} seconds"
+    except OSError as exc:
+        raise GitError(argv, f"could not run: {exc}") from None
+    return done.returncode, _said(done)
+
+
+# -- putting a build's worktree back ------------------------------------------------------
+
+def snapshot(place: str | os.PathLike) -> Snapshot:
+    """What the merge under way in the checkout at `place` left there, for `restore`."""
+    place = Path(place)
+    git = Git(place)
+    entries: dict[str, list[str]] = {}
+    for line in _zlist(git._run("ls-files", "-s", "-z")[1]):
+        _info, _tab, path = line.partition("\t")
+        entries.setdefault(path, []).append(line)
+    tracked = _zlist(git._run("diff", "--name-only", "-z")[1])
+    untracked = _zlist(git._run("ls-files", "-z", "--others", "--exclude-standard")[1])
+    return Snapshot(entries=entries,
+                    bytes_of={one: _read(place, one) for one in tracked},
+                    untracked=frozenset(untracked))
+
+
+def _zero(lines: list[str]) -> str:
+    """The null object id, as long as the ids of `lines`, `ls-files -s` lines."""
+    return "0" * len(lines[0].split()[1])
+
+
+def restore(place: str | os.PathLike, saved: Snapshot) -> None:
+    """Put the checkout at `place` back as `saved` found it: each path whose index
+    entries differ gets the saved ones back (a conflicted path its three stages), each
+    path the working tree changed since gets its saved bytes or the index's, and each
+    untracked file made since is removed. Runs no hook."""
+    place = Path(place)
+    git = Git(place)
+    now: dict[str, list[str]] = {}
+    for line in _zlist(git._run("ls-files", "-s", "-z")[1]):
+        _info, _tab, path = line.partition("\t")
+        now.setdefault(path, []).append(line)
+    feed = []
+    for path in sorted(set(now) | set(saved.entries)):
+        if now.get(path) == saved.entries.get(path):
+            continue
+        feed.append(f"0 {_zero(saved.entries.get(path) or now[path])} 0\t{path}")
+        feed += saved.entries.get(path, [])
+    if feed:
+        git._run("update-index", "-z", "--index-info",
+                 stdin_data="".join(one + "\0" for one in feed))
+    tracked = _zlist(git._run("diff", "--name-only", "-z")[1])
+    untracked = _zlist(git._run("ls-files", "-z", "--others", "--exclude-standard")[1])
+    for path in untracked:
+        if path not in saved.untracked:
+            (place / path).unlink(missing_ok=True)
+    back = [path for path in tracked if path not in saved.bytes_of]
+    if back:
+        git._run("checkout-index", "--force", "-z", "--stdin",
+                 stdin_data="".join(one + "\0" for one in back))
+    for path, data in saved.bytes_of.items():
+        target = place / path
+        if data is None:
+            target.unlink(missing_ok=True)
+        elif _read(place, path) != data:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                mode = stat.S_IMODE(target.stat().st_mode)
+            except OSError:
+                mode = 0o644
+            files.atomic_write(target, data, mode=mode)
+
+
+__all__ = ["TAG_FILE", "MERGE_TARGET", "COMMITTED", "SOURCE", "FAILED", "CHECK_TRAILER",
+           "LEFTOVER_GRACE_S", "Rebuilt", "Snapshot", "is_generated", "merge_way",
+           "unmerged", "changed", "stage", "has_conflict_markers", "restore_conflicts",
+           "git_dir", "end_leftovers", "leftovers_line",
+           "commit_line", "with_line", "run_commands", "rebuild", "snapshot", "restore"]

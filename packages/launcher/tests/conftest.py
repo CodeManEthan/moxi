@@ -71,6 +71,20 @@ WATCH_S = 0.5
 
 
 @pytest.fixture(autouse=True)
+def waiter_in_process(monkeypatch):
+    """A headless launch's harness is started here, as its waiter would start it, and
+    nothing waits for its end: a test stubs `targets._spawn` and sees the harness's own
+    command. `test_waiter` puts the real waiter back."""
+    from moxi_launcher import targets, waiter
+
+    def under(launch, argv, output):
+        return waiter.begin(launch.conn, launch.request_id, argv, cwd=launch.cwd,
+                            output=output, env=launch.env)
+
+    monkeypatch.setattr(targets, "_under_waiter", under)
+
+
+@pytest.fixture(autouse=True)
 def short_startup_watch(monkeypatch):
     """Every Claude slot launch watches its startup screens, and without turns the watch
     runs to `startup.wait_s` (20 s by default). A test that sets the key in its config

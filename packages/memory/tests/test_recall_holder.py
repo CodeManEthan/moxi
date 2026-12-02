@@ -89,12 +89,11 @@ def test_the_guards_run_only_on_the_subagent_route():
     on = {recall_start.SUBCONSCIOUS_ENV: "automatic"}
     assert recall_guard.guarded(on)
     assert recall_guard.guarded({**on, recall_start.SUBCONSCIOUS_ROUTE_ENV: "subagent"})
-    assert not recall_guard.guarded({**on, recall_start.SUBCONSCIOUS_ROUTE_ENV: "slot"})
     assert not recall_guard.guarded({recall_start.SUBCONSCIOUS_ROUTE_ENV: "subagent"})
 
 
 def test_a_record_of_another_route_never_awaits_a_subagent_fork():
-    a_record(pid=os.getpid(), route="slot")
+    a_record(pid=os.getpid(), route=recalls.HEADLESS)
     assert found() is None
     assert recall_guard.judge_call(call("Write")) is None
 

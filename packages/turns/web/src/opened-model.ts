@@ -3,9 +3,10 @@
 // `Copy id` copies. Each line shows only when its fact is there. Every string goes into
 // the page as text, never as markup.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { Session } from "./feed.ts";
-import type { Clock } from "./rows-model.ts";
-import { dayTime, dayWord, DRAFT_NOT_SENT, harnessName, isBusy, LOCAL, sinceOf, timeWord } from "./rows-model.ts";
+import { DRAFT_NOT_SENT, harnessName, isBusy, sinceOf } from "./rows-model.ts";
 
 /** What the `Agents` line says when the list is not complete, or not read at all. */
 export const NOT_KNOWN = "not known · the list could not be read whole, so some may still run";
@@ -60,11 +61,11 @@ export function tildeForm(cwd: string, home: string | null): string {
 /** `Now`: `working on turn 4 since 18:52`, `idle since 17:35 · turn 4`, without a
  * since-time `working on turn 4` or `idle · turn 4`; ` · turn 0` is left off. Null without
  * facts. */
-export function nowLine(session: Session, today: string, clock: Clock = LOCAL): string | null {
+export function nowLine(session: Session, now: number, times: Times): string | null {
   const facts = session.facts;
   if (facts === null) return null;
   const since = sinceOf(session);
-  const when = since === null ? "" : ` since ${timeWord(since, today, clock)}`;
+  const when = since === null ? "" : ` since ${times.near(since, { now, words: true })}`;
   if (facts.turn_open) return `working on turn ${facts.turn_number}${when}`;
   return facts.turn_number === 0 ? `idle${when}` : `idle${when} · turn ${facts.turn_number}`;
 }
@@ -96,53 +97,53 @@ export function promptBoxLine(session: Session): string | null {
 }
 
 /** `Session`: the harness, `started <day> <time>`, the folder in `~` form. */
-export function sessionLine(session: Session, home: string | null, today: string, clock: Clock = LOCAL): string {
+export function sessionLine(session: Session, home: string | null, now: number, times: Times): string {
   const parts = [harnessName(session.harness)];
-  if (session.started !== null) parts.push(`started ${dayTime(session.started, today, clock)}`);
+  if (session.started !== null) {
+    parts.push(`started ${times.near(session.started, { now, sayToday: true, words: true })}`);
+  }
   if (session.cwd) parts.push(tildeForm(session.cwd, home));
   return parts.join(" · ");
 }
 
 /** The ready's part of `Details`: `ready since 08:20, from startup`, `ready since 08:20`,
  * `ready, from startup` or `ready`; null with no ready. */
-export function readyPart(session: Session, today: string, clock: Clock = LOCAL): string | null {
+export function readyPart(session: Session, now: number, times: Times): string | null {
   const ready = session.facts?.ready ?? null;
   if (ready === null) return null;
-  const when = ready.at === null ? "" : ` since ${timeWord(ready.at, today, clock)}`;
+  const when = ready.at === null ? "" : ` since ${times.near(ready.at, { now, words: true })}`;
   return ready.source ? `ready${when}, from ${ready.source}` : `ready${when}`;
 }
 
 /** `can't read since 19:09:58`, the start of the run of unread readings, with seconds;
- * its day before it when it is not `today`. */
-export function unreadPart(at: number, today: string, clock: Clock = LOCAL): string {
-  const day = clock.day(at);
-  const time = clock.seconds(at);
-  return `can't read since ${day === today ? time : `${dayWord(day, today)} ${time}`}`;
+ * its day before it when it is not today. */
+export function unreadPart(at: number, now: number, times: Times): string {
+  return `can't read since ${times.near(at, { now, showSeconds: true, words: true })}`;
 }
 
 /** `Details`: the pid, the ready, turns' version and the runner's when it is another
  * string, and `can't read since` while readings go unread. */
-export function detailsLine(session: Session, today: string, clock: Clock = LOCAL): string {
+export function detailsLine(session: Session, now: number, times: Times): string {
   const parts: string[] = [];
   if (session.pid !== null) parts.push(`pid ${session.pid}`);
-  const ready = readyPart(session, today, clock);
+  const ready = readyPart(session, now, times);
   if (ready !== null) parts.push(ready);
   if (session.endpoint_version !== null) parts.push(`turns ${session.endpoint_version}`);
   if (session.mod_version !== null && session.mod_version !== session.endpoint_version) {
     parts.push(`runner ${session.mod_version}`);
   }
-  if (session.unread_since !== null) parts.push(unreadPart(session.unread_since, today, clock));
+  if (session.unread_since !== null) parts.push(unreadPart(session.unread_since, now, times));
   return parts.join(" · ");
 }
 
 /** The opened row's lines for `session`. */
-export function openedOf(session: Session, home: string | null, today: string, clock: Clock = LOCAL): Opened {
+export function openedOf(session: Session, home: string | null, now: number, times: Times): Opened {
   return {
-    now: nowLine(session, today, clock),
+    now: nowLine(session, now, times),
     agents: agentsLines(session),
     promptBox: promptBoxLine(session),
-    session: sessionLine(session, home, today, clock),
-    details: detailsLine(session, today, clock),
+    session: sessionLine(session, home, now, times),
+    details: detailsLine(session, now, times),
     copyId: session.session_id || null,
   };
 }

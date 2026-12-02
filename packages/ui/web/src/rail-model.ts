@@ -1,13 +1,19 @@
 // The parts of `<moxi-ui-rail>` that need no document: the states a mark can take, the
-// attributes a mark reads, which stretches of the line are solid, a mark's accessible
-// name, and the keys that press a mark.
+// attributes a mark reads, whether its work is moving or stalled, which stretches of the
+// line are solid, a mark's accessible name, and the keys that press a mark.
 
 /** The states a mark can take, each its own shape. */
 export const STATES = ["done", "none", "yours", "failed", "owed", "waiting", "todo", "child"] as const;
 export type MarkState = (typeof STATES)[number];
 
-/** Each state in words: a mark's accessible name when the page gives it no `label`. */
-export const STATE_WORDS: Readonly<Record<MarkState, string>> = {
+/** The two flags that say how the work on a mark goes: `moving` while it is being worked,
+ * `stalled` while it is left. */
+export const MOTIONS = ["moving", "stalled"] as const;
+export type Motion = (typeof MOTIONS)[number];
+
+/** Each state in words, the start of a mark's accessible name when the page gives it no
+ * `label`; and each motion in words, the end of every mark's name that carries one. */
+export const STATE_WORDS: Readonly<Record<MarkState | Motion, string>> = {
   done: "done",
   none: "done, nothing owed",
   yours: "waiting on you",
@@ -16,12 +22,14 @@ export const STATE_WORDS: Readonly<Record<MarkState, string>> = {
   waiting: "waiting on something else first",
   todo: "not reached yet",
   child: "built in a round of its own",
+  moving: "moving",
+  stalled: "stalled",
 };
 
 /** The attributes of a mark that carry text. One that is unset or blank draws nothing. */
 export const MARK_TEXT_ATTRIBUTES = ["state", "word", "count", "label", "key"] as const;
 /** The attributes of a mark that are on when present, whatever their value. */
-export const MARK_FLAG_ATTRIBUTES = ["settled", "here", "open", "quiet", "wide"] as const;
+export const MARK_FLAG_ATTRIBUTES = ["settled", "here", "open", "quiet", "wide", ...MOTIONS] as const;
 /** Every attribute a mark reads. */
 export const MARK_ATTRIBUTES: readonly string[] = [...MARK_TEXT_ATTRIBUTES, ...MARK_FLAG_ATTRIBUTES];
 /** The attributes the rail itself reads: `size="small"` and the flag `vertical`. */
@@ -35,6 +43,14 @@ export const HERE = "◂ here";
 /** The state `value` names, or null for one that is unset, blank or not one of the eight. */
 export function stateOf(value: string | null): MarkState | null {
   return (STATES as readonly string[]).includes(value ?? "") ? (value as MarkState) : null;
+}
+
+/** The motion a mark's flags give: `stalled` when it carries `stalled`, with or without
+ * `moving`, since a mark said to be left is not drawn as worked; else `moving` when it
+ * carries `moving`; else null. */
+export function motionOf(has: (name: string) => boolean): Motion | null {
+  if (has("stalled")) return "stalled";
+  return has("moving") ? "moving" : null;
 }
 
 /** What the line needs to know of one cell: whether it draws a marker and is settled. */
@@ -84,7 +100,8 @@ export function railLine(cells: readonly LineCell[]): CellLine[] {
 
 /**
  * A mark's accessible name: its `label` as the page gave it, else its state in words,
- * then its count and its word, each when set. Null for a mark with no state.
+ * then its count and its word, each when set; either way followed by its motion in words
+ * when it has one. Null for a mark with no state.
  */
 export function markName(get: (name: string) => string | null): string | null {
   const text = (name: string): string | null => {
@@ -93,9 +110,10 @@ export function markName(get: (name: string) => string | null): string | null {
   };
   const state = stateOf(get("state"));
   if (state === null) return null;
+  const motion = motionOf((name) => get(name) !== null);
   const label = text("label");
-  if (label !== null) return label;
-  return [STATE_WORDS[state], text("count"), text("word")].filter((part) => part !== null).join(", ");
+  const head = label !== null ? [label] : [STATE_WORDS[state], text("count"), text("word")];
+  return [...head, motion === null ? null : STATE_WORDS[motion]].filter((part) => part !== null).join(", ");
 }
 
 /** Whether a key pressed on a mark presses it: Enter or Space alone, held with nothing,

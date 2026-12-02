@@ -58,9 +58,11 @@ test("the empty state names only the harnesses of the table, and the global file
   const empty = emptyLines(fullView({ items: [], harnesses: ["claude", "codex"] }));
   assert.equal(empty.line, "Nothing is listed yet");
   assert.equal(empty.parts.map((p) => p.text).join(""),
-               "Put a skill in skills/<name>/SKILL.md or an agent file in agents/<name>.md in your loadout "
-               + "folder. It shows here to add, and loadout places it for Claude Code and Codex.");
-  assert.deepEqual(empty.parts.filter((p) => p.code).map((p) => p.text), ["skills/<name>/SKILL.md", "agents/<name>.md"]);
+               "Put a skill in skills/<name>/SKILL.md or an agent file in agents/<name>.md (or "
+               + "agents/<name>.toml for a Codex agent) in your loadout folder. It shows here to "
+               + "add, and loadout places it for Claude Code and Codex.");
+  assert.deepEqual(empty.parts.filter((p) => p.code).map((p) => p.text),
+                   ["skills/<name>/SKILL.md", "agents/<name>.md", "agents/<name>.toml"]);
   const view = fullView({ items: [] });
   assert.deepEqual(emptyGlobal({ ...view, global: { ...view.global, mode: "off", chosen: true } }),
                    { mode: "Off", line: "loadout touches no global file" });

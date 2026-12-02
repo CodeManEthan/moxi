@@ -5,11 +5,11 @@ through a real shell that starts the real page servers, on two installs:
   folder in no project were worked in earlier today and kestrel-web three days ago, each
   a Claude Code session the shell's own `moxi usage index` read. atlas-api's
   closed row says its cost today; opened, its `Cost` row says today, 7 days and 30 days
-  and `an estimate`, and its `Usage` link opens Usage with the Project filter at
-  atlas-api, the range as it was and nothing opened. kestrel-web says no cost today on its
+  and `an estimate`. kestrel-web says no cost today on its
   closed row. The loose folder's row carries its 7-day cost. A read that fails after a
-  good one drops what it fed, and the next good read puts it back. Usage opened at a key
-  usage holds nothing under opens with the filter at `all` and the foot's line.
+  good one drops what it fed, and the next good read puts it back. The `Usage` link
+  opens Usage's Sessions tab over 30 days with the project chosen; Usage opened at a key
+  usage holds nothing under opens Overview with the foot's line, every project chosen.
 - The same without usage: no Cost row, no cost on a closed row, and nothing of usage's
   is read.
 
@@ -183,9 +183,11 @@ def test_a_project_shows_its_cost_today_and_opened_its_cost_row_linking_to_usage
 
     link.click()
     panel = page.locator("#moxi-panel > moxi-usage-page")
-    place = panel.locator('[data-filter="place"] button.pick')
-    expect(place).to_contain_text("1 project")
-    expect(page).to_have_url(f"{full.url}/m/usage/")
+    # Usage opens Sessions over 30 days with the project chosen.
+    expect(panel.locator("select[data-filter=place] option:checked")).to_have_text("atlas-api")
+    expect(panel.locator("[data-part=sessions-tab] [data-part=sentence]")).to_contain_text(
+        "in the last 30 days, in atlas-api,")
+    expect(page).to_have_url(f"{full.url}/m/usage/sessions")
     expect(panel.locator("[data-part=lines] p")).not_to_contain_text(["There is no such view here."])
 
 
@@ -224,16 +226,16 @@ def test_a_read_failing_after_a_good_one_drops_what_it_fed_and_comes_back(full, 
     expect(words).to_have_text(re.compile(rf"^{COST} today · {COST} in 7 days · {COST} in 30 days · an estimate$"))
 
 
-def test_usage_at_a_key_it_holds_nothing_under_opens_with_the_filter_at_all_and_the_foot_line(full, ui_contexts):
+def test_usage_at_a_key_it_holds_nothing_under_opens_overview_with_the_foot_line(full, ui_contexts):
     page = page_on(ui_contexts, full)
-    page.goto("/m/usage/project/atlas-api")
-    panel = page.locator("#moxi-panel > moxi-usage-page")
-    expect(panel.locator('[data-filter="place"] button.pick')).to_contain_text("1 project")
     page.goto("/m/usage/project/no-such-key")
     panel = page.locator("#moxi-panel > moxi-usage-page")
     expect(panel.locator("[data-part=lines] p")).to_contain_text(["There is no such view here."])
-    expect(panel.locator('[data-filter="place"] button.pick')).to_contain_text("All projects")
+    expect(panel.locator("[data-part=view]")).to_have_attribute("data-tab", "overview")
     expect(page).to_have_url(f"{full.url}/m/usage/project/no-such-key")
+    # Sessions then lists every project.
+    panel.get_by_role("tab", name="Sessions").click()
+    expect(panel.locator("select[data-filter=place] option:checked")).to_have_text("Every project")
 
 
 def test_without_usage_no_cost_is_drawn_and_nothing_of_usage_is_read(without_usage, ui_contexts):

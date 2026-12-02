@@ -101,6 +101,7 @@ def test_a_later_commit_msg_hook_reads_the_pass_key(repo, names):
 
 @pytest.mark.parametrize(("line", "rule"), [
     ("See " + LINK + " for it", "session-link"),
+    ("See https://grok" + ".com/" + "share/0123abcd", "session-link"),
     ("from " + POINTER, "session-pointer"),
     ("as comms:" + "4611686018", "message-id"),
     ("re msg " + "42", "message-id"),

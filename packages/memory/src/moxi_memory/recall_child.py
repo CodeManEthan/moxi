@@ -18,10 +18,6 @@ record holds, never on a fresh read of memory's config:
    refused, it starts no fork: it sets the record and the line `lost` with the reason
    `config` and the error, and exits.
 3. It runs the first search and writes the fork's brief (`moxi_memory.recall_brief`),
-   leaving out of the search's query and the brief's prompt each line that equals one
-   memory sent to the session, when the prompt came from a recall sender of the session
-   among others (the record's `recall_senders`); the brief carries those lines as what
-   the main agent already has,
    noting the hit count and whether the search went past the project on the line, and
    the brief on the record.
    A chat recall (start `chat`) takes its own branch here instead
@@ -31,12 +27,7 @@ record holds, never on a fresh read of memory's config:
    and builds the chat's brief; its route is the headless one.
 4. It runs the recall's stream through its route (`moxi_memory.recall_stream`): the
    brief as the first round, later rounds while the stream lasts, each round settled
-   on the line and acked to turns, and the record ended. On the slot route it then
-   ends the slot fork (`recall_route.end_fork`), unless a round's end never came within
-   the late wait (`unsettled`): that fork's turn still runs, and the taker that settles
-   the line ends it. Where comms refuses the send of the last answer, the fork is ended
-   at that refusal, its last turn having ended, so the slot isn't held while the send is
-   tried again.
+   on the line and acked to turns, and the record ended.
 
 From its start, beside these steps, a thread takes over every session's lines whose
 owner is gone (`moxi_memory.recall_take.take_all`) and then sweeps the records a day
@@ -46,13 +37,8 @@ With `--take`, it does the same for the one session and exits: the taker memory'
 `gone` listener starts when a session with the subconscious on ends.
 
 With `--detach` first, it is the detached starter: it starts `moxi-memory-subconscious`
-with the rest of its arguments, detached, and exits, so the process it started has the
-system's for its parent and runs outside every session (comms takes a send under a
-scoped sender only from such a process). That holds where an orphan is handed to the
-system (Linux, macOS). Native Windows keeps a dead parent's pid on its child, so there
-comms' ancestry walk can't place the ended starter and refuses the child's send; no
-route that sends by comms runs on native Windows today (slots refuse it, and no session
-takes Codex's host fork). The listener, the on-demand command and the `gone` listener
+with the rest of its arguments, detached, and exits, so the process it started runs
+outside every session. The listener, the on-demand command and the `gone` listener
 start every child and taker through it. A starter of a recall's child names that child
 on the record as the recall's holder, under the session's lock, before it exits
 (`name_holder`); none, when the child's identity can't be read. A recall's child it
@@ -89,7 +75,7 @@ class Recall:
             "recall": self.recall_id, "harness": record.get("harness"),
             "state": recalls.OPEN, "start": record.get("start"),
             "head": recalls.head(record.get("text") or ""), "route": record.get("route"),
-            "comms_name": record.get("comms_name"), "fork": None, "child": None, "ref": None, "kept": False,
+            "fork": None, "child": None, "ref": None, "kept": False,
             "prefetch_hits": None, "project_hits": None, "beyond_hits": None,
             "startup_s": None,
             "hurried": False, "past_limit": False, "rounds": [],
@@ -151,10 +137,6 @@ def write_brief(recall: Recall, *, search=None, places=None) -> str:
 
     record = recall.record
     text = record.get("text") or ""
-    recalled = None
-    if record.get("recall_senders"):
-        text, recalled = recall_brief.split_recalled(
-            text, recalls.sent_lines(recall.session_id, skip=recall.recall_id))
     hits = int(recall.settings["prefetch_hits"])
     found = recall_brief.prefetch(text, session_id=recall.session_id,
                                   cwd=record.get("cwd"), notes_dir=record.get("notes_dir"),
@@ -162,7 +144,7 @@ def write_brief(recall: Recall, *, search=None, places=None) -> str:
                                   search=search, places=places)
     text_brief = recall_brief.brief(start=str(record.get("start")), text=text,
                                     session_id=recall.session_id, found=found,
-                                    settings=recall.settings, recalled=recalled)
+                                    settings=recall.settings)
     counts = found.counts()
     recall.put(record={"brief": text_brief}, prefetch_hits=found.count,
                project_hits=counts[recall_brief.PROJECT_PART],
@@ -203,15 +185,12 @@ def run(session_id: str, recall_id: str, *, route=None) -> int:
             text_brief = write_brief(recall)
         if route is None:
             route = recall_route.for_recall(recall)
-        end_fork = recall_route.ForkEnder(recall, route)
         try:
-            ended = recall_stream.run(recall, route, text_brief, on_last_refused=end_fork)
+            recall_stream.run(recall, route, text_brief)
         finally:
             close = getattr(route, "close", None)
             if close is not None:
                 close()
-        if ended != recall_stream.UNSETTLED:
-            end_fork()
         return 0
     finally:
         taking.join()

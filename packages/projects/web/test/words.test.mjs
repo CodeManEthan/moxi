@@ -1,56 +1,43 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { dateWord, dayWord, homeForm, kindName, kindPhrase, kindWord, lastActive, whenWord } from "../src/words.ts";
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
-/** The clock in UTC, so the words are the same in any zone. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+import { homeForm, kindName, kindPhrase, kindWord, lastActive } from "../src/words.ts";
+
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
-
-test("a day against today", () => {
-  const today = "2026-11-15"; // a Sunday
-  assert.equal(dayWord("2026-11-15", today), "today");
-  assert.equal(dayWord("2026-11-14", today), "yesterday");
-  assert.equal(dayWord("2026-11-16", today), "tomorrow");
-  assert.equal(dayWord("2026-11-13", today), "Fri");
-  assert.equal(dayWord("2026-11-09", today), "Mon");
-  assert.equal(dayWord("2026-11-08", today), "Nov 8");
-  assert.equal(dayWord("2026-10-10", today), "Oct 10");
-  assert.equal(dayWord("2026-11-21", today), "Sat");
-  assert.equal(dayWord("2026-11-22", today), "Nov 22");
-  assert.equal(dayWord("soon", today), "soon");
-  assert.equal(dateWord("2025-12-30"), "Dec 30");
-});
 
 test("a moment on today's date is its time alone, any other with its day", () => {
   const now = at("2026-11-15T19:30:00Z");
-  assert.equal(whenWord(at("2026-11-15T19:09:00Z"), now, UTC), "19:09");
-  assert.equal(whenWord(at("2026-11-14T22:10:00Z"), now, UTC), "yesterday 22:10");
-  assert.equal(whenWord(at("2026-11-13T22:10:00Z"), now, UTC), "Fri 22:10");
-  assert.equal(whenWord(at("2026-10-10T08:52:00Z"), now, UTC), "Oct 10 08:52");
   assert.equal(lastActive(at("2026-11-15T19:09:00Z"), now, UTC), "last active 19:09");
+  assert.equal(lastActive(at("2026-11-14T22:10:00Z"), now, UTC), "last active yesterday 22:10");
   assert.equal(lastActive(at("2026-11-13T22:10:00Z"), now, UTC), "last active Fri 22:10");
+  assert.equal(lastActive(at("2026-10-10T08:52:00Z"), now, UTC), "last active Oct 10 08:52");
+  assert.equal(lastActive(at("2025-10-10T08:52:00Z"), now, UTC), "last active 2025-10-10 08:52");
 });
 
 test("day words each side of midnight", () => {
   const justAfter = at("2026-11-15T00:01:00Z");
-  assert.equal(whenWord(at("2026-11-14T23:59:00Z"), justAfter, UTC), "yesterday 23:59");
-  assert.equal(whenWord(at("2026-11-15T00:00:00Z"), justAfter, UTC), "00:00");
+  assert.equal(lastActive(at("2026-11-14T23:59:00Z"), justAfter, UTC), "last active yesterday 23:59");
+  assert.equal(lastActive(at("2026-11-15T00:00:00Z"), justAfter, UTC), "last active 00:00");
   const justBefore = at("2026-11-14T23:59:00Z");
-  assert.equal(whenWord(at("2026-11-14T00:00:00Z"), justBefore, UTC), "00:00");
-  assert.equal(whenWord(at("2026-11-13T23:59:00Z"), justBefore, UTC), "yesterday 23:59");
-  assert.equal(whenWord(at("2026-11-15T00:00:00Z"), justBefore, UTC), "tomorrow 00:00",
+  assert.equal(lastActive(at("2026-11-14T00:00:00Z"), justBefore, UTC), "last active 00:00");
+  assert.equal(lastActive(at("2026-11-13T23:59:00Z"), justBefore, UTC), "last active yesterday 23:59");
+  assert.equal(lastActive(at("2026-11-15T00:00:00Z"), justBefore, UTC), "last active tomorrow 00:00",
                "a clock a minute ahead of the browser's");
 });
 
-test("the browser's own zone decides the day", () => {
-  const zoned = { time: (t) => UTC.time(t + 3600), day: (t) => UTC.day(t + 3600) };
-  const now = at("2026-11-15T00:30:00Z"); // 01:30 on the 15th, an hour east
-  assert.equal(whenWord(at("2026-11-14T23:10:00Z"), now, zoned), "00:10");
-  assert.equal(whenWord(at("2026-11-14T23:10:00Z"), now, UTC), "yesterday 23:10");
+test("the shown zone decides the day, and the clock the time", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const now = at("2026-11-14T19:00:00Z"); // 00:30 on the 15th in Kolkata
+  const text = lastActive(at("2026-11-14T18:40:00Z"), now, kolkata);
+  assert.equal(text, "last active 12:10 AM");
+  noRawTimes(text, "12-hour");
+  assert.equal(lastActive(at("2026-11-14T18:40:00Z"), now, UTC), "last active 18:40");
+  assert.equal(lastActive(at("2026-11-14T12:00:00Z"), now, kolkata), "last active yesterday 5:30 PM");
+  const later = timesFor({ zone: "Asia/Kolkata", clock: "24-hour" });
+  assert.equal(lastActive(at("2026-11-14T12:00:00Z"), now, later), "last active yesterday 17:30");
 });
 
 test("a root in ~ form under the home, in full elsewhere", () => {

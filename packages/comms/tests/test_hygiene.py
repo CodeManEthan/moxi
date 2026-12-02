@@ -74,9 +74,11 @@ def test_the_verbs_that_act_stay_four():
 
     `whoami` is the one CLAIM verb: it reads this session's own claim socket and prints
     what it holds. It posts nothing, writes nothing and reaches no credential, so the
-    acting four are still four. `exit-session` is the other claim verb: it asks a
+    acting four are still four. `exit-session` is another claim verb: it asks a
     headless session's claim socket to end that session. It posts nothing and reaches
-    no credential.
+    no credential. `status` is the third: it reads one session's claim socket (`state`
+    and `mail`) and the daemon's `agents` read, and prints that session's mail. It posts
+    nothing, writes nothing and reaches no credential.
 
     `claude` is the WRAPPER: it starts a Claude Code session with a comms identity and
     forks the session's adapter, which binds the name as any session binds it. The verb
@@ -92,7 +94,9 @@ def test_the_verbs_that_act_stay_four():
     the token's hash. It posts nothing and reaches no credential an agent holds.
     `send-only add|renew|remove` is the third: it registers, renews or frees a send-only
     name a program holds, writing comms.db and this process's credential chain. It posts
-    nothing either: a send under the name goes through `send --as`, one of the four."""
+    nothing either: a send under the name goes through `send --as`, one of the four.
+    `notices` reads the durable expiry list and can explicitly timestamp one row as
+    resolved; it posts nothing and reaches no credential."""
     from moxi_comms import cli
 
     sub = [a for a in cli.build_parser()._actions if hasattr(a, "choices") and a.dest
@@ -101,12 +105,12 @@ def test_the_verbs_that_act_stay_four():
                                 "explain", "cache", "doctor", "owner", "whoami",
                                 "claude", "codex", "opencode", "migrate", "remove",
                                 "reserved",
-                                "send-only", "exit-session"}
+                                "send-only", "exit-session", "status", "notices"}
     acting = {"send", "reply", "agents", "history"}
     reading = {"help", "whois", "explain", "cache", "doctor", "owner"}
-    claim = {"whoami", "exit-session"}
+    claim = {"whoami", "exit-session", "status"}
     wrapper = {"claude", "codex", "opencode"}
-    store_verb = {"migrate", "reserved", "send-only"}
+    store_verb = {"migrate", "reserved", "send-only", "notices"}
     # `remove` acts only on the sender's own message, taking back what it sent.
     withdraw = {"remove"}
     assert (acting | reading | claim | wrapper | store_verb | withdraw
@@ -114,6 +118,7 @@ def test_the_verbs_that_act_stay_four():
         and len(acting) == 4
     assert sub.choices["whoami"].get_default("func") is cli.cmd_whoami
     assert sub.choices["exit-session"].get_default("func") is cli.cmd_exit_session
+    assert sub.choices["status"].get_default("func") is cli.cmd_status
     assert sub.choices["migrate"].get_default("func") is cli.cmd_migrate
     assert {sub.choices[v].get_default("func") for v in reading} == {cli.cmd_help,
                                                                     cli.cmd_whois,

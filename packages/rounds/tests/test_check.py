@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (check_line, checking, commissioning, log, opening, places,
-                         steps)
+from moxi_rounds import (check_line, checking, commissioning, finish_gates, fixes, log,
+                         opening, places, settings, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -94,6 +94,126 @@ def test_a_check_runs_in_the_worktree_and_records_the_run(build, declare, repo):
     assert output == made.scratch / "check-1.log"
     assert output.read_text().strip() == str(made.worktree)
     assert done.passed and done.output == output
+
+
+def test_open_minor_and_note_findings_refuse_before_the_run_and_settle_before_finish(
+        build, declare, repo):
+    path, tree, made = build
+    declare(PASS)
+    read = tree.rev()
+    finding_ids = ("L" + "1", "L" + "2")
+    log.append(path, "verdict.recorded", {
+        "kind": "build", "verdict": "publishable", "pass": "full",
+        "stage": "B1", "head": read, "merge_base": repo.rev("main"),
+        "model": "a-model", "by": "critic", "report": "old-report.md",
+        "sha256": "a" * 64,
+        "findings": [
+            {"id": finding_ids[0], "severity": "minor", "state": "open",
+             "text": "a name is unclear"},
+            {"id": finding_ids[1], "severity": "note", "state": "open",
+             "text": "an explanation is missing"},
+        ],
+    }, by="critic")
+
+    with pytest.raises(Refused) as refused:
+        checking.check(ROUND, "B1", by="coder")
+
+    assert [one.reason for one in refused.value.unmet] == [
+        f"finding B1.{finding_ids[0]}: minor, open: a name is unclear",
+        f"finding B1.{finding_ids[1]}: note, open: an explanation is missing",
+    ]
+    assert [one.fix for one in refused.value.unmet] == [
+        f"if a commit fixed it: moxi rounds mark {ROUND} B1.{finding_ids[0]} --fixed "
+        "--commit SHA --no-behaviour-change",
+        f"if a commit fixed it: moxi rounds mark {ROUND} B1.{finding_ids[1]} --fixed "
+        "--commit SHA --no-behaviour-change",
+    ]
+    assert not ran(path)
+    assert not list(made.scratch.glob("check-*.log"))
+
+    fixed = tree.commit("fix.txt", "settled both findings")
+    for finding_id in finding_ids:
+        fixes.fix(ROUND, f"B1.{finding_id}", [fixed], no_behaviour_change=True,
+                  by="planner")
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    state = states.fold(log.read(path))
+    seen = checking.seen_of(state, ROUND, settings=settings.load())["B1"]
+    assert finish_gates.unmet(state, "B1", seen=seen, name=ROUND) == ()
+
+
+def test_a_report_with_an_open_finding_after_a_pass_makes_the_check_due_again(
+        build, declare, repo):
+    path, tree, _made = build
+    declare(PASS)
+    assert checking.check(ROUND, "B1", by="coder").passed
+    finding_id = "L" + "1"
+    log.append(path, "verdict.recorded", {
+        "kind": "build", "verdict": "publishable", "pass": "full",
+        "stage": "B1", "head": tree.rev(), "merge_base": repo.rev("main"),
+        "model": "a-model", "by": "critic", "report": "later-report.md",
+        "sha256": "b" * 64,
+        "findings": [
+            {"id": finding_id, "severity": "minor", "state": "open",
+             "text": "a name is unclear"},
+        ],
+    }, by="critic")
+
+    state = states.fold(log.read(path))
+    seen = checking.seen_of(state, ROUND, settings=settings.load())["B1"]
+    check = steps.one(state, checking.CHECK, "B1", name=ROUND, seen={"B1": seen})
+
+    assert check is not None and check.state == steps.WAITING
+    assert [one.reason for one in check.waits] == [
+        f"finding B1.{finding_id}: minor, open: a name is unclear",
+    ]
+    assert [gate.number for gate in finish_gates.unmet(
+        state, "B1", seen=seen, name=ROUND)] == [2, 3]
+
+
+def committed(tree, rev: str) -> str:
+    return log.stamp(int(tree.git("log", "-1", "--format=%ct", rev)))
+
+
+def test_a_run_records_when_the_build_s_first_commit_was_made(build, declare):
+    path, tree, _made = build
+    first = tree.rev()
+    tree.commit("more.txt", "more work")
+    declare(PASS)
+
+    checking.check(ROUND, "B1", by="coder")
+
+    [event] = ran(path)
+    assert event["first_commit_at"] == committed(tree, first)
+    assert committed(tree, first) < committed(tree, tree.rev())
+
+
+def test_what_git_says_of_a_build_holds_its_first_commit_and_its_head_s_times(
+        build, declare):
+    path, tree, _made = build
+    first = tree.rev()
+    tree.commit("more.txt", "more work")
+    declare(PASS)
+    from moxi_rounds import settings as own
+
+    seen = checking.seen_of(states.fold(log.read(path)), ROUND, settings=own.load())
+
+    assert seen["B1"].first_commit_at == committed(tree, first)
+    assert seen["B1"].head_at == committed(tree, tree.rev())
+
+
+def test_what_git_says_makes_a_failed_check_due_from_the_fix_commit(build, declare):
+    path, tree, _made = build
+    failed_tip = tree.rev()
+    declare("raise SystemExit(1)")
+    checking.check(ROUND, "B1", by="coder")
+    fixed_tip = tree.commit("fix.txt", "the fix")
+    from moxi_rounds import settings as own
+
+    seen = checking.seen_of(states.fold(log.read(path)), ROUND, settings=own.load())
+
+    assert failed_tip != fixed_tip
+    assert seen["B1"].check_from_at == committed(tree, fixed_tip)
 
 
 def test_the_placeholders_are_filled_for_the_build_and_other_braces_are_kept(

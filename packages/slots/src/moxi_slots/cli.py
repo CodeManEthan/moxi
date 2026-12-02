@@ -16,10 +16,10 @@ import argparse
 import json
 import os
 import sys
-import time
 from collections.abc import Callable, Sequence
 
 from moxi import exit as codes
+from moxi import times
 
 from . import support
 from .errors import Refused, RegistryError, TmuxError, TryAgain, UsageError
@@ -77,9 +77,7 @@ def _json(value) -> None:
 
 
 def _when(epoch: float | None) -> str:
-    if epoch is None:
-        return "-"
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(epoch))
+    return "-" if epoch is None else times.moment(epoch)
 
 
 def _until_text(hold) -> str:

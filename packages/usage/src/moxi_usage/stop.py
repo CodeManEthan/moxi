@@ -90,7 +90,9 @@ def state_dir(env=None):
 
 def latch_file(harness: str, session_id: str, env=None):
     """The session's latch, or None when the id can't name a file."""
-    if harness not in ("claude", "codex", "opencode") or not safe_id(session_id):
+    from .harnesses import SESSIONS
+
+    if harness not in SESSIONS or not safe_id(session_id):
         return None
     return state_dir(env) / f"{harness}-{session_id}.json"
 

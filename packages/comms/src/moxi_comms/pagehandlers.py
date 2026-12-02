@@ -138,8 +138,10 @@ def _row(row: api.RosterRow) -> dict:
 
 
 def _today() -> str:
-    """The page server's local date, `YYYY-MM-DD`."""
-    return dt.date.today().isoformat()
+    """Today in the shown zone, `YYYY-MM-DD`."""
+    from moxi import times
+
+    return times.day(time.time())
 
 
 def gather() -> dict[str, Any]:

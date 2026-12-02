@@ -18,8 +18,8 @@ import pytest
 
 import moxi.modules
 import moxi.paths
-from moxi import files, units
-from moxi.units import _backend, _launchd, _plan, _state
+from moxi import files, terminal, units
+from moxi.units import _backend, _launchd, _path, _plan, _state
 from moxi.units._backend import Backend, RenderError, Schedule, Socket, Spec, UnitRef
 from moxi.units._fence import Fence
 from moxi.units._launchd import LaunchdBackend
@@ -181,7 +181,65 @@ def spec(kind="daemon", *, module="demo", name="relay", command=("/opt/bin/moxi-
                 doc=kw.pop("doc", name), entry=entry or {}, **kw)
 
 
+@pytest.fixture
+def path_dirs(monkeypatch):
+    existing: set[str] = set()
+    monkeypatch.setattr(_path, "_is_dir", existing.__contains__)
+    monkeypatch.setattr(_path, "_is_venv_scripts", lambda entry: False)
+    return existing
+
+
+@pytest.fixture
+def path_anchor(fence, monkeypatch):
+    monkeypatch.setenv(moxi.paths.ANCHOR_HOME_ENV, str(fence.anchor_home))
+
+
 # -- rendering ------------------------------------------------------------------------------------
+
+
+def test_environment_variables_carry_path_after_moxi_home(  # noqa: MX3 -- pinned test name
+        mac, path_dirs, path_anchor, monkeypatch):
+    monkeypatch.setenv("MOXI_HOME", str(mac.tmp / "tagged"))
+    value = "/opt/a b/bin:/opt/50%/bin"
+    path_dirs.update(value.split(":"))
+    terminal.write({"PATH": value})
+    for name in ("moxi-demo-relay", "moxi-demo-snap"):
+        mac.script(name)
+    mac.module(DAEMONS=DAEMON, TIMERS=(
+        "{'snap': {'command': 'moxi-demo-snap', 'every': '5m', "
+        "'switch': 'snapshot.enabled'}}"))
+    changes = mac.plan()
+    for key in (("relay", "daemon"), ("snap", "timer")):
+        text = changes[key].text
+        start = text.index("<key>EnvironmentVariables</key>")
+        block = text[start:text.index("</dict>", start)]
+        assert [block.index(f"<key>{name}</key>") for name in (
+            "MOXI_LOG_FILE", "MOXI_HOME", "PATH")] == sorted(
+                block.index(f"<key>{name}</key>") for name in (
+                    "MOXI_LOG_FILE", "MOXI_HOME", "PATH"))
+        assert plistlib.loads(text.encode())["EnvironmentVariables"]["PATH"] == value
+    moxi.paths.terminal_record().unlink()
+    assert all("<key>PATH</key>" not in change.text for change in mac.plan().values())
+
+
+def test_a_plist_written_under_a_record_keeps_until_the_record_changes(
+        mac, path_dirs, path_anchor):
+    first = "/opt/a b/bin:/opt/50%/bin"
+    second = first + ":/opt/new"
+    path_dirs.update(second.split(":"))
+    mac.script("moxi-demo-relay")
+    mac.module(DAEMONS=DAEMON)
+    terminal.write({"PATH": first})
+    mac.apply(mac.plan().values())
+    assert mac.plan()[("relay", "daemon")].action == "keep"
+    terminal.write({"PATH": second})
+    assert mac.plan()[("relay", "daemon")].action == "change"
+    moxi.paths.terminal_record().unlink()
+    assert mac.plan()[("relay", "daemon")].action == "change"
+    mac.agents.joinpath("moxi.demo.relay.plist").unlink()
+    mac.apply(mac.plan().values())
+    terminal.write({"PATH": first})
+    assert mac.plan()[("relay", "daemon")].action == "change"
 
 GOLDEN_DAEMON = """\
 <?xml version="1.0" encoding="UTF-8"?>
@@ -373,6 +431,14 @@ def test_a_switchless_timer_runs_the_gate_without_if(mac):
     argv = plistlib.loads(group.files[0][1].encode())["ProgramArguments"]
     assert argv == [str(moxi.paths.script("moxi")), "run", "--record", "demo/rows", "--",
                     "/opt/tool"]
+
+
+def test_a_timer_with_stop_process_abandons_its_process_group(mac):
+    [group] = mac.backend.render(spec("timer", name="tick", schedule=Schedule(every=1),
+                                      switch="queue.enabled", stop="process"))
+    assert plistlib.loads(group.files[0][1].encode())["AbandonProcessGroup"] is True
+    [plain] = mac.backend.render(spec("timer", name="tick", schedule=Schedule(every=1)))
+    assert "AbandonProcessGroup" not in plistlib.loads(plain.files[0][1].encode())
 
 
 def test_a_timer_with_no_moxi_script_is_refused_with_cause_command(mac):

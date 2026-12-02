@@ -153,6 +153,23 @@ def test_a_run_time_switch_form_start_needs_the_schema_that_reads_it(w, announce
         assert units.switched_daemons("demo", "snapshot.enabled") == ["web"]
 
 
+@pytest.mark.parametrize("announces", [2, 3])
+def test_a_run_time_timers_stop_needs_the_schema_that_reads_it(w, announces):
+    w.module(ANNOUNCES=str(announces), units_from="""
+             def units():
+                 return {"timers": {"tick": {"command": "moxi-demo-tick", "every": "1m",
+                                             "stop": "process"}}}
+             """)
+    decl = units.declarations("demo")
+    if announces == 2:
+        assert set(decl.timers) == set()
+        assert decl.rejected[("timer", "tick")] == (
+            "UNITS_FROM (moxi_demo.runtime:units) has timers['tick'] stop = 'process', a "
+            "timer key that comes with ANNOUNCES = 3; the module announces 2")
+    else:
+        assert decl.timers["tick"]["stop"] == "process" and not decl.rejected
+
+
 def test_switched_daemons_names_a_daemon_by_its_switch_or_its_login_key(w):
     w.module(ANNOUNCES="2", DAEMONS=(
         "{'relay': {'command': 'moxi-demo-relay', 'switch': 'relay.enabled'}, "

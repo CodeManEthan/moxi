@@ -138,6 +138,10 @@ def test_a_fork_open_at_the_endpoints_end_is_kept_lost_and_read_after_it(keeping
         assert (ended.delivery, ended.ref) == (h.forked[0].id, "r-gone")
     assert d.wait_started(5).agent_id == "agent-9"
     assert turns_client.wait_ref("r-gone", session_id="s-1") == ended
+    # Make the endpoint's close visible to the pooled short-call connection: otherwise
+    # this test races its reader thread and may hand ack to a connection being drained.
+    assert s._short._client is not None
+    s._short._client.close()
     # The client acks on the state folder itself.
     assert s.ack("r-gone") is True
     assert files() == []

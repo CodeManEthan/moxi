@@ -528,6 +528,19 @@ def s_audience_changed(rig, mp):
                 REVIEWER, 3)
 
 
+# ---- 7. the questions
+
+def s_ask_unrecorded(rig, mp):
+    """--ask with no module that records questions."""
+    from moxi_comms import asks
+    mp.setattr(asks, "_entries", lambda: [])
+    asks.forget()
+    mp.setattr(asks, "_found", [])
+    pair(rig)
+    return Case(["send", "reviewer", "x", "--posture", "none", "--ask", "Which one?"],
+                PLANNER, 2)
+
+
 # ---- after the checks: the bodies and the credential
 
 def s_over_the_cap(rig, mp):
@@ -609,6 +622,9 @@ ROWS = [
     # 6. the audience table
     Row("reply-changes-the-audience", s_audience_changed, 3,
         (("_send_checks", "_reply_audience"),)),
+    # 7. the questions
+    Row("ask-with-nothing-recording", s_ask_unrecorded, 2,
+        (("_send_checks", "code = _question_checks("),)),
     # after the checks: the bodies
     Row("over-the-cap", s_over_the_cap, 3,
         (("_bodies", "cap on one message"),)),
@@ -719,7 +735,7 @@ CODES = {
     "cap-on-a-reply-in-no-thread": "cap-no-thread", "cap-in-a-closed-thread": "cap-closed",
     "cap-not-the-opener": "cap-not-opener", "cap-below-the-count": "cap-below",
     "cold-not-held": "cache-unread", "reply-changes-the-audience": "audience-differs",
-    "over-the-cap": "too-long",
+    "over-the-cap": "too-long", "ask-with-nothing-recording": "asks-off",
     "stamp-without-a-session": "no-claim-socket",
 }
 

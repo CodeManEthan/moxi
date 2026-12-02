@@ -29,15 +29,9 @@ NO_INTERFACE = "doesn't offer interface"
 #: The comms interface memory speaks: `caller_identity`.
 COMMS = "comms"
 COMMS_INTERFACE = 2
-#: The comms interface memory's recall sender speaks: scoped senders (`send_scoped`,
-#: `scoped_state`, `scoped_sender`) and `owner`.
-COMMS_SCOPED_INTERFACE = 3
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.
 LAUNCHER = "launcher"
 LAUNCHER_INTERFACE = 1
-#: The launcher interface the slot route speaks: `fork`, `exit_session`, `running` and
-#: `slots_here`.
-LAUNCHER_FORK_INTERFACE = 3
 #: The launcher interface the chat recall's headless route speaks: `launch`, `preview`,
 #: `prepare`, `child_env`, `settable_rows`, `continue_headless`, `run_log`,
 #: `end_headless`, `running` and a launch's `stamps`.
@@ -87,20 +81,9 @@ def comms() -> Link:
     return load(COMMS, COMMS_INTERFACE)
 
 
-def comms_scoped() -> Link:
-    """The link to comms with scoped senders, for a recall's way back by comms."""
-    return load(COMMS, COMMS_SCOPED_INTERFACE)
-
-
 def launcher() -> Link:
     """The link to the launcher, for a session's launch kind."""
     return load(LAUNCHER, LAUNCHER_INTERFACE)
-
-
-def launcher_forks() -> Link:
-    """The link to the launcher that forks a session and exits one, for the slot route
-    and a slot fork's discard."""
-    return load(LAUNCHER, LAUNCHER_FORK_INTERFACE)
 
 
 def launcher_headless() -> Link:
@@ -115,7 +98,6 @@ def notes() -> Link:
 
 
 __all__ = ["READY", "NONE", "FAILING", "NO_INTERFACE", "COMMS", "COMMS_INTERFACE",
-           "COMMS_SCOPED_INTERFACE", "LAUNCHER", "LAUNCHER_INTERFACE",
-           "LAUNCHER_FORK_INTERFACE", "LAUNCHER_HEADLESS_INTERFACE", "NOTES", "NOTES_INTERFACE", "Link", "load", "comms",
-           "comms_scoped", "launcher", "launcher_forks", "launcher_headless",
+           "LAUNCHER", "LAUNCHER_INTERFACE", "LAUNCHER_HEADLESS_INTERFACE", "NOTES",
+           "NOTES_INTERFACE", "Link", "load", "comms", "launcher", "launcher_headless",
            "notes"]

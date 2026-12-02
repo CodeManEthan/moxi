@@ -181,7 +181,7 @@ def test_a_path_typed_with_a_tilde_is_added_under_its_own_name(small_shell, smal
 
 
 def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed_over(
-        small_shell, small_page):
+        small_shell, small_page, ui_press):
     where = kit.home(small_shell) / "agents" / "wren"
     try:
         aside = add_panel(small_page)
@@ -191,8 +191,9 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
         create = aside.get_by_label("Create the folder and run git init")
         expect(create).not_to_be_checked()
         create.check()
+        # The tick reads the questions, which draw under Name and move More.
+        ui_press(aside.get_by_role("button", name="More"))
 
-        aside.get_by_role("button", name="More").click()
         aside.get_by_label("Kind", exact=True).select_option("agent")
         aside.get_by_label("Lead", exact=True).fill("builder-3")
         expect(aside.locator('[data-line="more"]')).to_have_text("an agent's home · builder-3 leads")
@@ -201,7 +202,8 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
         # Typed in, the name is his: no line says it was filled.
         expect(aside.locator('[data-line="name"]')).to_have_count(0)
 
-        aside.get_by_role("button", name="Add project").click()
+        # The kind change reads the questions again, and they move Add.
+        ui_press(aside.get_by_role("button", name="Add project"))
         said = aside.locator('[data-line="said"]')
         expect(said).to_have_attribute("data-outcome", "done", timeout=30_000)
         expect(said).to_contain_text("Added wren-home at ~/agents/wren.")

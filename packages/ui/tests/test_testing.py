@@ -1,5 +1,6 @@
-"""moxi_ui.testing: the plugin's load, the test shell over the fixture module, and the
-contract and width checks in a browser."""
+"""moxi_ui.testing: the plugin's load, the test shell over the fixture module, the
+contract and width checks in a browser, and the time arrangements a page's times are
+tested in."""
 
 from __future__ import annotations
 
@@ -14,8 +15,9 @@ from pathlib import Path
 import pytest
 from moxi_dev.testing import short_dir, wait_for
 from moxi_ui.session import LIMIT
-from moxi_ui.testing import WAIT_S
+from moxi_ui.testing import LANDING_PATH, WAIT_S
 from moxi_ui.testing.shell import Session
+from moxi_ui.testing.times import ARRANGEMENTS, TimeArrangement, no_raw_times
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -27,19 +29,32 @@ IN_PAGE = pytest.mark.timeout(120, method="thread")
 
 
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
+    # moxi-dev's fence, a plugin of every run here, loads core modules of its own; a run
+    # without this plugin shows them, so what this plugin adds is told apart from them.
     (tmp_path / "test_plain.py").write_text(textwrap.dedent("""
         import sys
 
         def test_plain(request):
-            assert request.config.pluginmanager.has_plugin("moxi_ui")
             loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("moxi_ui", "moxi",
                             "playwright"))
-            assert loaded == ["moxi_ui", "moxi_ui.testing"]
+            has = request.config.pluginmanager.has_plugin("moxi_ui")
+            print("LOADED", has, *loaded)
     """))
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                           str(tmp_path)], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=60)
-    assert done.returncode == 0, done.stdout + done.stderr
+
+    def loaded(*options: str) -> tuple[str, set[str]]:
+        done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-s", "-p",
+                               "no:cacheprovider", *options, str(tmp_path)], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        line = next(line for line in done.stdout.splitlines() if "LOADED" in line)
+        _, has, *names = line[line.index("LOADED"):].split()
+        return has, set(names)
+
+    has, with_plugin = loaded()
+    has_not, without = loaded("-p", "no:moxi_ui")
+    assert (has, has_not) == ("True", "False")
+    assert with_plugin - without == {"moxi_ui", "moxi_ui.testing"}
+    assert not {name for name in with_plugin if name.split(".")[0] == "playwright"}
 
 
 @pytest.mark.browser
@@ -205,7 +220,7 @@ def test_the_fixture_components_keep_the_contract_and_fit_a_phone(ui_page, ui_co
                                                                  ui_width_check):
     block = ui_component_check(ui_page, "fixture", "block")
     assert block.element == "moxi-fixture-block" and block.tokens == ["accent"]
-    # The modules view placed the block already; the tag's script is fetched now.
+    # The landed page placed no component, so the check fetches the tag's script itself.
     tag = ui_component_check(ui_page, "fixture", "tag", {"label": "x"}, keep=True)
     assert any(url.endswith("/m/fixture/tag.js") for url in tag.requests)
     assert tag.locator.evaluate("e => e.shadowRoot.textContent") == "x"
@@ -413,6 +428,21 @@ def test_each_context_is_fresh_from_one_stored_sign_in_and_a_refused_one_signs_i
     assert status == 200
 
 
+@pytest.mark.browser
+@IN_PAGE
+def test_a_signed_in_context_lands_where_no_server_starts_and_home_then_starts_the_fixtures(
+        ui_shells, fixture_site, ui_contexts):
+    # A fresh shell, so its one sign-in runs here too: the fixture has two Home rows, so
+    # landing on Home or signing in through it would start the fixture's server.
+    shell = ui_shells(site=[fixture_site])
+    page = ui_contexts(shell).pages[0]
+    assert page.url == shell.url + LANDING_PATH
+    expect(page.locator("#moxi-panel > moxi-ui-page")).to_be_attached()
+    assert {row["module"]: row["starts"] for row in shell.servers() if row["starts"]} == {}
+    page.goto("/m/ui/")
+    assert shell.wait_server("fixture", "running")["starts"] == 1
+
+
 def test_the_testing_extra_needs_a_platformdirs_that_reads_the_windows_overrides():
     """A gateway-mode test shell on Windows relies on `WIN_PD_OVERRIDE_*`, which only a
     recent platformdirs reads; with an older one its files would land in the real profile."""
@@ -496,7 +526,10 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     # Playwright gives no timeout. The plugin ends the browser's processes at the bound.
     import psutil
 
-    stopped = tmp_path / "stopped"
+    # The inner run writes the list into its own basetemp, the folder its fence lets it
+    # write.
+    inner = tmp_path / "inner"
+    stopped = inner / "stopped"
     (tmp_path / "test_stops_answering.py").write_text(textwrap.dedent(f"""
         from types import SimpleNamespace
 
@@ -506,14 +539,14 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
 
         moxi_ui.testing.CALL_S = {_INNER_CALL_S}
 
-        def test_a_page_whose_browser_stops_answering(ui_contexts):
+        def test_a_page_whose_browser_stops_answering(ui_contexts, tmp_path_factory):
             context = ui_contexts(SimpleNamespace(url="http://127.0.0.1:9/"), sign_in=False)
             context.new_page().set_content("<p>here</p>")
             # This process's one child is Playwright's driver; every process under it is
             # the browser's.
             browser = [found for driver in psutil.Process().children()
                        for found in driver.children(recursive=True)]
-            with open({str(stopped)!r}, "w") as fh:
+            with open(tmp_path_factory.getbasetemp() / "stopped", "w") as fh:
                 fh.write("\\n".join(f"{{p.pid}} {{p.create_time()}}" for p in browser))
             for found in browser:
                 found.suspend()
@@ -522,6 +555,7 @@ def test_a_teardown_whose_browser_stops_answering_ends_at_the_bound(tmp_path, ui
     browsers_dir = _browsers_dir(ui_browser.browser_type.executable_path)
     try:
         done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                               "--basetemp", str(inner),
                                "--ui-browser", ui_browser.browser_type.name, str(tmp_path)],
                               cwd=tmp_path, capture_output=True, text=True,
                               timeout=_INNER_RUN_S,
@@ -623,3 +657,81 @@ def _stopped(listed: Path) -> list:
         except psutil.Error:
             pass
     return found
+
+
+# --- the time arrangements -------------------------------------------------------------------
+
+#: Texts and whether each clock passes them.
+SHOWN = [
+    ("2026-11-08 7:33 PM", {"12-hour": True, "24-hour": False}),
+    ("2026-11-08 19:33", {"12-hour": False, "24-hour": True}),
+    ("today 9:05 am", {"12-hour": True, "24-hour": False}),
+    ("at 09:05", {"12-hour": False, "24-hour": True}),
+    ("at 9:05", {"12-hour": True, "24-hour": True}),
+    ("2026-11-08T14:03:09Z", {"12-hour": False, "24-hour": False}),
+    ("14:03 UTC", {"12-hour": False, "24-hour": False}),
+    ("3h 05m, 14 items, version 1:2:3", {"12-hour": True, "24-hour": True}),
+]
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+@pytest.mark.parametrize(("text", "passes"), SHOWN)
+def test_no_raw_times_refuses_what_moxi_devs_check_refuses(text, passes, clock):
+    from moxi_dev.testing import assert_no_raw_times
+
+    for check in (no_raw_times, assert_no_raw_times):
+        if passes[clock]:
+            check(text, clock)
+        else:
+            with pytest.raises(AssertionError):
+                check(text, clock)
+
+
+def test_ui_times_gives_each_arrangement_with_the_browser_opposite_the_root(ui_times):
+    assert ui_times.zone == "Asia/Kolkata"
+    assert ui_times.context_args == {"timezone_id": "America/St_Johns",
+                                     "locale": ARRANGEMENTS[ui_times.clock]}
+    assert (ui_times.clock, ui_times.locale) in (("12-hour", "en-GB"), ("24-hour", "en-US"))
+
+
+def test_an_arrangement_is_one_of_the_two_and_opens_no_context_without_the_fixture():
+    with pytest.raises(ValueError, match="no arrangement for the clock 'machine'"):
+        TimeArrangement("machine")
+    with pytest.raises(RuntimeError, match="made without the ui_times fixture"):
+        TimeArrangement("24-hour").context()
+
+
+def test_applying_an_arrangement_sets_the_shells_root_once(ui_shell, ui_times, monkeypatch):
+    ui_times.apply(ui_shell)
+    status, data = ui_shell.session().get("/m/ui/api/times")
+    assert (status, data) == (200, {"zone": ui_times.zone, "clock": ui_times.clock})
+    # Set already, it runs no command.
+    monkeypatch.setattr(ui_shell, "moxi", lambda *args, **kwargs: pytest.fail(f"ran {args}"))
+    ui_times.apply(ui_shell)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_ui_times_opens_a_context_in_the_browsers_zone_and_checks_text_in_shadow_roots(
+        ui_shell, ui_contexts, ui_times):
+    page = ui_times.context(ui_shell).pages[0]
+    html = page.locator("html")
+    expect(html).to_have_attribute("data-time-zone", ui_times.zone)
+    expect(html).to_have_attribute("data-clock", ui_times.clock)
+    assert page.evaluate("() => Intl.DateTimeFormat().resolvedOptions().timeZone") == \
+        ui_times.timezone_id
+    assert page.evaluate("() => navigator.language") == ui_times.locale
+    ui_times.check(page)
+    # A time the browser formats itself, inside a shadow root: 20:03 UTC is 16:33 in the
+    # browser's zone, in its locale's clock, the one opposite the root's.
+    page.evaluate("""() => {
+      const host = document.createElement("div");
+      host.id = "own";
+      host.attachShadow({mode: "open"}).append(
+        new Date(Date.UTC(2026, 10, 8, 20, 3)).toLocaleTimeString());
+      document.body.append(host);
+    }""")
+    own = ui_times.text(page.locator("#own")).replace("\u202f", " ")
+    assert own == {"en-GB": "16:33:00", "en-US": "4:33:00 PM"}[ui_times.locale]
+    with pytest.raises(AssertionError, match=f"under {ui_times.clock}"):
+        ui_times.check(page)

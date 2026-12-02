@@ -1,6 +1,6 @@
-"""A headless launch continued and ended by its caller (interface 4).
+"""A headless launch continued and ended by its caller (interfaces 4 and 5).
 
-    continue_headless(session_id, text, by=None) -> LaunchResult   # a headless resume
+    continue_headless(session_id, text, by=None, wall_clock_s=None) -> LaunchResult
     end_headless(request_id) -> Ended                      # end its whole process tree
 
 **A headless resume** launches the headless row that holds `session_id` again, resumed,
@@ -9,9 +9,10 @@ and no `[defaults]` read), so it keeps the row's values and the stamps its reque
 (`STAMPS`, kept in its values), under a request id of its own, launched by `by` (the
 caller's identity when None, as a launch with no actor). A resume keeps the session
 id, so every round of a session continued this way names one transcript. It is refused,
-with nothing written, when no launch holds the id (`not-launched`), the launch was not
-headless (`not-headless`), or the session is still running or starting (`live`: the
-store's check as the row is written).
+with nothing written, when no launch holds the id (`not-launched`), the launch is a
+plain harness's (`plain-harness`), the launch was not headless (`not-headless`), or the
+session is still running or starting (`live`: the store's check as the row is written).
+Interface 5 adds an optional wall-clock bound for that resumed run.
 
 **Ending a headless launch** ends its process and every descendant, on every system. The
 row's pid and start time name the process; when `moxi.proc.identity` no longer matches
@@ -79,7 +80,8 @@ def _store(env: Mapping[str, str] | None):
 
 
 def continue_headless(session_id: str, text: str, *, request_id: str | None = None,
-                      by: str | None = None, env: Mapping[str, str] | None = None,
+                      by: str | None = None, wall_clock_s: int | None = None,
+                      env: Mapping[str, str] | None = None,
                       launch: Callable[..., object] | None = None):
     """Resume the headless session `session_id` with `text` as its prompt, launched by
     `by` (the caller's identity when None); returns the launch's `api.LaunchResult`.
@@ -91,6 +93,7 @@ def continue_headless(session_id: str, text: str, *, request_id: str | None = No
         row = store.resolve(conn, session_id) if conn is not None else None
     if row is None:
         raise target.NotLaunched()
+    catalog.refuse_plain(row.harness, "continue")
     if row.target != "headless":
         raise NotHeadless("target", f"launch {row.request_id} ran in its {row.target}, and "
                                     "only a headless launch is continued headless",
@@ -100,7 +103,7 @@ def continue_headless(session_id: str, text: str, *, request_id: str | None = No
                                 request_id=request_id or str(uuid.uuid4()),
                                 session_id=row.newest_session_id or row.session_id,
                                 actor=by or first.actor(caller), brief=text,
-                                stamps=stamps)
+                                stamps=stamps, wall_clock_s=wall_clock_s)
     try:
         return (launch or api.launch)(request, env=env)
     except store.SessionLive as exc:
@@ -129,9 +132,10 @@ def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> En
     return Ended(ENDED) if not proc.alive(root) else Ended(FAILED, "it still runs")
 
 
-def end_tree(root: proc.ProcId) -> None:
+def end_tree(root: proc.ProcId, *, reap: bool = True) -> None:
     """End the process `root` names and every descendant, TERM first and KILL to what is
-    left after `KILL_GRACE_S`; nothing when its pid no longer names that process."""
+    left after `KILL_GRACE_S`; nothing when its pid no longer names that process. With
+    `reap` false, a root that is this process's child is left for its caller to read."""
     import psutil
 
     if not proc.alive(root):
@@ -154,7 +158,8 @@ def end_tree(root: proc.ProcId) -> None:
         _signal_group(root.pid, signal.SIGKILL)
     for item in ([top] if top is not None and proc.alive(root) else []) + below:
         _quiet(item.kill)
-    _reap(root.pid)
+    if reap:
+        _reap(root.pid)
 
 
 def _signal_group(pgid: int, signum: int) -> None:

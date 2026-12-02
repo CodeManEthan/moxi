@@ -53,7 +53,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from . import attribution, constants, directory, machine_line, replies
+from . import attribution, constants, directory, machine_line, replies, spans
 from .owed import epoch_of
 from .paths import comms_db
 from .provision import NAMES
@@ -110,8 +110,10 @@ def _log_once(err: BaseException, what: str) -> None:
 
 
 def _today() -> dt.date:
-    """The page server's local date."""
-    return dt.date.today()
+    """Today in the shown zone."""
+    from moxi import times
+
+    return dt.date.fromisoformat(times.day(time.time()))
 
 
 # --- opening -----------------------------------------------------------------------------
@@ -128,9 +130,10 @@ class Store:
 
 
 @contextlib.contextmanager
-def opened() -> Iterator[Store | None]:
-    """The store, opened read-only for one read, or None when there is no `comms.db` or
-    no `#names` room in it. Both connections are closed when the block ends."""
+def books() -> Iterator[sqlite3.Connection | None]:
+    """comms.db's connection, opened read-only with its step checked for one read, rows
+    as `sqlite3.Row`, or None when there is no `comms.db`. It is closed when the block
+    ends."""
     target = comms_db()
     try:
         conn = open_read(target, check_step=True)
@@ -143,6 +146,19 @@ def opened() -> Iterator[Store | None]:
         # As the directory's own connections answer, so its reads and attribution's
         # take this one.
         conn.row_factory = sqlite3.Row
+        yield conn
+    finally:
+        conn.close()
+
+
+@contextlib.contextmanager
+def opened() -> Iterator[Store | None]:
+    """The store, opened read-only for one read, or None when there is no `comms.db` or
+    no `#names` room in it. Both connections are closed when the block ends."""
+    with books() as conn:
+        if conn is None:
+            yield None
+            return
         found = directory.room_by_name(conn, NAMES)
         if found is None:
             yield None
@@ -152,8 +168,6 @@ def opened() -> Iterator[Store | None]:
             yield Store(conn=conn, record=record, room=str(found["room_id"]))
         finally:
             record.close()
-    finally:
-        conn.close()
 
 
 def answer(empty: dict[str, Any], read) -> dict[str, Any]:
@@ -221,15 +235,24 @@ def stamp(epoch: float) -> str:
 
 
 def day_bounds(day: dt.date) -> tuple[str, str]:
-    """The record's spellings of the start of `day` and of the next day, local time."""
-    start = dt.datetime.combine(day, dt.time()).timestamp()
-    end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time()).timestamp()
+    """The record's spellings of the start of `day` and of the next day, in the shown zone."""
+    from moxi import times
+
+    zone = times.zone()
+    if zone is None:
+        start = dt.datetime.combine(day, dt.time()).timestamp()
+        end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time()).timestamp()
+    else:
+        start = dt.datetime.combine(day, dt.time(), tzinfo=zone).timestamp()
+        end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), tzinfo=zone).timestamp()
     return stamp(start), stamp(end)
 
 
 def local_day(epoch: float) -> str:
-    """The local date of an epoch second, `YYYY-MM-DD`."""
-    return dt.datetime.fromtimestamp(epoch).date().isoformat()
+    """The date of an epoch second in the shown zone, `YYYY-MM-DD`."""
+    from moxi import times
+
+    return times.day(epoch)
 
 
 # --- messages ----------------------------------------------------------------------------
@@ -593,7 +616,7 @@ class _Pair:
                         for side in (a, b) if side is not None}
         self._others: dict[tuple, frozenset[str]] = {}
 
-    def _author(self, msg) -> frozenset[str]:
+    def author_of(self, msg) -> frozenset[str]:
         # The addresses the message's author is.
         kind = msg.author_kind
         if kind in (AUTHOR_IDENTITY, AUTHOR_RESERVED):
@@ -619,7 +642,7 @@ class _Pair:
 
     def match(self, msg) -> Read | None:
         """`msg` as a `Read` when it is a listable message of the pair, else None."""
-        author = self._author(msg)
+        author = self.author_of(msg)
         a, b = self.a, self.b
         if b is None:
             if a not in author and not self._spells(msg, a):
@@ -736,8 +759,111 @@ def _changed(store: Store, pair: _Pair, oldest: str | None,
     return [{"message_id": mid, "rows": rows[mid]} for mid in sorted(rows, key=int)]
 
 
+# --- /api/name-of --------------------------------------------------------------------------
+
+
+def name_of(call: Any) -> dict[str, Any]:
+    """`GET /api/name-of?session=`: the names comms bound to the session id `session`,
+    one per span it held one, newest first (`spans.py`): `qualified`, `from` and `until`
+    in epoch seconds, `until` null while the span is open. A session comms never bound, or
+    whose spans it no longer keeps, answers none. A failure is a 200 with `state` `error`,
+    never a 500."""
+    query = call.query
+    empty: dict[str, Any] = {"spans": []}
+
+    def read() -> dict[str, Any]:
+        session = _address(query.get("session"))
+        out = dict(empty)
+        with books() as conn:
+            if conn is None:
+                return out
+            kept = []
+            for qualified, start, end in spans.of_session(conn, session):
+                from_at = epoch_of(start)
+                if from_at is None:
+                    continue
+                kept.append({"qualified": qualified, "from": from_at,
+                             "until": None if end is None else epoch_of(end)})
+            out["spans"] = kept
+        return out
+
+    return answer(empty, read)
+
+
+# --- /api/senders -------------------------------------------------------------------------
+
+
+def _epoch(raw: int | None) -> float | None:
+    """A query's time, whole epoch seconds, or None when it is absent."""
+    if raw is None:
+        return None
+    if raw < 0:
+        raise _Refused(BAD_QUERY)
+    return float(raw)
+
+
+def senders(call: Any) -> dict[str, Any]:
+    """`GET /api/senders?name=&since=&until=`: who mailed the address `name` from `since`
+    to `until` (whole epoch seconds, both ends kept; without `until`, to now): each
+    author, with how many of its messages name `name` and the newest one's time, most
+    first, then the newest first; and `sent`, how many messages `name` wrote then. A
+    message `name` wrote to itself counts in `sent` alone. Withdrawn messages count
+    nowhere, and so do those no list shows (prose). A failure is a 200 with `state`
+    `error`, never a 500."""
+    query = call.query
+    empty: dict[str, Any] = {"senders": [], "sent": 0}
+
+    def read() -> dict[str, Any]:
+        name = _address(query.get("name"))
+        since = _epoch(query.get("since"))
+        until = _epoch(query.get("until"))
+        if since is None or (until is not None and until < since):
+            raise _Refused(BAD_QUERY)
+        out = dict(empty)
+        with opened() as store:
+            if store is None:
+                return out
+            pair = _Pair(store.conn, name, None)
+            last = None if until is None else stamp(until)
+            counts: dict[str, list] = {}
+            sent = 0
+            # The record's query stops at `until`: nothing after the span is read.
+            for msg in store.record.since(store.room, stamp(since), until=last):
+                if msg.withdrawn_at:
+                    continue
+                r = pair.match(msg)
+                if r is None:
+                    continue
+                if name in pair.author_of(msg):
+                    sent += 1
+                    continue
+                author = authored(store.conn, msg).qualified
+                entry = counts.setdefault(author, [0, 0.0])
+                entry[0] += 1
+                entry[1] = max(entry[1], r.at)
+            ranked = sorted(counts.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
+            out["senders"] = [{"qualified": q, "count": n, "at": float(newest)}
+                              for q, (n, newest) in ranked]
+            out["sent"] = sent
+        return out
+
+    return answer(empty, read)
+
+
+# --- /api/notices -------------------------------------------------------------------------
+
+
+def notices(call: Any) -> dict[str, Any]:
+    """`GET /api/notices`: unresolved expiry obligations newest first, from the same
+    durable list as `moxi comms notices`. A failure is a 200 with `state` `error`."""
+    from . import expiry_notices
+
+    return answer({"notices": []}, lambda: {"notices": expiry_notices.rows()})
+
+
 __all__ = ["BAD_QUERY", "DAY_PAGE", "LIMIT", "MESSAGE_ID_MAX", "NO_CURSOR", "QUEUE_CAP", "READ_ERROR",
            "THREAD_LIMIT", "THREAD_PAGE", "Authored", "Read", "Store", "answer", "authored",
-           "book_rows", "day_bounds", "earlier", "is_message_id", "local_day", "mail_state", "messages",
+           "book_rows", "books", "day_bounds", "earlier", "is_message_id", "local_day", "mail_state",
+           "messages", "name_of", "notices", "senders",
            "opened", "query_id", "queue", "readable", "sent_entry", "shaped", "stamp",
            "thread"]

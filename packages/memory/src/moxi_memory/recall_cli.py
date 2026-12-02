@@ -6,20 +6,21 @@
 
 `list` prints the subconscious's log (`moxi_memory.recalls`), oldest first: one line per
 recall, with its id, state, when it started, its session, how it started, the head of its
-prompt or topic, its route, its rounds and the reason of a `lost` state, and for a line
-still `sending` how long it has waited for comms and comms' last refusal; and one line
-per stretch a session's subconscious could not run (`off`), with the reason. `--session`
-keeps one session's lines, and prints each round's answer under its recall. `--json`
-prints the lines as stored, one JSON array.
+prompt or topic, its route, its rounds and the reason of a `lost` state. A stored line
+from memory's retired comms route that is still `sending` includes how long it waited
+and comms' last refusal. One more line represents each stretch a session's subconscious
+could not run (`off`), with the reason. `--session` keeps one session's lines, and
+prints each round's answer under its recall. `--json` prints the lines as stored, one
+JSON array.
 
 `recall`, run by the agent with its shell tool in a session whose launch turned the
 subconscious on on demand, starts a recall on TOPIC and returns at once
 (`moxi_memory.recall_start.ask`); its points come back to the agent as the recall finds
 them, never through this command. It exits 3 with the reason when it refuses.
 
-`discard`, run by a person, ends a recall's line whose answer memory still holds to send
-and never will (`moxi_memory.recall_discard`). It stops no process. It exits 3 with the
-reason when it refuses.
+`discard`, run by a person, ends a stored `sending` line from memory's retired comms
+route (`moxi_memory.recall_discard`). It stops no process. It exits 3 with the reason
+when it refuses.
 """
 
 from __future__ import annotations
@@ -61,9 +62,9 @@ def add_parser(verbs) -> None:
     r.add_argument("topic", metavar="TOPIC", help="what to recall")
     r.add_argument("--json", action="store_true", help="print the started recall as JSON")
     d = sub.add_parser(
-        "discard", help="end a recall whose answer can never be sent",
-        description="End a recall's line whose answer memory still holds to send and "
-                    "never will. It stops no process; the recall gets no further round.")
+        "discard", help="end a stored sending line",
+        description="End a stored sending line from memory's retired comms route. It "
+                    "stops no process; the recall gets no further round.")
     d.add_argument("recall_id", metavar="RECALL_ID", help="the recall's id, as list shows it")
 
 

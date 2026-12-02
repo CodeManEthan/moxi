@@ -34,6 +34,44 @@ def test_ordinary_text_passes(text):
     assert rules.hits(text, rules.MESSAGES) == []
 
 
+#: Each harness's session or share URL, joined at run time so no file spells one whole.
+HARNESS_LINKS = [
+    "https://chatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "chatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "HTTPS://ChatGPT" + ".com/Codex/" + "Tasks/task_e_0123abcd",
+    "https://grok" + ".com/" + "share/c2hhcmQ_0123",
+    "https://code.grok" + ".com/" + "share/0123abcd",
+    "grok" + ".com/" + "share/0123abcd",
+    "https://opncd" + ".ai/" + "s/AbC-12_x",
+]
+
+
+@pytest.mark.parametrize("text", HARNESS_LINKS)
+def test_each_harness_session_url_is_a_session_link(text):
+    for where in (rules.FILES, rules.MESSAGES):
+        assert [name for name, _ in rules.hits(f"see {text} for it", where)] == [
+            "session-link"]
+
+
+@pytest.mark.parametrize("text", [
+    "https://grok" + ".com", "https://grok" + ".com/", "https://grok" + ".com/share-links",
+    "https://grok" + ".com/" + "share/", "https://code.grok" + ".com/",
+    "https://notgrok" + ".com/" + "share/0123abcd",
+    "https://notchatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "notchatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "https://sub.notchatgpt" + ".com/codex/" + "tasks/task_e_0123abcd",
+    "https://chatgpt" + ".com", "https://chatgpt" + ".com/codex",
+    "https://chatgpt" + ".com/codex/" + "settings/usage",
+    "https://chatgpt" + ".com/codex/" + "tasks/",
+    "the chatgpt" + ".com/codex/" + "tasks/<id> shape",
+    "https://opncd" + ".ai", "https://opncd" + ".ai/" + "s/",
+    "https://opencode.ai/docs", "https://dev.meta.ai/legal/terms-of-service",
+])
+def test_a_harness_host_s_other_pages_pass(text):
+    assert rules.hits(text, rules.FILES) == []
+    assert rules.hits(text, rules.MESSAGES) == []
+
+
 def test_message_only_rules_skip_files_and_back():
     digits = "1234567890" + "123"
     assert rules.hits(digits, rules.FILES) == []

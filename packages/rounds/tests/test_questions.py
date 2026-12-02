@@ -165,9 +165,10 @@ def test_the_index_keeps_the_questions_recorded_as_open_or_parked():
     assert index.ITEMS["question"] is questions.waiting
     assert list(questions.waiting(found)) == [
         ("Q1", {"text": "Is it so?", "from": "comms:12", "blocks": "all",
-                "state": "open", "by": "planner", "at": AT}),
+                "state": "open", "by": "planner", "at": AT, "order": 0}),
         ("Q2", {"text": "Is it so?", "from": "comms:12", "blocks": ["B1", "B2"],
-                "state": "parked", "by": "planner", "at": AT, "until": "B2"})]
+                "state": "parked", "by": "planner", "at": AT, "order": 1,
+                "until": "B2"})]
 
 
 def test_a_stage_left_the_plan_when_a_verdict_or_a_ruling_took_it_out():

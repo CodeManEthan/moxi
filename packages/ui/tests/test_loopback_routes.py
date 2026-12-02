@@ -682,6 +682,15 @@ def test_a_list_of_two_rows_projects_as_format_one():
     assert project([{"n": 1}, {"n": 2, "m": 3}], topic) == [{"n": 1}, {"n": 2}]
 
 
+def test_a_table_can_declare_one_shape_for_data_keys():
+    shape = Out("table", items=Out("string"))
+    assert project({"claude": "Claude Code", "copilot": "Copilot CLI"}, shape,
+                   strict=True) == {"claude": "Claude Code", "copilot": "Copilot CLI"}
+    with pytest.raises(ProjectionError) as err:
+        project({"claude": 1}, shape, strict=True)
+    assert err.value.path == "claude"
+
+
 def test_a_declared_nullable_key_keeps_its_null():
     assert project({"note": None, "total": 1}, SHAPE, strict=True) == {"note": None, "total": 1}
 

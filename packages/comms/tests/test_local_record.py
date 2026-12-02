@@ -27,6 +27,7 @@ from moxi_comms.local_record import (
     LocalRecord,
     token_hash)
 from moxi_comms.mock_record import MockRecord
+from moxi_comms.pagereads import stamp
 
 
 @pytest.fixture
@@ -357,6 +358,23 @@ def test_history_with_a_limit_takes_the_tail(gw):
     assert [m.id for m in gw.history(channel, after=ids[6])] == ids[7:]
     assert [m.id for m in gw.history(channel, after=ids[0], limit=2)] == ids[-2:]
     assert len(gw.history(other)) == 1, "a channel's history is its own"
+
+
+@pytest.mark.parametrize("kind", ["local", "mock"])
+def test_since_with_until_reads_only_the_span_both_ends_kept(kind, tmp_path):
+    record = (LocalRecord(tmp_path / "record.db", poll_interval=0.02) if kind == "local"
+              else MockRecord(tmp_path / "mock.json"))
+    try:
+        channel = record.create_channel("#names")
+        sent = []
+        for second in (100, 200, 300, 400):
+            record.clock = lambda second=second: float(second)
+            sent.append(post(record, channel, f"at {second}"))
+        assert [m.id for m in record.since(channel, stamp(200), until=stamp(300))] == [
+            sent[1].id, sent[2].id]
+        assert [m.id for m in record.since(channel, stamp(200))] == [m.id for m in sent[1:]]
+    finally:
+        record.close()
 
 
 def test_get_message_and_max_message_id(gw):

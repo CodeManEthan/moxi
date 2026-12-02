@@ -21,8 +21,11 @@ reads the endpoint's own copy of the session's environment and answers at once.
 `usage.codex_limits` and `mcp.reload` (a Codex host's) run on a thread of their own: the
 first waits on one app-server request, the second on the host's MCP settle, which its
 deadline bounds. `usage.codex_limits` with `cached` answers from the host's record at once.
-`facts`, `agents` and `watch` await the endpoint's bounded live read, which
-runs on its reader threads, so they answer within the harness's live bound. A `wait` with
+`shells` reads the Codex host's memory at once. `report`, `report.accepted`, `report.ended`
+and `launched` read and write the endpoint's record of its invocations and answer at once,
+and `invocation` reads one invocation's state. `facts`, `agents` and `watch` await the
+endpoint's bounded live read, which runs on its reader threads, so they answer within the
+harness's live bound. A `wait` with
 a bound or none, and a `command`, which waits for its settle, run on a thread of their
 own, so the loop keeps serving every other connection while they wait.
 """
@@ -40,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi import ipc
 
+from . import invocations, report
 from .kept import RefKept
 from .results import (CAPABILITIES, COMMAND_WAIT_S, COMMANDS, ENV_MAX_NAMES,
                       ERROR_CAPABILITY, ERROR_GONE, ERROR_STOP_HANDLER_TAKEN, REFUSED_GONE,
@@ -83,6 +87,7 @@ class Rpc:
             "session": self._session,
             "facts": self._facts,
             "agents": self._agents,
+            "shells": self._shells,
             "deliver": self._deliver,
             "steer": self._steer,
             "fork": self._fork,
@@ -96,6 +101,12 @@ class Rpc:
             "environ": self._env,
             "usage.codex_limits": self._codex_limits,
             "mcp.reload": self._mcp_reload,
+            "report.accepted": self._report_accepted,
+            "report.ended": self._report_ended,
+            "launched": self._launched,
+            "invocation": self._invocation_state,
+            "invocation.register": self._invocation_register,
+            "report": self._report,
         }
 
     async def __call__(self, conn: ipc.Connection, method: str, params: object) -> Any:
@@ -128,6 +139,13 @@ class Rpc:
         agents = await self.ep.agents_async()
         return agents.to_wire()
 
+    async def _shells(self, conn, params: dict) -> dict:
+        self._needs("shells")
+        read = getattr(self.ep.harness, "shells", None)
+        if read is None:
+            raise lacks("shells")
+        return read()
+
     async def _deliver(self, conn, params: dict) -> dict:
         text = _text(params)
         ref = _ref(params)
@@ -141,6 +159,9 @@ class Rpc:
                           "with only_if_idle: true")
         self._needs("only-if-idle" if only_if_idle else "deliver")
         keep = self._keep(params, ref)
+        placed = self._place(params, text, "deliver", ref)
+        if placed is not None:
+            return self._handed(placed)
         # Recorded, checked and handed to the worker before this handler's first await.
         with _kept_ref_invalid():
             d = self.ep.deliver(text, ref=ref, only_if_idle=only_if_idle,
@@ -155,6 +176,9 @@ class Rpc:
         ref = _ref(params)
         by, senders = _by(params), _senders(params)
         self._needs("steer")
+        placed = self._place(params, text, "steer", ref)
+        if placed is not None:
+            return self._handed(placed)
         d = self.ep.steer(text, ref=ref, by=by, senders=senders)
         await self._hook("steer", d)
         return self._handed(d)
@@ -168,9 +192,20 @@ class Rpc:
         round_timeout_s = _round_timeout(params)
         self._needs("fork")
         keep = self._keep(params, ref)
+        report = params.get("report")
+        if report is not None and not isinstance(report, dict):
+            raise invalid("report is a child fork's check, an object")
+        tools = params.get("tools")
+        if tools is not None and (not isinstance(tools, list)
+                                  or not all(isinstance(t, str) for t in tools)):
+            raise invalid("tools is a fork's tool list, a list of entries")
         with _kept_ref_invalid():
             d = self.ep.fork(text, ref=ref, by=by, keep=keep,
-                             round_timeout_s=round_timeout_s)
+                             round_timeout_s=round_timeout_s,
+                             name=_opt_str(params, "name"),
+                             fresh=_bool(params, "fresh"), report=report,
+                             tools=tuple(tools or ()),
+                             model=_opt_str(params, "model"))
         await self._hook("fork", d)
         return self._handed(d)
 
@@ -295,6 +330,69 @@ class Rpc:
             raise invalid("reason is a string, or null to let the turn end")
         return {"taken": self.ep.stop_answer(ask, reason)}
 
+    def _place(self, params: dict, text: str, kind: str, ref: str | None):
+        """A hand-in carrying a child's report (`report`, its invocation id): the
+        endpoint's placement, or None when the hand-in goes its own way."""
+        if params.get("report") is None:
+            return None
+        try:
+            invocation = invocations.check_id(params.get("report"))
+        except ValueError as exc:
+            raise invalid(f"report: {exc}") from None
+        return self.ep.place_report(invocation, text, kind=kind, ref=ref,
+                                    by=_by(params), senders=_senders(params))
+
+    async def _report_accepted(self, conn, params: dict) -> dict:
+        return self.ep.invocations.accepted(_invocation(params))
+
+    async def _report_ended(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        end = params.get("end")
+        if end not in invocations.ENDS:
+            raise invalid("end is one of " + ", ".join(invocations.ENDS))
+        reason = _opt_str(params, "reason")
+        return self.ep.invocations.ended(invocation, end, reason, by=_opt_str(params, "by"))
+
+    async def _invocation_state(self, conn, params: dict) -> dict:
+        return self.ep.invocations.state(_invocation(params))
+
+    async def _invocation_register(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        child = params.get("child")
+        if not isinstance(child, str) or not child:
+            raise invalid("child is the child's name, a non-empty string")
+        try:
+            return self.ep.register_child(
+                invocation, child, hold=str(params.get("hold") or "none"),
+                wait_s=float(params.get("wait_s") or 0),
+                launch_s=(float(params["launch_s"]) if params.get("launch_s") is not None
+                          else None),
+                lifetime=str(params.get("lifetime") or "until-report"),
+                delivery=str(params.get("delivery") or "while-running"),
+                late_report=str(params.get("late_report") or "at-once"))
+        except (ValueError, TypeError) as exc:
+            raise invalid(str(exc)) from None
+
+    async def _launched(self, conn, params: dict) -> dict:
+        invocation = _invocation(params)
+        return self.ep.invocations.launched(invocation, _opt_str(params, "launch"),
+                                            session_id=_opt_str(params, "session_id"))
+
+    async def _report(self, conn, params: dict) -> dict:
+        text = params.get("text")
+        if not isinstance(text, str) or not text.strip() or len(text) > report.TEXT_MAX:
+            raise invalid(f"text is a non-empty report of at most {report.TEXT_MAX} "
+                          "characters")
+        reporter = self.ep.reporter
+        if reporter is None:
+            return {"held": False, "reason": report.NO_REPORT_OWED, "invocation": None}
+        try:
+            answer = reporter.hold(text)
+        except report.NoReportOwed:
+            return {"held": False, "reason": report.NO_REPORT_OWED,
+                    "invocation": reporter.duty.invocation}
+        return {"held": True, "reason": answer, "invocation": reporter.duty.invocation}
+
     async def _env(self, conn, params: dict) -> dict:
         """The named variables in the endpoint's copy of the session's environment, null
         for one that is unset. Only the names asked; no other process is read."""
@@ -395,6 +493,20 @@ def _senders(params: dict) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
         raise invalid("senders is a list of non-empty strings")
     return tuple(value)
+
+
+def _invocation(params: dict) -> str:
+    try:
+        return invocations.check_id(params.get("invocation"))
+    except ValueError as exc:
+        raise invalid(str(exc)) from None
+
+
+def _opt_str(params: dict, key: str) -> str | None:
+    value = params.get(key)
+    if value is not None and (not isinstance(value, str) or len(value) > 4096):
+        raise invalid(f"{key} is a string of at most 4096 characters, or null")
+    return value
 
 
 def _bool(params: dict, key: str) -> bool:

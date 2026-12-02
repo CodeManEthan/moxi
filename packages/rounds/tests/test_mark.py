@@ -136,7 +136,7 @@ def test_a_parked_question_is_widened_and_stays_parked(rounds, capsys):
                                                                "withdrawn")])
 def test_a_ruled_or_withdrawn_question_is_not_widened(rounds, capsys, item, state_word):
     ask("B1")
-    rule(item, text="It is so.")
+    rule(item, text="It is so.", said="the operator's words")
     before = round_log(rounds).read_bytes()
 
     assert mark("Q1", "--blocks", "all") == 3
@@ -175,12 +175,13 @@ def test_the_real_command_reopens_a_question(rounds, capsys):
 def test_only_a_parked_question_is_reopened(rounds, capsys, item, state_word):
     ask()
     if item is not None:
-        rule(item, text="It is so.")
+        rule(item, text="It is so.", said="the operator's words")
     before = round_log(rounds).read_bytes()
 
     assert mark("Q1", "--reopen") == 3
 
-    assert (f"Q1 is {state_word}, and only a parked question is reopened"
+    assert (f"Q1 is {state_word}, and only a parked question, or one marked answered, "
+            "is reopened"
             in capsys.readouterr().err)
     assert round_log(rounds).read_bytes() == before
 
@@ -226,7 +227,7 @@ def test_a_question_the_round_does_not_have_is_refused(rounds, capsys, form):
 
 @pytest.mark.parametrize("argv", [
     ["proj-a/a-round", "Q1"], ["proj-a/a-round", "Q1", "--blocks", "all", "--reopen"],
-    ["proj-a/a-round", "--reopen"], ["proj-a", "P1", "--reopen"],
+    ["proj-a/a-round", "--reopen"], ["proj-a", "Q1", "--reopen"],
     ["proj-a/a-round", "P1", "--reopen"], ["proj-a/a-round", "q1", "--reopen"],
     ["proj-a/a-round", "Q1", "--blocks", "B2,,B3"],
     ["proj-a/a-round", "Q1", "--blocks", ""],

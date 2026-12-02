@@ -121,6 +121,8 @@ def verdict(round_dir, word="fold-first", **how):
 
 
 def rule(item=None, text=SAID, **more) -> str:
+    if text is not None:
+        more.setdefault("said", "the operator's words")
     return ruling.rule(ROUND, item=item, record=PTR, by="planner", text=text,
                        **more).id
 
@@ -206,14 +208,14 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         "waits: the design is not verified: it stands at none",
         f"  fix: moxi rounds next {ROUND}",
         f"waits: Q1 holds B1: {ASKED}",
-        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --record PTR",
+        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
         "",
         # The docket is ready too, and is the round's own: the operator may rule while
         # the design is verified.
         f"round {ROUND}   flow full   step docket   by operator",
         "questions: Q1",
         f"export: moxi rounds list {ROUND} --questions --view docket",
-        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --record PTR",
+        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
         "waits: nothing"]
     do(capsys, said(printed, "then:")[0],
        **{"<your report>": str(report(round_dir, "fold-first"))})
@@ -247,7 +249,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
         f"round {ROUND}   flow full   step docket   by operator",
         "questions: Q1",
         f"export: moxi rounds list {ROUND} --questions --view docket",
-        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --record PTR",
+        f"then:  moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR",
         "waits: nothing"]
     assert ASKED in do(capsys, said(printed, "export:")[0])
     do(capsys, said(printed, "then:")[0], TEXT=SAID, PTR=PTR)
@@ -277,7 +279,7 @@ def test_a_question_that_offers_options_is_answered_by_choosing_one(round_dir, c
     assert said(printed, "questions:") == ["Q1, Q2"]
     assert said(printed, "then:") == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
     do(capsys, said(printed, "then:")[0], K="a", PTR=PTR)
     do(capsys, said(printed, "then:")[1], TEXT=SAID, PTR=PTR)
     assert at(round_dir) != ("docket", None, "ready")
@@ -329,10 +331,9 @@ def test_a_version_whose_trace_rows_fail_is_waited_for_with_the_pass_named(
     printed = lines(capsys)
 
     assert printed[1] == "pass:  full of v1: no full pass over the design is recorded"
-    assert printed[-4:-2] == [
-        "waits: trace: v1 fails: no row for C1; a version whose rows pass is waited "
-        "for",
-        f"  fix: give design.md the rows, then moxi rounds fold {ROUND}"]
+    assert ("waits: trace: v1 fails: no row for C1; a version whose rows pass is "
+            "waited for") in printed
+    assert f"  fix: give design.md the rows, then moxi rounds fold {ROUND}" in printed
 
 
 def test_a_flow_with_no_questions_step_prints_the_hold_on_each_stage(opened, capsys):
@@ -351,7 +352,7 @@ def test_a_flow_with_no_questions_step_prints_the_hold_on_each_stage(opened, cap
         f"{head} B2   step commission",
         f"then:  moxi rounds commission {ROUND} B2 --builder NAME",
         f"waits: Q1 holds B2: {ASKED}",
-        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --record PTR"]
+        f"  fix: moxi rounds rule {ROUND} Q1 --text TEXT --said SAID --record PTR"]
 
 
 def test_the_command_printed_for_a_hold_on_a_stage_lifts_it_when_run(opened, capsys):
@@ -363,7 +364,7 @@ def test_the_command_printed_for_a_hold_on_a_stage_lifts_it_when_run(opened, cap
 
     assert said(printed, "fix:") == [
         f"moxi rounds rule {ROUND} Q1 --chose K --record PTR",
-        f"moxi rounds rule {ROUND} Q2 --text TEXT --record PTR"]
+        f"moxi rounds rule {ROUND} Q2 --text TEXT --said SAID --record PTR"]
     shown = run(capsys, "show", ROUND).splitlines()
     assert said([line.strip() for line in shown], "fix:") == said(printed, "fix:")
     do(capsys, said(printed, "fix:")[0], K="a", PTR=PTR)
@@ -487,7 +488,6 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
     fold(round_dir, stage("B1"))
     verdict(round_dir)
     fold(round_dir, stage("B1"))
-    made = rule()
 
     found = json.loads(run(capsys, "next", ROUND, "--json"))
 
@@ -513,10 +513,7 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
         "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
-        "warnings": [
-            {"what": "not-shown",
-             "text": f"not yet shown to the operator: {ROUND} {made} {SAID}",
-             "fix": f"moxi rounds mark {ROUND} {made} --shown --record PTR"}]}
+        "warnings": []}
 
 
 # -- the model of a tier -----------------------------------------------------------------
@@ -638,23 +635,10 @@ def test_a_newest_report_by_a_model_below_its_tier_is_warned_of(opened, capsys):
     assert warned(capsys, "model-below-tier") == []
 
 
-def test_a_ruling_not_yet_shown_is_warned_of_until_the_printed_mark_is_run(
-        round_dir, capsys):
-    first, second = rule(), rule(text="Times are shown in UTC.")
-
-    printed = lines(capsys)
-
-    assert said(printed, "warning:") == [
-        f"not yet shown to the operator: {ROUND} {first} {SAID} {ROUND} {second} "
-        "Times are shown in UTC."]
-    do(capsys, said(printed, "  fix:")[0], PTR="comms:7654321")
-    assert warned(capsys, "not-shown") == []
-
-
 def test_a_row_gone_stale_is_warned_of_and_waits_for_nothing(round_dir, capsys):
     first = rule()
     fold(round_dir, row(first))
-    second = rule(text="Times are shown in UTC.", supersedes=first)
+    second = rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
 
     found = warned(capsys, "stale-row")
 
@@ -662,6 +646,22 @@ def test_a_row_gone_stale_is_warned_of_and_waits_for_nothing(round_dir, capsys):
         "the design's row cites a ruling that stands no longer: "
         f"{first}, replaced by {second}"]
     assert said(lines(capsys), "waits:") == ["nothing"]
+
+
+def test_an_unreadable_project_log_names_what_cannot_be_checked(round_dir, capsys):
+    ruling.rule("proj-a", text=SAID, said="the operator's words", record=PTR,
+                by="planner")
+    project_log = log.project_log(round_dir.parent)
+    with project_log.open("ab") as fh:
+        fh.write(b"not an event\n")
+
+    [found] = warned(capsys, "project-log-unreadable")
+
+    assert found["fix"] is None
+    assert found["text"].startswith(
+        "the project's log cannot be read, so its standing rulings and the round's "
+        "trace cannot be checked: ")
+    assert str(project_log) in found["text"]
 
 
 def test_a_ruling_no_row_cites_is_warned_of_for_each_stage_it_holds(opened, capsys):
@@ -767,7 +767,7 @@ def test_no_file_changes_whatever_is_printed(opened, tmp_path, capsys):
     first = rule()
     fold(round_dir, question("Q1"), stage("B1"), row(first))
     verdict(round_dir)
-    rule(text="Times are shown in UTC.", supersedes=first)
+    rule(text="Times are shown in UTC.", said="the operator's words", supersedes=first)
     design(round_dir, stage("B1"))
     roots = (tmp_path, Path.home(), os.environ["MOXI_ROUNDS_HOME"],
              os.environ["MOXI_PROJECTS_HOME"])

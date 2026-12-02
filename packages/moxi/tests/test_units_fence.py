@@ -30,6 +30,7 @@ pytestmark = pytest.mark.usefixtures("default_home")
      ["systemctl", "--user", "show", "--property=Id,Triggers", "--", "a.timer"]),
     ("systemd", "show", ("--property=Version",),
      ["systemctl", "--user", "show", "--property=Version"]),
+    ("systemd", "show-environment", (), ["systemctl", "--user", "show-environment"]),
     ("systemd", "linger", ("ana",), ["loginctl", "show-user", "ana", "-p", "Linger"]),
     ("launchd", "bootstrap", ("gui/501", "/Users/ana/Library/LaunchAgents/moxi.a.b.plist"),
      ["launchctl", "bootstrap", "gui/501", "/Users/ana/Library/LaunchAgents/moxi.a.b.plist"]),
@@ -43,6 +44,8 @@ pytestmark = pytest.mark.usefixtures("default_home")
     ("schtasks", "/change", ("\\Moxi\\a-b", "/disable"),
      ["schtasks", "/change", "/tn", "\\Moxi\\a-b", "/disable"]),
     ("schtasks", "/query", (), ["schtasks", "/query", "/fo", "csv", "/nh"]),
+    ("schtasks", "/query", ("\\moxi-dev-timed-S-1-5-21-1", "/xml"),
+     ["schtasks", "/query", "/tn", "\\moxi-dev-timed-S-1-5-21-1", "/xml"]),
 ])
 def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     assert argv(backend, verb, *args) == expect
@@ -64,16 +67,28 @@ def test_the_fence_builds_each_allowed_command(backend, verb, args, expect):
     ("systemd", "show", ("--property=Id",)),
     ("systemd", "show", ("--property=Version,Id",)),
     ("systemd", "enable", ("--now",)),
+    ("systemd", "show-environment", ("PATH",)),
     ("launchd", "bootout", ("system/moxi.a.b",)),
     ("launchd", "bootstrap", ("gui/501", "relative.plist")),
     ("schtasks", "/change", ("\\Moxi\\a", "/delete")),
     ("schtasks", "/run", ("Moxi\\a",)),
     ("schtasks", "tasks", ("\\Moxi\\a",)),
+    ("schtasks", "/query", ("\\Moxi\\a",)),
+    ("schtasks", "/query", ("\\Moxi\\a", "/v")),
+    ("schtasks", "/query", ("\\Moxi\\a", "/xml", "/v")),
+    ("schtasks", "/query", ("Moxi\\a", "/xml")),
+    ("schtasks", "/query", ("/xml", "\\Moxi\\a")),
     ("nobody", "start", ()),
 ])
 def test_the_fence_refuses_anything_else(backend, verb, args):
     with pytest.raises(FenceError):
         argv(backend, verb, *args)
+
+
+def test_show_environment_is_the_only_new_systemd_verb():  # noqa: MX3 -- pinned test name
+    old = {"daemon-reload", "enable", "disable", "start", "stop", "restart", "show",
+           "linger"}
+    assert set(_fence._BUILDERS["systemd"]) == old | {"show-environment"}
 
 
 def test_the_task_read_carries_refs_only_in_its_env():
@@ -137,11 +152,55 @@ def test_the_real_runner_is_built_on_an_install_without_moxi_dev():
             "from moxi.units import _fence; "
             "print(callable(_fence.default_runner()), 'moxi_dev.testing' in sys.modules)")
     env = {key: value for key, value in os.environ.items()
-           if key not in ("PYTEST_CURRENT_TEST", testing.REAL_SUPERVISOR_ENV)}
+           if key not in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION", testing.RUN_PID_ENV,
+                          testing.REAL_SUPERVISOR_ENV)}
     done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                           text=True, timeout=60, check=False)
     assert (done.returncode, done.stdout, done.stderr) == (0, "True False\n", "")
     assert _fence.REAL_SUPERVISOR_ENV == testing.REAL_SUPERVISOR_ENV
+
+
+#: A child that asks for the real runner and says whether it was refused.
+RUNNER_PROBE = """\
+import sys
+{imports}
+from moxi.units import _fence
+try:
+    _fence.default_runner()
+except _fence.SupervisorRefused:
+    print("refused")
+else:
+    print("runs", "pytest" in sys.modules)
+"""
+
+
+def runner_probe(*, imports: str = "", **names: str) -> str:
+    """What the real runner does in a child with no pytest variable, no run name and no
+    opt-in, but for `names`."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("PYTEST_")
+           and key not in (testing.RUN_PID_ENV, testing.REAL_SUPERVISOR_ENV)}
+    env.update(names)
+    done = subprocess.run([sys.executable, "-c", RUNNER_PROBE.format(imports=imports)],
+                          env=env, capture_output=True, text=True, timeout=60,
+                          check=False)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_the_real_runner_is_refused_where_pytest_is_imported_with_no_pytest_variable():
+    # The ui test shell's shape: it imports pytest through its kit and carries no PYTEST_*.
+    assert runner_probe(imports="import pytest") == "refused"
+    assert runner_probe(imports="import pytest",
+                        **{testing.REAL_SUPERVISOR_ENV: "1"}) == "runs True"
+
+
+def test_the_real_runner_is_refused_in_a_child_the_run_names():
+    run = os.environ[testing.RUN_PID_ENV]          # the controller: a pytest command line
+    assert runner_probe(**{testing.RUN_PID_ENV: run}) == "refused"
+    assert runner_probe(**{testing.RUN_PID_ENV: run,
+                           testing.REAL_SUPERVISOR_ENV: "1"}) == "runs False"
+    assert runner_probe() == "runs False"
 
 
 # -- backend() -----------------------------------------------------------------------------
@@ -241,3 +300,25 @@ def test_the_fake_backend_acts_and_reads_marked_and_foreign_units(tmp_path):
     missing = UnitRef("demo", "gone", "daemon", ("moxi-demo-gone.service",))
     [state] = fake.status([missing], fence)
     assert (state.state, state.enabled, state.log) == ("missing", None, None)
+
+
+def test_pipe_bytes_that_are_not_utf8_read_in_the_oem_code_page(monkeypatch):
+    monkeypatch.setattr(_fence, "_fallback_encoding", lambda: "cp437")
+    seen = {}
+
+    def runner(cmd, *, env, timeout):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, "café-ründir".encode("cp437"), b"")
+
+    ran = Fence("schtasks", runner).run("/query", "\\moxi-dev-timed-S-1-5-21-1", "/xml")
+    assert ran.ok and ran.stdout == "café-ründir"
+
+
+def test_utf8_pipe_bytes_still_read_as_utf8(monkeypatch):
+    monkeypatch.setattr(_fence, "_fallback_encoding", lambda: "cp437")
+
+    def runner(cmd, *, env, timeout):
+        return subprocess.CompletedProcess(cmd, 0, "café".encode("utf-8"), b"")
+
+    ran = Fence("schtasks", runner).run("/query", "\\moxi-dev-timed-S-1-5-21-1", "/xml")
+    assert ran.stdout == "café"

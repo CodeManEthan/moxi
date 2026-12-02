@@ -50,3 +50,17 @@ doc = "Tool names the door serves to no grant: left out of the tool list, and a 
 read = "start"
 label = "Tools withheld from Claude"
 line = "Left out of the tool list Claude sees. Read when the connector starts."
+
+[startup.instructions.enabled]
+type = "bool"
+default = false
+doc = "Whether startup returns operator instruction files before informational handoff and context."
+label = "Layered startup instructions"
+read = "use"
+
+[startup.instructions.directory]
+type = "path"
+default = ""
+doc = "The absolute instructions directory. Empty uses the instructions folder in the connector's platform config directory."
+label = "Instructions directory"
+read = "use"

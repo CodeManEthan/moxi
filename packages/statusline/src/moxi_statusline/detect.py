@@ -70,7 +70,9 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 
-from moxi import paths
+from moxi import harnesses as harness_table, paths
+
+CLAUDE_HOME_ENV = harness_table.built_in()["claude"].own_dir_env
 
 #: The pieces, in the order the summary would name them.
 PIECES = ("dir", "branch", "model", "effort", "context", "limits", "session", "transcript",
@@ -386,7 +388,7 @@ def sandbox(base: Mapping[str, str], home: str) -> dict[str, str]:
     """The run's environment: `base` with `HOME` set to `home`, and every `XDG_*_HOME`,
     every `MOXI_*` variable and `CLAUDE_CONFIG_DIR` unset."""
     out = {key: value for key, value in base.items()
-           if not (key.startswith("MOXI_") or key == "CLAUDE_CONFIG_DIR"
+           if not (key.startswith("MOXI_") or key == CLAUDE_HOME_ENV
                    or (key.startswith("XDG_") and key.endswith("_HOME")))}
     out["HOME"] = home
     return out

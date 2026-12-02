@@ -1,0 +1,100 @@
+# The Antigravity CLI flag catalog. One table per row, keyed by the launcher's name for
+# it; moxi_launcher.catalog documents the fields. Antigravity is a plain harness: the
+# general composer launches bare agy in a terminal or slot, with no first turn.
+# `moxi doctor` checks the rows against agy --help.
+
+[model]
+type = "string"
+default = ""
+doc = "The model."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "--model"
+modes = ["interactive"]
+
+[effort]
+type = "enum"
+default = ""
+values = ["low", "medium", "high", "xhigh", "max"]
+doc = "The reasoning effort."
+fork = "copy"
+group = "model"
+label = "Effort / reasoning"
+flag = "--effort"
+modes = ["interactive"]
+
+[mode]
+type = "enum"
+default = ""
+values = ["accept-edits", "auto", "plan"]
+posture = true
+doc = "The permission and planning mode."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Mode"
+flag = "--mode"
+modes = ["interactive"]
+
+[terminal_sandbox]
+type = "bool"
+default = false
+posture = true
+doc = "Run terminal commands in Antigravity's sandbox."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Terminal sandbox"
+flag = "--sandbox"
+modes = ["interactive"]
+
+[skip_permissions]
+type = "bool"
+default = false
+posture = true
+doc = "Skip Antigravity's permission checks for this launch."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Skip permissions"
+flag = "--dangerously-skip-permissions"
+modes = ["interactive"]
+
+[add_dir]
+type = "list"
+default = []
+items = "path"
+repeatable = true
+doc = "Another directory the session's tools may reach; may be given more than once."
+fork = "copy"
+group = "access"
+sub = "Reach"
+label = "Extra folders"
+flag = "--add-dir"
+modes = ["interactive"]
+
+[catalog]
+harness = "antigravity"
+checked = "1.5.20"
+composer = "plain"
+command = "agy"
+launched_by = "person"
+links = ["slots"]
+passthrough = false
+reads = ["~/.agents", "~/.gemini", ".agents"]
+
+[catalog.modes.interactive]
+words = "agy"
+args = []
+targets = ["terminal", "slot"]
+
+[catalog.help.agy]
+command = ["agy", "--help"]
+modes = ["interactive"]
+others = [
+  "--agent", "--continue", "--conversation", "--disable-slash-commands",
+  "--input-format", "--json-schema", "--log-file", "--new-project", "--output-format",
+  "--print", "--print-timeout", "--project", "--prompt", "--prompt-interactive",
+  "--remote-agent", "--remote-control", "--resume", "--settings", "-c", "-i", "-p", "-r",
+]

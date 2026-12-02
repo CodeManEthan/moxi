@@ -153,6 +153,14 @@ def test_list_prints_every_item(lo, capsys):
                         "source": str(lo / "skills" / "other"), "disabled": []}]
 
 
+def test_list_names_a_codex_agents_toml_source(lo, capsys):
+    kit.codex_agent(lo / "agents" / "coder.toml", "coder")
+    kit.manifest(lo, '[user]\nagents = ["coder"]\n')
+    assert main(["list", "--json"]) == 0
+    [entry] = json.loads(capsys.readouterr().out)
+    assert entry["source"] == str(lo / "agents" / "coder.toml")
+
+
 def test_python_dash_m_runs_the_cli(lo):
     run = subprocess.run([sys.executable, "-m", "moxi_loadout", "status", "--json"],
                          capture_output=True, text=True, timeout=60)

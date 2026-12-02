@@ -7,8 +7,8 @@ from __future__ import annotations
 import pytest
 from moxi import cli
 
-from moxi_rounds import (asking, holds, index, log, marking, moving, opening, options,
-                         questions, ruling, state, write)
+from moxi_rounds import (answering, api, asking, holds, index, log, marking, moving,
+                         opening, options, questions, ruling, state, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, BadName, Locked, NoRound, Refused
 
@@ -88,13 +88,9 @@ def count(path):
     return len(log.read(path)) if log.exists(path) else 0
 
 
-def recorded_as(ruling_id, rules, holder):
-    """What is printed for a move that is the operator's ruling: the ruling as
-    recorded, and how whoever recorded it says the operator was shown it."""
-    return (f"Recorded as {ruling_id}: {rules}\n"
-            'show the operator this under "Recorded as" in your next message, then:\n'
-            f"  moxi rounds mark {holder} {ruling_id} --shown --record "
-            "<pointer to that message>\n")
+def recorded_as(ruling_id, rules):
+    """What is printed for a move that is the operator's ruling."""
+    return f"Recorded as {ruling_id}: {rules}\n"
 
 
 def from_a_round(rounds, blocks=None):
@@ -153,6 +149,39 @@ def test_an_adopted_question_keeps_where_it_came_from_who_asked_it_and_when(roun
     assert [(change.state, change.moved_to, change.actor, change.at, change.ruling)
             for change in left.changes] == [("moved", f"{A}:Q1", "curator", MOVED_AT,
                                              None)]
+
+
+def test_an_answered_question_stays_answered_when_it_is_adopted(rounds):
+    ask("proj-a")
+    log.append(project_log(rounds), "question.put", {"id": "P1", "record": "comms:21"},
+               by="comms")
+    answering.mark_answered("proj-a", "P1", record="comms:22", words="Yes", by="page",
+                            comms=None, at="2026-01-03T00:00:00Z")
+
+    moving.adopt(A, "P1", by="curator")
+
+    found = question(round_log(rounds), "Q1")
+    assert found.answered == state.Mark(record="comms:22", words="Yes", told=None,
+                                        by="page", at="2026-01-03T00:00:00Z")
+    assert found.put == ("comms:21",) and found.replied is None
+    items = api.operator_items()
+    assert (A, "Q1") not in [(one["round"], one["id"]) for one in items["open"]]
+    assert (A, "Q1") in [(one["round"], one["id"]) for one in items["answered"]]
+
+
+def test_a_reply_mark_comes_with_a_question_moved_to_the_project_list(rounds):
+    ask(A)
+    log.append(round_log(rounds), "question.put", {"id": "Q1", "record": "comms:21"},
+               by="comms")
+    answering.write_marks(A, [{"id": "Q1", "record": "comms:22", "told": "scout"}],
+                          answered=False, by="comms", at="2026-01-03T00:00:00Z")
+
+    moving.move("proj-a", f"{A}:Q1", record="comms:20", by="planner")
+
+    found = question(project_log(rounds), "P1")
+    assert found.replied == state.Mark(record="comms:22", words=None, told="scout",
+                                       by="comms", at="2026-01-03T00:00:00Z")
+    assert found.put == ("comms:21",) and found.answered is None
 
 
 def test_a_question_that_is_the_operators_own_stays_the_operators_own_when_adopted(rounds):
@@ -231,7 +260,7 @@ def test_a_question_the_list_does_not_have_is_not_adopted(rounds):
     ("P1", "Prose only.", "ruled"), ("withdraw:P1", None, "withdrawn")])
 def test_a_ruled_or_withdrawn_question_is_not_adopted(rounds, item, said, state_):
     ask("proj-a")
-    ruling.rule("proj-a", item=item, text=said, record="comms:12", by="planner")
+    ruling.rule("proj-a", item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     before = logs(rounds)
 
     with pytest.raises(Refused, match=f"P1 is {state_}, and only a question that is "
@@ -329,8 +358,7 @@ def test_a_list_with_the_operators_pointer_is_taken_and_the_adoption_is_the_oper
     assert (gone.state, gone.ruling, gone.moved_to) == ("moved", "S1", f"{B}:Q1")
 
 
-def test_an_adoption_that_is_the_operators_ruling_is_printed_with_the_mark_that_says_the_operator_saw_it(
-        rounds, capsys):
+def test_an_adoption_that_is_the_operators_ruling_is_printed_as_recorded(rounds, capsys):
     from_a_round(rounds)
 
     assert main(["ask", B, "--adopt", "P1", "--blocks", "B2", "--record",
@@ -338,10 +366,8 @@ def test_an_adoption_that_is_the_operators_ruling_is_printed_with_the_mark_that_
 
     out, err = capsys.readouterr()
     assert out == (f"Q1: {SAID}\nblocks: B2   from: comms:11\nmoved from: P1\n"
-                   + recorded_as("S1", "move:P1", "proj-a"))
+                   + recorded_as("S1", "move:P1"))
     assert err == ""
-    # The id printed is the one a mark takes.
-    assert main(["mark", "proj-a", "S1", "--shown", "--record", "comms:30"]) == 0
 
 
 def test_a_move_that_is_not_the_operators_ruling_prints_no_ruling(rounds, capsys):
@@ -388,7 +414,7 @@ def test_the_operators_move_puts_a_rounds_question_on_the_projects_list(rounds, 
     out, err = capsys.readouterr()
     assert out == (f"P1: {SAID}\nblocks: none   from: comms:11\n"
                    f"moved from: {A}:Q1, where it held up B1,B2\n"
-                   + recorded_as("C1", "move:Q1", A))
+                   + recorded_as("C1", "move:Q1"))
     assert err == ""
 
 
@@ -497,7 +523,7 @@ def test_a_move_names_the_project_by_its_stored_key(rounds):
 @pytest.mark.parametrize("record", [None, "comms:20"])
 def test_a_ruled_or_withdrawn_question_is_not_moved(rounds, item, said, state_, record):
     ask(A)
-    ruling.rule(A, item=item, text=said, record="comms:12", by="planner")
+    ruling.rule(A, item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     before = logs(rounds)
 
     with pytest.raises(Refused, match=f"Q1 is {state_}, and only a question that is "
@@ -703,7 +729,7 @@ def test_a_moved_question_takes_no_ruling_no_mark_and_no_options_where_it_was(ro
                        ("withdraw:Q1", None)):
         with pytest.raises(Refused, match="Q1 was moved out of proj-a/a-round and is "
                                           "now P1"):
-            ruling.rule(A, item=item, text=said, record="comms:12", by="planner")
+            ruling.rule(A, item=item, text=said, said="the operator's words", record="comms:12", by="planner")
     with pytest.raises(Refused, match="Q1 is moved and holds nothing up"):
         marking.widen(A, "Q1", "all", by="coder")
     with pytest.raises(Refused, match="Q1 is moved, and only a parked question"):
@@ -718,7 +744,7 @@ def test_a_moved_question_is_ruled_where_it_is_now(rounds):
     ask(A)
     moving.move("proj-a", f"{A}:Q1", record="comms:20", by="planner")
 
-    ruled = ruling.rule("proj-a", item="P1", text="Prose only.", record="comms:22",
+    ruled = ruling.rule("proj-a", item="P1", text="Prose only.", said="the operator's words", record="comms:22",
                         by="planner")
 
     assert ruled.id == "S1"

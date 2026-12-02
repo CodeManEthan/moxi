@@ -31,6 +31,13 @@ test("every row form and kind parses, and the value is a copy", () => {
   assert.deepEqual(data.rows[2].timing.days, ["mon", "fri"]);
 });
 
+test("the value says whether times are shown in the machine's zone, and an answer that doesn't is", () => {
+  assert.equal(parseRows(rows([row()], { in_machine_zone: false })).in_machine_zone, false);
+  const { in_machine_zone: _, ...older } = rows([row()]);
+  assert.equal(parseRows(older).in_machine_zone, true);
+  assert.equal(parseRows(rows([row()], { in_machine_zone: "no" })), null);
+});
+
 test("on the phone every redacted text is null, and the rows still parse", () => {
   const phone = row({
     doc: null, detail: null, argv: null, health: null, cwd: "@h/0123456789ab/docs",

@@ -210,10 +210,28 @@ def _annotations(given: Mapping[str, Any] | None) -> types.ToolAnnotations | Non
     return types.ToolAnnotations.model_validate(dict(given))
 
 
+def _listed_schema(output_schema: Mapping[str, Any]) -> dict[str, Any]:
+    """A success `output_schema` widened to admit the connector's refusal value."""
+    return {
+        "type": "object",
+        "anyOf": [
+            dict(output_schema),
+            {
+                "type": "object",
+                "properties": {
+                    "refusal": {"type": "string"},
+                    "message": {"type": "string"},
+                },
+                "required": ["refusal", "message"],
+            },
+        ],
+    }
+
+
 def _listed(tool: Tool) -> types.Tool:
     return types.Tool(name=tool.name, title=tool.title, description=tool.description,
                       input_schema=dict(tool.input_schema),
-                      output_schema=(dict(tool.output_schema)
+                      output_schema=(_listed_schema(tool.output_schema)
                                      if tool.output_schema is not None else None),
                       annotations=_annotations(tool.annotations))
 
@@ -222,9 +240,9 @@ def to_mcp(result: Result) -> types.CallToolResult:
     """A provider's `Result` as the SDK's answer, its text and every string of its
     structured value scrubbed (`moxi_connector.scrub`)."""
     structured = dict(result.structured) if result.structured is not None else None
-    if result.is_error and result.refusal and (structured is None
-                                               or "refusal" not in structured):
-        structured = {**(structured or {}), "refusal": result.refusal}
+    if result.is_error:
+        structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
+                      "message": result.text}
     text = scrub_text(result.text)
     if structured is not None:
         structured = scrub_value(structured)
@@ -237,11 +255,15 @@ def _error(text: str, refusal: str | None = None) -> types.CallToolResult:
 
 
 class Tools:
-    """The MCP handlers over one table of tools (`Registry.tools()`)."""
+    """The MCP handlers over the registry's live table of tools."""
 
     def __init__(self, host: Host):
         self.host = host
-        self.table = host.registry.tools()
+
+    @property
+    def table(self):
+        """The current table, so live settings affect listings and call lookup."""
+        return self.host.registry.tools()
 
     async def list_tools(self, ctx, params) -> types.ListToolsResult:
         return types.ListToolsResult(tools=[_listed(tool) for _, tool in self.table.values()])
@@ -280,6 +302,9 @@ class Tools:
         try:
             jsonschema.validate(args, dict(tool.input_schema))
         except jsonschema.ValidationError as exc:
+            if module == "connector" and name == "startup":
+                return _error("The arguments don't fit the startup tool.",
+                              "invalid-arguments")
             return _error(f"The arguments don't fit the tool: {clean(exc.message, 200)}",
                           "invalid-arguments")
         except jsonschema.SchemaError:

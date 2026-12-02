@@ -27,9 +27,10 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.summary and "\n" not in found.summary
 
 
-def test_ui_notes_turns_and_comms_are_the_optional_modules():
+def test_the_optional_modules_are_ui_notes_turns_comms_repo_and_the_connectors_three():
     found = modules.load("rounds")
-    assert sorted(dict(found.optional)) == ["comms", "notes", "turns", "ui"]
+    assert sorted(dict(found.optional)) == ["comms", "connector", "notes", "repo",
+                                            "secrets", "sessions", "turns", "ui"]
     assert dict(found.optional)["ui"] == (
         "The rounds page in the browser UI shell: every open round as a line of its "
         "steps.")
@@ -40,6 +41,7 @@ def test_ui_notes_turns_and_comms_are_the_optional_modules():
         "Runs the leftover sweep at a session's start, when sweep.at_start is on, and the "
         "watched-paths guard, when watched_paths_guard.enabled is on.")
     assert "send-only name rounds" in dict(found.optional)["comms"]
+    assert "startup tool" in dict(found.optional)["connector"]
     assert dict(found.gated) == {}
 
 

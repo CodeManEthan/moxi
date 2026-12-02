@@ -26,11 +26,12 @@ function poster(...answers) {
   return { post, calls, release: (result) => held.shift()(result) };
 }
 
-function boxOf(stub, { reply = null, hasCache = true, to = "reviewer" } = {}) {
+function boxOf(stub, { reply = null, hasCache = true, to = "reviewer", offersTakeBack = true } = {}) {
   const changes = [];
   const acted = [];
   const box = new SendBox(to, reply, {
     post: stub.post, onChange: () => changes.push(1), onActed: (act) => acted.push(act), now: () => at("19:11"), hasCache,
+    offersTakeBack,
   });
   return { box, changes, acted };
 }
@@ -199,6 +200,21 @@ test("Send is pressed once; sent empties the box and says how it went, then how 
   line = box.view({ when, queue: after }).line;
   assert.equal(line.dim, "2 messages now wait for it. You can take a message back until reviewer has read it.");
   assert.equal(box.view({ when, queue: after }).ready, false, "the box is empty again");
+});
+
+test("a box whose page offers no Take back sends with a receipt that doesn't promise one", async () => {
+  const stub = poster(ok(answer("would-send")), ok(answer("sent", "waiting")));
+  const { box } = boxOf(stub, { offersTakeBack: false });
+  await box.check();
+  box.setText("The parser change is yours.");
+  await box.send(null);
+  const line = box.view({ when }).line;
+  assert.equal(line.key, "Sent 19:11");
+  assert.equal(line.dim, null);
+  const row = { qualified: "reviewer", state: "waiting", held: false, takeable: true };
+  const queue = { state: "up", detail: null, more: 0, messages: [{ message_id: "1", at: at("18:50"), author: "operator",
+    author_tier: "operator", to: ["reviewer"], posture: "open", reply_to: null, text: "t", withdrawn: false, rows: [row] }] };
+  assert.equal(box.view({ when, queue }).line.dim, "1 message now waits for it.");
 });
 
 test("a Send refused keeps the text; one with no answer may have been sent and reads again", async () => {

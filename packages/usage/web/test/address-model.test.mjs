@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressPath, addressRoute, addressWrite, addsHistoryEntry, historyView, limitAddress, NOTHING_OPEN, parseAddress,
-  projectAddress, sameAddress, sessionAddress, SESSIONS, settled, UNKNOWN_ADDRESS,
+  addressPath, addressRoute, addressWrite, addsHistoryEntry, FIXED_TABS, historyView, limitAddress, NOTHING_OPEN,
+  parseAddress, projectAddress, sameAddress, sessionAddress, sessionOfTab, sessionTabKey, SESSIONS, settled, tabAddress,
+  tabOf, UNKNOWN_ADDRESS, withoutTab, withTab,
 } from "../src/address-model.ts";
 
 /** Every address the page has, with the piece it opens. */
@@ -17,6 +18,7 @@ const KNOWN = [
    { piece: "sessions", harness: "claude", session: "0190b000-0000-7000-8000-0000000000e1", agent: null }],
   ["sessions/codex/thread-1/a0190b00000000e1",
    { piece: "sessions", harness: "codex", session: "thread-1", agent: "a0190b00000000e1" }],
+  ["windows", { piece: "windows" }],
   ["projects", { piece: "projects" }],
   ["folders", { piece: "folders" }],
   ["models", { piece: "models" }],
@@ -24,6 +26,8 @@ const KNOWN = [
   ["prices", { piece: "prices" }],
   ["project/atlas-api", { piece: "project", key: "atlas-api" }],
   ["project/kestrel.web_2", { piece: "project", key: "kestrel.web_2" }],
+  ["compare/claude/s1/codex/thread-2",
+   { piece: "compare", a: { harness: "claude", session: "s1" }, b: { harness: "codex", session: "thread-2" } }],
 ];
 
 test("every address opens one piece and is written back as the same address", () => {
@@ -58,6 +62,7 @@ test("a route the page does not have is unknown and opens nothing", () => {
     "limit/claude//300", "limit/claude/plan/99999999999999999999",
     "sessions/claude", "sessions/claude/s1/agent/more", "sessions//s1", "sessions/claude/%E0%A4%A",
     "projects/proj-a", "project", "project/a/b", "project//", "models/m-a", "kinds/x", "prices/x", "folders/x", "Sessions", "session",
+    "windows/x", "compare", "compare/claude/s1", "compare/claude/s1/codex", "compare/claude/s1/codex/t2/more", "overview",
   ];
   for (const route of unknown) {
     assert.deepEqual(parseAddress(route), { piece: "unknown" }, route);
@@ -98,44 +103,86 @@ test("the page rewrites the entry it is on, only when the address is another, on
   assert.equal(addressWrite(SESSIONS, "/"), null);
 });
 
-test("a move adds a history entry only from one view of the page to another", () => {
+test("each address shows one tab, and each fixed tab opens an address that shows it", () => {
+  const shows = [
+    [NOTHING_OPEN, "overview"], [limitAddress("claude", "plan", 300), "overview"], [{ piece: "kinds" }, "overview"],
+    [UNKNOWN_ADDRESS, "overview"], [{ piece: "windows" }, "windows"], [SESSIONS, "sessions"],
+    [projectAddress("atlas-api"), "sessions"], [{ piece: "projects" }, "projects"], [{ piece: "folders" }, "projects"],
+    [{ piece: "prices" }, "prices"], [{ piece: "models" }, "prices"],
+    [sessionAddress("claude", "s1"), "session:claude/s1"], [sessionAddress("claude", "s1", "a1"), "session:claude/s1"],
+    [parseAddress("compare/claude/s1/codex/t2"), "compare"],
+  ];
+  for (const [address, tab] of shows) assert.equal(tabOf(address), tab, addressRoute(address));
+  assert.deepEqual([...FIXED_TABS], ["overview", "windows", "sessions", "projects", "prices"]);
+  for (const tab of FIXED_TABS) {
+    assert.equal(tabOf(tabAddress(tab, false)), tab);
+    assert.equal(tabOf(tabAddress(tab, true)), tab);
+  }
+  assert.deepEqual(tabAddress("projects", true), { piece: "folders" });
+  assert.deepEqual(tabAddress("projects", false), { piece: "projects" });
+  assert.deepEqual(tabAddress("overview", false), NOTHING_OPEN);
+});
+
+test("a session tab's key names its session, and is read back as it", () => {
+  for (const key of [{ harness: "claude", session: "s1" }, { harness: "codex", session: "thread/2 x" }]) {
+    assert.deepEqual(sessionOfTab(sessionTabKey(key)), key);
+  }
+  for (const other of ["overview", "sessions", "compare", "session:", "session:claude", "session:claude/"]) {
+    assert.equal(sessionOfTab(other), null, other);
+  }
+});
+
+test("the open session tabs: a tab opens once at the end, and a closed one gives its place to the next", () => {
+  const a = { harness: "claude", session: "a" };
+  const b = { harness: "codex", session: "b" };
+  const c = { harness: "claude", session: "c" };
+  const tabs = withTab(withTab(withTab([], a), b), c);
+  assert.deepEqual(tabs, [a, b, c]);
+  assert.deepEqual(withTab(tabs, { ...b }), tabs, "an open tab is not added again");
+  assert.deepEqual(withoutTab(tabs, b), { tabs: [a, c], next: c });
+  assert.deepEqual(withoutTab(tabs, c), { tabs: [a, b], next: b });
+  assert.deepEqual(withoutTab([a], a), { tabs: [], next: null });
+  assert.deepEqual(withoutTab(tabs, { harness: "claude", session: "z" }), { tabs, next: null });
+});
+
+test("a move adds a history entry only from one tab to another, or into a session's subagents", () => {
   const five = limitAddress("claude", "plan", 300);
   const opus = limitAddress("claude", "opus", 10080);
   const first = sessionAddress("claude", "s1");
   const second = sessionAddress("claude", "s2");
   const agent = sessionAddress("claude", "s1", "a1");
   const other = sessionAddress("claude", "s1", "a2");
-  const sections = ["models", "kinds"].map(piece => ({ piece }));
-  // The page itself: nothing open, a limit row, Models, Kinds, an address it does not have.
-  for (const a of [NOTHING_OPEN, five, opus, { piece: "unknown" }, ...sections]) {
-    assert.equal(historyView(a), "");
-    for (const b of [NOTHING_OPEN, five, opus, { piece: "unknown" }, ...sections]) {
-      assert.equal(addsHistoryEntry(a, b), false, `${addressRoute(a)} -> ${addressRoute(b)}`);
-    }
+  const overview = [NOTHING_OPEN, five, opus, { piece: "unknown" }, { piece: "kinds" }];
+  // Overview: nothing open, a window's working, Kinds, an address it does not have.
+  for (const a of overview) {
+    assert.equal(historyView(a), "overview");
+    for (const b of overview) assert.equal(addsHistoryEntry(a, b), false, `${addressRoute(a)} -> ${addressRoute(b)}`);
   }
-  // Projects and Folders are one view, and a subagent and another of the same session.
+  // Projects and Folders are one tab, Prices and Models one, and a subagent and another
+  // of the same session one view.
   assert.equal(addsHistoryEntry({ piece: "projects" }, { piece: "folders" }), false);
+  assert.equal(addsHistoryEntry({ piece: "prices" }, { piece: "models" }), false);
   assert.equal(addsHistoryEntry(agent, other), false);
   // Every other move is to another view.
-  const views = [NOTHING_OPEN, SESSIONS, first, agent, second, { piece: "projects" }, { piece: "prices" }];
+  const views = [NOTHING_OPEN, { piece: "windows" }, SESSIONS, first, agent, second, { piece: "projects" },
+                 { piece: "prices" }];
   for (const a of views) {
     for (const b of views) assert.equal(addsHistoryEntry(a, b), a !== b, `${addressRoute(a)} -> ${addressRoute(b)}`);
   }
-  for (const a of [five, ...sections]) {
+  for (const a of [five, { piece: "kinds" }]) {
     assert.equal(addsHistoryEntry(a, SESSIONS), true);
     assert.equal(addsHistoryEntry(first, a), true);
     assert.equal(addsHistoryEntry({ piece: "prices" }, a), true);
   }
 });
 
-test("a project's address sets its filter and opens nothing: it is the page itself in history", () => {
+test("a project's address opens Sessions: it is Sessions in history", () => {
   const atlas = projectAddress("atlas-api");
   assert.deepEqual(atlas, { piece: "project", key: "atlas-api" });
   assert.equal(addressPath(atlas), "/m/usage/project/atlas-api");
-  assert.equal(historyView(atlas), "");
-  assert.equal(addsHistoryEntry(atlas, NOTHING_OPEN), false);
-  assert.equal(addsHistoryEntry(atlas, { piece: "unknown" }), false);
-  assert.equal(addsHistoryEntry(atlas, SESSIONS), true);
+  assert.equal(historyView(atlas), "sessions");
+  assert.equal(addsHistoryEntry(atlas, SESSIONS), false);
+  assert.equal(addsHistoryEntry(atlas, NOTHING_OPEN), true);
   assert.equal(sameAddress(atlas, projectAddress("kestrel-web")), false);
   assert.deepEqual(settled(atlas, true), atlas, "only Projects and Folders are settled");
   assert.deepEqual(parseAddress("project/a%2Fb"), { piece: "project", key: "a/b" });

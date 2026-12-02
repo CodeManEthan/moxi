@@ -9,6 +9,7 @@ import pytest
 
 import moxi_repo
 from moxi_repo import _records, api, gitconf, pieces
+from moxi_repo.run import quote_arg
 from tests.conftest import (NEEDS_CONFIG_GIT, POSIX_ONLY, change, commit, doctor, git, head,
                             problems)
 
@@ -144,7 +145,8 @@ def test_fail_policy_closed_open_and_post_events(demo):
     done = commit(repo)
     assert done.returncode != 0
     assert ("repo: pre-commit refused: demo/gate broke (ValueError: gate fell over); "
-            f"fix it or run: moxi repo git-hooks disable {repo} demo/gate") in done.stderr
+            f"fix it or run: moxi repo git-hooks disable {quote_arg(repo)} demo/gate") \
+        in done.stderr
     assert "Traceback" not in done.stderr
     demo.act(gate="ok", lint="raise", watch="notice")
     done = commit(repo)
@@ -264,7 +266,8 @@ def test_a_shim_renamed_legacy_has_its_guard_checked(demo):
     legacy = hooks / "pre-commit.legacy"
     legacy.write_text(legacy.read_text().replace(str(demo.hook_env["python"]), gone))
     [row] = [r for r in problems(f"hooks {repo}") if gone in r.detail]
-    assert row.state == "fail" and row.fix == f"moxi repo git-hooks refresh {repo}"
+    assert row.state == "fail" and row.fix == (
+        f"moxi repo git-hooks refresh {quote_arg(repo)}")
     api.refresh(repo)
     assert problems(f"hooks {repo}") == []
 
@@ -311,7 +314,8 @@ def test_shim_mode_outside_the_git_dir_writes_a_launcher_and_a_chain_line(demo):
     # With the chain line in place the pieces now skip quietly: a fail row each.
     rows = problems(f"hooks {repo}")
     assert {r.state for r in rows} == {"fail"} and len(rows) == 2
-    assert all("launcher" in r.detail and r.fix == f"moxi repo git-hooks refresh {repo}"
+    assert all("launcher" in r.detail
+               and r.fix == f"moxi repo git-hooks refresh {quote_arg(repo)}"
                for r in rows)
     api.refresh(repo)
     assert problems() == []
@@ -574,7 +578,7 @@ def test_a_shim_another_tool_replaced_shows_in_the_listing(demo):
                for p in listed["problems"])
     [row] = problems()
     assert (row.state, row.name, row.fix) == (
-        "fail", f"hooks {repo}", f"moxi repo git-hooks refresh {repo}")
+        "fail", f"hooks {repo}", f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert "repo's shim is missing or another tool replaced it" in row.detail
     # refresh puts the shim back, and the other tool's git hook runs after the pieces.
     api.refresh(repo)
@@ -631,7 +635,7 @@ def test_a_lost_interpreter_or_runner_gives_the_guards_one_line(demo, via, lost)
     what = (f"{python} is missing" if lost == "interpreter"
             else f"the environment of {python} has no moxi_repo")
     line = (f"repo: git hooks can't run here: {what}; run: moxi install repo "
-            f"(or: moxi repo git-hooks remove {root})")
+            f"(or: moxi repo git-hooks remove {quote_arg(root)})")
     change(repo)
     done = commit(repo)
     assert done.returncode != 0
@@ -760,7 +764,8 @@ def test_a_repo_added_through_a_linked_worktree_outlives_that_worktree(demo):
     [entry] = api.indexed().values()
     assert entry["root"] == str(repo)
     # The guard's fallback names the main work tree, not the linked one.
-    assert f"remove {repo})" in gitconf.read(gitconf.resolve(repo)).entries["pre-commit"]
+    hint = f"remove {quote_arg(repo)})".replace("'", "'\\''")
+    assert hint in gitconf.read(gitconf.resolve(repo)).entries["pre-commit"]
     git(repo, "worktree", "remove", str(wt))
     [listed] = api.status()
     assert listed["root"] == str(repo) and listed["problems"] == []
@@ -794,7 +799,8 @@ def test_an_index_entry_that_names_a_removed_linked_worktree_finds_the_repo(demo
     # remove on the old path names the live repo and leaves it alone.
     api._index_change(lambda repos: repos[key].update(root=str(wt)))
     report = api.remove(wt)
-    assert not report.ok and f"moxi repo git-hooks remove {repo}" in report.problems[0]
+    assert not report.ok and (
+        f"moxi repo git-hooks remove {quote_arg(repo)}" in report.problems[0])
     assert set(gitconf.read(gitconf.resolve(repo)).pieces) == {"demo/gate"}
     assert api.indexed()[key]["root"] == str(repo)
 
@@ -830,7 +836,8 @@ def test_refresh_after_core_hookspath_moved_takes_the_old_shim_away_and_puts_bac
     (repo / ".githooks").mkdir()
     git(repo, "config", "core.hooksPath", ".githooks")
     said = [p for p in api.status(repo)[0]["problems"] if str(hooks) in p.detail]
-    assert said and all(p.fix == f"moxi repo git-hooks refresh {repo}" for p in said)
+    assert said and all(p.fix == f"moxi repo git-hooks refresh {quote_arg(repo)}"
+                        for p in said)
     assert any(r.state == "warn" and str(hooks) in r.detail for r in problems(f"hooks {repo}"))
     report = api.refresh(repo)
     assert report.ok

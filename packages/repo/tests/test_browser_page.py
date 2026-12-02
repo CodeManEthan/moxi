@@ -78,21 +78,25 @@ def open_panel(page):
     return page.locator("#moxi-panel > moxi-repo-page")
 
 
-def test_the_page_keeps_the_contract(notes_repo, ui_page, ui_component_check):
-    check = ui_component_check(ui_page, "repo", "page")
+def test_the_page_keeps_the_contract(notes_repo, ui_contexts, ui_times, ui_component_check):
+    page = ui_times.context().pages[0]
+    check = ui_component_check(page, "repo", "page")
     assert check.element == "moxi-repo-page"
     assert any(REPOS in url for url in check.requests), check.requests
+    ui_times.check(page)
 
 
-def test_a_repo_is_a_row_named_in_the_home_form(notes_repo, ui_page):
-    panel = open_panel(ui_page)
+def test_a_repo_is_a_row_named_in_the_home_form(notes_repo, ui_contexts, ui_times):
+    page = ui_times.context().pages[0]
+    panel = open_panel(page)
     expect(panel.locator("section[data-part=page]")).to_have_attribute("data-state", "up")
     row = panel.locator(f'[data-group=repos] moxi-ui-row[data-key="{notes_repo}"]')
     expect(row).to_have_attribute("name", "~/alpha-notes")
     expect(row).to_have_attribute("where", re.compile("commit-rules"))
     row.locator("button[data-action=open]").click()
     expect(row).to_have_attribute("open", "")
-    ui_page.wait_for_url("**/m/repo/repo/~!2Falpha-notes")
+    page.wait_for_url("**/m/repo/repo/~!2Falpha-notes")
+    ui_times.check(panel)
 
 
 @pytest.mark.parametrize("status", [500, 401])
@@ -105,18 +109,21 @@ def test_a_failed_read_says_git_hooks_cant_be_read(notes_repo, ui_page, status):
     expect(panel.locator("[data-group]")).to_have_count(0)
 
 
-def test_with_no_repo_the_verdict_says_so(ui_shells, ui_shell_options, ui_contexts):
+def test_with_no_repo_the_verdict_says_so(ui_shells, ui_shell_options, ui_contexts, ui_times):
     shell = ui_shells(**ui_shell_options)
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     panel = open_panel(page)
     expect(panel.locator("[data-line=verdict]")).to_have_text("No repo has a hook yet.")
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(0)
+    ui_times.check(panel)
 
 
-def test_the_page_fits_a_phone(notes_repo, ui_page, ui_width_check):
-    ui_width_check(ui_page, module="repo")
-    panel = ui_page.locator("#moxi-panel > moxi-repo-page")
+def test_the_page_fits_a_phone(notes_repo, ui_contexts, ui_times, ui_width_check):
+    page = ui_times.context().pages[0]
+    ui_width_check(page, module="repo")
+    panel = page.locator("#moxi-panel > moxi-repo-page")
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(1)
     for show in panel.locator("button[data-action^=show]").all():
         show.click()
-    ui_width_check(ui_page)
+    ui_width_check(page)
+    ui_times.check(panel)

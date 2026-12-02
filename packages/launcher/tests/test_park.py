@@ -238,6 +238,18 @@ def test_a_recalls_slot_fork_is_neither_reserved_nor_exited(conn, rig):
     assert f"slot 5: {SID5}: {park.RECALL_FORK}" in result.lines
 
 
+def test_a_child_sessions_slot_is_neither_reserved_nor_exited(conn, rig):
+    launch_row(conn, "r3", SID3)
+    launch_row(conn, "c5", SID5, slot="5", child_of=SID3, child="sub",
+               lifetime="until-report")
+    rig.plan(slots={"3": running("r3"), "5": running("c5")})
+    exits = Exits(rig)
+    result = go(conn, exits)
+    assert result.exit_code == 0 and exits.calls == [SID3]
+    assert [e.slot for e in store.open_entries(conn)] == [3]
+    assert f"slot 5: {SID5}: {park.CHILD}" in result.lines
+
+
 def test_nothing_in_any_slot_is_nothing_to_park(conn, rig):
     rig.plan(slots={"3": {"state": "free", "launchable": True}})
     result = go(conn, Exits(rig))

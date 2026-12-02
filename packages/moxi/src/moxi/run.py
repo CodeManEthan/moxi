@@ -41,11 +41,11 @@ Object is Windows's own:
 - `--runtime` keeps `RUNTIME/moxi/units/<module>-<name>.json`, `{"pid", "started"}` (the
   command's `moxi.proc.ProcId`), while the command runs, and only then: the status read
   takes a task with no live runtime file and a non-zero newest run line as failed.
-- `--stop process` says the daemon was declared `stop = "process"`. On Windows the command
-  runs in a Job Object that ends everything in it when the gate ends, so ending the task
-  ends the daemon; `--stop process` lets a child the daemon starts with
-  `moxi.proc.spawn(detached=True)` leave that job. The default, `group`, keeps every
-  child in it.
+- `--stop process` says the daemon or timer was declared `stop = "process"`. On Windows
+  the command runs in a Job Object that ends everything in it when the gate ends, so
+  ending the task ends the daemon; `--stop process` lets a child the command starts with
+  `moxi.proc.spawn(detached=True)` leave that job, so it outlives the gate. The default,
+  `group`, keeps every child in it.
 
 The two wrap forms sit in a wrap's drop-in on a foreign systemd timer's service and run no
 command: systemd runs the service's own `ExecStart` between them.

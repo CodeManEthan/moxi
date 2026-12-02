@@ -5,11 +5,9 @@ import {
   CAPTION, costRows, costWords, countWords, mostTo, rangeBy, rangeDays, rangeLabel, rangeMenu,
   sessionsRead, sumDays, sumRows, whyNotWhole,
 } from "../src/cost-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-08";
 const sums = (extra = {}) => ({ requests: 1, input: 0, fresh_input: 0, cache_read: 0, cache_write: 0,
   cache_write_1h: 0, output: 0, tokens: 0, unpriced_tokens: 0, unknown_rows: 0, cost: 0,
@@ -118,16 +116,16 @@ test("a range's days, its words, and by month only past 92 days", () => {
   assert.equal(rangeBy(custom("2026-08-09", TODAY), TODAY), "day");      // 92 days
   assert.equal(rangeBy(custom("2026-08-08", TODAY), TODAY), "month");    // 93 days
   assert.equal(rangeBy({ kind: "all" }, TODAY), "month");
-  assert.equal(rangeLabel({ kind: "30d" }), "last 30 days");
-  assert.equal(rangeLabel({ kind: "today" }), "today");
-  assert.equal(rangeLabel({ kind: "all" }), "all time");
-  assert.equal(rangeLabel(custom("2026-10-10", "2026-11-01")), "Oct 10 to Nov 1");
-  assert.equal(rangeLabel(custom("2026-10-10", "2026-10-10")), "Oct 10");
-  assert.equal(rangeLabel(custom("2026-10-10", "2026-11-01"), TODAY), "Oct 10 to Nov 1");
-  assert.equal(rangeLabel(custom("2025-12-28", "2026-01-05"), TODAY), "Dec 28 2025 to Jan 5");
-  assert.equal(rangeLabel(custom("2025-01-01", "2025-01-01"), TODAY), "Jan 1 2025");
-  assert.equal(rangeLabel(custom("2025-02-03", "2025-02-05"), TODAY), "Feb 3 to Feb 5 2025");
-  assert.equal(rangeLabel(custom("2024-12-30", "2025-02-05"), TODAY), "Dec 30 2024 to Feb 5 2025");
+  assert.equal(rangeLabel({ kind: "30d" }, null, UTC), "last 30 days");
+  assert.equal(rangeLabel({ kind: "today" }, null, UTC), "today");
+  assert.equal(rangeLabel({ kind: "all" }, null, UTC), "all time");
+  assert.equal(rangeLabel(custom("2026-10-10", "2026-11-01"), null, UTC), "Oct 10 to Nov 1");
+  assert.equal(rangeLabel(custom("2026-10-10", "2026-10-10"), null, UTC), "Oct 10");
+  assert.equal(rangeLabel(custom("2026-10-10", "2026-11-01"), TODAY, UTC), "Oct 10 to Nov 1");
+  assert.equal(rangeLabel(custom("2025-12-28", "2026-01-05"), TODAY, UTC), "2025-12-28 to Jan 5");
+  assert.equal(rangeLabel(custom("2025-01-01", "2025-01-01"), TODAY, UTC), "2025-01-01");
+  assert.equal(rangeLabel(custom("2025-02-03", "2025-02-05"), TODAY, UTC), "2025-02-03 to 2025-02-05");
+  assert.equal(rangeLabel(custom("2024-12-30", "2025-02-05"), TODAY, UTC), "2024-12-30 to 2025-02-05");
 });
 
 test("the menu: each preset with its figure, the range in force checked", () => {

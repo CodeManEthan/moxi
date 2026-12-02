@@ -37,7 +37,7 @@ from ..config import CONNECTOR_WAIT_CEILING, ConnectorConfig
 from ..adapters.claude_shim import frame_marks, parse_timestamp
 from ..client import DaemonError, DaemonOffline
 from ..envelope import scrub
-from ..roster_view import SEND_ONLY, render_agents
+from ..roster_view import NO_BINDINGS, SEND_ONLY
 from . import link as link_mod
 
 log = logging.getLogger("comms.connector.tools")
@@ -69,7 +69,8 @@ LATER = "Its reply will show in check_messages."
 
 DESCRIPTIONS = {
     "agents": ("List the agents you can message by name, and whether each one's session is "
-               "running now. " + UNTRUSTED),
+               "running now. A running agent's tier is ephemeral, chosen or standing. "
+               + UNTRUSTED),
     "send": ("Send a message to one or more agents by name. posture says what you want "
              "back: none, optional, once (one answer) or open (a back-and-forth). Set "
              "reply_to to a message id to answer that message, and new_name to message a "
@@ -138,12 +139,14 @@ _MESSAGE = _object({"id": _STR, "from": _AUTHOR, "at": _NULL_STR,
                     "reply_to": _NULL_STR, "text": _STR,
                     "already_shown": {"type": "boolean"}})
 _RECIPIENTS = {"type": "array", "items": _object({
-    "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)}})}
+    "name": _STR, "delivery": {"type": "string", "enum": list(sending.DELIVERIES)},
+    "reason": _NULL_STR})}
 
 #: Each tool's output schema: the structured value of a result that isn't an error.
 OUTPUTS: dict[str, dict] = {
     "agents": _object({"agents": {"type": "array", "items": _object({
-        "name": _STR, "running": {"type": "boolean"}, "harness": _NULL_STR})}}),
+        "name": _STR, "running": {"type": "boolean"}, "tier": _NULL_STR,
+        "harness": _NULL_STR})}}),
     "send": _object({"outcome": _STR, "message_id": _NULL_STR, "recipients": _RECIPIENTS,
                      "notes": {"type": "array", "items": _STR}}),
     "check_messages": _object({"messages": {"type": "array", "items": _MESSAGE},
@@ -152,7 +155,8 @@ OUTPUTS: dict[str, dict] = {
         "outcome": {"type": "string", "enum": ["replied", "not-delivered", "no-reply"]},
         "message_id": _NULL_STR, "recipients": _RECIPIENTS,
         "reply": {"anyOf": [_MESSAGE, {"type": "null"}]},
-        "other_new": {"type": "integer"}, "notes": {"type": "array", "items": _STR}}),
+        "other_new": {"type": "integer"}, "wait_s": {"type": ["integer", "null"]},
+        "notes": {"type": "array", "items": _STR}}),
 }
 
 #: Each tool's MCP hints, as true as a hint can be: `check_messages` consumes mail (a
@@ -173,12 +177,71 @@ TITLES = {"agents": "Who can be messaged", "send": "Send a message",
 #: How each delivery is said for one recipient.
 SPOKEN = {
     sending.DELIVERY_LIVE: "delivered now",
+    sending.DELIVERY_UNCHECKED: "delivered now, but comms can't tell whether its cache is "
+                                "warm",
     sending.DELIVERY_HELD_COLD: "held for its next turn",
     sending.DELIVERY_HELD_FLAG: "held for its next turn",
     sending.DELIVERY_WAITING: "waiting for its session to take mail",
     sending.DELIVERY_UNBOUND: "waiting, since no session holds that name now",
     sending.DELIVERY_OPERATOR: "delivered",
 }
+
+
+#: The deliveries `send_and_wait` waits on: the message reached the session now.
+DELIVERED = (sending.DELIVERY_LIVE, sending.DELIVERY_UNCHECKED)
+
+
+def render_agents(value: Mapping[str, Any]) -> str:
+    """`agents` text rendered only from its structured value."""
+    lines = []
+    for row in value["agents"]:
+        if row["running"]:
+            tier = row["tier"] or "-"
+            harness = row["harness"] or "-"
+            lines.append(f"{row['name']:<24} {tier:<10} adapter {harness}")
+        else:
+            lines.append(f"{row['name']:<24} not running")
+    return "\n".join(lines) if lines else NO_BINDINGS
+
+
+def render_send(value: Mapping[str, Any]) -> str:
+    """`send` text rendered only from its structured value."""
+    return _with_notes(_render_sent(value), value["notes"])
+
+
+def render_check_messages(value: Mapping[str, Any]) -> str:
+    """`check_messages` text rendered only from its structured value."""
+    messages = value["messages"]
+    count = len(messages)
+    lines = [f"{count} new message{'' if count == 1 else 's'}." if count
+             else "No new messages."]
+    lines.extend(_render_message(message) for message in messages)
+    if value["more_waiting"]:
+        lines.append(f"{value['more_waiting']} more waiting.")
+    return "\n".join(lines)
+
+
+def render_send_and_wait(value: Mapping[str, Any]) -> str:
+    """`send_and_wait` text rendered only from its structured value."""
+    if value["outcome"] == "not-delivered":
+        text = _render_sent(value)
+    elif value["outcome"] == "no-reply":
+        wait_s = value["wait_s"]
+        text = (f"No reply within {wait_s} second{'' if wait_s == 1 else 's'}. The "
+                f"message was sent, msg {value['message_id']}.")
+    else:
+        reply = value["reply"]
+        text = f"Reply from {reply['from']['name']}:\n{_render_message(reply)}"
+        if value["other_new"]:
+            count = value["other_new"]
+            text += f"\n{count} other new message{'' if count == 1 else 's'}."
+    return _with_notes(text, value["notes"])
+
+
+#: Each tool's structured-value render, for the connector contract's provider tests.
+RENDERS = {"agents": render_agents, "send": render_send,
+           "check_messages": render_check_messages,
+           "send_and_wait": render_send_and_wait}
 
 
 class Tools:
@@ -206,6 +269,8 @@ class Tools:
         self.shown: OrderedDict[str, None] = OrderedDict()
         #: Ids settled `handled`: no longer in the identity's queue.
         self.consumed: OrderedDict[str, None] = OrderedDict()
+        #: The ringer (`ringer.Ringer`) while ringing is on, else None.
+        self.ringer = None
 
     # ---------------------------------------------------------------- guards
     def _unbound(self):
@@ -233,13 +298,16 @@ class Tools:
         for b in info.get("bindings") or ():
             seen.add(b["qualified"])
             rows.append({"name": b["qualified"], "running": True,
+                         "tier": b.get("tier"),
                          "harness": b.get("adapter")})
         for s in standing:
             if s.get("qualified") in seen:
                 continue
             seen.add(s["qualified"])
-            rows.append({"name": s["qualified"], "running": False, "harness": None})
-        return self.result(render_agents(info, now=self.clock()), {"agents": rows})
+            rows.append({"name": s["qualified"], "running": False, "tier": None,
+                         "harness": None})
+        value = {"agents": rows}
+        return self.result(render_agents(value), value)
 
     # ---------------------------------------------------------------- send
     async def send(self, args: Mapping[str, Any], ctx) -> Any:
@@ -257,8 +325,8 @@ class Tools:
                 recipients=[r.qualified for r in result.recipients])
         if result.outcome != sending.OUTCOME_SENT:
             return self._send_refused(result)
-        return self.result(_with_notes(self._sent_text(result), result),
-                           self._sent_fields(result))
+        value = self._sent_fields(result)
+        return self.result(render_send(value), value)
 
     async def _send(self, tags, text, *, posture, reply_to=None, new_name=False):
         link = self.link
@@ -289,16 +357,9 @@ class Tools:
     @staticmethod
     def _sent_fields(result) -> dict:
         return {"outcome": result.outcome, "message_id": result.message_id,
-                "recipients": [{"name": r.qualified, "delivery": r.delivery}
-                               for r in result.recipients],
+                "recipients": [{"name": r.qualified, "delivery": r.delivery,
+                                "reason": r.reason} for r in result.recipients],
                 "notes": list(result.notes)}
-
-    @staticmethod
-    def _sent_text(result) -> str:
-        said = [f"Sent, msg {result.message_id}."]
-        for r in result.recipients:
-            said.append(f"{r.qualified}: {SPOKEN.get(r.delivery, r.delivery)}.")
-        return " ".join(said)
 
     # ---------------------------------------------------------------- check_messages
     async def check_messages(self, args: Mapping[str, Any], ctx) -> Any:
@@ -318,13 +379,8 @@ class Tools:
             return self._read_refused(exc)
         more = max(0, waiting - len(shown))
         ctx.log(returned=len(shown), more_waiting=more)
-        count = len(shown)
-        lines = [f"{count} new message{'' if count == 1 else 's'}." if count
-                 else "No new messages."]
-        lines += [self._spoken(m) for m in shown]
-        if more:
-            lines.append(f"{more} more waiting.")
-        return self.result("\n".join(lines), {"messages": shown, "more_waiting": more})
+        value = {"messages": shown, "more_waiting": more}
+        return self.result(render_check_messages(value), value)
 
     async def _take(self, ctx, pick: Callable[[list], list]) -> tuple[list[dict], set[str]]:
         """Open one digest for the pushes `pick` chooses from the buffer, register its
@@ -401,6 +457,10 @@ class Tools:
                 # The binding's close puts the digest's rows back to waiting.
                 log.warning("digest %s couldn't be settled (%s); its messages wait again",
                             digest, exc)
+                if written:
+                    # The chat has them, and they will be pushed again: no ring may
+                    # carry them.
+                    await self._shown_outside_a_ring(ids)
                 return
             if written:
                 for mid in ids:
@@ -408,6 +468,14 @@ class Tools:
                 while len(self.consumed) > SHOWN_MAX:
                     self.consumed.popitem(last=False)
         return settle
+
+    async def _shown_outside_a_ring(self, ids) -> None:
+        """While ringing is on, write `ids` done in the ring state: the chat was shown
+        them outside a ring."""
+        if self.ringer is not None:
+            from ..ring import write_done
+
+            await asyncio.to_thread(write_done, list(ids), self.ringer.env)
 
     async def _waiting(self) -> int:
         """The daemon's count of the identity's unread mail: the rows its queue holds for
@@ -441,6 +509,8 @@ class Tools:
                                              wait, ctx)
         finally:
             self.waiting -= 1
+            if not self.waiting and self.ringer is not None:
+                self.ringer.kick()
 
     async def _send_and_wait(self, to: str, text: str, wait: int, ctx) -> Any:
         result = await self._send([to], text, posture=machine_line.POSTURE_ONCE)
@@ -451,10 +521,11 @@ class Tools:
         fields = self._sent_fields(result)
         del fields["outcome"]
         recipient = result.recipients[0] if result.recipients else None
-        if recipient is None or recipient.delivery != sending.DELIVERY_LIVE:
-            return self.result(_with_notes(f"{self._sent_text(result)} {LATER}", result),
-                               {**fields, "outcome": "not-delivered", "reply": None,
-                                "other_new": 0})
+        if recipient is None or recipient.delivery not in DELIVERED:
+            fields["notes"].append(LATER)
+            value = {**fields, "outcome": "not-delivered", "reply": None,
+                     "other_new": 0, "wait_s": None}
+            return self.result(render_send_and_wait(value), value)
         sent = str(result.message_id)
         deadline = time.monotonic() + wait
         # Replies the daemon dropped at the open (withdrawn or expired): never shown.
@@ -463,11 +534,10 @@ class Tools:
             found = await self._wait_for_reply(sent, recipient.qualified, deadline, dropped)
             if found is None:
                 ctx.log(waited=wait, replied=False)
-                return self.result(_with_notes(
-                    f"No reply within {wait} second{'' if wait == 1 else 's'}. The "
-                    f"message was sent, msg {sent}. The "
-                    "reply will show in check_messages.", result),
-                    {**fields, "outcome": "no-reply", "reply": None, "other_new": 0})
+                fields["notes"].append(LATER)
+                value = {**fields, "outcome": "no-reply", "reply": None,
+                         "other_new": 0, "wait_s": wait}
+                return self.result(render_send_and_wait(value), value)
             reply, pushed = found
             mid = str(reply["message_id"])
             try:
@@ -482,6 +552,9 @@ class Tools:
                 self.shown[mid] = None
                 while len(self.shown) > SHOWN_MAX:
                     self.shown.popitem(last=False)
+                # Shown before its push: it is still unread and will be pushed, so no
+                # ring may carry it.
+                await self._shown_outside_a_ring([mid])
                 break
             if mid in gone:
                 # Withdrawn or expired by the open, comms' last check: not a reply to
@@ -495,11 +568,9 @@ class Tools:
         in_queue = str(reply["message_id"]) not in self.consumed
         others = max(0, waiting - (1 if in_queue else 0))
         ctx.log(waited=wait, replied=True, other_new=others)
-        text = f"Reply from {to}:\n{self._spoken(message)}"
-        if others:
-            text += f"\n{others} other new message{'' if others == 1 else 's'}."
-        return self.result(_with_notes(text, result), {
-            **fields, "outcome": "replied", "reply": message, "other_new": others})
+        value = {**fields, "outcome": "replied", "reply": message,
+                 "other_new": others, "wait_s": wait}
+        return self.result(render_send_and_wait(value), value)
 
     async def _wait_for_reply(self, sent: str, author: str, deadline: float,
                               skip: set[str] = frozenset()):
@@ -579,25 +650,11 @@ class Tools:
                 "reply_to": None if p.get("reply_to") is None else str(p["reply_to"]),
                 "text": _clean(p.get("text") or ""), "already_shown": already}
 
-    def _spoken(self, m: dict) -> str:
-        """One message as it is read aloud: who, how long ago, its id, what it asks, and
-        its text."""
-        who = m["from"]["name"] + frame_marks(m["from"])
-        bits = [f"From {who}", sending.spoken_ago(m["age_s"]), f"msg {m['id']}"]
-        if m["reply_to"]:
-            bits.append(f"in reply to msg {m['reply_to']}")
-        ask = _ASKS.get(m["posture"])
-        if ask:
-            bits.append(ask)
-        if m["already_shown"]:
-            bits.append("already shown in a wait")
-        return ", ".join(bits) + ":\n" + m["text"]
-
     def _read_refused(self, e: Exception):
         if isinstance(e, DaemonOffline):
             return self.on_refused("offline", OFFLINE_TEXT)
         reason = (getattr(e, "data", None) or {}).get("reason") or str(e)
-        return self.on_refused("on_refused", f"comms on_refused the read: {reason}")
+        return self.on_refused("refused", f"comms refused the read: {reason}")
 
 
 _ASKS = {machine_line.POSTURE_ONCE: "asks for one reply",
@@ -611,11 +668,34 @@ def _clean(text: str) -> str:
     return "\n".join(scrub(line.rstrip("\r")) for line in str(text).split("\n"))
 
 
-def _with_notes(text: str, result) -> str:
-    """A sent answer's text with each note of its send after it, one per line, as its
-    `notes` field carries them."""
-    return "\n".join([text, *result.notes])
+def _render_sent(value: Mapping[str, Any]) -> str:
+    """A sent message and each recipient's delivery, from structured fields."""
+    said = [f"Sent, msg {value['message_id']}."]
+    for recipient in value["recipients"]:
+        delivery = recipient["delivery"]
+        said.append(f"{recipient['name']}: {SPOKEN.get(delivery, delivery)}.")
+    return " ".join(said)
 
 
-__all__ = ["ANNOTATIONS", "DESCRIPTIONS", "LIMIT", "NAMES", "OUTPUTS", "Tools",
-           "UNTRUSTED", "WAITERS", "inputs"]
+def _render_message(message: Mapping[str, Any]) -> str:
+    """One message as read aloud, from its structured fields."""
+    who = message["from"]["name"] + frame_marks(message["from"])
+    bits = [f"From {who}", sending.spoken_ago(message["age_s"]),
+            f"msg {message['id']}"]
+    if message["reply_to"]:
+        bits.append(f"in reply to msg {message['reply_to']}")
+    ask = _ASKS.get(message["posture"])
+    if ask:
+        bits.append(ask)
+    if message["already_shown"]:
+        bits.append("already shown in a wait")
+    return ", ".join(bits) + ":\n" + message["text"]
+
+
+def _with_notes(text: str, notes) -> str:
+    """An answer's text with its structured notes after it, one per line."""
+    return "\n".join([text, *notes])
+
+
+__all__ = ["ANNOTATIONS", "DESCRIPTIONS", "LIMIT", "NAMES", "OUTPUTS", "RENDERS",
+           "Tools", "UNTRUSTED", "WAITERS", "inputs"]

@@ -17,8 +17,9 @@ report removes or lowers a decision. A new decision takes an id no earlier repor
 its stage used. The sentence is the one it was declared with: a report that lists
 the id with another sentence is refused.
 
-**The operator's ruling.** `rule ROUND B2.M1=accept|reject --record PTR [--text TEXT]` rules one;
-it is one `ruling.recorded` event, of substance, that applies to no stage. A second
+**The operator's ruling.** `rule ROUND B2.M1=accept|reject --record PTR [--text TEXT
+--said SAID]` rules one; it is one `ruling.recorded` event, of substance, that applies
+to no stage. A second
 ruling of a decision replaces the first and names it, and `revoke:` takes one back,
 which leaves the decision open. A rejected decision owes a fix: it is also a waiting
 item of the round, `B2.M1`, from its ruling until `mark ... --done --record` names the

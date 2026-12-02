@@ -9,12 +9,18 @@ import pytest
 
 from moxi_dev import release
 
+CLASSIFIERS = ('classifiers = [\n'
+               '    "Operating System :: POSIX :: Linux",\n'
+               '    "Operating System :: MacOS",\n'
+               '    "Operating System :: Microsoft :: Windows",\n'
+               '    "Programming Language :: Python :: 3",\n'
+               ']\n')
 #: The [project] keys the release step asks of every member, for tests that build one.
 METADATA = ('readme = "README.md"\n'
             'license = "MIT"\n'
             'requires-python = ">=3.12"\n'
             'keywords = ["moxi"]\n'
-            'classifiers = ["Programming Language :: Python :: 3"]\n'
+            f'{CLASSIFIERS}'
             'urls = { Repository = "https://github.com/example/moxi" }\n')
 
 
@@ -73,7 +79,7 @@ def edit(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new))
 
 
-def test_a_ready_workspace_passes(ws):
+def test_a_ready_workspace_with_all_three_operating_systems_passes(ws):
     assert problems(ws) == []
 
 
@@ -176,8 +182,7 @@ def test_a_missing_version_fails_and_its_requirements_are_not_judged(ws):
 
 @pytest.mark.parametrize("key, says", [
     ('readme = "README.md"\n', 'project.readme: missing; add readme = "README.md"'),
-    ('classifiers = ["Programming Language :: Python :: 3"]\n',
-     "project.classifiers: missing; add the base set"),
+    (CLASSIFIERS, "project.classifiers: missing; add the base set"),
     ('urls = { Repository = "https://github.com/example/moxi" }\n',
      "project.urls: missing; add [project.urls] with Homepage, Repository and Issues"),
     ('license = "MIT"\n', 'project.license: missing; add license = "MIT"'),
@@ -189,6 +194,47 @@ def test_a_missing_field_fails(ws, key, says):
     edit(ws / "packages/alpha/pyproject.toml", key, "")
     [said] = problems(ws)
     assert said.startswith(f"packages/alpha: {says}")
+
+
+def test_linux_only_operating_system_classifiers_fail(ws):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    assert problems(ws) == [
+        "packages/alpha: project.classifiers: does not name every operating system the "
+        "full CI run covers (missing Operating System :: MacOS and Operating System :: "
+        "Microsoft :: Windows); add Operating System :: POSIX :: Linux, Operating System "
+        ":: MacOS and Operating System :: Microsoft :: Windows"]
+
+
+def test_linux_only_operating_system_classifiers_with_exception_pass(ws):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
+        fh.write("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+                 'reason = "Linux is the only supported system."\n'
+                 'pointer = "issue-123"\n')
+    assert problems(ws) == []
+
+
+@pytest.mark.parametrize("missing", ["reason", "pointer"])
+def test_an_operating_system_classifier_exception_needs_reason_and_pointer(ws, missing):
+    edit(ws / "packages/alpha/pyproject.toml",
+         '    "Operating System :: MacOS",\n'
+         '    "Operating System :: Microsoft :: Windows",\n', "")
+    reason = '' if missing == "reason" else 'reason = "Linux only."\n'
+    pointer = '' if missing == "pointer" else 'pointer = "issue-123"\n'
+    with (ws / "packages/alpha/pyproject.toml").open("a") as fh:
+        fh.write("\n[tool.moxi-dev.operating-system-classifier-exception]\n"
+                 f"{reason}{pointer}")
+    assert problems(ws) == [
+        f"packages/alpha: tool.moxi-dev.operating-system-classifier-exception.{missing}: "
+        "missing or not a one-line string; " + (
+            "write a one-line reason for moxi-alpha's operating-system classifier exception"
+            if missing == "reason" else
+            "write the URL, round or issue name for work that ends moxi-alpha's "
+            "operating-system classifier exception")]
 
 
 def test_an_sdist_listing_its_changelog_passes(ws):

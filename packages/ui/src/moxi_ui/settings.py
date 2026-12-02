@@ -5,6 +5,7 @@ only through `moxi config` in a fresh process.
     POST /m/ui/api/settings/set          `moxi config set <module> <key> ...`
     POST /m/ui/api/settings/unset        `moxi config unset <module> <key>`
     POST /m/ui/api/settings/save         one module's changes, each its own command
+    GET  /m/ui/api/times                 the zone and clock times are shown in now
 
 The shell imports no module's code, so it never reads a schema itself. A section is what
 `moxi config <module> show --json` printed, run as `[python(), "-P", "-m", "moxi", ...]`
@@ -104,6 +105,7 @@ __all__ = [
     "ROUTES",
     "SAVE_SHAPE",
     "SETTINGS_SHAPE",
+    "TIMES_SHAPE",
     "SchemaRead",
     "WRITE_TIMEOUT_S",
     "change",
@@ -213,6 +215,10 @@ RESULT_SHAPE = Out("table", items={
 })
 
 SAVE_SHAPE = {"saved_at": Out("float"), "results": Out("list", items=RESULT_SHAPE)}
+
+#: `GET /api/times`: the zone (an IANA name) and the clock (`12-hour` or `24-hour`) the
+#: core's time settings resolve to now, the two the shell writes on its document's root.
+TIMES_SHAPE = {"zone": Out("string"), "clock": Out("string")}
 
 _MODULE_FIELD = Field("string", max=64)
 _KEY_FIELD = Field("string", max=200)
@@ -1016,6 +1022,15 @@ async def unset_key(call: Any) -> dict[str, Any]:
     return await _change(call, unset=True)
 
 
+async def times_now(call: Any) -> dict[str, str]:
+    """`GET /api/times`: the zone and clock the shell's document would carry now, for the
+    settings view to set on the root after it saves a core `time.*` key."""
+    from .document import time_attributes
+
+    found = time_attributes()
+    return {"zone": found["data-time-zone"], "clock": found["data-clock"]}
+
+
 #: The settings view's routes, joined to the shell's page. Every one takes the session's
 #: cookie and key.
 ROUTES = (
@@ -1034,4 +1049,5 @@ ROUTES = (
                                                        items=Field("bool")),
                 "was": _JSON_FIELD},
           returns=SAVE_SHAPE, body_cap=256 * 1024),
+    Route("/api/times", "read", f"{_HERE}:times_now", returns=TIMES_SHAPE),
 )

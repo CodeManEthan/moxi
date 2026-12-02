@@ -137,7 +137,7 @@ const iso = (hhmm) => `2026-11-12T${hhmm}:00Z`;
 const entry = (identity, fields = {}) => ({
   request_id: `r-${identity}`, harness: "claude", session_id: `s-${identity}`, name: "planner's session", identity,
   where: { target: "slot", slot: "3", project_key: "atlas-api", folder: "atlas-api" }, started_at: iso("12:00"),
-  model: null, effort: null, cache: { state: "warm", until: iso("20:04"), estimated: false }, waits: null, covered: false, coverable: null,
+  model: null, effort: null, cache: { state: "warm", until: iso("20:04"), estimated: false }, waits: null, covered: false,
   activity: null, ...fields,
 });
 const join = (r, entries) => joinRunning({ state: "up", detail: null, count: entries.length, sessions: entries }, r.rows, when);
