@@ -122,14 +122,41 @@ def boot_id(platform_name: str | None = None) -> str | None:
     return text or None
 
 
+#: Windows FILETIME (100-ns intervals since 1601-01-01) at the Unix epoch (1970-01-01).
+_WIN_EPOCH_FILETIME = 116_444_736_000_000_000
+#: SystemTimeOfDayInformation class for NtQuerySystemInformation.
+_WIN_TIMEOFDAY_CLASS = 3
+#: Size in bytes of the Windows time-of-day info struct (starts with BootTime FILETIME).
+_WIN_TIMEOFDAY_BYTES = 48
+
+
 def _windows_boot() -> str | None:
     """Windows' boot time in whole seconds since the epoch, or None when unread."""
-    import psutil
+    import ctypes
 
-    try:
-        return str(int(psutil.boot_time()))
-    except (OSError, psutil.Error):
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
         return None
+    try:
+        buf = ctypes.create_string_buffer(_WIN_TIMEOFDAY_BYTES)
+        ret = ctypes.c_ulong()
+        status = windll.ntdll.NtQuerySystemInformation(
+            _WIN_TIMEOFDAY_CLASS, buf, _WIN_TIMEOFDAY_BYTES, ctypes.byref(ret))
+        if status == 0:
+            boot_ft = int.from_bytes(buf.raw[:8], byteorder="little", signed=True)
+            boot_s = (boot_ft - _WIN_EPOCH_FILETIME) // 10_000_000
+            if boot_s > 0:
+                return str(boot_s)
+    except (AttributeError, OSError):
+        pass
+    try:
+        get_tick = windll.kernel32.GetTickCount64
+        get_tick.restype = ctypes.c_uint64
+        uptime_ms = int(get_tick())
+    except (AttributeError, OSError):
+        return None
+    boot_s = int(time.time() - uptime_ms / 1000.0)
+    return str(boot_s) if boot_s > 0 else None
 
 
 def _sysctl_boot() -> str | None:

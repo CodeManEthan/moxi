@@ -256,9 +256,30 @@ def test_another_system_has_no_boot_id_and_runs_nothing(monkeypatch):
 
 def test_windows_boot_id_reads_boot_time_without_sysctl(monkeypatch):
     calls = _fake_sysctl(monkeypatch)
+    if sys.platform != "win32":
+        monkeypatch.setattr(runs, "_windows_boot", lambda: "1700000000")
     got = _real_boot_id("win32")
     assert got is not None and got.isdigit()
     assert calls == []
+
+
+def test_windows_boot_decodes_system_timeofday_filetime(monkeypatch):
+    import ctypes
+
+    expected_s = 1_794_703_440
+    filetime = expected_s * 10_000_000 + runs._WIN_EPOCH_FILETIME
+    raw_ft = filetime.to_bytes(8, byteorder="little", signed=True)
+
+    class _Ntdll:
+        def NtQuerySystemInformation(self, cls, buf, size, ret_ptr):  # noqa: N802 -- Windows ntdll API name
+            assert cls == runs._WIN_TIMEOFDAY_CLASS
+            assert size == runs._WIN_TIMEOFDAY_BYTES
+            ctypes.memmove(buf, raw_ft, 8)
+            return 0
+
+    fake_windll = type("WinDLL", (), {"ntdll": _Ntdll()})()
+    monkeypatch.setattr(ctypes, "windll", fake_windll, raising=False)
+    assert runs._windows_boot() == str(expected_s)
 
 
 def test_a_macos_server_names_its_boot_and_an_earlier_one(monkeypatch):
