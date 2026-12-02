@@ -565,6 +565,54 @@ def test_an_installed_formats_own_words_are_shown_and_never_recorded(places, mon
         "its format failed on it"]
 
 
+@pytest.mark.parametrize("fails_in", ["open", "read"])
+def test_a_source_an_installed_format_hands_back_that_raises_fails_its_session_alone(
+        places, monkeypatch, fails_in):
+    import io
+
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, installed
+    from moxi_sessions.uploads import record_path
+
+    class Stream(io.RawIOBase):
+        def readable(self):
+            return True
+
+        def readinto(self, buffer):
+            raise ValueError("can't decode /home/someone/private/x.data")
+
+    class Source:
+        def open(self):
+            if fails_in == "open":
+                raise ValueError("can't open /home/someone/private/x.data")
+            return io.BufferedReader(Stream())
+
+    class Hands:
+        name = "hands"
+        doc = "hands back a source that raises"
+
+        def claims(self, member):
+            return member.base_name == "x.data"
+
+        def read(self, member):
+            yield FileSession("claude", SID, (("main", Source()),))
+
+    heard = []
+    monkeypatch.setattr(uploads, "_tell_stored", lambda result: heard.append(result.written()))
+    ep = SimpleNamespace(name="hands", load=lambda: Hands())
+    monkeypatch.setattr(uploads, "installed", lambda: installed(entries=[ep]))
+    _transcript(places.export, SID2)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export)
+    assert {(s.id, s.outcome, s.why) for s in result.sessions} == {
+        (SID, "refused", "its format failed on it"), (SID2, "added", None)}
+    assert not list((_store() / ".staging").iterdir())
+    text = record_path().read_text()
+    assert "private" not in text and "x.data" not in text
+    assert [s["id"] for s in json.loads(text)["sessions"]] == [SID2]
+    assert heard == [{"claude": [SID2]}]
+
+
 # --- removing --------------------------------------------------------------------------------
 
 def test_removing_a_session_removes_its_files_and_never_a_dir(places):
@@ -583,7 +631,7 @@ def test_removing_a_session_removes_its_files_and_never_a_dir(places):
 
 
 
-def test_a_stored_file_that_cant_be_removed_is_named_and_the_record_follows_the_store(
+def test_a_stored_file_that_cant_be_removed_is_reported_and_the_record_follows_the_store(
         places, monkeypatch, capsys):
     from moxi_sessions.cli import main
     from moxi_sessions.uploads import read_record

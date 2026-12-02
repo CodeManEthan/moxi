@@ -491,10 +491,10 @@ An upload never deletes: a newer copy keeps every stored file it doesn't bring (
 transcript without its subagent folder keeps the stored subagent files), and an OpenCode
 export keeps the stored rows it doesn't bring. Only `moxi sessions uploads remove` removes
 a stored session, files and rows only, never a folder; its rows stay in memory's search
-until `moxi memory reindex`. A stored file it can't remove (another process holds it open
-on Windows) is named, the record is written again from what the store still holds, and
-it exits 1. An archive folder that doesn't answer is named ("not compared
-with ...") and the session stored.
+until `moxi memory reindex`. When a stored file can't be removed (another process holds
+it open on Windows), it says so with the OS's reason but doesn't name the file, writes the
+record again from what the store still holds, and exits 1. An archive folder that doesn't
+answer is named ("not compared with ...") and the session stored.
 
 **Limits.** `uploads.max_file_mib` (2048) is the largest file an upload takes, a zip
 counted packed, refused before it is read. `uploads.max_read_mib` (8192) is the most one

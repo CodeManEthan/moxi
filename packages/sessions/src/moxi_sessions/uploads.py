@@ -924,7 +924,16 @@ def _store_one(group: _Group, elsewhere: _Elsewhere) -> _Outcome:
     staged: dict[str, Path] = {}
     try:
         for role, source in group.files.items():
-            staged[role] = _copy_in(source, staging)
+            try:
+                staged[role] = _copy_in(source, staging)
+            except (PastBudget, *READ_ERRORS):
+                raise
+            except Exception:
+                if isinstance(source, (bytes, bytearray, Member)):
+                    raise
+                # A source an installed format handed back failed: it fails this session
+                # alone, and its own words aren't recorded.
+                return REFUSED, WHY_FORMAT_FAILED, None
         own = None
         for role, path in staged.items():
             why = _check_file(group, role, path)
