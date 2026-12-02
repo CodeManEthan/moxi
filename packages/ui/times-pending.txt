@@ -1,17 +1,1 @@
-packages/ui/src/moxi_ui/cli.py: say(f"shell: running, pid {info.pid}, {report['url']}, since {info.started_at}")
-packages/ui/src/moxi_ui/doctor.py: parts.append(f"last exit {data['last_exit']} at {data.get('last_exit_at')}")
-packages/ui/src/moxi_ui/doctor.py: warns.append(f"crashed at {data['last_crash_at']}"
-packages/ui/src/moxi_ui/gateway/verbs.py: return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp))
-packages/ui/src/moxi_ui/gateway/verbs.py: say(f"{row.get('at', '?')} {row.get('kind', '?')} {detail(row)}".rstrip())
-packages/ui/web/src/gateway-model.ts: const when = last === null ? "" : ` Moxi last answered at ${last.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`;
-packages/ui/web/src/health-model.ts: return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-packages/ui/web/src/phone-model.ts: const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-packages/ui/web/src/phone-model.ts: const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-packages/ui/web/src/phone-model.ts: return Math.round(Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()) / DAY_MS);
-packages/ui/web/src/phone-model.ts: if (Math.abs(off) <= 6) return WEEKDAYS[at.getDay()];
-packages/ui/web/src/phone-model.ts: return `${MONTHS[at.getMonth()]} ${at.getDate()}`;
-packages/ui/web/src/phone-model.ts: return at === null ? "never" : `${dayWord(at, now)} ${clock(at.toISOString())}`;
-packages/ui/web/src/phone-model.ts: return at === null ? "" : clock(at.toISOString());
-packages/ui/web/src/phones.ts: return new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" });
 packages/ui/web/src/phones.ts: ${rows.map((row) => html`<li data-line="row">${stamp(row.at)} <b>${row.kind}</b> <code>${row.detail}</code></li>`)}
-packages/ui/web/src/save-model.ts: return clock(new Date(epochSeconds * 1000).toISOString());
