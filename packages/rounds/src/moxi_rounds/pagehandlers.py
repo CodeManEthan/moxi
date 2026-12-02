@@ -61,7 +61,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import datetime as dt
 import logging
 import os
 import threading
@@ -71,7 +70,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from moxi import aio, modules
+from moxi import aio, modules, times
 
 from . import board, builds, by_name, checking, corrections, folders, index
 from . import listing, log, notices, queue_file, telling
@@ -578,7 +577,7 @@ def _closed_card(name: str, settings) -> board.Part | None:
 # -- the value ---------------------------------------------------------------------------
 
 def _empty(now: str) -> dict:
-    return {"today": dt.date.today().isoformat(), "home": _home(), "read_at": now,
+    return {"today": times.day(now), "home": _home(), "read_at": now,
             "state": "up", "detail": None, "columns": [],
             "waiting": {"questions": [], "parked_questions": [], "decisions": [],
                         "waits": [], "parked": 0},

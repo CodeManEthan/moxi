@@ -13,6 +13,8 @@
 - Upgrades hand unresolved old-format lander failures to the first configured owner once
   without acknowledging them. Queue output selects unresolved sources from the full
   append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
+- Reader-facing times in rounds commands, refusals, connector prose and the page follow
+  the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - A plain check that waits locally now keeps polling every eligible lane it heads, so a
   lane that becomes free can take it. Per-lane stored ownership preserves queue order;
   `--no-wait` no longer bypasses an earlier ticket on a shared eligible lane, ordinary
