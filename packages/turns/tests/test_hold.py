@@ -113,3 +113,52 @@ def test_a_failed_report_under_an_open_hold_is_not_handed_in_again(parent, monke
                                                           by="child")).start()
     assert parent.prompt("hi", "composer").endswith("[child sub failed to report: no field]")
     assert told == []
+
+
+@pytest.mark.parametrize("hold, wait_s, prompt_wait_s", [
+    ("timed", 0.3, 30.0),            # the hold's own wait runs out
+    ("until-report", 10, 0.5),       # the session's prompt bound runs out, in flight
+])
+def test_a_report_placed_as_the_holds_wait_runs_out_still_reaches_the_prompt(
+        parent, monkeypatch, hold, wait_s, prompt_wait_s):
+    parent.prompt_wait_s = prompt_wait_s
+    parent.flight_s = 0.1
+    FIRED.append(Fired("i9", "sub", hold, wait_s=wait_s))
+    ended = parent.invocations.ended
+    placing = threading.Event()
+    prompt_back = threading.Event()
+
+    def slow_ended(invocation, end, reason=None, **kw):
+        if end == "passed":
+            # The report is being placed: the hold's wait runs out in this gap.
+            placing.set()
+            prompt_back.wait(1.0)
+        return ended(invocation, end, reason, **kw)
+
+    monkeypatch.setattr(parent.invocations, "ended", slow_ended)
+
+    def child():
+        while parent.invocations.get("i9") is None:
+            time.sleep(0.01)
+        parent.invocations.accepted("i9")
+        time.sleep(0.1)
+        s = Session(parent.address, parent.session(), endpoint_dir=parent.dir)
+        s.steer("Found: it", report="i9")
+        s.close()
+
+    threading.Thread(target=child, daemon=True).start()
+    context = parent.prompt("hi", "composer")
+    prompt_back.set()
+    assert placing.is_set()
+    assert context == "row text\n\nReport from sub:\nFound: it"
+    assert _until(lambda: parent.invocations.state("i9") == {"state": ENDED,
+                                                            "end": "passed"})
+
+
+def _until(predicate, timeout_s=5.0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
