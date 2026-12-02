@@ -1,0 +1,28 @@
+# The projects module's config schema. The file it governs is CONFIG/projects/config.toml;
+# `moxi config projects` shows every key and `moxi config projects init` writes the file.
+# Every key is read at its use, so an edit takes effect at the next read.
+
+[chat.read]
+type = "list"
+items = "str"
+default = []
+doc = "The project keys whose folders the chat apps may read through the connector's list_files, read_file and search_files, read at each call. Each opens that project's root to every sign-in and key the connector has. Empty opens none."
+read = "use"
+label = "Projects the chat may read"
+line = "Project keys. Each opens its folder to every chat app signed in to the connector."
+
+[chat.blocked]
+type = "table"
+default = {}
+doc = "Per project key, a list of globs the chat may not read in that project, on top of the names blocked in every project. A glob blocks a path when it matches the path or a folder above it: data/ matches only a folder, a leading / anchors it at the root (/build is the top build folder only), a glob with no / matches a name anywhere (*.sqlite), and any other matches the whole path from the root (config/prod.yaml). Case is ignored."
+read = "use"
+label = "Paths the chat may not read, per project"
+line = "Project key to globs: data/ a folder, /build the top one, *.sqlite a name anywhere."
+
+[chat.unblock]
+type = "table"
+default = {}
+doc = "Per project key, a list of the folders blocked in every project that the chat may read in that project: node_modules, __pycache__, site-packages, venv, dist, build or target. Never a dot name, a key name or a secret path."
+read = "use"
+label = "Blocked folders the chat may read, per project"
+line = "Project key to folder names, such as dist or node_modules."

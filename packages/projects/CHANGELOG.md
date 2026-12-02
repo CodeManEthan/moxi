@@ -2,6 +2,17 @@
 
 ## 0.1.5 (unreleased)
 
+- The `connector` extra gives the chat apps three read-only tools, `list_files`,
+  `read_file` and `search_files`, over the projects projects' new config names
+  (`chat.read`, empty by default), with per-project blocked globs (`chat.blocked`) and
+  lifted dependency or build-output folders (`chat.unblock`). Dot names, key names,
+  dependency and build-output folders and secrets' paths are blocked in every project; a
+  file under two projects' roots is read only when neither blocks it. Every text is
+  redacted with secrets' chat sets. projects' first config file, `moxi config projects`,
+  holds the three keys; `moxi connector status` shows a `projects` row with what is
+  served and every block that reaches nothing. The extra needs connector 0.1.2 and its
+  provider interface 5.
+
 - Every time projects shows now follows the core time zone and clock settings:
   `moxi projects show`'s `created` line (`2026-11-08 7:33 PM` or `2026-11-08 19:33`,
   where it printed the stored UTC stamp; `--json` keeps the stamp) and the page's
