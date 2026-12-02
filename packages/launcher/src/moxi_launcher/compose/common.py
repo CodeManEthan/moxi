@@ -309,6 +309,8 @@ class Context:
     fork_of: str | None = None
     relaunched: bool = False
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    stable_prefix: bool = False
+    context_handoff: str | None = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -422,12 +424,19 @@ def identity_block(*, cwd: str, project_key: str | None = None,
     return "\n".join([HEADER, *_labelled(lines)])
 
 
-def launch_lines(*, session_id: str | None, posture: str) -> str:
-    """The launch lines: the session id and the start posture, the values a launch of a
-    seat does not share with the seat's other launches, under `LAUNCH_HEADER`; empty when
-    neither has a value."""
-    lines = _labelled([("session id:", session_id), ("start posture:", posture)])
+def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str) -> str:
+    """The first-turn lines that vary for each launch."""
+    lines = _labelled([("project cwd:", cwd), ("session id:", session_id),
+                       ("start posture:", posture)])
     return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
+
+
+def with_launch_lines(text: str | None, launch: str) -> str | None:
+    """Put per-launch facts after an existing first-turn header."""
+    if text is None or not launch:
+        return text
+    header, separator, rest = text.partition("\n")
+    return f"{header}\n{launch}" + (f"{separator}{rest}" if separator else "")
 
 
 def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
@@ -435,9 +444,7 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
 
 
 def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
-    """A launched session's system prompt text: the identity block, the seat's
-    instructions when there are any, then the launch lines. What changes from one launch
-    of a seat to the next comes last, so a harness's prompt cache can reuse the rest."""
+    """A launched session's stable system prompt text."""
     parts = [block]
     if instructions and instructions.strip():
         parts.append(instructions.strip())
@@ -558,7 +565,8 @@ def write_settings(settings: SettingsFile) -> None:
 
 def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
                handoff_text: str | None = None, posture: str | None = None,
-               relaunched: bool = False, handoff_to: str | None = None) -> str | None:
+               relaunched: bool = False, handoff_to: str | None = None,
+               context_handoff: str | None = None) -> str | None:
     """The text of a launch's first turn, or None when it owes none: the first turn's own
     text (one header line, then the handoff's text and the brief), with the posture line
     second when `posture` is given. The header begins every first turn, so the text is
@@ -567,7 +575,8 @@ def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
 
     text = first.text(by=by, brief=brief, handoff=handoff or None,
                       handoff_text=(handoff_text or "") if handoff else None,
-                      relaunched=relaunched, handoff_to=handoff_to)
+                      relaunched=relaunched, handoff_to=handoff_to,
+                      context_handoff=context_handoff)
     if text is None or not posture:
         return text
     header, _, rest = text.partition("\n")

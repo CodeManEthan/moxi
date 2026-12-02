@@ -1,10 +1,11 @@
 """The idle gate, its gauge and the `timed` entries in `durations.json`.
 
 Each test runs a small package of timed tests in a pytest of its own, in process, against
-a stand-in machine: its clock, `/proc/stat`'s counters, this process's CPU time and the
-load average are the stand-in's, and they move only when the gate pauses or a test burns
-time through it. Nothing waits for real and nothing reads how busy this machine is, but
-the one test under workers, whose line no machine reaches.
+a stand-in machine: its clock, its CPU count, `/proc/stat`'s counters, Windows' system
+times, this process's CPU time, the session job's CPU time and the load average are the
+stand-in's, and they move only when the gate pauses or a test burns time through it.
+Nothing waits for real and nothing reads how busy this machine is, but the one test under
+workers, whose line no machine reaches.
 """
 
 from __future__ import annotations
@@ -28,19 +29,24 @@ class Machine:
 
     `load` gives other work, in CPUs, at a time (seconds since the machine started);
     `advance` spends time at that load, or at the `other` work, this process's `own` CPU
-    time and the `iowait` it is given. The gate's pauses go through it and are kept in
-    `pauses`. With `has_stat` false it has no `/proc/stat`, and with `has_load` false no
-    load average either."""
+    time, the `child` work of processes inside the session's job and the `iowait` it is
+    given. The gate's pauses go through it and are kept in `pauses`. With `has_stat`
+    false it has no `/proc/stat`, with `has_systimes` true it answers `GetSystemTimes`,
+    and with `has_load` false it has no load average. This process is in the jobs named
+    in `jobs`, whose CPU time is its own and its children's."""
 
     def __init__(self, load: Callable[[float], float] = lambda at: 0.0, *, cpus: int = 16,
-                 has_stat: bool = True, has_load: bool = True) -> None:
+                 has_stat: bool = True, has_load: bool = True,
+                 has_systimes: bool = False) -> None:
         self.load = load
         self.cpus = cpus
         self.has_stat = has_stat
         self.has_load = has_load
+        self.has_systimes = has_systimes
         self.started = self.at = 1_800_000_000.0
         self.busy = self.idle = self.iowait = 0
-        self.own_s = 0.0
+        self.own_s = self.child_s = 0.0
+        self.jobs: set[str] = set()
         self.pauses: list[float] = []
         self.ran: list[str] = []
 
@@ -48,13 +54,14 @@ class Machine:
         return self.at - self.started
 
     def advance(self, seconds: float, *, other: float | None = None, own: float = 0.0,
-                iowait: float = 0.0) -> None:
+                child: float = 0.0, iowait: float = 0.0) -> None:
         other = self.load(self.since()) if other is None else other
         ticks = seconds * HZ
-        self.busy += round((other + own) * ticks)
+        self.busy += round((other + own + child) * ticks)
         self.iowait += round(iowait * ticks)
-        self.idle += round((self.cpus - other - own - iowait) * ticks)
+        self.idle += round((self.cpus - other - own - child - iowait) * ticks)
         self.own_s += own * seconds
+        self.child_s += child * seconds
         self.at += seconds
 
     def pause(self, seconds: float) -> None:
@@ -72,6 +79,19 @@ class Machine:
     def load_average(self) -> float | None:
         return self.load(self.since()) if self.has_load else None
 
+    def system_times(self) -> tuple[float, float, float] | None:
+        """Idle, kernel and user seconds, the kernel's including idle, as Windows gives
+        them: all busy time is counted as user's here."""
+        if not self.has_systimes:
+            return None
+        idle_s = (self.idle + self.iowait) / HZ
+        return idle_s, idle_s, self.busy / HZ
+
+    def job_cpu_s(self, name: str) -> float:
+        if name not in self.jobs:
+            raise OSError(f"this process is not in the job {name}")
+        return self.own_s + self.child_s
+
 
 @pytest.fixture
 def machine(monkeypatch) -> Machine:
@@ -80,8 +100,11 @@ def machine(monkeypatch) -> Machine:
     stand_in = Machine()
     monkeypatch.setattr(testing, "_read_proc_stat", lambda: stand_in.stat())
     monkeypatch.setattr(testing, "_load_average", lambda: stand_in.load_average())
+    monkeypatch.setattr(testing, "_system_times", lambda: stand_in.system_times())
+    monkeypatch.setattr(testing, "_job_cpu_s", stand_in.job_cpu_s)
     monkeypatch.setattr(testing, "_own_cpu_s", lambda: stand_in.own_s)
     monkeypatch.setattr(testing, "_ticks_per_s", lambda: HZ)
+    monkeypatch.setattr(testing.os, "cpu_count", lambda: stand_in.cpus)
     monkeypatch.setattr(testing, "_now", lambda: stand_in.at)
     monkeypatch.setattr(testing, "_pause", stand_in.pause)
     # The inner tests reach it by importing it.
@@ -140,6 +163,41 @@ def test_other_work_is_the_busy_rise_less_this_process_per_cpu(monkeypatch):
     assert gauge.other(start, GaugeReading(at=1.0, busy=1_100, total=11_600, cpus=16,
                                            own_s=2.5)) == 0.0
     assert gauge.other(start, start) == 0.0
+
+
+def test_systimes_other_work_is_the_busy_rise_less_the_session_s_own_per_cpu():
+    gauge = Gauge("systimes")
+    start = GaugeReading(at=0.0, busy=100.0, total=1_000.0, cpus=8, own_s=1.0)
+    # One second on 8 CPUs: 8 s of CPU time, 4 s of it busy, 1.5 s of that the session's.
+    end = GaugeReading(at=1.0, busy=104.0, total=1_008.0, cpus=8, own_s=2.5)
+    assert gauge.other(start, end) == pytest.approx(2.5)
+    assert gauge.other(start, GaugeReading(at=1.0, busy=101.0, total=1_008.0, cpus=8,
+                                           own_s=3.0)) == 0.0
+    assert gauge.other(start, start) == 0.0
+    assert gauge.describe(2.5) == "other work 2.50 CPUs"
+
+
+def test_a_systimes_reading_takes_busy_as_kernel_less_idle_plus_user(monkeypatch):
+    monkeypatch.setattr(testing, "_system_times", lambda: (50.0, 70.0, 30.0))
+    monkeypatch.setattr(testing, "_job_cpu_s", lambda name: 4.0 if name == "J" else 0.0)
+    monkeypatch.setattr(testing, "_own_cpu_s", lambda: 1.0)
+    monkeypatch.setattr(testing.os, "cpu_count", lambda: 6)
+    reading = Gauge("systimes", job="J").read()
+    assert (reading.busy, reading.total, reading.cpus, reading.own_s) == (50.0, 100.0, 6, 4.0)
+    assert Gauge("systimes").read().own_s == 1.0
+    monkeypatch.setattr(testing, "_system_times", lambda: None)
+    with pytest.raises(OSError, match="GetSystemTimes"):
+        Gauge("systimes").read()
+
+
+@pytest.mark.parametrize(("has_stat", "has_systimes", "has_load", "kind"), [
+    (True, True, True, "stat"), (False, True, True, "systimes"),
+    (False, False, True, "loadavg"), (False, False, False, "none")])
+def test_the_gauge_found_is_stat_else_systimes_else_loadavg_else_none(
+        machine, has_stat, has_systimes, has_load, kind):
+    machine.has_stat, machine.has_systimes, machine.has_load = has_stat, has_systimes, has_load
+    assert Gauge.find({}).kind == kind
+    assert kind in testing.GAUGES
 
 
 def test_the_load_average_gauge_judges_the_higher_reading():
@@ -386,7 +444,71 @@ def test_with_neither_gauge_a_timed_test_is_not_measured(gated, machine):
     assert data["gate"]["gauge"] == "none" and data["gate"]["first_sample"] is None
 
 
-# --- durations.json and timed_reading --------------------------------------------------
+# --- the Windows gauge ------------------------------------------------------------------
+
+CHILDREN = """
+import pytest
+import fake_machine
+
+@pytest.mark.timed
+def test_with_children():
+    # Three CPUs of work by processes the session started, which ended inside its job.
+    fake_machine.advance(1.0, other=0.5, own=0.5, child=3.0)
+"""
+
+
+@pytest.fixture
+def on_windows(machine):
+    machine.has_stat = machine.has_load = False
+    machine.has_systimes = True
+    return machine
+
+
+def test_the_session_job_s_children_are_its_own_work_on_systimes(gated, on_windows,
+                                                                monkeypatch):
+    on_windows.jobs.add("Local\\moxi-dev-timed-1-1")
+    monkeypatch.setenv(testing.TIMED_JOB_ENV, "Local\\moxi-dev-timed-1-1")
+    result, data = gated(CHILDREN)
+    result.assert_outcomes(passed=1)
+    entry = timed(data)["test_with_children"]
+    assert entry["outcome"] == "passed" and entry["gauge"] == "systimes"
+    # The window: the gate's half-second sample, then the test's second.
+    assert entry["other"] == pytest.approx(0.5 / 1.5, abs=0.01)
+    assert data["gate"]["gauge"] == "systimes"
+    assert on_windows.pauses == [testing.GATE_SAMPLE_S]
+
+
+def test_with_no_job_named_a_child_s_work_is_other_work(gated, on_windows):
+    result, data = gated(CHILDREN)
+    result.assert_outcomes(skipped=1)
+    entry = timed(data)["test_with_children"]
+    assert entry["outcome"] == "not measured" and entry["gauge"] == "systimes"
+    assert entry["other"] == pytest.approx(3.5 / 1.5, abs=0.01)
+
+
+@pytest.mark.parametrize("cpus", [6, 12])
+def test_a_systimes_run_uses_the_stand_in_machine_s_cpu_count(
+        gated, on_windows, monkeypatch, cpus):
+    on_windows.cpus = cpus
+    on_windows.jobs.add("Local\\moxi-dev-timed-1-1")
+    monkeypatch.setenv(testing.TIMED_JOB_ENV, "Local\\moxi-dev-timed-1-1")
+    result, data = gated(CHILDREN)
+    result.assert_outcomes(passed=1)
+    entry = timed(data)["test_with_children"]
+    assert entry["outcome"] == "passed" and entry["gauge"] == "systimes"
+    assert entry["other"] == pytest.approx(0.5 / 1.5, abs=0.01)
+
+
+def test_a_named_job_this_process_is_not_in_stops_the_run_at_once(pytester, on_windows,
+                                                                  monkeypatch):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_children=CHILDREN)
+    monkeypatch.setenv(testing.IDLE_ENV, f"2@{on_windows.at + 300}")
+    monkeypatch.setenv(testing.TIMED_JOB_ENV, "Local\\moxi-dev-timed-1-1")
+    result = pytester.runpytest("-p", "no:cacheprovider")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR
+    assert f"{testing.TIMED_JOB_ENV}=Local\\moxi-dev-timed-1-1" in result.stderr.str()
+    assert on_windows.pauses == [] and on_windows.child_s == 0.0
 
 REPORTED = """
 import pytest

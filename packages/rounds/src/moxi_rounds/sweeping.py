@@ -74,7 +74,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from moxi import exit as exits
-from moxi import files
+from moxi import files, times
 
 from . import builds, checking, folders, log, paths, places, removal
 from . import settings as own
@@ -545,7 +545,7 @@ def _busy(found: removal.Proven, settings) -> removal.Kept | None:
         return removal.Kept(found.place, "E", f"its marker's time {marker.at!r} can't be "
                             "read")
     if written > since:
-        return removal.Kept(found.place, "E", f"its marker was written at {marker.at}, "
+        return removal.Kept(found.place, "E", f"its marker was written at {times.moment(marker.at)}, "
                             f"{within}")
     changed = _changed_since(found.place, since)
     if changed is not None:

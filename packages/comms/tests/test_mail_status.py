@@ -262,4 +262,4 @@ def test_the_text_form_names_each_why_and_each_harness():
         "a director's ask",
         f"  msg 8 from peer@proj-a, delivered {mail_status.when(now - 60, now)}: "
         "a peer's ask"]
-    assert mail_status.when(now - 3 * 3600, now).endswith("UTC, 3h 0m ago")
+    assert mail_status.when(now - 3 * 3600, now).endswith(", 3h 0m ago")

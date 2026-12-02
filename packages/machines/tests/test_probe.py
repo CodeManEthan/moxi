@@ -1,0 +1,197 @@
+"""The check and the ssh session: the words of a session, why one failed, each shell's
+answer read, the bound, and machines asked in parallel. A stand-in ssh answers."""
+
+from __future__ import annotations
+
+import sys
+import time
+
+import pytest
+
+from machines_kit import FakeSsh, cmd, linux, macos, powershell, write_record
+from moxi_machines import api, probe, record
+
+
+def machine(name="box-a", **table) -> record.Machine:
+    return record.machine(None, name, {"os": "linux", **table})
+
+
+# --- ssh_argv, unreached, client_found ----------------------------------------------------
+
+def test_ssh_argv_is_the_session_words_with_options_before_the_host():
+    box = machine(host="tester@box-a.example", ssh=["ssh", "-p", "2222"],
+                  connect_timeout_s=2.5)
+    assert api.ssh_argv(box, "uname -s") == [
+        "ssh", "-p", "2222", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+        "-o", "ControlMaster=no", "-o", "ControlPath=none", "tester@box-a.example",
+        "uname -s"]
+    with_options = api.ssh_argv(box, "x", options=("ServerAliveInterval=15",
+                                                    "ServerAliveCountMax=4"))
+    assert with_options[-6:] == ["-o", "ServerAliveInterval=15", "-o",
+                                 "ServerAliveCountMax=4", "tester@box-a.example", "x"]
+
+
+def test_ssh_argv_takes_a_connect_timeout_below_a_second_as_one():
+    assert "ConnectTimeout=1" in api.ssh_argv(machine(connect_timeout_s=0.2), "x")
+
+
+def test_a_windows_client_path_is_kept_whole():
+    client = "C:\\Program Files\\OpenSSH\\ssh.exe"
+    assert api.ssh_argv(machine(ssh=[client]), "x")[0] == client
+
+
+def test_a_machine_not_reached_from_here_has_no_session():
+    lab = machine("lab-pc", reach="none")
+    with pytest.raises(ValueError, match="reach none"):
+        api.ssh_argv(lab, "x")
+    with pytest.raises(ValueError):
+        api.unreached(lab, stderr="x")
+    assert api.client_found(lab) is False
+
+
+def test_client_found_looks_on_path_and_at_a_file(tmp_path):
+    assert api.client_found(machine(ssh=[sys.executable]))
+    assert not api.client_found(machine(ssh=[str(tmp_path / "no-such-ssh")]))
+    assert not api.client_found(machine(ssh=["no-such-ssh-client-here"]))
+
+
+def test_unreached_reads_each_failure():
+    box = machine(host="tester@box-a.example")
+    started = api.unreached(box, error=FileNotFoundError(2, "No such file"))
+    assert started.reason.startswith("no ssh client here: 'ssh' could not start")
+    assert "moxi machines set box-a --ssh <the client's path>" in started.fix
+    key = api.unreached(box, stderr="tester@box-a.example: Permission denied (publickey).\n")
+    assert key.reason.startswith("ssh refused the key: tester@box-a.example: Permission")
+    assert "ssh agent" in key.fix and "SSH_AUTH_SOCK" in key.fix
+    hostkey = api.unreached(box, stderr="Host key verification failed.\r\n")
+    assert hostkey.fix == ("this machine has never accepted its host key: run ssh "
+                           "tester@box-a.example once by hand and accept it")
+    other = api.unreached(box, stderr="Warning: something\nssh: connect to host box-a "
+                                      "port 22: Connection refused\n")
+    assert other.reason == ("ssh could not reach tester@box-a.example: Warning: something "
+                            "ssh: connect to host box-a port 22: Connection refused")
+    assert other.fix == ("check that ssh tester@box-a.example works here with no prompt, "
+                         "or moxi machines set box-a --host <host>")
+
+
+# --- check -----------------------------------------------------------------------------
+
+def checked(tmp_path, answer, **table):
+    fake = FakeSsh(tmp_path, {"box-a": answer})
+    box = machine(ssh=fake.words, **table)
+    return box, api.check(box), fake
+
+
+def test_a_linux_machine_answers_with_its_system_shell_and_moxi(tmp_path):
+    box, found, fake = checked(tmp_path, linux("0.1.12"))
+    assert (found.asked, found.answered, found.ok) == (True, True, True)
+    assert (found.seen_os, found.seen_shell, found.moxi_version) == ("linux", "posix",
+                                                                    "0.1.12")
+    assert found.differs == () and found.reason is None and found.duration_s >= 0
+    commands = [call[-1] for call in fake.calls()]
+    assert commands == [probe.SHELL_PROBE, "uname -s", "moxi --version"]
+    assert fake.calls()[0][:8] == ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                                   "-o", "ControlMaster=no", "-o"]
+    assert probe.line(box, found).startswith("box-a: answers in ")
+    assert probe.line(box, found).endswith(": Linux, posix shell, moxi 0.1.12")
+
+
+def test_powershell_is_read_and_asks_no_uname(tmp_path):
+    box, found, fake = checked(tmp_path, powershell(), os="windows", shell="powershell")
+    assert (found.seen_os, found.seen_shell, found.ok) == ("windows", "powershell", True)
+    assert found.moxi_version is None
+    assert found.moxi_reason.startswith("no Moxi at 'moxi': moxi : The term 'moxi' is not")
+    assert [call[-1] for call in fake.calls()] == [probe.SHELL_PROBE, "moxi --version"]
+    assert "Windows, PowerShell, no Moxi at 'moxi'" in probe.line(box, found)
+
+
+def test_cmd_is_read(tmp_path):
+    _, found, _ = checked(tmp_path, cmd("0.2.0"), os="windows")
+    assert (found.seen_os, found.seen_shell, found.moxi_version, found.ok) == (
+        "windows", "cmd", "0.2.0", True)
+
+
+def test_fish_reads_as_posix(tmp_path):
+    _, found, _ = checked(tmp_path, {"shell": "fish", "system": "Darwin", "moxi": None},
+                          os="macos")
+    assert (found.seen_os, found.seen_shell, found.ok) == ("macos", "posix", True)
+    assert found.moxi_reason == "no Moxi at 'moxi': fish: Unknown command: moxi"
+
+
+def test_a_posix_shell_on_windows_reads_as_windows(tmp_path):
+    answer = {"shell": "posix", "system": "MINGW64_NT-10.0-19045", "moxi": None}
+    _, found, _ = checked(tmp_path, answer, os="windows", shell="posix")
+    assert (found.seen_os, found.seen_shell, found.ok) == ("windows", "posix", True)
+
+
+def test_a_different_system_or_shell_fails_and_no_moxi_does_not(tmp_path):
+    box, found, _ = checked(tmp_path, linux(None), os="macos")
+    assert found.answered and not found.ok
+    assert found.differs == (("os", "linux", "macos"),)
+    assert probe.line(box, found).endswith(
+        "but differs from the record: its system is linux, the record says macos; fix: "
+        "moxi machines set box-a --os linux")
+    win, found, _ = checked(tmp_path, powershell(), os="windows")
+    assert found.differs == (("shell", "powershell", "cmd"),)
+    assert probe.line(win, found).endswith("fix: moxi machines set box-a --shell powershell")
+
+
+@pytest.mark.parametrize("fail, start, fix", [
+    ("key", "ssh refused the key: tester@box-a: Permission denied", "ssh agent"),
+    ("hostkey", "ssh refused the host: Host key verification failed.",
+     "run ssh box-a once by hand"),
+    ("connect", "ssh could not reach box-a: ssh: connect to host box-a port 22",
+     "moxi machines set box-a --host <host>"),
+])
+def test_each_ssh_failure_is_a_machine_that_does_not_answer(tmp_path, fail, start, fix):
+    box, found, fake = checked(tmp_path, {"fail": fail})
+    assert (found.asked, found.answered, found.ok) == (True, False, False)
+    assert found.reason.startswith(start) and fix in found.fix
+    assert len(fake.calls()) == 1
+    assert probe.line(box, found).startswith(f"box-a: doesn't answer: {start}")
+
+
+def test_a_client_that_will_not_start_does_not_answer(tmp_path):
+    box = machine(ssh=[str(tmp_path / "no-such-ssh")])
+    found = api.check(box)
+    assert not found.answered and found.reason.startswith("no ssh client here")
+    assert "moxi machines set box-a --ssh" in found.fix
+
+
+def test_the_bound_ends_a_hung_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe, "END_AFTER_S", 0.5)
+    started = time.monotonic()
+    _, found, _ = checked(tmp_path, {"hang": True}, connect_timeout_s=0.2)
+    assert time.monotonic() - started < 20
+    assert not found.answered and found.reason == "no answer in 0.7 s"
+    assert "moxi machines set box-a --host" in found.fix
+
+
+def test_a_machine_not_reached_from_here_is_not_asked_and_passes():
+    lab = machine("lab-pc", reach="none", os="windows")
+    found = api.check(lab)
+    assert (found.asked, found.answered, found.ok) == (False, False, True)
+    assert probe.line(lab, found) == "lab-pc: not reached from here (reach none); not asked"
+
+
+def test_machines_are_asked_in_parallel_in_the_order_given(tmp_path, monkeypatch):
+    monkeypatch.setattr(probe, "END_AFTER_S", 1)
+    fake = FakeSsh(tmp_path, {"box-a": {"hang": True}, "box-b": {"hang": True},
+                              "box-c": linux()})
+    boxes = [machine(name, ssh=fake.words, connect_timeout_s=0.5)
+             for name in ("box-a", "box-b", "box-c")]
+    started = time.monotonic()
+    found = probe.check_many(boxes)
+    took = time.monotonic() - started
+    assert [f.name for f in found] == ["box-a", "box-b", "box-c"]
+    assert [f.answered for f in found] == [False, False, True]
+    # Two hung sessions of 1.5 s each, asked one after the other, would take 3 s or more.
+    assert took < 2.9
+
+
+def test_check_writes_nothing(tmp_path):
+    fake = FakeSsh(tmp_path, {"box-a": macos()})
+    path = write_record(f'[machines.box-a]\nos = "linux"\n{fake.toml()}')
+    before = path.read_bytes()
+    found = api.check(api.machine("box-a"))
+    assert not found.ok and path.read_bytes() == before

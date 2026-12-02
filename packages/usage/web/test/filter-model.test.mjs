@@ -5,6 +5,8 @@ import {
   allTimePath, chartPath, chartTermsPath, customRange, figuresPath, filtered, filterLine, heatPath, heldState, holdState,
   modelsPath, modelsSectionPath, placesPath, placesSectionPath, START, stateKeys, tilde, watchState,
 } from "../src/filter-model.ts";
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 const TODAY = "2026-11-08";
 const state = (extra = {}) => ({ ...START, ...extra });
@@ -109,7 +111,7 @@ test("a section is read under the range and every filter, its own among them", (
 
 test("the Range menu: four presets with their figures, the two days, then all time", () => {
   const figures = report([day(TODAY, 19.54), day("2026-11-05", 3), day("2026-10-20", 5), day("2026-09-01", 7)]);
-  const line = filterLine(facts({ figures }));
+  const line = filterLine(facts({ figures }), UTC);
   assert.deepEqual([line.range.label, line.range.value, line.range.set], ["Range", "last 30 days", false]);
   assert.deepEqual(line.range.items.map((item) => [item.label, item.figure, item.picked, item.ruled]), [
     ["Today", "$19.54", false, false], ["Last 7 days", "$22.54", false, false],
@@ -119,33 +121,33 @@ test("the Range menu: four presets with their figures, the two days, then all ti
     { range: { kind: "today" } }, { range: { kind: "7d" } }, { range: { kind: "30d" } }, { range: { kind: "90d" } },
     null, { range: { kind: "all" } }]);
   const month = { ...day("2026-01", 40) };
-  const all = filterLine(facts({ state: state({ range: { kind: "all" } }), figures, allTime: report([month]) }));
+  const all = filterLine(facts({ state: state({ range: { kind: "all" } }), figures, allTime: report([month]) }), UTC);
   assert.deepEqual([all.range.value, all.range.set], ["all time", true]);
   assert.deepEqual(all.range.items.at(-1), { key: "all", label: "All time", figure: "$40.00", picked: true, ruled: false, several: false,
                                              patch: { range: { kind: "all" } } });
   // Until its report answers a figure is absent.
-  assert.deepEqual(filterLine(facts()).range.items.map((item) => item.figure), [null, null, null, null, null, null]);
+  assert.deepEqual(filterLine(facts(), UTC).range.items.map((item) => item.figure), [null, null, null, null, null, null]);
 });
 
 test("the two days open on the range in force and make a range only in order", () => {
-  assert.deepEqual(filterLine(facts()).custom, { from: "From", to: "to", act: "Set", since: "2026-10-10", until: TODAY });
-  const all = filterLine(facts({ state: state({ range: { kind: "all" } }) }));
+  assert.deepEqual(filterLine(facts(), UTC).custom, { from: "From", to: "to", act: "Set", since: "2026-10-10", until: TODAY });
+  const all = filterLine(facts({ state: state({ range: { kind: "all" } }) }), UTC);
   assert.deepEqual([all.custom.since, all.custom.until], ["2026-10-10", TODAY]);
   assert.deepEqual(customRange("2026-10-01", "2026-10-03"), { kind: "custom", since: "2026-10-01", until: "2026-10-03" });
   assert.deepEqual(customRange("2026-10-03", "2026-10-03"), { kind: "custom", since: "2026-10-03", until: "2026-10-03" });
   assert.equal(customRange("2026-10-04", "2026-10-03"), null);
   assert.equal(customRange("", "2026-10-03"), null);
-  const custom = filterLine(facts({ state: state({ range: { kind: "custom", since: "2026-10-01", until: "2026-10-03" } }) }));
+  const custom = filterLine(facts({ state: state({ range: { kind: "custom", since: "2026-10-01", until: "2026-10-03" } }) }), UTC);
   assert.deepEqual([custom.range.value, custom.range.set], ["Oct 1 to Oct 3", true]);
   assert.equal(custom.range.items[4].picked, true);
 });
 
 test("Project lists the range's projects after All projects, and is absent until they are read", () => {
-  assert.equal(filterLine(facts()).place, null);
+  assert.equal(filterLine(facts(), UTC).place, null);
   const places = report([{ ...sums(), project: "proj-a", cwd: "/work/proj-a", models: [] },
                          { ...sums(), project: null, cwd: "/work/loose", models: [] },
                          { ...sums(), project: "proj-b", cwd: "/work/proj-b", models: [] }], { home: "/work" });
-  const line = filterLine(facts({ places }));
+  const line = filterLine(facts({ places }), UTC);
   assert.deepEqual([line.place.label, line.place.value, line.place.set], ["Project", "All projects", false]);
   assert.deepEqual(labels(line.place), ["All projects", "proj-a", "proj-b"]);
   assert.deepEqual(line.place.items[1].patch, { projects: ["proj-a"], paths: [] });
@@ -153,12 +155,12 @@ test("Project lists the range's projects after All projects, and is absent until
                                           patch: { projects: [], paths: [] } });
   // One that is set leads the list when the range no longer holds it, and shows before the list
   // answers; the button counts it.
-  const set = filterLine(facts({ state: state({ projects: ["proj-c"] }), places }));
+  const set = filterLine(facts({ state: state({ projects: ["proj-c"] }), places }), UTC);
   assert.deepEqual([set.place.value, set.place.set, labels(set.place)], ["1 project", true, ["All projects", "proj-c", "proj-a", "proj-b"]]);
   assert.deepEqual(set.place.items.map((item) => item.picked), [false, true, false, false]);
-  assert.deepEqual(labels(filterLine(facts({ state: state({ projects: ["proj-c"] }) })).place), ["All projects", "proj-c"]);
+  assert.deepEqual(labels(filterLine(facts({ state: state({ projects: ["proj-c"] }) }), UTC).place), ["All projects", "proj-c"]);
   // A folder set while the filter is by project: the folder is what it says, the projects stay to pick.
-  const folder = filterLine(facts({ state: state({ paths: ["/work/loose"] }), places }));
+  const folder = filterLine(facts({ state: state({ paths: ["/work/loose"] }), places }), UTC);
   assert.deepEqual([folder.place.label, folder.place.value, labels(folder.place)],
                    ["Project", "1 folder", ["All projects", "~/loose", "proj-a", "proj-b"]]);
   assert.deepEqual(folder.place.items[2].patch, { projects: ["proj-a"], paths: [] });
@@ -168,11 +170,11 @@ test("without projects the filter is Folder, each folder written whole from the 
   const places = report([{ ...sums(), project: null, cwd: "/home/alice/code/proj-a", models: [] },
                          { ...sums(), project: null, cwd: "/srv/proj-b", models: [] },
                          { ...sums(), project: null, cwd: null, models: [] }], { home: "/home/alice" });
-  const line = filterLine(facts({ places, folders: true }));
+  const line = filterLine(facts({ places, folders: true }), UTC);
   assert.deepEqual([line.place.label, line.place.value], ["Folder", "All folders"]);
   assert.deepEqual(labels(line.place), ["All folders", "~/code/proj-a", "/srv/proj-b"]);
   assert.deepEqual(line.place.items[1].patch, { paths: ["/home/alice/code/proj-a"], projects: [] });
-  const set = filterLine(facts({ state: state({ paths: ["/srv/proj-b"] }), places, folders: true }));
+  const set = filterLine(facts({ state: state({ paths: ["/srv/proj-b"] }), places, folders: true }), UTC);
   assert.deepEqual([set.place.value, set.place.set], ["1 folder", true]);
   assert.equal(tilde("/home/alice", "/home/alice/"), "~");
   assert.equal(tilde("/home/alicia/x", "/home/alice"), "/home/alicia/x");
@@ -181,33 +183,33 @@ test("without projects the filter is Folder, each folder written whole from the 
 
 test("Harness and Model show only with more than one to choose, or when one is set", () => {
   const models = (...ids) => report(ids.map((model) => ({ ...sums(), model, provenance: [] })));
-  const one = filterLine(facts({ lanes: [lane("claude", 3), lane("codex", 0)], models: models("m-a", null) }));
+  const one = filterLine(facts({ lanes: [lane("claude", 3), lane("codex", 0)], models: models("m-a", null) }), UTC);
   assert.deepEqual([one.harness, one.model], [null, null]);
-  const two = filterLine(facts({ lanes: [lane("codex", 2), lane("claude", 3), lane("opencode", 0)], models: models("m-a", "m-b") }));
+  const two = filterLine(facts({ lanes: [lane("codex", 2), lane("claude", 3), lane("opencode", 0)], models: models("m-a", "m-b") }), UTC);
   assert.deepEqual([two.harness.label, two.harness.value, two.harness.set, labels(two.harness)],
                    ["Harness", "all", false, ["all", "Claude", "Codex"]]);
   assert.deepEqual(two.harness.items[2].patch, { harness: "codex" });
   assert.deepEqual([two.model.label, two.model.value, labels(two.model)], ["Model", "all", ["all", "m-a", "m-b"]]);
   assert.deepEqual(two.model.items[1].patch, { model: "m-a" });
   const set = filterLine(facts({ state: state({ harness: "claude", model: "m-z" }), lanes: [lane("claude", 3)],
-                                 models: models("m-a") }));
+                                 models: models("m-a") }), UTC);
   assert.deepEqual([set.harness.value, set.harness.set, labels(set.harness)], ["Claude", true, ["all", "Claude"]]);
   assert.deepEqual([set.model.value, set.model.set, labels(set.model)], ["m-z", true, ["all", "m-z", "m-a"]]);
   // Set before the status or the models have answered.
-  const early = filterLine(facts({ state: state({ harness: "codex" }) }));
+  const early = filterLine(facts({ state: state({ harness: "codex" }) }), UTC);
   assert.deepEqual([labels(early.harness), early.model], [["all", "Codex"], null]);
 });
 
 test("Cost / Tokens says which one the chart shows", () => {
-  assert.deepEqual(filterLine(facts()).measures, [{ key: "cost", label: "Cost", picked: true },
+  assert.deepEqual(filterLine(facts(), UTC).measures, [{ key: "cost", label: "Cost", picked: true },
                                                   { key: "tokens", label: "Tokens", picked: false }]);
-  assert.deepEqual(filterLine(facts({ state: state({ measure: "tokens" }) })).measures.map((m) => m.picked), [false, true]);
+  assert.deepEqual(filterLine(facts({ state: state({ measure: "tokens" }) }), UTC).measures.map((m) => m.picked), [false, true]);
 });
 
 test("By class / By model says what the chart by cost is stacked by, and is off under Tokens", () => {
-  assert.deepEqual(filterLine(facts()).splits, [{ key: "class", label: "By class", picked: true, off: null },
+  assert.deepEqual(filterLine(facts(), UTC).splits, [{ key: "class", label: "By class", picked: true, off: null },
                                                 { key: "model", label: "By model", picked: false, off: null }]);
-  const tokens = filterLine(facts({ state: state({ measure: "tokens", split: "model" }) })).splits;
+  const tokens = filterLine(facts({ state: state({ measure: "tokens", split: "model" }) }), UTC).splits;
   assert.deepEqual(tokens.map((split) => [split.picked, split.off]),
                    [[false, "Token mode always splits by class"], [true, "Token mode always splits by class"]]);
 });
@@ -219,7 +221,7 @@ test("no read and no line throws while no day is held", () => {
   assert.deepEqual(stateKeys(filteredState, "", ["since", "until"]), [["model", "m-a"]]);
   assert.equal(chartPath(state(), ""), "api/daily?by=day&since=&until=");
   assert.equal(figuresPath(filteredState, ""), "api/daily?since=&until=&model=m-a");
-  const line = filterLine(facts({ today: "", figures: report([day(TODAY, 2)], { today: "" }) }));
+  const line = filterLine(facts({ today: "", figures: report([day(TODAY, 2)], { today: "" }) }), UTC);
   assert.deepEqual(line.range.items.map((item) => item.figure), [null, null, null, null, null, null]);
   assert.deepEqual([line.custom.since, line.custom.until], ["", ""]);
 });
@@ -228,19 +230,19 @@ test("Project picks several: each entry adds itself or takes itself away, and th
   const places = report([{ ...sums(), project: "proj-a", cwd: "/work/proj-a", models: [] },
                          { ...sums(), project: "proj-b", cwd: "/work/proj-b", models: [] },
                          { ...sums(), project: "proj-c", cwd: "/work/proj-c", models: [] }], { home: "/work" });
-  const none = filterLine(facts({ places }));
+  const none = filterLine(facts({ places }), UTC);
   assert.deepEqual(none.place.items.map((item) => item.several), [false, true, true, true]);
   assert.deepEqual(none.place.items[1].patch, { projects: ["proj-a"], paths: [] });
-  const one = filterLine(facts({ state: state({ projects: ["proj-a"] }), places }));
+  const one = filterLine(facts({ state: state({ projects: ["proj-a"] }), places }), UTC);
   assert.deepEqual(one.place.items[2].patch, { projects: ["proj-a", "proj-b"], paths: [] });
-  const two = filterLine(facts({ state: state({ projects: ["proj-a", "proj-b"] }), places }));
+  const two = filterLine(facts({ state: state({ projects: ["proj-a", "proj-b"] }), places }), UTC);
   assert.deepEqual([two.place.value, two.place.set], ["2 projects", true]);
   assert.deepEqual(two.place.items.map((item) => item.picked), [false, true, true, false]);
   assert.deepEqual(two.place.items[1].patch, { projects: ["proj-b"], paths: [] });
   assert.deepEqual(two.place.items[0].patch, { projects: [], paths: [] });
   assert.deepEqual(stateKeys(state({ range: { kind: "all" }, projects: ["proj-a", "proj-b"] }), TODAY),
                    [["project", "proj-a\nproj-b"]]);
-  const paths = filterLine(facts({ state: state({ paths: ["/work/proj-a", "/srv/x"] }), places, folders: true }));
+  const paths = filterLine(facts({ state: state({ paths: ["/work/proj-a", "/srv/x"] }), places, folders: true }), UTC);
   assert.deepEqual([paths.place.label, paths.place.value], ["Folder", "2 folders"]);
   assert.deepEqual(stateKeys(state({ range: { kind: "all" }, paths: ["/work/proj-a", "/srv/x"] }), TODAY),
                    [["folder", "/work/proj-a\n/srv/x"]]);

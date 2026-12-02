@@ -116,7 +116,10 @@ launch takes out.
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
 word after `muse`; `moxi launcher run --harness muse --target headless --brief-file
 BRIEF` runs `muse exec` with its first turn in a run file, passed with `--prompt-file`.
-A slot launch is refused (`no-mode`) for now. On Windows, where `muse` is the batch file
+A slot launch passes `--trust-workspace` for that run, so Muse's workspace-trust screen
+does not hold the slot or write a saved trust choice. Terminal and headless launches keep
+the `trust_cwd` row as your choice; a slot launch explicitly given `--no-trust-cwd` is
+refused. On Windows, where `muse` is the batch file
 `muse.cmd`, a terminal launch with a brief is refused (`batch-prompt`): launch it
 headless, or in the terminal without a brief. Muse has no folder flag: it works in the
 folder it starts in. `META_API_KEY` is taken out of every Muse launch's environment and
@@ -188,7 +191,8 @@ launch passes Claude Code a settings file of its own, `<request id>.settings.jso
 its run files, holding `skipDangerousModePermissionPrompt: true` for that launch only; a
 `--settings` you pass is read (never changed) and merged into it, so the session gets one.
 A Codex launch settles its folder's trust on its own command line (below), so Codex's
-trust screen does not show.
+trust screen does not show. A Muse slot launch likewise passes its per-run workspace
+trust flag, so Muse's trust screen does not show and no saved trust choice is written.
 
 Three more Claude Code screens are on the watch with no setting, and the launcher never
 answers them: the first-run theme picker and the welcome screen ("Security notes ... Press
@@ -465,6 +469,16 @@ row it composes (`--permission-mode` or `--allowed-tools` on Claude Code). A chi
 owes a report always has `command:moxi turns report` added to its list, so a limit never
 stops it reporting.
 
+### Run limits
+
+A child preset may set `run_limit_s`, the most seconds one turn may run, and
+`run_limit_calls`, the most tool calls one turn may make. Each defaults to 0, which means
+no limit of that kind. The launcher stamps either nonzero limit for turns' run-limit
+guard; after the bound, the guard refuses further calls and tells the child to finish.
+Each new turn starts both counts again. A reporting child may still run its listed
+`moxi turns report` command after the bound. Run limits need turns and currently run on
+Claude Code; a nonzero limit on another harness is refused `not-yet`.
+
 ### Child presets
 
 A child preset is a saved setup for a session another session launches: what it starts
@@ -727,11 +741,12 @@ slot launch (slots installed, and its `supported()` says so; false on native Win
 
 Interface 4 is for a caller that runs its own headless agents. A `LaunchRequest` takes
 `stamps`, under the same rule as a fork's; the launch's values keep them.
-`continue_headless(session_id, text, request_id=None, by=None)` resumes a headless
+`continue_headless(session_id, text, request_id=None, by=None, wall_clock_s=None)` resumes a headless
 session with `text` as its prompt: a replay of its stored row, so it keeps that launch's
 values and stamps and reads no preset or `[defaults]`, under a request id of its own,
 which is the resume's idempotency key. `by` names who launches it, as a request's
-`actor` does; left out, it is the caller's identity. It is refused `not-headless` for a launch that didn't run
+`actor` does; left out, it is the caller's identity. `wall_clock_s` records the bound a
+caller enforces on this run. It is refused `not-headless` for a launch that didn't run
 headless, and `live` while the session still runs. `run_log(request_id)` is the path of a
 launch's run log, where a headless launch's output goes. `end_headless(request_id)` ends a
 running headless launch's whole process tree on every system, TERM first and KILL to what
@@ -740,6 +755,17 @@ names another process, which is left alone) or `failed`. Two reads that start no
 come with it: `child_env(request, composition)`, the whole environment the launch's
 harness would get, and `settable_rows(harness)`, every row a request may type or leave
 out, from the shipped catalogs.
+
+Interface 5 adds bounded headless conversation reuse. `LaunchRequest.reuse` takes
+`Reuse(session_id, "fork")` or `Reuse(session_id, "resume")` for Claude Code. The
+launcher resolves the request as a fresh launch, then takes only the named conversation.
+`reuse_mismatch(request, parent_request_id)` lists the non-job rows that differ from the
+parent; `launch`, `check`, and `preview` refuse reuse before writing a row when that list
+is not empty. A reused request must also set `stable_prefix = true`, and its parent row
+must record the same value. `launch_env(row)` reconstructs the environment recorded by a
+launch, and `session_roots(row)` gives that Claude launch's transcript root. Interface 5
+also lets `fork` launch headless with a brief or brief file, hand-off destination, usage
+warning, and wall-clock bound.
 
 ## Handoffs
 
@@ -1008,7 +1034,13 @@ goes on as it was. Claude Code gets `--resume PARENT --fork-session` beside the 
 the launcher mints. Codex needs turns' Codex host, which forks the thread with `--fork
 THREAD_ID` from moxi-turns 0.2.6 on; with an older turns the fork is refused `not-yet`,
 naming the version it needs. The fork runs in this terminal (`--target terminal`, the
-default) or a slot (`--target slot`, `--slot N` for one, else the lowest free one).
+default), a slot (`--target slot`, `--slot N` for one, else the lowest free one), or
+headless (`--target headless`). A headless Claude fork may take `--brief` or
+`--brief-file`, `--handoff-to`, `--warn-at`, and `--wall-clock-s`. It uses the prompt
+layout recorded by its parent. If the parent used
+`--exclude-dynamic-system-prompt-sections`, the fork keeps that flag and puts its cwd,
+session id, and posture in the first turn instead of the appended system prompt. If the
+parent did not use it, the fork keeps the older layout.
 
 What the fork takes from the launch it copies is each catalog row's fork class. Every row
 of the shipped catalogs carries one, and a row without one fails the catalog check:
@@ -1460,6 +1492,22 @@ row and says its first line is `state: left`, `state: blocked: <why>`, or `state
 completed turn, while an ordinary nonzero exit fails. Three unasked hand-offs in a row
 fail `hand-off-loop`. A continuation is a fresh launch with the original brief, the last
 run's hand-off when it wrote one, a new destination, and no declaration.
+
+Every queued Claude run asks usage for its `2x` context warning. When that warning
+arrives, the run is told to finish a safe unit, write `state: left`, and return. The tick
+counts the hand-off as verified only when usage interface 8 reports that the warning
+fired between the launch row's start and end. `queue.context_handoffs` (1 to 20, default
+3) caps verified context hand-offs across the job; the hand-off that reaches the cap
+fails the job `context-handoff-loop`. An unverified `state: left` keeps the existing
+three-in-a-row `hand-off-loop` behavior.
+
+Before a queued Claude launch adds `--exclude-dynamic-system-prompt-sections`, the
+launcher reads that installed `claude` executable's `--help`. It caches the answer per
+tick process for that binary, but only from a read that exits 0 with output. If the read
+fails (no command, an error, a timeout, a nonzero exit or no output), the next request
+tries again. The launch row records `stable_prefix = true` when the flag is present and
+`false` when it is absent. Without the flag, the run still starts fresh, with no flag,
+but it cannot serve as or reuse a queue base, fork, or chain.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
@@ -2018,7 +2066,7 @@ and the `launcher section` row says so.
 | `moxi launcher exits [--limit N] [--before TIME] [--json]` | the exit log, newest first |
 | `moxi launcher sessions [--limit N] [--before TIME] [--json]` | past launches, and which can be resumed |
 | `moxi launcher resume SESSION_ID [--slot N] [--brief TEXT \| --brief-file FILE \| --plain]` | launch a past session again, resumed, the brief its first turn; with `--plain`, none |
-| `moxi launcher fork SESSION_ID [--target slot\|terminal] [--slot N] [--json]` | start a new session from a copy of a session's conversation |
+| `moxi launcher fork SESSION_ID [--target headless\|slot\|terminal] [--slot N] [--brief TEXT \| --brief-file FILE] [--handoff-to FILE] [--warn-at MARK] [--wall-clock-s SECONDS] [--json]` | start a new session from a copy of a session's conversation |
 | `moxi launcher park [--wait-s SECONDS] [--dry-run] [--json]` | exit the sessions in slots and reserve their slots |
 | `moxi launcher restore [SLOT ...] [--dry-run] [--json]` | resume parked sessions into their reserved slots |
 | `moxi launcher unpark SLOT ... \| --all [--json]` | give up parked slots without restoring them |

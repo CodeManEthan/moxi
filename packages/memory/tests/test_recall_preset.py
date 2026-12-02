@@ -146,8 +146,8 @@ def test_the_launcher_accepts_the_shipped_preset_on_claude():
                         briefs=lambda name: name == "memory.recall")
     assert child.name == "subconscious"
     assert child.settings["target"] == ["slot"]
-    assert child.settings["run_limit_s"] == 0
-    assert child.settings["run_limit_calls"] == 0
+    assert "run_limit_s" not in child.settings["rows"]
+    assert "run_limit_calls" not in child.settings["rows"]
     assert child.settings["rows"]["tool_limit"] == "listed"
     listed = child.settings["rows"]["tool_limit_list"]
     assert listed.count("command:moxi turns report") == 1

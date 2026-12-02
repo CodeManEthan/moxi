@@ -110,7 +110,28 @@ and `moxi loadout status` says what has drifted.
     agents folder is refused, since only Codex reads one; move it aside instead. `moxi loadout move-aside PATH`
     moves one under `displaced/` and prints the command that puts it back; a move across
     volumes that copies it whole but removes it only partly says so, naming the copy.
-13. With repo and secrets installed, `moxi loadout push` commits the folder and pushes
+13. Where an item is copied rather than linked (a machine that can't link, or the core's
+    `skills.form` set to `copy`), an edit made where the harness reads it lands in the
+    harness's copy, not in your folder, and `status` reads it `blocked`; so does a file
+    an editor saved over loadout's link. `moxi loadout copy-back <kind>:<name>@<harness>`
+    (`--user` or `--project P` to name the section) copies that copy into the item's
+    source in your folder and writes nowhere else, keeping each of the folder's files it
+    writes over first (see "What a write keeps"). It refuses, writing nothing, for a row
+    in any other state, an item whose source isn't in the folder, a copy that can't be
+    read, and a link in the copy that the folder doesn't hold alike. After it the row
+    reads `stale`, and the next install moves the harness's copy aside and places the
+    item again, as a link or a copy as usual.
+14. `status --json` also gives the skills Codex brings itself, as `codex_skills`: each
+    folder holding a `SKILL.md` under `skills/.system` in Codex's home (`$CODEX_HOME`,
+    else `.codex` in your home folder), with its `name`, its `path` and the
+    `description` its `SKILL.md` gives (null when it gives none that reads). That folder
+    is Codex's own, laid out by Codex; loadout only reads it. When it is absent (Codex
+    not run yet), empty, or laid out another way, nothing is given for it: an entry that
+    isn't a folder holding `SKILL.md` is left out. They are Codex's, not loadout's: the
+    text and the exit code leave them out, and a status scoped to a project section or
+    to one item gives none. `/api/status` and the page's `/api/view` give them the same
+    way.
+15. With repo and secrets installed, `moxi loadout push` commits the folder and pushes
     its branch, after secrets scans every line it would send (see "The push" below).
 
 ## The push
@@ -254,7 +275,8 @@ No write of loadout's destroys bytes it can't show it wrote. Before an install, 
 `--replace`, a removal, `enable`, `disable`, `add` or a global verb goes over a file, or an
 entry in a file it shares with you, whose bytes aren't what loadout last wrote there, it
 keeps those bytes in the core's `displaced/` folder, in Moxi's data folder, as
-`<stamp>/<harness>/<file name>` (mode 0600). Nothing in loadout or Moxi deletes there: a
+`<stamp>/<harness>/<file name>` (mode 0600). `copy-back` keeps each file of your folder it
+writes over or takes out the same way, as `<stamp>/folder/<file name>`. Nothing in loadout or Moxi deletes there: a
 copy stays until you delete it.
 
 - **A generated agent file** (the Codex and OpenCode forms of an agent) that was edited by
@@ -293,13 +315,19 @@ A run names every copy it kept, `kept a copy of <target> at <copy>` (with `--jso
 
 - a copy loadout wrote before writing the target: `cp <copy> <target>` puts the file back
   as it was. An agent file then reads `modified` again and loadout leaves it; a harness
-  file comes back whole, so later changes to it go too.
+  file comes back whole, so later changes to it go too, and so does a file of your folder
+  `copy-back` wrote over. A file `copy-back` took out together with its folder makes the
+  folder first: `mkdir -p <folder> && cp <copy> <target>`.
 - moved aside with loadout's placed there: turn the item off there first (`moxi loadout
   disable <id> --user` or `--project=<section>`), then `mv <copy> <target>`.
 - moved aside on a removal: `mv <copy> <target>`.
 
-On Windows the commands are `copy` and `move`. `moxi loadout install --help` says the
-same.
+On Windows each way back is one PowerShell line (the shell Windows Terminal opens), and
+it ends `# PowerShell` to say so: `Copy-Item -Force -LiteralPath <copy> -Destination
+<target>`, `Move-Item` likewise, the folder made first with `New-Item -ItemType Directory
+-Force -Path <folder> | Out-Null;`, and the move after a disable inside `; if ($?) { ... }`,
+which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one doubled.
+`moxi loadout install --help` says the same.
 
 ## The page
 
@@ -314,7 +342,13 @@ set heavier.
 - **Placed** says what needs you, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
   `can't be read`), its section, harnesses and why, then the fix with its act, Install
-  or Replace. A section that can't be placed (named by a project key without projects) is
+  or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
+  keep it, or put the folder's version back`) also offers `Copy your edit into the
+  folder`, which runs `copy-back` for that harness at once; under it, the page names
+  where each of the folder's files it wrote over is kept, and the problem then reads `out
+  of date` until Install places the item again. A problem gathering edited copies on two
+  harnesses, which could differ, offers no copy-back: run it in a terminal for the one
+  you keep. A section that can't be placed (named by a project key without projects) is
   one problem, with the path to name it by when loadout recorded one. Install all runs a
   whole install. The counts say how many items each harness gets and how many are
   placed.
