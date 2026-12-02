@@ -744,9 +744,7 @@ class LockLimits:
 
     def _load_file(self):
         """rounds' settings as the file the first settings came from gives them now."""
-        from moxi import config
-
-        return own.check(config.load(own.MODULE, own.schema(), path=self._file))
+        return own.load(path=self._file)
 
     def __call__(self) -> check_line.Limits:
         from moxi import config
