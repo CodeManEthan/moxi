@@ -20,13 +20,13 @@
   holds `directories` after `notes`.
 - The backup pass, `moxi-directories-backup [KIND] [--settle]`: a wait lock and a run
   lock per kind, a settle minute for a pass a session event started, a walk of the root
-  as its fingerprint (with the change time on Linux and macOS) holding at most 24 hours,
-  the command run with no shell and `{root}` and `{name}` replaced as plain text, the
-  taken state with its root and command, retries after `backup_retry_minutes`, and a
-  timeout. A root that is the root last backed up but lacks the marker file the pass
-  wrote there (`.moxi-directories-root`) is refused, so a sync command never runs against
-  the empty folder an unmounted disk leaves. The settings are read again before each run
-  and before any record.
+  that follows no symlink or Windows junction as its fingerprint (with the change time
+  on Linux and macOS) holding at most 24 hours, the command run with no shell and
+  `{root}` and `{name}` replaced as plain text, the taken state with its root and
+  command, retries after `backup_retry_minutes`, and a timeout. A root that is the root
+  last backed up but lacks the marker file the pass wrote there (`.moxi-directories-root`)
+  is refused, so a sync command never runs against the empty folder an unmounted disk
+  leaves. The settings are read again before each run and before any record.
 - The trigger on turns' `turn` and `gone` events, behind `backup.session_end` (on), and
   the core timer `backup` every 15 minutes, behind `backup.timer` (off).
 - `moxi directories list`, `show` and `backup`, each with `--json`; `backup` exits 75
@@ -34,5 +34,6 @@
 - The API, interface 1: `kind_settings()`, `kind_dir(name, path)` and `kind_dirs(path)`.
 - Doctor rows: `kinds`, and per kind `root`, `backup` (ok only when a walk matches the
   last backup with the same root and command, or naming `backed_up_elsewhere`),
-  `outside root`, `size` and `export`, and `backup timer`. Each root is walked at most
-  once, and doctor takes no lock.
+  `outside root`, `size`, `names` (a warning for names that are not valid Unicode) and
+  `export`, and `backup timer`. Each root is walked at most once, and doctor takes no
+  lock.

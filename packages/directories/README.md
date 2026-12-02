@@ -153,7 +153,7 @@ moxi config set directories kinds.media.backup '["restic", "backup", "{root}"]'
 - **After each turn.** When an agent session's turn ends, or the session ends, a pass
   starts in the background for each enabled kind with a command or a cap. It waits a
   minute, so a run of quick turns starts one pass, then walks the root (names, sizes and
-  times, not file contents) and runs the command when anything changed since the last
+  times, not file contents, following no symlink or Windows junction) and runs the command when anything changed since the last
   backup that worked, when the root or the command changed since, or when that backup is
   over 24 hours old. No turn waits for it.
   The module key `backup.session_end` turns this off.
@@ -224,6 +224,7 @@ lock.
 | `<kind>: backup` | backed up outside Moxi, by the setting; or a walk of the root matches the last backup that worked, with the same root and command; or nothing saved yet | `warn` for no command and no setting, a program not found, changes not backed up yet, a new root or command not run yet, no backup that has worked, or a root missing the file its last backup left |
 | `<kind>: outside root` | for a kind with a command, a cap or the setting: every folder is under the root | `warn` naming each folder outside it and what it misses, or that projects can't be read |
 | `<kind>: size` | with a cap: the size, under the cap | `warn` past the cap, with the three largest folders |
+| `<kind>: names` | | `warn`, after a walk, with how many names under the root are not valid Unicode, which a backup program can skip or refuse |
 | `<kind>: export` | | `warn` when `export` is on |
 | `backup timer` | when a kind has a command: `backup.timer` is on | `off` when it is off, saying when passes run |
 

@@ -74,6 +74,7 @@ def test_a_symlinked_home_gives_one_answer_for_either_spelling(tmp_path, monkeyp
     linked_home = tmp_path / "home-link"
     linked_home.symlink_to(real_home)
     monkeypatch.setenv("HOME", str(linked_home))
+    monkeypatch.setenv("USERPROFILE", str(linked_home))
     alpha = repo(real_home / "code" / "alpha")
     (alpha / "src").mkdir()
     answers = {kind_dir("media", where).dir for where in (

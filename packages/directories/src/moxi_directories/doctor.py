@@ -24,6 +24,9 @@
   largest folders, `ok` under it. Its size is from the same walk the backup row makes,
   and a kind whose backup row walks nothing (no command, backed up elsewhere, a program
   not found) is walked here instead, so each root is walked at most once.
+- `<kind>: names`: only after a walk of the root found names that are not valid Unicode
+  (`backup.Walk.odd_names`); `warn` with how many, since a backup program can skip or
+  refuse such a name. The walk itself takes them in.
 - `<kind>: export`: `warn` when `export` is on, since nothing exports a kind yet.
 - `backup timer`: when a kind runs a command, `ok` with `backup.timer` on, `off` with it
   off, saying when passes run then.
@@ -95,6 +98,8 @@ def _kind_rows(kind) -> Iterator[Row]:
         yield outside
     if kind.cap_mib > 0:
         yield _size_row(kind, walk_once())
+    if walked and walked[0] is not None and walked[0].odd_names:
+        yield _names_row(kind, walked[0].odd_names)
     if kind.export:
         yield Row(MODULE, f"{kind.name}: export", "warn",
                   f"kinds.{kind.name}.export is on, but {kinds.NOTHING_EXPORTS}",
@@ -192,6 +197,14 @@ def _outside_row(kind) -> Row | None:
         return Row(MODULE, name, "warn", f"{warning}, so a project folder of {kind.name} "
                    "outside its root would go unnamed here", "moxi doctor projects")
     return Row(MODULE, name, "ok", f"every folder of {kind.name} is under {kind.root}")
+
+
+def _names_row(kind, odd_names: int) -> Row:
+    many = odd_names != 1
+    return Row(MODULE, f"{kind.name}: names", "warn",
+               f"{odd_names} {'names' if many else 'name'} under {kind.root} "
+               f"{'are' if many else 'is'} not valid Unicode, which a backup program can "
+               "skip or refuse", "rename them in your file manager")
 
 
 def _mib(size_bytes: int) -> str:

@@ -1,8 +1,12 @@
 """The backup pass: `moxi-directories-backup [KIND] [--settle]`, and the walk it takes.
 
 A *walk* of a kind's root (`walk`) reads one metadata record per entry, following no
-links, in sorted name order, and leaves out the root's marker file (`state.MARKER`). It
-gives the number of files, their total bytes, the bytes under each folder, and the
+links, in sorted name order, and leaves out the root's marker file (`state.MARKER`). A
+link is a symlink, or on Windows any reparse point Windows calls a name surrogate (a
+symlink, a directory junction, a volume mount folder); it counts as a file, as a symlink
+does. It gives the number of files, their total bytes, the bytes under each folder, the
+number of names that are not valid Unicode (`Walk.odd_names`: a name holding a surrogate,
+from bytes that are not UTF-8 on Linux or an unpaired UTF-16 surrogate on Windows), and the
 *fingerprint*: a SHA-256 over every entry's path below the root, size, `st_mtime_ns` and
 file id (`st_ino`), plus on Linux and macOS `st_ctime_ns`, which no copying tool can set
 back. Windows has no change time in `os.stat`, so there an unchanged fingerprint holds
@@ -65,6 +69,9 @@ STALE_S = 24 * 3600.0
 RETRIES = 2
 #: Whether a walk takes the change time into the fingerprint.
 _CHANGE_TIME = os.name != "nt"
+#: The bit of a Windows reparse tag that marks a name surrogate, a reparse point that
+#: names another file or folder (IsReparseTagNameSurrogate).
+_NAME_SURROGATE = 0x20000000
 
 # The clock and the wait, read through the module so tests can stand in for them.
 _now = time.time
@@ -73,13 +80,15 @@ _sleep = time.sleep
 
 @dataclass(frozen=True)
 class Walk:
-    """One walk of a root: the fingerprint, the file count, the total bytes, and the
-    bytes under each folder below the root, keyed by its path parts."""
+    """One walk of a root: the fingerprint, the file count, the total bytes, the bytes
+    under each folder below the root, keyed by its path parts, and how many names are not
+    valid Unicode."""
 
     fingerprint: str
     files: int
     size_bytes: int
     dir_bytes: Mapping[tuple[str, ...], int] = field(default_factory=dict)
+    odd_names: int = 0
 
 
 def walk(root: os.PathLike | str) -> Walk | None:
@@ -91,7 +100,7 @@ def walk(root: os.PathLike | str) -> Walk | None:
     except (OSError, ValueError):
         return None
     digest = hashlib.sha256()
-    files = size = 0
+    files = size = odd = 0
     dir_bytes: dict[tuple[str, ...], int] = {}
     stack: list[tuple[str, tuple[str, ...]]] = [(root, ())]
     while stack:
@@ -107,6 +116,8 @@ def walk(root: os.PathLike | str) -> Walk | None:
                 continue
             entry = os.path.join(here, name)
             entry_parts = (*parts, name)
+            if _odd(name):
+                odd += 1
             try:
                 st = os.lstat(entry)
             except OSError:
@@ -115,7 +126,7 @@ def walk(root: os.PathLike | str) -> Walk | None:
             if _CHANGE_TIME:
                 fields += f" {st.st_ctime_ns}"
             digest.update(_line(entry_parts, fields))
-            if stat_mode.S_ISDIR(st.st_mode):
+            if stat_mode.S_ISDIR(st.st_mode) and not _is_link(st):
                 below.append((entry, entry_parts))
                 continue
             files += 1
@@ -124,11 +135,29 @@ def walk(root: os.PathLike | str) -> Walk | None:
                 key = parts[:depth]
                 dir_bytes[key] = dir_bytes.get(key, 0) + st.st_size
         stack.extend(reversed(below))
-    return Walk(digest.hexdigest(), files, size, dir_bytes)
+    return Walk(digest.hexdigest(), files, size, dir_bytes, odd)
+
+
+def _is_link(st: os.stat_result) -> bool:
+    """Whether `os.lstat`'s record is of a link: a Windows name surrogate reports itself
+    a folder there."""
+    return bool(getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE)
+
+
+def _odd(name: str) -> bool:
+    """Whether `name` holds a surrogate, so it is not valid Unicode."""
+    return any("\ud800" <= char <= "\udfff" for char in name)
 
 
 def _line(parts: tuple[str, ...], fields: str) -> bytes:
-    return ("/".join(parts) + "\0" + fields + "\n").encode("utf-8", "surrogateescape")
+    """One entry's line of the fingerprint: a Linux name keeps its own bytes through
+    surrogateescape, and a surrogate that has no byte to stand for (an unpaired one in a
+    Windows name) is encoded as it is."""
+    text = "/".join(parts) + "\0" + fields + "\n"
+    try:
+        return text.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogatepass")
 
 
 # -- locks ---------------------------------------------------------------------------

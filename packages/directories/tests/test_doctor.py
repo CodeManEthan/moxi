@@ -5,6 +5,7 @@ kind backed up elsewhere ok with no walk."""
 from __future__ import annotations
 
 import shutil
+from dataclasses import replace
 from types import SimpleNamespace
 
 import moxi.doctor
@@ -293,6 +294,19 @@ def test_a_capped_kind_backed_up_elsewhere_is_walked_once_for_its_size(monkeypat
     assert found["media: backup"].state == "ok"
     assert found["media: size"].state == "warn"
     assert walked == [media_root()]
+
+
+def test_names_that_are_not_valid_unicode_are_counted_in_a_names_row(monkeypatch):
+    with_files("a.png")
+    assert "media: names" not in rows()
+    real = backup.walk
+    monkeypatch.setattr(backup, "walk", lambda root: replace(real(root), odd_names=2))
+    set_row("media.backup", recorder())
+    row = rows()["media: names"]
+    assert row.state == "warn"
+    assert row.detail.startswith(f"2 names under {media_root()} are not valid Unicode")
+    set_row("media.backup", "[]")
+    assert "media: names" not in rows()
 
 
 def test_largest_takes_the_top_dirs_that_hold_files():

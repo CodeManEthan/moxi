@@ -63,16 +63,18 @@ def with_files(*names: str):
 
 @contextmanager
 def held_elsewhere(path):
-    """Hold lock `path` in another process for the block."""
-    code = ("import sys, moxi.files\n"
+    """Hold lock `path` in another process for the block; gives the holder's own pid,
+    which on Windows is not `Popen.pid` when `sys.executable` is a venv's launcher."""
+    code = ("import os, sys, moxi.files\n"
             "with moxi.files.lock(sys.argv[1]):\n"
-            "    print('held', flush=True)\n"
+            "    print('held', os.getpid(), flush=True)\n"
             "    sys.stdin.read()\n")
     proc = subprocess.Popen([sys.executable, "-c", code, str(path)], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, text=True)
     try:
-        assert proc.stdout.readline().strip() == "held"
-        yield proc
+        said, pid = proc.stdout.readline().split()
+        assert said == "held"
+        yield SimpleNamespace(pid=int(pid))
     finally:
         proc.stdin.close()
         proc.wait(timeout=20)
@@ -101,6 +103,65 @@ def test_the_walk_follows_no_link(tmp_path):
     assert backup.walk(media_root()).size_bytes < 1000
 
 
+def test_the_walk_takes_a_windows_name_surrogate_as_a_link(monkeypatch):
+    with_files("a.png", "junction/b.png")
+    real_lstat = os.lstat
+
+    def lstat(path):
+        found = real_lstat(path)
+        if os.path.basename(path) != "junction":
+            return found
+        return SimpleNamespace(st_mode=found.st_mode, st_size=0, st_mtime_ns=0, st_ino=0,
+                               st_ctime_ns=0, st_reparse_tag=0xA0000003)
+
+    monkeypatch.setattr(backup.os, "lstat", lstat)
+    found = backup.walk(media_root())
+    assert found.files == 2  # the file and the junction itself
+    assert found.size_bytes == 5
+    assert ("junction",) not in found.dir_bytes
+
+
+@pytest.mark.skipif(os.name != "nt", reason="directory junctions are Windows's")
+def test_the_walk_follows_no_junction(tmp_path):
+    import _winapi
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big.bin").write_bytes(b"x" * 1000)
+    with_files("a.png")
+    _winapi.CreateJunction(str(outside), str(media_root() / "out"))
+    _winapi.CreateJunction(str(media_root()), str(media_root() / "loop"))
+    found = backup.walk(media_root())
+    assert (found.files, found.size_bytes) == (3, 5)  # the file and the two junctions
+
+
+def test_a_name_with_an_unpaired_surrogate_has_a_line_and_is_odd():
+    assert backup._odd("a\ud800b") and backup._odd("a\udcffb")
+    assert not backup._odd("caf\u00e9")
+    lone = backup._line(("a\ud800b",), "1 2 3")
+    assert lone != backup._line(("a\ud801b",), "1 2 3")
+    assert backup._line(("a\udcffb",), "1") == b"a\xffb\x001\n"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS names are UTF-16")
+def test_the_walk_takes_a_windows_name_with_an_unpaired_surrogate():
+    with_files("a.png")
+    (media_root() / "odd\ud800.png").write_bytes(b"y" * 5)
+    found = backup.walk(media_root())
+    assert (found.files, found.odd_names) == (2, 1)
+    (media_root() / "odd\ud800.png").write_bytes(b"y" * 6)
+    assert backup.walk(media_root()).fingerprint != found.fingerprint
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux names are bytes")
+def test_the_walk_counts_a_linux_name_that_is_not_utf8():
+    with_files("a.png")
+    with open(os.fsencode(media_root()) + b"/odd\xff.png", "wb") as fh:
+        fh.write(b"y" * 5)
+    found = backup.walk(media_root())
+    assert (found.files, found.size_bytes, found.odd_names) == (2, 10, 1)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no change time in os.stat")
 def test_a_same_size_replacement_under_a_kept_modified_time_moves_the_fingerprint():
     with_files("a.png")
@@ -124,7 +185,7 @@ def test_a_run_replaces_placeholders_as_literal_text_in_the_state_dir():
     outcome = backup.go_round(media(), automatic=True)
     assert outcome.state == "taken"
     [(cwd, args)] = runs()
-    assert cwd == str(state.state_dir())
+    assert os.path.samefile(cwd, state.state_dir())
     root = str(media_root())
     assert args == [root, "media", "{other}", f"x{root}y", "~/x"]
 
