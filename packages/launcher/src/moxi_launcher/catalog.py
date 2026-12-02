@@ -91,9 +91,10 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  `~/...` for the account's, a bare relative path for a project's
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
-(the launch targets that compose in the mode, each in one mode), `prompt` (where the
-first turn goes: `argv`, the first word after `args`; `file`, a run file whose path
-follows `prompt_flag`; absent, the mode takes none) and `prompt_flag`.
+(the launch targets that compose in the mode, each in one mode), `target_values` (row
+values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
+the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
+the mode takes none) and `prompt_flag`.
 
 What this module gives the rest of the launcher:
 
@@ -129,7 +130,7 @@ import os
 import re
 import tomllib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from types import MappingProxyType
@@ -777,14 +778,16 @@ class Help:
 class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
-    targets that compose in it (`targets`), where the first turn goes (`prompt`: `argv`,
-    `file`, or None when the mode takes none) and the flag a `file` prompt's path follows
-    (`prompt_flag`)."""
+    targets that compose in it (`targets`), row values fixed for one of those targets
+    (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
+    the mode takes none) and the flag a `file` prompt's path follows (`prompt_flag`)."""
 
     name: str
     words: str
     args: tuple[str, ...] = ()
     targets: tuple[str, ...] = ()
+    target_values: Mapping[str, Mapping[str, object]] = field(
+        default_factory=lambda: MappingProxyType({}))
     prompt: str | None = None
     prompt_flag: str | None = None
 
@@ -981,6 +984,7 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
                                    f"{row_.offered_with!r}, which is not a launcher row")
         return Catalog(LAUNCHER, MappingProxyType(rows), source)
     fields_ = _meta(meta, harness, source, mode_names)
+    fields_["modes"] = _check_target_values(fields_["modes"], rows, source)
     catalog = Catalog(harness, MappingProxyType(rows), source, **fields_)
     covered = {mode for help_ in catalog.helps for mode in help_.modes}
     if covered != {m for m in mode_names if m != "host"}:
@@ -994,7 +998,7 @@ META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by
                "passthrough", "env_remove", "reads", "modes")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
 #: takes `words` alone.
-MODE_FIELDS = ("words", "args", "targets", "prompt", "prompt_flag")
+MODE_FIELDS = ("words", "args", "targets", "target_values", "prompt", "prompt_flag")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
 #: Who may start a harness's launches (`launched_by`): anyone, or only the person.
@@ -1050,6 +1054,22 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
                 raise bad(f"{where} names target {target}, which mode {seen[target]} "
                           "names too")
             seen[target] = name
+        target_values = spec.get("target_values", {})
+        if not isinstance(target_values, dict):
+            raise bad(f"{where} target_values is not a table by target")
+        fixed: dict[str, Mapping[str, object]] = {}
+        for target, values in target_values.items():
+            if target not in targets:
+                raise bad(f"{where} target_values names target {target}, which the mode "
+                          "does not take")
+            if not isinstance(values, dict) or not values:
+                raise bad(f"{where} target_values.{target} is not a nonempty table of "
+                          "row values")
+            if not all(isinstance(row_name, str) and _NAME.fullmatch(row_name)
+                       for row_name in values):
+                raise bad(f"{where} target_values.{target} has a name that is not a row "
+                          "name")
+            fixed[target] = MappingProxyType(dict(values))
         prompt, prompt_flag = spec.get("prompt"), spec.get("prompt_flag")
         if prompt is not None and prompt not in PROMPTS:
             raise bad(f"{where} prompt is {prompt!r}; use one of {', '.join(PROMPTS)}, "
@@ -1059,8 +1079,43 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
         if prompt_flag is not None and not (isinstance(prompt_flag, str)
                                             and _FLAG.fullmatch(prompt_flag)):
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
-        out[name] = Mode(name, words, tuple(args), tuple(targets), prompt, prompt_flag)
+        out[name] = Mode(name=name, words=words, args=tuple(args), targets=tuple(targets),
+                         target_values=MappingProxyType(fixed), prompt=prompt,
+                         prompt_flag=prompt_flag)
     return out
+
+
+def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
+                         source: str) -> Mapping[str, Mode]:
+    """Check and normalize each target-specific value against the row it fixes."""
+    checked_tables: dict[str, Mode] = {}
+    for mode in tables.values():
+        fixed: dict[str, Mapping[str, object]] = {}
+        for target, values in mode.target_values.items():
+            checked_values: dict[str, object] = {}
+            for name, value in values.items():
+                row_ = rows.get(name)
+                where = f"[catalog.modes.{mode.name}] target_values.{target}.{name}"
+                if row_ is None:
+                    raise CatalogError(source, None, f"{where} names no harness row")
+                if mode.name not in row_.modes:
+                    raise CatalogError(source, None,
+                                       f"{where} names a row the mode does not take")
+                if row_.owned or row_.posture:
+                    raise CatalogError(source, None,
+                                       f"{where} cannot fix an owned or posture row")
+                try:
+                    checked = row_.check(value)
+                except Refused as exc:
+                    raise CatalogError(source, None,
+                                       f"{where} is not a valid row value ({exc})") from None
+                if not row_.sets(checked):
+                    raise CatalogError(source, None, f"{where} does not set the row")
+                checked_values[name] = checked
+            fixed[target] = MappingProxyType(checked_values)
+        checked_tables[mode.name] = replace(
+            mode, target_values=MappingProxyType(fixed))
+    return MappingProxyType(checked_tables)
 
 
 def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
