@@ -554,7 +554,8 @@ required); `ref`; `keep`, as `deliver`'s; `round_timeout_ms`, a number of millis
 0 and at most 2147483647 (about 24.8 days, the longest timer a runner keeps), or null: how
 long the harness's half waits for the fork's answer to its task before the fork reads
 `lost` `gone`. Absent or null, the harness's half waits its own default (120 s on Claude
-Code). `name` labels the agent in the session's agent list; `fresh` starts a subagent
+Code). `name` labels the agent in the session's agent list (absent, Claude Code's runner
+labels it with its subagent type); `fresh` starts a subagent
 with no context instead of a fork; `report`, a child fork's check (`invocation`,
 `fields`, `references`, `tries`, `nothing_found`, `deliver_nothing_found`, `cwd`),
 makes the endpoint check each round's answer before it is returned, a refusal going
