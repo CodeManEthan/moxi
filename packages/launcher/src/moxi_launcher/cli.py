@@ -1145,7 +1145,8 @@ def _watch(args: argparse.Namespace, prog: str) -> int:
         found = watch.run(dry_run=args.dry_run)
     except watch.WatchBusy as exc:
         return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
-    return _said(queue.Said(tuple(watch.lines(found)), found.data()), args)
+    return _said(queue.Said(tuple(watch.lines(found)), found.data(), found.exit_code),
+                 args)
 
 
 def _state(args: argparse.Namespace, prog: str) -> int:

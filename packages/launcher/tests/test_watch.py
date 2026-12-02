@@ -514,7 +514,46 @@ def test_a_cold_half_that_won_t_import_leaves_the_queue_s_tell_kept(monkeypatch)
                       say=said.append)
     assert found.reading.code == watch.FAILING and len(comms.api.tells) == 1
     assert watch.read_record().stop.told
-    assert any("the cold leads can't be read" in line for line in said)
+    assert [line for line in said if "the cold leads can't be read" in line] == [
+        "launcher watch: the cold leads can't be read (import of moxi_launcher.api halted; "
+        "None in sys.modules)"]
+    assert found.exit_code == 1
+
+
+def test_a_pass_with_both_halves_read_exits_0():
+    turn_on()
+    write_runs(*every_minute(30, 0))
+    found = watch.run(now=NOW, comms=teller(), rounds_api=FakeRounds("rounds-lead"),
+                      running=lambda: [], say=lambda line: None)
+    assert not found.cold_failed and found.exit_code == 0
+
+
+def fail_the_cold_half(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("a fault in the cold half")
+
+    monkeypatch.setattr(watch, "_cold", broken)
+    monkeypatch.setattr(watch, "comms_of", teller)
+    turn_on()
+    write_runs(*every_minute(30, 3), *[run_line(m, "ran", 1) for m in (2, 1, 0)])
+
+
+def test_moxi_launcher_watch_writes_its_record_then_exits_1_when_the_cold_half_fails(
+        monkeypatch, capsys):
+    fail_the_cold_half(monkeypatch)
+    assert watch.main([]) == 1
+    assert watch.read_record().stop.told
+    out = capsys.readouterr().out
+    assert out.count("the cold leads can't be read (a fault in the cold half)") == 1
+    assert "queue: stopped (" in out
+
+
+def test_moxi_launcher_watch_by_hand_exits_1_when_the_cold_half_fails(monkeypatch):
+    from moxi_launcher import cli
+
+    fail_the_cold_half(monkeypatch)
+    assert cli.main(["watch"]) == 1
+    assert watch.read_record().stop.told
 
 
 # -- the tick's stamp and the doctor -----------------------------------------------------

@@ -1745,7 +1745,9 @@ once per cold spell: `launcher: your session went cold at <time> with work out: 
 Their results wait for you; read them now.` comms holds that mail until the lead's next
 turn; where comms offers its heads-up, the name it sends heads-ups to hears that the lead
 has an alert it hasn't read. A plain harness's session, which cache doesn't read, and a
-lead started by hand, which has no launch, are never read.
+lead started by hand, which has no launch, are never read. When this half can't run (a
+module it reads won't import), the pass says so in one line, still tells the queue's stop
+and writes its record, then exits 1, so the watch's own run line reads failed.
 
 ## The page
 

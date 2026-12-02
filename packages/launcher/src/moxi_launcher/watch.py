@@ -52,7 +52,8 @@ is told once per cold spell, under `("cold-lead", <request id>, <session id>, <i
 request>)`, with comms' heads-up where comms offers it (interface 6). A plain harness's
 session (cache reads none) and a lead started by hand (no launch) are never read. This
 half reads the launch log through the modules the tick shares; when it fails (one of them
-won't import), the pass says so, keeps the spells it had, and the queue's half stands.
+won't import), the pass says so, keeps the spells it had, and the queue's half stands; the
+pass still writes its record, then exits non-zero, so its own run line reads as failed.
 
 **The record.** `watch.json` beside the launch log: the settings copied, `queue_seen_on`,
 the open stop and the open cold spells, each with its key and whether it was told. It is
@@ -715,7 +716,8 @@ def tell(comms: Comms | None, key: tuple[str, ...], text: str, *, to: Sequence[s
 class Watched:
     """What a pass found: whether it acted (`enabled`), where its settings came from
     (`config`, `copied`, or None when it had none), the stop reading now (None for
-    none), the open stop and cold spells after the pass, and what it told."""
+    none), the open stop and cold spells after the pass, what it told, and whether its
+    cold-lead half failed (`cold_failed`), which makes the pass exit non-zero."""
 
     enabled: bool
     source: str | None
@@ -723,6 +725,12 @@ class Watched:
     stop: Stop | None = None
     cold: tuple[Spell, ...] = ()
     told: tuple[Told, ...] = ()
+    cold_failed: bool = False
+
+    @property
+    def exit_code(self) -> int:
+        """The pass's exit: an error when its cold-lead half failed, else OK."""
+        return codes.ERROR if self.cold_failed else codes.OK
 
     def data(self) -> dict[str, Any]:
         """The pass as `--json` prints it."""
@@ -797,6 +805,7 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
     record, reading = _queue(record, current, now=now, env=env, comms=found_comms,
                              config_broken=source == "copied", dry_run=dry_run, told=told,
                              say=say)
+    cold_failed = False
     try:
         record = _cold(record, current, now=now, env=env, comms=found_comms,
                        rounds_api=rounds_api, cache=cache, turns=turns,
@@ -804,10 +813,11 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                        say=say)
     except Exception as exc:  # noqa: BLE001 -- the cold half failed: the queue's stands
         say(f"launcher watch: the cold leads can't be read ({_words(exc)})")
+        cold_failed = True
     if not dry_run:
         _write_record(record, env)
     return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
-                   cold=record.cold, told=tuple(told))
+                   cold=record.cold, told=tuple(told), cold_failed=cold_failed)
 
 
 def _queue(record: Record, current: Settings, *, now: float,
@@ -938,7 +948,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for line in lines(found):
         print(line)
     sys.stdout.flush()
-    return codes.OK
+    return found.exit_code
 
 
 __all__ = [
