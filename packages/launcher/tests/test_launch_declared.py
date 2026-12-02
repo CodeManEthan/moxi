@@ -194,3 +194,70 @@ def test_run_takes_the_flag_and_refuses_a_wrong_one_with_exit_3(work, seat, no_e
         exits.REFUSED
     assert "[declaration-unknown]" in capsys.readouterr().err
     assert cli.parse(["run", "--declaration", "abc"]).declaration == "abc"
+
+
+def launch_rows():
+    conn = store.connect()
+    try:
+        return store.log(conn)
+    finally:
+        conn.close()
+
+
+def test_run_refuses_a_declaration_for_another_name_than_its_seat(work, seat, no_exec,
+                                                                   capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    mark = declare("docs-lead")
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert "[declaration-other-name]" in err and "docs-lead" in err and "ops-lead" in err
+    assert launch_rows() == [] and no_exec == []
+    assert read(declaration=mark).request_id is None
+
+
+def test_run_refuses_a_declaration_for_a_launch_that_takes_no_name(work, harness, no_exec,
+                                                                    capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    mark = declare("ops-helper")
+    assert cli.main(["run", "--declaration", mark]) == exits.REFUSED
+    assert "[declaration-other-name]" in capsys.readouterr().err
+    assert launch_rows() == [] and read(declaration=mark).request_id is None
+
+
+def test_run_uses_a_declaration_once(work, seat, no_exec, capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    mark = declare("ops-lead")
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.OK
+    [row] = launch_rows()
+    assert row.declaration == mark and read(declaration=mark).request_id == row.request_id
+    capsys.readouterr()
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
+    assert "[declaration-used]" in capsys.readouterr().err
+    assert len(launch_rows()) == 1
+
+
+def nameless_launch(work, declaration, *, nameless_ok, seat=None):
+    return LaunchRequest(seat=seat, cwd=str(work), request_id="r1", session_id=SID,
+                         actor="ann", declaration=declaration,
+                         declaration_nameless_ok=nameless_ok)
+
+
+def test_a_launch_that_may_take_no_name_uses_the_declaration(work, harness, no_exec):
+    mark = declare("ops-helper")
+    with pytest.raises(api.DeclarationOtherName):
+        api.launch(nameless_launch(work, mark, nameless_ok=False))
+    assert read("r1") is None
+    api.launch(nameless_launch(work, mark, nameless_ok=True))
+    assert read("r1").declaration == mark and read(declaration=mark).request_id == "r1"
+
+
+def test_a_launch_that_may_take_no_name_still_takes_only_the_declared_one(work, seat,
+                                                                          no_exec):
+    mark = declare("docs-lead")
+    with pytest.raises(api.DeclarationOtherName):
+        api.launch(nameless_launch(work, mark, nameless_ok=True, seat="ops-lead"))
+    used = declare("ops-lead")
+    api.launch(seat_launch(work, used, rid="r0", sid=SID2))
+    with pytest.raises(api.DeclarationUsed):
+        api.launch(nameless_launch(work, used, nameless_ok=True))
+    assert read("r1") is None

@@ -15,6 +15,14 @@ no launch row has a shown identity or a seat equal to it (`store.launched`). The
 records the answers (`store.add_declaration`) and gives the declaration's id, the mark
 `moxi launcher run --declaration ID` carries.
 
+**The name's pattern**: while the launcher setting `declare.names` holds any patterns
+(`name_patterns`), the name must match one of them. One that matches none is refused
+(`NoNamePattern`), naming every pattern tried. One that a lane-opening pattern
+(`<lane:new>`) matches only with a lane no seat in the presets file has is a new lane: it
+is refused without `approved` (`NewLane`), whatever `declare.new_name` says, and with
+one it gets the mark and a line naming the lane it opens. With the setting empty no name
+is checked. A pattern `name_patterns` can't read is a `bad-config` refusal.
+
 **A new name** is what the launcher setting `declare.new_name`, read at each run, says:
 under `note` (the shipped default) it gets the mark and a `note:` line saying it has
 never launched; under `approval` it gets the mark only with `approved`, a pointer to where
@@ -23,7 +31,8 @@ one. A name a launch has used needs no pointer under either value; a pointer giv
 is kept and changes nothing.
 
 **What it refuses**, recording nothing: a kind that is not `lead` or `one-off`, or a
-pointer of another shape (exit 2); a new name with no pointer under `approval` (exit 3); a
+pointer of another shape (exit 2); a name no pattern of `declare.names` matches, or a
+new lane with no pointer (exit 3); a new name with no pointer under `approval` (exit 3); a
 name comms says is held, reserved or retired, or is not one a launch can claim (exit 3,
 as the launch would be); comms offline or giving an answer it can't read (exit 75, a
 try-again, as at launch); an owner that is no live comms name, seat or launched name and
@@ -31,24 +40,28 @@ not `none` (exit 3). Without comms the name's comms state reads absent and nothi
 refused on it, and the owner test reads the seats and the launch log only.
 
 **What it prints**: a heading with the name, the facts, the new-name note when there is
-one, an owner line (one that says to
-hand the work over when the owner is running and is not the name), the kind, the
+one, the pattern that admitted the name, with the lane it opens when it is a new one, an
+owner line (one that says to hand the work over when the owner is running and is not the
+name), the kind, the
 launcher setting `declare.rules`'s lines as written under `rules:` (none when it is
 empty), and last the mark. No code reads the rule lines: they are the user's own naming
-rule, put in front of the agent as it picks a name.
+rule in words, put in front of the agent as it picks a name; `declare.names` is the part
+of it the step enforces.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from moxi import exit as exits
 
-from . import catalog, first, identity, presets, store
+from moxi.config import ConfigError
+
+from . import catalog, first, identity, name_patterns, presets, store
 from .listeners import REQUEST_ENV
 
 #: The owner answer that names no one.
@@ -96,6 +109,32 @@ class NeedsApproval(catalog.Refused):
                          "naming where it was agreed")
 
 
+class NoNamePattern(catalog.Refused):
+    """A name that matches none of the patterns `declare.names` holds."""
+
+    code = "no-name-pattern"
+
+    def __init__(self, name: str, tried: Sequence[str]):
+        self.name, self.tried = name, tuple(tried)
+        super().__init__("name", f"{name} matches none of the names declare.names "
+                                 f"admits: {', '.join(self.tried)}",
+                         "declare a name one of those patterns admits")
+
+
+class NewLane(catalog.Refused):
+    """A name a lane-opening pattern admits only with a lane no seat has, declared with
+    no `--approved`."""
+
+    code = "new-lane"
+
+    def __init__(self, name: str, pattern: str, lane: str):
+        self.name, self.pattern, self.lane = name, pattern, lane
+        super().__init__("approved", f"{name} opens the lane {lane} ({pattern}), and no "
+                                     f"seat in {presets.FILE} has that lane yet",
+                         f"a new lane needs --approved POINTER ({POINTER_SHAPE}) naming "
+                         "where it was agreed")
+
+
 class UnknownOwner(catalog.Refused):
     """The owner given is no live comms name, seat or launched name, and not `none`."""
 
@@ -125,13 +164,16 @@ class Undeclared(catalog.Refused):
 @dataclass(frozen=True)
 class Declared:
     """What one declaration recorded and what the step prints: the stored row, whether
-    the owner is running now, the rule lines it printed, and whether it printed the
-    new-name note."""
+    the owner is running now, the rule lines it printed, whether it printed the
+    new-name note, the `declare.names` pattern that admitted the name (None when the
+    setting is empty), and the lane the name opens when it is a new one."""
 
     row: store.Declaration
     owner_running: bool
     rules: tuple[str, ...]
     has_note: bool = False
+    pattern: str | None = None
+    new_lane: str | None = None
 
     @property
     def exit_code(self) -> int:
@@ -143,6 +185,8 @@ class Declared:
         out = [f"declare {row.name}", "  " + "; ".join(facts(row))]
         if self.has_note:
             out.append(f"  note: {note(row.name)}")
+        if self.pattern is not None:
+            out.append(f"  pattern: {pattern_line(self.pattern, self.new_lane)}")
         out.append(f"  owner: {owner_line(row, running=self.owner_running)}")
         out.append(f"  kind: {row.kind}")
         if self.rules:
@@ -159,7 +203,8 @@ class Declared:
                 "new": row.new, "owner": row.owner, "owner_running": self.owner_running,
                 "kind": row.kind, "approved": row.approved,
                 "note": note(row.name) if self.has_note else None,
-                "rules": list(self.rules)}
+                "rules": list(self.rules), "pattern": self.pattern,
+                "new_lane": self.new_lane}
 
 
 def facts(row: store.Declaration) -> list[str]:
@@ -173,6 +218,13 @@ def facts(row: store.Declaration) -> list[str]:
 def note(name: str) -> str:
     """The note a new name gets under `declare.new_name = "note"`."""
     return f"{name} has never launched; test it against the rules below"
+
+
+def pattern_line(pattern: str, new_lane: str | None) -> str:
+    """The pattern that admitted the name, as the step prints it."""
+    if new_lane is None:
+        return pattern
+    return f"{pattern}, opening the new lane {new_lane}"
 
 
 def owner_line(row: store.Declaration, *, running: bool) -> str:
@@ -194,28 +246,34 @@ def split(name: str) -> tuple[str, str | None]:
 def declare(name: str, *, owner: str, kind: str, approved: str | None = None,
             env: Mapping[str, str] | None = None, comms: Any = None,
             rules: Sequence[str] | None = None, new_name: str | None = None,
+            names: Sequence[str] | None = None,
             seats: Callable[[], Mapping[str, Any]] | None = None) -> Declared:
     """Test `name`, check `owner` and `kind`, record the declaration and return it. Raises
     a `catalog.Refused` with nothing recorded (see the module's text). `comms` is comms'
     API (read here when None; pass `False` for none), `rules` the rule lines
     (`declare.rules` when None), `new_name` what a new name meets (`declare.new_name`
-    when None), and `seats` gives the presets file's seats (read here when None).
+    when None), `names` the name patterns (`declare.names` when None), and `seats`
+    gives the presets file's seats (read here when None).
     `approved` is kept on the record as given."""
     if kind not in store.DECLARE_KINDS:
         raise BadKind(kind)
     if approved is not None and not POINTER.fullmatch(approved):
         raise BadPointer(approved)
     caller = os.environ if env is None else env
-    api = presets.comms_api() if comms is None else (comms or None)
-    asked = identity.asks(api)
-    state = _name_state(name, api) if asked else None
-    seat_names = (seats() if seats is not None else presets.read(env=env).seats)
-    if rules is None or new_name is None:
+    if rules is None or new_name is None or names is None:
         from . import settings
 
         current = settings.current()
+        if names is None:
+            settings.names_problem(current)
         rules = current["declare.rules"] if rules is None else rules
         new_name = current["declare.new_name"] if new_name is None else new_name
+        names = current["declare.names"] if names is None else names
+    seat_names = (seats() if seats is not None else presets.read(env=env).seats)
+    pattern, new_lane = _pattern(name, names, seat_names, approved)
+    api = presets.comms_api() if comms is None else (comms or None)
+    asked = identity.asks(api)
+    state = _name_state(name, api) if asked else None
     conn = store.connect(env=env)
     try:
         new = not store.launched(conn, name)
@@ -235,7 +293,31 @@ def declare(name: str, *, owner: str, kind: str, approved: str | None = None,
     finally:
         conn.close()
     return Declared(row, running, tuple(str(line) for line in rules),
-                    has_note=new and new_name == NOTE)
+                    has_note=new and new_name == NOTE, pattern=pattern, new_lane=new_lane)
+
+
+def _pattern(name: str, names: Sequence[str], seat_names: Collection[str],
+             approved: str | None) -> tuple[str | None, str | None]:
+    """The pattern that admits `name` and the new lane it opens (None when it opens
+    none), or (None, None) with no patterns; raises the refusal a name the patterns
+    don't admit meets."""
+    patterns = [str(p) for p in names]
+    if not patterns:
+        return None, None
+    problem = name_patterns.first_problem(patterns)
+    if problem is not None:
+        raise ConfigError(None, "declare.names", problem,
+                          "write each pattern as a name with <lane>, <lane:new> or <n> "
+                          "where a part varies")
+    found = name_patterns.match(name, patterns, seat_names)
+    if found.admitted:
+        return found.pattern, None
+    if found.new_lane is None:
+        raise NoNamePattern(name, found.tried)
+    pattern, lane = found.new_lane
+    if approved is None:
+        raise NewLane(name, pattern, lane)
+    return pattern, lane
 
 
 def _name_state(name: str, api: Any) -> str:
@@ -267,5 +349,6 @@ def _owner_state(owner: str, api: Any) -> str | None:
 
 
 __all__ = ["ABSENT", "APPROVAL", "NOTE", "NO_OWNER", "OWNER_STATES", "POINTER",
-           "POINTER_SHAPE", "BadKind", "BadPointer", "Declared", "NeedsApproval",
-           "Undeclared", "UnknownOwner", "declare", "facts", "note", "owner_line", "split"]
+           "POINTER_SHAPE", "BadKind", "BadPointer", "Declared", "NeedsApproval", "NewLane",
+           "NoNamePattern", "Undeclared", "UnknownOwner", "declare", "facts", "note",
+           "owner_line", "pattern_line", "split"]

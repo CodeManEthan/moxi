@@ -2,6 +2,20 @@
 
 ## 0.1.5 (unreleased)
 
+- `declare.names`, a new setting, holds the name patterns `moxi launcher declare`
+  admits, with the placeholders `<lane>`, `<lane:new>` and `<n>`. While it holds any, a
+  name none matches is refused (`no-name-pattern`), naming the patterns tried, and a name
+  that opens a lane no seat has needs `--approved` (`new-lane`), whatever
+  `declare.new_name` says. It ships empty, which checks no name. `moxi config set`
+  refuses a pattern of another shape. Library: `name_patterns`, `declare.NoNamePattern`,
+  `declare.NewLane`.
+- `queue add --declaration` keeps the declared name on the job and `queue show` prints
+  it. A job with no preset of its own no longer fails its first run on
+  `declaration-other-name` when its run takes no name: the run uses the declaration, and
+  a run that takes a name still takes only the declared one. A mark another job not yet
+  ended holds is refused at add (`declaration-queued`). Library:
+  `api.LaunchRequest.declaration_nameless_ok`.
+
 - While `declare_guard.enabled` is on, `moxi launcher run` and `moxi launcher queue add`
   of an agent job check the declaration themselves: a process started with a harness's
   tool mark (`CLAUDECODE`, `CODEX_THREAD_ID` and the rest) that gives no

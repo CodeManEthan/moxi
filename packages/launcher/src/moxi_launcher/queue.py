@@ -24,9 +24,14 @@ every setting before it writes anything:
 - the folder: one that exists (`no-cwd`);
 - who is told: where comms is installed, `--notify` or `queue.notify_default`
   (`no-notify`);
-- the declaration: one the launcher's declaration check takes; with none, an agent job
-  an agent adds is refused while `declare_guard.enabled` is on and comms is installed
-  (`no-declaration`, `declare_guard.refuse_undeclared`); a command job takes none;
+- the declaration: one the launcher's declaration check takes (there, unused, and, when
+  the job names its preset, for the name that preset's launch takes), and that no job not
+  yet ended holds (`declaration-queued`); with none, an agent job an agent adds is
+  refused while `declare_guard.enabled` is on and comms is installed (`no-declaration`,
+  `declare_guard.refuse_undeclared`); a command job takes none. The job keeps the
+  declaration and its name (`declared_name`), and `show` prints both. Its first run uses
+  the declaration: a run that takes a name (its preset's, else its entry's) must take the
+  declared one, and a run that takes none uses it with the name kept on the job;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
   entry's `wall_clock_s`. A run limit the bound would cut short is refused
@@ -58,8 +63,8 @@ list); its `after` bindings, declaration and walk rank are not copied.
 other jobs in their walk group, in the order named. With `clear`, it removes their ranks
 and puts them back in added order.
 
-`show` prints a job with each run's hand-off file and its first line (or that the run
-wrote none).
+`show` prints a job with its declared name and declaration, when it has one, and each
+run's hand-off file and its first line (or that the run wrote none).
 
 `hold` holds a waiting or continuing job by hand and `release` lets it go back to what it
 was. `remove` takes out a job that has no run going; `remove --end` first ends a running
@@ -98,7 +103,8 @@ COMMAND_TAKES_NO = {
 NOT_YET = {"run_limit_s": "--run-limit-s",
            "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to.
-NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from")
+NOT_COPIED = ("after", "declaration", "declared_name", "again_of", "first_rank",
+              "held_from")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The names Windows keeps for devices: no file or folder may be one of them, with or
 #: without an extension, in any case.
@@ -244,7 +250,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                                "give --notify NAME, or set queue.notify_default with moxi "
                                "config set launcher queue.notify_default NAME")
         if asked.declaration is not None:
-            _declaration_ok(asked.declaration, preset, here, env)
+            settings["declared_name"] = _declaration_ok(conn, asked.declaration, preset,
+                                                        here, env)
             settings["declaration"] = asked.declaration
         if base is not None:
             settings["again_of"] = base.job_id
@@ -592,11 +599,13 @@ def _comms_installed(comms: Any) -> bool:
     return bool(comms)
 
 
-def _declaration_ok(declaration: str, preset: str | None, here: str,
-                    env: Mapping[str, str] | None) -> None:
+def _declaration_ok(conn, declaration: str, preset: str | None, here: str,
+                    env: Mapping[str, str] | None) -> str:
     """The launcher's declaration check, now: the declaration is there and unused, and,
-    when the job names its preset, for the name that preset's launch takes."""
+    when the job names its preset, for the name that preset's launch takes; and no job
+    not yet ended holds it. Returns the declared name."""
     from . import api, presets
+
 
     name = None
     if preset is not None:
@@ -605,15 +614,16 @@ def _declaration_ok(declaration: str, preset: str | None, here: str,
                                     project_preset=preset_name if kind == "project"
                                     else None, cwd=here)
         name = api.launch_name(presets.resolve(request, env=env))
-    check_one = api._declaration_check(declaration, name)
-
-    def unused(found):
-        refused = check_one(found)
-        if preset is None and isinstance(refused, api.DeclarationOtherName):
-            return None
-        return refused
-
-    api._check_declaration(declaration, unused, env)
+    check_one = api._declaration_check(declaration, name, nameless_ok=preset is None)
+    declared = api._check_declaration(declaration, check_one, env).name
+    for other in queue_store.jobs(conn, tuple(s for s in queue_store.STATES
+                                              if s not in queue_store.ENDED)):
+        if other.settings.get("declaration") == declaration:
+            raise QueueRefused("declaration-queued", f"declaration {declaration} is held "
+                               f"by job {other.job_id}, which has not ended",
+                               "run moxi launcher declare again for this job",
+                               row="declaration")
+    return declared
 
 
 def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,
@@ -734,11 +744,15 @@ def show(job_id: str, *, env: Mapping[str, str] | None = None) -> Said:
         lines.append(order)
     if job.is_command:
         lines.append("  argv: " + command_line(job.command))
+    if job.settings.get("declaration"):
+        lines.append(f"  declared: {job.settings.get('declared_name') or '-'} "
+                     f"(declaration {job.settings['declaration']})")
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
                                                       "first_rank", "wall_clock_s",
                                                       "command", "argv",
-                                                      "target", "cwd")}
+                                                      "target", "cwd", "declaration",
+                                                      "declared_name")}
     if shown:
         lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
                                                 for k, v in sorted(shown.items())))

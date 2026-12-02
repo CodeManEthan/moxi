@@ -104,6 +104,8 @@ INTERNAL_ENV = {
                            "slots' API in the slot target",
 }
 SETTINGS = "settings.toml"
+#: Holds each `declare.names` pattern to the shape `declare` reads.
+CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}

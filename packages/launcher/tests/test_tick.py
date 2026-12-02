@@ -763,6 +763,25 @@ def test_the_declaration_goes_on_the_first_run_only(usage, brief, tmp_path):
     assert tick.launch_request(job, item, "r", first=False).declaration is None
 
 
+def test_only_a_first_run_with_no_preset_of_the_job_may_take_no_name(usage, brief,
+                                                                     tmp_path):
+    # A job with no preset of its own keeps its declared name on the job, so its first
+    # run may use the declaration while it takes no name; one that takes a name still
+    # takes only the declared one (api.launch's check).
+    write_rotation(("a1", HARNESS_A, 1))
+    job = add(brief, tmp_path, "--id", "j")
+    item = rotation.entry("a1", {"harness": HARNESS_A})
+    assert tick.launch_request(job, item, "r", first=True).declaration_nameless_ok
+    assert not tick.launch_request(job, item, "r", first=False).declaration_nameless_ok
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, settings={**job.settings,
+                                                    "preset": "seat.ops-helper"})
+    finally:
+        conn.close()
+    assert not tick.launch_request(find("j"), item, "r", first=True).declaration_nameless_ok
+
+
 def test_each_run_gets_its_own_hand_off_destination(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
     job = add(brief, tmp_path, "--id", "j")

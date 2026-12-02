@@ -57,7 +57,8 @@ launched.
 
 `run` launches; `preview` prints the argv and environment a launch would use and starts
 nothing. `declare` is the step an agent runs before it launches another agent: it tests
-the name the launch takes, checks who owns the work, records the answers and prints the
+the name the launch takes (against `declare.names`' patterns, when it holds any; a new
+lane needs `--approved`), checks who owns the work, records the answers and prints the
 mark `run --declaration ID` carries; under `declare.new_name = "approval"` a name no
 launch has used needs `--approved`, a pointer to where it was agreed. `log` lists
 launches, newest first, or with `--table` the runs, the exits, the holds, the

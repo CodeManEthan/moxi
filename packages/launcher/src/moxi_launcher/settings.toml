@@ -277,6 +277,16 @@ label = "Naming rule lines"
 line = "Printed by moxi launcher declare before an agent launches another, as written."
 group = "Declare"
 
+[declare.names]
+type = "list"
+default = []
+items = "str"
+doc = "The names moxi launcher declare admits, as patterns: a name that matches none is refused (exit 3, no-name-pattern), naming the patterns it tried; empty checks no name. Every character stands for itself but three placeholders: <lane>, the lane of a seat in the presets file that a <lane:new> pattern matches; <lane:new>, a lane or a new one, whose patterns make the lanes from the seats they match, and a name one of them admits only with a lane no seat has is refused (new-lane) without --approved POINTER, whatever declare.new_name says; and <n>, a positive whole number. Each at most once in a pattern, and not both lane placeholders. The whole name is matched, @scope included."
+read = "use"
+label = "Names a declared launch may take"
+line = "Patterns with <lane>, <lane:new> and <n>; a name none matches is refused. Empty checks no name."
+group = "Declare"
+
 [declare.new_name]
 type = "enum"
 values = ["note", "approval"]

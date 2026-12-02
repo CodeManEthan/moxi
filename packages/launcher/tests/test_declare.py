@@ -212,7 +212,8 @@ def test_nothing_prints_under_empty_rules():
 
 def test_the_rules_come_from_the_setting(monkeypatch):
     monkeypatch.setattr(settings, "current", lambda: {"declare.rules": ["one rule"],
-                                                      "declare.new_name": "note"})
+                                                      "declare.new_name": "note",
+                                                      "declare.names": []})
     done = declare.declare("ops-helper", owner="none", kind="lead", comms=False,
                            seats=lambda: {})
     assert done.rules == ("one rule",)
@@ -283,7 +284,8 @@ def test_a_malformed_pointer_is_a_bad_argument_under_either_value(new_name, poin
 
 def test_the_new_name_rule_comes_from_the_setting(monkeypatch):
     monkeypatch.setattr(settings, "current", lambda: {"declare.rules": [],
-                                                      "declare.new_name": "approval"})
+                                                      "declare.new_name": "approval",
+                                                      "declare.names": []})
     with pytest.raises(declare.NeedsApproval):
         declare.declare("ops-helper", owner="none", kind="lead", comms=False,
                         seats=lambda: {})

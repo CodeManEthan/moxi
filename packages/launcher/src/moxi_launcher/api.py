@@ -40,7 +40,10 @@ which marks it used by this launch: one declaration, one launch. It is refused, 
 and nothing written, when no declaration has the id (`DeclarationUnknown`), when a
 launch already used it (`DeclarationUsed`), or when it is for another name than the one
 this launch takes (`DeclarationOtherName`): the launch's identity as `identity.shown`
-writes it, else its seat's name. A launch with neither matches no declaration. A replay
+writes it, else its seat's name. A launch with neither matches no declaration, except a
+queued job's first run when the job names no preset of its own
+(`LaunchRequest.declaration_nameless_ok`): it uses the declaration, and the declared name
+stays on the job. A replay
 (a relaunch, a resume, a fork) makes an existing launch again and takes none.
 
 **A refusal before the row is written writes no row** (crash discovery's entries, holds
@@ -295,7 +298,10 @@ class LaunchRequest:
     caller filled in from an earlier launch (`filled`; a name that is no typed row counts
     for nothing), the caller's directory, and the request id, Claude session id and
     actor, each minted or read from the environment when left None. `declaration` is the
-    id `moxi launcher declare` gave for this launch, checked and used at its insert."""
+    id `moxi launcher declare` gave for this launch, checked and used at its insert;
+    `declaration_nameless_ok` lets a launch that takes no name use it (a queued job with
+    no preset of its own, which keeps the declared name on the job), while a launch that
+    takes a name still takes only the declared one."""
 
     seat: str | None = None
     project_preset: str | None = None
@@ -311,6 +317,7 @@ class LaunchRequest:
     filled: Sequence[str] = ()
     stamps: Mapping[str, str] = field(default_factory=dict)
     declaration: str | None = None
+    declaration_nameless_ok: bool = False
     #: The child presets turned on by name for this launch (`--child`).
     children: Sequence[str] = ()
     wall_clock_s: int | None = None
@@ -496,7 +503,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     declaration = getattr(request, "declaration", None)
     declared_check = None
     if declaration is not None:
-        declared_check = _declaration_check(declaration, launch_name(resolved))
+        declared_check = _declaration_check(
+            declaration, launch_name(resolved),
+            nameless_ok=bool(getattr(request, "declaration_nameless_ok", False)))
         _check_declaration(declaration, declared_check, env)
     resolved = _named(request, resolved, env)
 
@@ -1220,15 +1229,18 @@ def launch_name(resolved) -> str | None:
     return None
 
 
-def _declaration_check(declaration: str, name: str | None
+def _declaration_check(declaration: str, name: str | None, *, nameless_ok: bool = False
                        ) -> Callable[[store.Declaration | None], Refusal | None]:
     """The check a launch taking `name` gives its declaration: None when the declaration
-    is there, unused and for `name`, else the refusal."""
+    is there, unused and for `name` (or `name` is None and `nameless_ok`), else the
+    refusal."""
     def check_one(found: store.Declaration | None) -> Refusal | None:
         if found is None:
             return DeclarationUnknown(declaration)
         if found.request_id is not None:
             return DeclarationUsed(declaration, found.request_id)
+        if name is None and nameless_ok:
+            return None
         if name is None or found.name != name:
             return DeclarationOtherName(declaration, found.name, name)
         return None
@@ -1238,9 +1250,10 @@ def _declaration_check(declaration: str, name: str | None
 
 def _check_declaration(declaration: str,
                        check_one: Callable[[store.Declaration | None], Refusal | None],
-                       env: Mapping[str, str] | None) -> None:
-    """Raise the refusal the launch's declaration meets now, before anything is composed;
-    the insert's transaction checks it again. A launch log not made yet holds none."""
+                       env: Mapping[str, str] | None) -> store.Declaration:
+    """Raise the refusal the launch's declaration meets now, before anything is composed,
+    else return it; the insert's transaction checks it again. A launch log not made yet
+    holds none."""
     try:
         conn = store.connect(env=env, create=False)
     except core_store.StoreError as exc:
@@ -1248,11 +1261,14 @@ def _check_declaration(declaration: str,
             raise
         raise DeclarationUnknown(declaration) from exc
     try:
-        refused = check_one(store.get_declaration(conn, declaration))
+        found = store.get_declaration(conn, declaration)
     finally:
         conn.close()
+    refused = check_one(found)
     if refused is not None:
         raise refused
+    assert found is not None
+    return found
 
 
 def _identity_taken(name: str, scope: str | None, *,

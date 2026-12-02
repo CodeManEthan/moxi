@@ -844,7 +844,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
-    own preset; the declaration on the first run only."""
+    own preset; the declaration on the first run only, which a run that takes no name may
+    use when the job names no preset of its own."""
     from . import api
     from .compose import plain
 
@@ -884,6 +885,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         off_posture=bool(item.off_posture and preset == item.preset),
         cwd=found.get("caller_cwd") or job.cwd, request_id=request_id, actor=job.actor,
         declaration=found.get("declaration") if first else None,
+        declaration_nameless_ok=first and not found.get("preset"),
         wall_clock_s=bound_for(job, item)[0],
         append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
         stable_prefix=stable_prefix,
