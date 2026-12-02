@@ -2,6 +2,36 @@
 
 ## 0.1.2 (unreleased)
 
+- A private multiplexer backend protocol separates slots' contract from tmux. Linux,
+  WSL2 and macOS continue on the tmux backend; native Windows uses a recorded stable
+  WezTerm release (`wezterm.exe` and sibling `wezterm-mux-server.exe`, version
+  `20240203-110809-5046fc22` or later, on ConPTY-capable Windows 10 build 18309+)
+  wrapped by `moxi-slots-server` on a reserved private Unix socket, with `moxi-slots-run`
+  hosting each launch and job over private per-user IPC.
+- Registry version 3 adds optional per-slot backend identity and Windows job records so
+  backend IDs and reused PIDs cannot cross a mux-server restart. Version 3 is written
+  only while a slot or job carries a backend record, so Linux, WSL2 and macOS registries
+  stay at version 2. Version 1, 2 and 3 registries are all read.
+- The `moxi_slots.api` surface stays compatible (`supported()`, `list_slots`, `show`,
+  `create`, `remove`, `rename`, `hold`, `release`, `settle`, `attach_argv`, `start`,
+  `respawn`, `wait_ended`, `job`, `jobs`, `run_job`, `read_screen`, `answer_screen`,
+  `pane_use`). `REASONS` gains `batch-argv`: on native Windows, a launch whose resolved
+  program is a `.cmd` or `.bat` script and whose arguments contain a batch special
+  character is refused before anything starts.
+- New settings `wezterm` (recorded by `moxi install slots` on native Windows) and
+  `windows_shell` (optional absolute path for the Windows home shell; defaults to
+  `COMSPEC`, then `cmd.exe`), both ignored on Linux, macOS and WSL2.
+- On native Windows, `moxi install slots` refuses with concrete winget, Scoop and
+  portable zip instructions when WezTerm is absent and does not download executables.
+  `moxi doctor slots` checks the Windows build, WezTerm version and CLI features, sibling
+  mux server, server wrapper, reserved socket length, IPC endpoints, generated configs,
+  home shell, stale workers, held jobs, home tabs, registry drift, holds and run-end or
+  home-move failures. On macOS, missing-tmux setup guidance also names a user-level
+  Homebrew installation.
+- Return-to-home on run end on native Windows has been verified on Windows 10 build
+  19045 with WezTerm `20240203-110809-5046fc22`. Live macOS verification against tmux,
+  launchd and the GUI keychain is still pending, so package operating-system classifiers
+  remain Linux-only until that verification passes.
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
   --json`; it says whether the slot's one home pane runs its starting shell or has died.
   An unnamed start now skips a free or ended slot whose home pane runs another program.

@@ -2,6 +2,9 @@
 
 ## 0.1.5 (unreleased)
 
+- The launcher no longer refuses slot targets on native Windows up front; it delegates
+  platform availability to `slots.supported()` and uses backend-neutral wording for slot
+  targets.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.
