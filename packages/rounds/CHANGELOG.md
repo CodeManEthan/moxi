@@ -2,6 +2,10 @@
 
 ## 0.1.6 (unreleased)
 
+- A `ci.workflows` entry's `stands_for` key may be a matrix pattern
+  (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
+  to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of
+  per-package jobs then compares its whole-job failures with the target's full job.
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and

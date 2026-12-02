@@ -3,7 +3,8 @@
 A failure is `{"job": <name>, "test": <id or None>}`: one for each test a failed job's
 log names in pytest's `FAILED <id>` lines (`FAILED_LINE`), or the job alone when its log
 names none (`of_run`); a job that stands for another job of the target's full run (a
-`ci.workflows` entry's `stands_for`) also holds that job's name as `stands_for`. A job
+`ci.workflows` entry's `stands_for`, whose key is the job's name or a matrix pattern it
+matches, `ci.stood_for`) also holds that job's name as `stands_for`. A job
 failed when it completed with a conclusion of
 `FAILED_CONCLUSIONS`; a job cancelled beside a failing one is not counted.
 
@@ -25,6 +26,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+
+from . import ci
 
 #: A pytest line naming a failed test: `FAILED <path>::<test>`.
 FAILED_LINE = re.compile(r"(?:^|\s)FAILED (\S+::\S+)")
@@ -58,15 +61,17 @@ def failed_jobs(jobs: Iterable[Mapping], names: Sequence[str] | None = None) -> 
 def of_run(jobs: Sequence[str], tests: Mapping[str, Sequence[str]],
            stands_for: Mapping[str, str] | None = None) -> list[dict]:
     """A run's failures from its failed `jobs` and the `tests` their logs name, each of
-    a job `stands_for` maps holding the job it stands for."""
+    a job `stands_for` maps, by its name or a pattern it matches (`ci.stood_for`),
+    holding the job it stands for."""
     found = []
     for job in jobs:
         named = tests.get(job) or ()
         each = [{"job": job, "test": test} for test in named] or [{"job": job,
                                                                    "test": None}]
-        if stands_for and job in stands_for:
+        stood = ci.stood_for(stands_for, job) if stands_for else None
+        if stood is not None:
             for one in each:
-                one["stands_for"] = stands_for[job]
+                one["stands_for"] = stood
         found.extend(each)
     return found
 
