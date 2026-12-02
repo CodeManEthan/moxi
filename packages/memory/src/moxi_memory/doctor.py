@@ -276,16 +276,19 @@ def _roots_row(harnesses) -> Row:
     lines = roots.lines(records)
     count = sum(len(recs) for recs in records.values())
     if not lines:
+        if not count:
+            return Row(MODULE, "folders", "ok", "no walk yet")
+        named = ", ".join(f"{h} {r.held_in} {r.path}"
+                          for h, recs in sorted(records.items()) for r in recs)
         return Row(MODULE, "folders", "ok",
-                   f"{_plural(count, 'folder')} answered the last run" if count
-                   else "no walk yet")
+                   f"{_plural(count, 'folder')} answered the last run ({named})")
     fixes = []
     stuck = [r for recs in records.values() for r in recs
              if r.in_config and (not r.answered or (r.is_archive and not r.listed_whole)
                                  or r.missed_rebuild_at is not None)]
-    if any(r.is_archive for r in stuck):
+    if any(r.held_in == "archive" for r in stuck):
         fixes.append(ANSWER_FIX)
-    if any(not r.is_archive for r in stuck):
+    if any(r.held_in == "live" for r in stuck):
         fixes.append(LIVE_FIX)
     if any(r.in_config and r.is_archive and not r.answered and r.why == roots.EMPTY
            for recs in records.values() for r in recs):

@@ -55,10 +55,13 @@ SETUP = "moxi_memory.setup:setup"
 TEARDOWN = "moxi_memory.setup:teardown"
 DOCTOR = "moxi_memory.doctor:rows"
 #: The timer the core writes once its switch is on: a catch-up walk outside agent
-#: sessions, for a machine where sessions end rarely or Codex runs outside turns.
+#: sessions, for a machine where sessions end rarely or Codex runs outside turns. The
+#: install asks about its switch with its `doc`.
 TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
                      "switch": "ingest.timer.enabled",
-                     "doc": "read the transcripts that changed since the last walk"}}
+                     "doc": "read the transcripts that changed since the last walk "
+                            "(sessions that run no hooks, such as Claude Desktop's Cowork "
+                            "sessions, are searched only after a walk)"}}
 #: The session table, which holds each session's identity and launch kind and can't be
 #: rebuilt from the transcripts; the index folder, which holds the index generations,
 #: their locks and the pointer, and is rebuilt with `moxi memory reindex`; and the
