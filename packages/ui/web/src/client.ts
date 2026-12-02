@@ -1027,10 +1027,12 @@ export function inWindow(): boolean {
  * `k` walk the list, Enter reads (unless the focus is on a button or link, which Enter
  * presses), `o` pops out, `/` goes to find and Escape closes. They are quiet while a field
  * is typed in, where Escape leaves the field, while the kit's dialog is open, where
- * Escape closes the dialog alone, and while a `<moxi-ui-popover>` shows, where Escape is
- * the popover's alone; a key with Ctrl, Meta or Alt stays the browser's. The shell's band
- * of pages, shown or hidden, takes none of them. On the phone, through the gateway, and in the window form
- * no key is taken and the line is empty. Call `stop()` in `disconnectedCallback`.
+ * Escape closes the dialog alone, while the shell's band of pages is open at a phone's
+ * width, where Escape closes the band alone, and while a `<moxi-ui-popover>` shows, where
+ * Escape is the popover's alone; a key with Ctrl, Meta or Alt stays the browser's. Wider
+ * than a phone the shown band takes none of them. On the phone, through the gateway, and
+ * in the window form no key is taken and the line is empty. Call `stop()` in
+ * `disconnectedCallback`.
  */
 export function listKeys(on: ListKeyHandlers): ListKeys {
   if (here.gateway || inWindow()) return { line: "", stop: () => {} };

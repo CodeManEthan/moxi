@@ -1,13 +1,15 @@
 // The list keys a page takes with `listKeys()`: `j` and `k` walk the list, Enter reads,
 // `o` pops out, `/` goes to find and Escape closes, each calling the page's handler. They
 // are read on the document, are quiet while a field is typed in (Escape there leaves the
-// field), while the kit's dialog is open (Escape there is the dialog's) and while a
-// popover shows (Escape there is the popover's), and leave a key with Ctrl, Meta or Alt to
-// the browser. The shell's band of pages, shown or hidden, takes none of them.
+// field), while the kit's dialog is open (Escape there is the dialog's), while the
+// shell's band of pages is open at a phone's width (Escape there is the band's) and while
+// a popover shows (Escape there is the popover's), and leave a key with Ctrl, Meta or Alt
+// to the browser. Wider than a phone the shown band takes none of them.
 
 import type { ListKey, ListKeyHandlers, ListKeys } from "./client.ts";
 import { keyLine, keyMove } from "./keys-model.ts";
 import { isPopoverOpen } from "./popover.ts";
+import { isBandOpen } from "./shell.ts";
 
 const TEXT_INPUTS = new Set(["text", "search", "email", "url", "tel", "password", "number", "date",
                              "datetime-local", "month", "time", "week"]);
@@ -36,7 +38,8 @@ function dialogOpen(): boolean {
 export function startKeys(on: ListKeyHandlers): ListKeys {
   const given = (Object.keys(on) as ListKey[]).filter((key) => typeof on[key] === "function");
   const listener = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.isComposing || dialogOpen() || isPopoverOpen()) return;
+    if (event.defaultPrevented || event.isComposing || dialogOpen() || isBandOpen()
+        || isPopoverOpen()) return;
     const target = event.composedPath()[0];
     const focus = target instanceof Element ? target : null;
     const move = keyMove(event, { typing: focus !== null && isField(focus),

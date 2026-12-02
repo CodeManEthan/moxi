@@ -104,9 +104,13 @@ you hide it: the current page's name in the top line hides it and shows it again
 browser keeps that choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape
 or a click on the page leaves it as it is. At a phone's width it starts hidden on every
 page: the page's name opens it and a pick hides it again, and that open and close is not
-kept. Escape, a click on the page and a focus moving away leave it as it is at every
-width, the list keys stay with the page, and Tab walks it in the document's order, after
-the top line. The window form has no band.
+kept. Wider than a phone, Escape, a click on the page and a focus moving away leave it as
+it is, the list keys stay with the page, and Tab walks it in the document's order, after
+the top line. At a phone's width the opened band closes on Escape, which gives the focus
+back to the page's name, on a click outside the top line and the band, and on a focus you
+move outside them; while it is open the list keys are quiet, and Tab goes from the page's
+name to the band's first name and from its last to Settings. The window form has no
+band.
 
 ## A module's page in the band
 
@@ -184,9 +188,10 @@ keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, E
 - `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
   the page's handler; a key with no handler is not taken. The keys are quiet while a field
   is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
-  the sheet alone) and while a popover is open (Escape sends the popover's
-  `moxi-popover-close` alone; one that is `hidden` is not open). The shell's band of
-  pages, shown or hidden, takes none of them. Call `keys.stop()` when the page leaves. On
+  the sheet alone), while the shell's band of pages is open at a phone's width (Escape
+  closes the band alone) and while a popover is open (Escape sends the popover's
+  `moxi-popover-close` alone; one that is `hidden` is not open). Wider than a phone the
+  shown band takes none of them. Call `keys.stop()` when the page leaves. On
   the phone and in the window form no key is taken.
 - `popOut(module, route)` opens the route in its own window in the shell's window form,
   at `/w/<module>/<route>`: the page alone, under one line naming the page and the item

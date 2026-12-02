@@ -1,6 +1,7 @@
 """The shell document in a browser: sign-in, the modules view, the top line, the band of
-pages under it, shown wider than a phone and hidden at a phone's width until opened, the
-person's hide kept across a reload, panels, the contract check, a cookie with no key, the page policy, and the layout
+pages under it, shown wider than a phone and hidden at a phone's width until opened (where
+Escape, a click or a focus outside closes it again), the person's hide kept across a
+reload, panels, the contract check, a cookie with no key, the page policy, and the layout
 at 900 and 360 px.
 
 Each test opens a fresh context on the module's one test shell, which serves `ui` and the
@@ -25,8 +26,10 @@ def _modules(page):
     return page.locator("#moxi-panel > moxi-ui-page")
 
 
-# A width at which the band starts hidden on every page, and its button opens it.
+# Widths at which the band starts hidden on every page, and its button opens it: the
+# narrowest desk window and a phone's.
 NARROW = {"width": 700, "height": 800}
+PHONE = {"width": 390, "height": 800}
 
 
 def _open_home(page) -> None:
@@ -334,53 +337,77 @@ def test_at_a_phones_width_the_band_starts_hidden_and_wider_again_it_is_back(ui_
     expect(band).to_be_visible()
 
 
-def test_tab_walks_the_band_opened_at_a_phones_width_in_the_documents_order(ui_page):
-    ui_page.set_viewport_size(NARROW)
+def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_page):
+    ui_page.set_viewport_size(PHONE)
     button, band = _button(ui_page), _band(ui_page)
-    # The band starts hidden once the page sees the width.
     expect(band).to_be_hidden()
     settings = ui_page.locator("#moxi-settings")
     names = band.locator("a")
     button.focus()
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    # The band comes after the top line: from the button to Settings, then its first name.
-    ui_page.keyboard.press("Tab")
-    expect(settings).to_be_focused()
+    # From the button to the band's first name, and from its last to Settings.
     ui_page.keyboard.press("Tab")
     expect(names.first).to_be_focused()
-    # From its last name Tab goes on into the page, and the band stays open.
     names.last.focus()
     ui_page.keyboard.press("Tab")
-    assert ui_page.evaluate(_IN_PANEL)
-    expect(band).to_be_visible()
-    expect(button).to_have_attribute("aria-expanded", "true")
-    # Shift+Tab walks back the same way.
-    names.first.focus()
-    ui_page.keyboard.press("Shift+Tab")
     expect(settings).to_be_focused()
+    expect(band).to_be_visible()
+    # Shift+Tab walks back the same way.
+    ui_page.keyboard.press("Shift+Tab")
+    expect(names.last).to_be_focused()
+    names.first.focus()
     ui_page.keyboard.press("Shift+Tab")
     expect(button).to_be_focused()
     expect(band).to_be_visible()
+    ui_page.keyboard.press("Tab")
+    expect(names.first).to_be_focused()
+    settings.focus()
+    ui_page.keyboard.press("Shift+Tab")
+    expect(names.last).to_be_focused()
+    # From Settings the band closes and Tab goes on into the page, past the hidden names.
+    settings.focus()
+    ui_page.keyboard.press("Tab")
+    expect(band).to_be_hidden()
+    expect(button).to_have_attribute("aria-expanded", "false")
+    assert ui_page.evaluate(_IN_PANEL)
+    # With the band closed, Tab and Shift+Tab are the browser's own.
+    button.focus()
+    ui_page.keyboard.press("Tab")
+    expect(settings).to_be_focused()
+    ui_page.keyboard.press("Shift+Tab")
+    expect(button).to_be_focused()
+    expect(band).to_be_hidden()
 
 
-def test_at_a_phones_width_the_opened_band_stays_on_escape_a_click_and_a_focus_outside(ui_page):
-    ui_page.set_viewport_size(NARROW)
+def test_at_a_phones_width_the_opened_band_closes_on_escape_a_click_outside_and_a_focus_leaving(
+        ui_page):
+    ui_page.set_viewport_size(PHONE)
     button, band = _button(ui_page), _band(ui_page)
     expect(band).to_be_hidden()
     button.focus()
     ui_page.keyboard.press("Enter")
     expect(band).to_be_visible()
-    # A spot on the page below the open band, which at this width is a name per line.
-    below = band.bounding_box()["y"] + band.bounding_box()["height"] + 20
-    band.locator("a").first.focus()
+    ui_page.keyboard.press("Tab")
+    expect(band.locator("a").first).to_be_focused()
     ui_page.keyboard.press("Escape")
+    expect(band).to_be_hidden()
+    expect(button).to_be_focused()
+    expect(button).to_have_attribute("aria-expanded", "false")
+    # The button closes what it opened.
+    button.click()
     expect(band).to_be_visible()
-    ui_page.mouse.click(5, below)
+    button.click()
+    expect(band).to_be_hidden()
+    # A click on the page under the band, which at this width is a name per line and
+    # moves the page down.
+    button.click()
     expect(band).to_be_visible()
-    # A person's Tab on into the page leaves it open: the panel is made focusable, with a
-    # button at its end, to take the focus, since what the page holds depends on the
-    # modules installed here.
+    ui_page.locator("#moxi-panel").click(position={"x": 5, "y": 5})
+    expect(band).to_be_hidden()
+    # A focus the page moves by itself leaves the band open, and a person's Tab on into the
+    # page closes it: the panel is made focusable, with a button at its end, to take the
+    # focus, since what the page holds depends on the modules installed here.
     panel = ui_page.locator("#moxi-panel")
     panel.evaluate("""(node) => {
       node.tabIndex = -1;
@@ -388,16 +415,24 @@ def test_at_a_phones_width_the_opened_band_stays_on_escape_a_click_and_a_focus_o
       next.textContent = "Next";
       node.append(next);
     }""")
-    panel.focus()
-    ui_page.keyboard.press("Tab")
-    assert ui_page.evaluate(_IN_PANEL)
-    expect(band).to_be_visible()
-    expect(button).to_have_attribute("aria-expanded", "true")
-    # The button closes what it opened.
     button.click()
+    expect(band).to_be_visible()
+    panel.focus()
+    expect(panel).to_be_focused()
+    expect(band).to_be_visible()
+    ui_page.keyboard.press("Tab")
     expect(band).to_be_hidden()
-    # A name picked from the keyboard moves to its page, where the band starts hidden and
-    # the button that opened it takes the focus.
+    assert ui_page.evaluate(_IN_PANEL)
+    # A person's press on the page closes it as the press moves the focus, before any click.
+    button.click()
+    expect(band).to_be_visible()
+    box = panel.bounding_box()
+    ui_page.mouse.move(box["x"] + 5, box["y"] + 5)
+    ui_page.mouse.down()
+    expect(band).to_be_hidden()
+    ui_page.mouse.up()
+    # A name picked from the keyboard moves to its page, where the band is hidden and the
+    # button that opened it takes the focus.
     button.focus()
     ui_page.keyboard.press("Enter")
     band.locator("a[data-module=fixture]").focus()
