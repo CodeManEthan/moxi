@@ -841,9 +841,9 @@ MODEL_PIN = "model-pin"
 #: one-off's slug, whose folder the row's directory already is.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
                  presets.INBOX)
-#: What a child's fork and a recall's fork do not take from the stored values besides:
-#: the children the session's launch turned on, so a child never fires children. A fork
-#: made by hand keeps them.
+#: What a child's fork does not take from the stored values besides: the children the
+#: session's launch turned on, so a child never fires children. A fork made by hand
+#: keeps them.
 FORK_DROPS = ("children",)
 
 
@@ -967,9 +967,8 @@ def _forked(request: ReplayRequest) -> Replayed:
     target and slot, its model the request's `model_pin` when the row names none, with no
     preset, comms name, start posture, brief or handoff. A child fork (`request.child`)
     takes its child preset's rows over those, its session name, and the request's
-    `brief` as its first turn; it and a recall's fork (memory's stamp among
-    `request.stamps`) take none of the row's children, which a fork made by hand
-    keeps."""
+    `brief` as its first turn, and takes none of the row's children, which a fork made by
+    hand keeps."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -988,8 +987,7 @@ def _forked(request: ReplayRequest) -> Replayed:
     bad = fork.host_refusal(row.harness)
     if bad is not None:
         raise bad
-    drops = (*_NOT_REPLAYED, *(FORK_DROPS if request.child is not None
-                               or fork.recall_stamped(request.stamps) else ()))
+    drops = (*_NOT_REPLAYED, *(FORK_DROPS if request.child is not None else ()))
     values = {**catalog.forked(row.harness, {k: v for k, v in row.values.items()
                                              if k not in drops}),
               "target": target}

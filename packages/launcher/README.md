@@ -592,8 +592,8 @@ unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
 grant comms refuses, or a launch that fails, ends the firing `launch-failed` with the
 reason, and a grant already made is revoked. A fork made by hand (`moxi launcher fork`)
-keeps the children its session's launch turned on; a recall's fork (memory's stamp among
-its stamps), like a child's, takes none, so a child never fires children. Child presets
+keeps the children its session's launch turned on; a child's fork takes none, so a child
+never fires children. Child presets
 are refused on Codex. A subagent child's tool limit is enforced on the subagent by turns'
 tool-list guard, keyed by the fork's agent id; a fresh subagent may set `model`, which its spawn runs on, and a subagent child is
 refused when it sets another catalog row, which a subagent has no launch of its own
