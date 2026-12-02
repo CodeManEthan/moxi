@@ -475,7 +475,7 @@ def test_land_without_apply_writes_nothing_and_with_apply_lands(tmp_path):
 
     [one] = json.loads(out)
     assert one["branch"] == "notes-cloud/i1" and one["written"] == ["work/api/plan.md"]
-    assert set(one) == {"branch", "tip", "base", "state", "written", "deleted", "waiting",
+    assert set(one) == {"branch", "tip", "base", "written", "deleted", "waiting",
                         "left_out", "line"}
 
 

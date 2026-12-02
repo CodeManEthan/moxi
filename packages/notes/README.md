@@ -613,7 +613,7 @@ doctor notes` warns while any item waits.
 branches and prints what it would write, delete, move and list, and changes nothing in
 the notes folder. With `BRANCH` it lands that branch whatever its name, its beside names
 using the branch name lower-cased with each character outside `a-z`, `0-9` and `-` made
-`-`. `--json` prints one object per branch: `branch`, `tip`, `base`, `state`, `written`,
+`-`. `--json` prints one object per branch: `branch`, `tip`, `base`, `written`,
 `deleted`, `waiting` (each with `kind`, `path` and `original`), `left_out` and `line`.
 
 Each landed branch prints `landed <name> from <branch>: <n> written, <d> deleted, <k>

@@ -137,7 +137,7 @@ class Branch:
 
     def as_dict(self) -> dict:
         return {"branch": self.branch, "tip": self.tip, "base": self.base,
-                "state": self.state, "written": list(self.written),
+                "written": list(self.written),
                 "deleted": list(self.deleted),
                 "waiting": [{"kind": w["kind"], "path": w["path"],
                              "original": w.get("original")} for w in self.waiting],
@@ -852,7 +852,7 @@ def _keep_result(name: str, landing: Landing) -> None:
         line = f"{landing.state}: {landing.reason}"
     try:
         export_state.update(name, land={"at": _now(), "ok": landing.state in ("done", "clean"),
-                                        "state": landing.state, "line": line})
+                                        "line": line})
     except OSError:
         pass
 
