@@ -765,6 +765,7 @@ class _Group:
     format: str
     files: dict[str, Any] = field(default_factory=dict)
     positions: list[int] = field(default_factory=list)
+    read_by: set[str] = field(default_factory=set)
     updated: float | None = None
     export: Mapping[str, Any] | None = None
     size_bytes: int | None = None
@@ -927,8 +928,8 @@ def _not_stored(group: _Group, exc: Exception) -> tuple[str, str | None]:
     """Why a session whose storing raised is refused: the OS's reason or damaged bytes,
     or that its installed format failed on it, never the exception's own words; and the
     fixed words the record keeps instead when an installed format's OSError gave the
-    reason."""
-    if any(group.format == ours.name for ours in BUILT_IN):
+    reason. A session any installed format brought part of counts as that format's."""
+    if group.read_by <= {ours.name for ours in BUILT_IN}:
         return unread(exc, WHY_NOT_STORED), None
     if not isinstance(exc, (*READ_ERRORS, sqlite3.Error)):
         return WHY_FORMAT_FAILED, None
@@ -973,6 +974,7 @@ def _gather_session(groups: dict[tuple[str, str], _Group], entry: _Entry, positi
     """Add a checked session to its group; nothing here raises."""
     key = (entry.harness, entry.id)
     group = groups.setdefault(key, _Group(entry.harness, entry.id, format_name))
+    group.read_by.add(format_name)
     if entry.harness == OPENCODE:
         group.export = entry.export
         group.positions.append(position)

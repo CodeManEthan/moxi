@@ -838,6 +838,38 @@ def test_an_installed_formats_os_error_words_are_shown_and_never_recorded(
         [kept]]
 
 
+@pytest.mark.parametrize("first", ["claude-code", "hands"])
+def test_an_installed_formats_source_words_are_never_recorded_in_a_session_it_shares(
+        places, monkeypatch, first):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, Member
+
+    words = "/home/someone/private/secret.jsonl is mine"
+
+    def opener():
+        raise OSError(5, words)
+
+    def read(member):
+        yield FileSession("claude", SID, (("subagent a1b2c3", Member("x", 1, opener)),))
+
+    _hands(monkeypatch, read)
+    built_in = places.export / "built-in"
+    _transcript(built_in, SID)
+    handed = places.export / "handed"
+    handed.mkdir()
+    (handed / "x.data").write_text("anything")
+    result = _upload(*((built_in, handed) if first == "claude-code" else (handed, built_in)))
+    assert [(s.id, s.outcome, s.format) for s in result.sessions] == [(SID, "refused", first)]
+    assert [s.why for s in result.sessions] == [
+        f"couldn't be copied in or put in place: {words}"]
+    text = uploads.record_path().read_text()
+    assert "private" not in text and "is mine" not in text
+    record = json.loads(text)
+    assert sorted(f["format"] for f in record["uploads"][-1]["files"]) == ["claude-code", "hands"]
+    assert [f["reasons"] for f in record["uploads"][-1]["files"]] == [
+        ["couldn't be copied in or put in place"]] * 2
+
+
 @pytest.mark.parametrize("picked", ["not-iterable", "unhashable"])
 def test_a_pick_that_isnt_one_picks_nothing_and_the_upload_goes_on(
         places, monkeypatch, picked):
