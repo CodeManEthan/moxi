@@ -21,7 +21,9 @@ the list.
 (`tails`: the end of each tool result) only with `results`; subagent rows only with
 `subagents` (they exist only when config `index.include_subagents` is on). A session whose launch
 kind is `scratch` is left out of every tier unless `scratch` is asked, and one whose kind
-is `fork` (a launch that copied another session's transcript) unless `forks` is asked.
+is `fork` (a launch that copied another session's transcript) or `child` (a child
+preset's launch, such as a chat recall, which recalls from the others) unless `forks` is
+asked.
 The kind is read from the session table, attached read-only beside the index, so a kind learned after the
 rows were written applies at the next search with no rewrite of the index.
 
@@ -47,7 +49,7 @@ from datetime import datetime
 
 from . import index
 from .index import IndexMissing, IndexUnreadable, StateUnreadable
-from .table import FORK, SCRATCH
+from .table import CHILD, FORK, SCRATCH
 
 #: The most tokens a query keeps; the rest are dropped.
 MAX_TOKENS = 64
@@ -223,7 +225,8 @@ class _Filters:
             self.clauses.append(f"{alias}.agent_id IS NULL")
         #: The launch kinds whose sessions this search leaves out.
         self.kinds_out: tuple[str, ...] = () if not with_state else tuple(
-            kind for kind, asked in ((SCRATCH, scratch), (FORK, forks)) if not asked)
+            kind for kind, asked in ((SCRATCH, scratch), (FORK, forks), (CHILD, forks))
+            if not asked)
 
     def _kinds(self) -> str:
         return ", ".join(f"'{kind}'" for kind in self.kinds_out)
@@ -281,7 +284,7 @@ def _best(conn, filters: Mapping[str, _Filters], expr: str, limit: int, *,
 
 def _count(conn, table: str, filters: _Filters) -> int:
     """The rows `filters` let through in `table`: those its plain clauses admit, less
-    those of the sessions whose kind it leaves out (scratch, fork), counted from the
+    those of the sessions whose kind it leaves out (scratch, fork, child), counted from the
     session table's few rows of those kinds so the count never looks a kind up row by
     row."""
     total = conn.execute(f"SELECT count(*) FROM {table} AS r WHERE "

@@ -534,7 +534,7 @@ def finish_turn(conn: sqlite3.Connection, row: store.LaunchRow, outcome: Outcome
     turn result (the file `brief.read` reads), then end the harness's tree from the row's
     pid and start time. A first turn that was not sent ends the session at once. Returns
     words for the caller's line."""
-    from . import brief, headless
+    from . import brief
 
     said = "the session was ended: its first turn was not sent"
     try:
@@ -559,8 +559,7 @@ def finish_turn(conn: sqlite3.Connection, row: store.LaunchRow, outcome: Outcome
     finally:
         now = store.get(conn, row.request_id) or row
         if now.pid and now.pid_started is not None:
-            headless.end_tree(proc.ProcId(int(now.pid), float(now.pid_started)),
-                              reap=False)
+            proc.end_tree(proc.ProcId(int(now.pid), float(now.pid_started)), reap=False)
     return said
 
 

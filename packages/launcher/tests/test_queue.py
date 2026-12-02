@@ -296,7 +296,7 @@ def test_a_running_job_is_removed_only_with_end(brief, capsys, monkeypatch):
         conn.close()
     refused(capsys, "remove", "j", code="running")
     asked = []
-    monkeypatch.setattr(api, "end_headless", lambda rid, env=None: asked.append(rid))
+    monkeypatch.setattr(queue, "end_tree", lambda row: asked.append(row.request_id))
     assert run("remove", "j", "--end") == codes.OK
     [job] = jobs()
     assert (job.state, job.runs[-1]["ended_by_hand"]) == ("removed", True)
@@ -500,7 +500,7 @@ def test_remove_end_keeps_a_job_whose_run_still_runs_until_its_end(brief, capsys
                            runs=[{"n": 1, "request_id": "r-1"}])
     finally:
         conn.close()
-    monkeypatch.setattr(api, "end_headless", lambda rid, env=None: None)
+    monkeypatch.setattr(queue, "end_tree", lambda row: "ended")
     monkeypatch.setattr(queue, "end_run", lambda conn, job, env=None: (
         queue_store.update(conn, job.seq, runs=[{**job.runs[-1], "ended_by_hand": True}]),
         "asked")[1])

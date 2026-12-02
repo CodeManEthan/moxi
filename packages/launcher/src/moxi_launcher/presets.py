@@ -275,7 +275,8 @@ class Presets:
     projects: Mapping[str, Preset]
     #: The user's child presets (`[child.NAME]`), name to keys.
     children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
-    #: `[defaults.child.NAME]`, name to keys: children on for every launch.
+    #: `[defaults.child.NAME]`, name to keys: children on for every launch, save one that
+    #: reports to its caller, for which it is the layer `launch_child` reads.
     default_children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: The run queue's rotation entries, `name: values`, in the file's order; checked by
     #: `rotation`, not here.
@@ -482,7 +483,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     harness. Those contexts also reach a definition named by one level of `from`; an
     unattached definition is checked for the defaults harness. Each effective attachment
     is then resolved with defaults below the preset, exactly as a launch resolves it.
-    An attachment may not contain `from`, including one written by hand. In per-where
+    An attachment may not contain `from`, including one written by hand. A definition
+    that reports to its caller, and its `[defaults]` attachment, are checked as
+    `launch_child` checks them; that attachment turns it on for no preset. In per-where
     form a refusal is kept once per where, child, code and problem, however many
     harness contexts reach the definition that holds it."""
     from . import children
@@ -509,21 +512,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
                                child=exc.child))
 
-    def collect(where: str, name: str, values, harness: str, origin: str):
+    def collect(where: str, name: str, values, harness: str, origin: str, *,
+                caller: bool = False):
         """Every problem of one resolved child in one context, added under `where`;
         the `Child` when it has none. `check_child` runs first, so a refusal it
-        raises is kept beside the rest `check_child_problems` finds."""
+        raises is kept beside the rest `check_child_problems` finds. `caller` checks
+        it as `launch_child` does."""
         conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
             catalog.CONDITIONS[condition](h) is None)
         try:
             return children.check_child(name, values, harness, available=avail,
-                                        conditions=conditions, origin=origin)
+                                        conditions=conditions, origin=origin,
+                                        caller=caller)
         except children.ChildRefused as exc:
             add(where, exc)
             skipped_first = False
             for extra in children.check_child_problems(
                     name, values, harness, available=avail, conditions=conditions,
-                    origin=origin):
+                    origin=origin, caller=caller):
                 if not skipped_first and (extra.child, extra.code, extra.problem) == \
                         (exc.child, exc.code, exc.problem):
                     skipped_first = True
@@ -566,10 +572,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                     catalog.CONDITIONS[condition](h) is None)
                 for own_exc in children.check_child_problems(
                         name, own.values, harness, available=avail,
-                        conditions=conditions, origin=own.origin):
+                        conditions=conditions, origin=own.origin,
+                        caller=children.reports_to_caller(own.values)):
                     add(f"child.{name}", own_exc)
                 continue
-            collect(f"child.{name}", name, saved.values, harness, saved.origin)
+            collect(f"child.{name}", name, saved.values, harness, saved.origin,
+                    caller=children.reports_to_caller(saved.values))
 
     effective = [("defaults", {}, base_harness), *preset_contexts]
     for where, nested_preset, harness in effective:
@@ -608,6 +616,11 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             values = children.merge(
                 children.merge(saved.values, found.default_children.get(name, {})),
                 nested_preset.get(name, {}))
+            if name not in nested_preset and children.reports_to_caller(values):
+                # On for no launch: the layer launch_child reads, checked as it checks.
+                if where == "defaults":
+                    collect(where, name, values, harness, saved.origin, caller=True)
+                continue
             child = collect(where, name, values, harness, saved.origin)
             if child is not None:
                 passed.append(child)

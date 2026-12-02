@@ -21,7 +21,7 @@ nothing: while the row's pid lives the run is running, and once it is gone with 
 A run with a wall-clock bound (the row's values hold `wall_clock_s`, `BOUND`, which the
 run queue sets on each launch it makes) is ended by its waiter once the harness has run
 that long from the start time on its row: the waiter reads the clock at each poll, ends
-the harness's whole tree with the tree ender (`headless.end_tree`, from the row's pid and
+the harness's whole tree with the tree ender (`moxi.proc.end_tree`, from the row's pid and
 start time, so a pid used again is never ended), reads the exit and writes the `ended`
 event with `cause = "wall-clock"`, the bound and who ended it, `waiter`. A launch with no
 bound is waited on for as long as it runs.
@@ -108,7 +108,7 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     """Start the harness detached, its output appended to `output`, and write its
     `started`; or end the row `failed`, `spawn-failed`, and return None. A row no longer
     `spawning` (its target gave up waiting) gets no harness: one started is ended."""
-    from . import headless, targets
+    from . import targets
 
     start_exc = None
     pid = None
@@ -135,7 +135,7 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     if not moved or pid is None:
         ident = proc.identity(pid) if pid is not None else None
         if ident is not None:
-            headless.end_tree(ident)
+            proc.end_tree(ident)
         elif pid is not None:
             targets._end_process(pid)
         return None
@@ -170,10 +170,8 @@ def past_bound(row, *, now: float | None = None) -> bool:
 def end_at_bound(row, *, reap: bool = True) -> None:
     """End launch `row`'s harness tree with the tree ender, from its pid and start time.
     The waiter, the harness's parent, passes `reap` false and reads the exit itself."""
-    from . import headless
-
     if row.pid and row.pid_started is not None:
-        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)), reap=reap)
+        proc.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)), reap=reap)
 
 
 def bound_detail(row, by: str) -> dict[str, object]:
