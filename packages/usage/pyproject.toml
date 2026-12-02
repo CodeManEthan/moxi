@@ -38,9 +38,10 @@ connector = ["moxi-connector>=0.1,<0.2", "moxi-usage[secrets]"]
 # brings this one. usage reaches it only through moxi.modules.load("secrets",
 # interface=1).
 secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
-# The limit-notice timer sends through comms' teller. usage loads interface 4 only at a
-# firing, so without this extra the firing is still recorded and usage imports normally.
-comms = ["moxi-comms>=0.3.1,<0.4"]
+# The limit-notice timer sends through comms' teller. usage loads interface 5 (the queue
+# owner route a row's tell_queue_owner takes), else 4, only at a firing, so without this
+# extra the firing is still recorded and usage imports normally.
+comms = ["moxi-comms>=0.3.2,<0.4"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

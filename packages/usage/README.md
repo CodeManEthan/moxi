@@ -251,7 +251,11 @@ was used and its readings establish when it opened. That leaves out unused windo
 Codex's moving zero-percent reset.
 
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
-and `tell_directors` adds comms' policy directors; at least one of the three is required.
+`tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
+owner (`[policy] queue_owner`, the one name set to handle the queue); at least one of the
+four is required. A row with `tell_queue_owner` needs a comms with the queue owner route
+(moxi-comms 0.3.2 or newer); against an older one its firing is recorded and sent to no
+one.
 Each recipient is sent separately, so one refusal does not stop the rest. `text` may use
 `{harness}`, `{window}`, `{percent}` and `{reset}`. `copy_to`, when set, receives
 `copy_text` after every first send has an outcome; it may also use `{told}`, the names
