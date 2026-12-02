@@ -923,7 +923,10 @@ tunnel = [
 [package.dev-dependencies]
 dev = [
     { name = "cryptography" },
+    { name = "moxi-comms" },
     { name = "moxi-dev" },
+    { name = "moxi-memory" },
+    { name = "moxi-sessions" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -944,7 +947,10 @@ provides-extras = ["tunnel", "secrets"]
 [package.metadata.requires-dev]
 dev = [
     { name = "cryptography", specifier = ">=46" },
+    { name = "moxi-comms", editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-memory", editable = "packages/memory" },
+    { name = "moxi-sessions", editable = "packages/sessions" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
@@ -1092,6 +1098,7 @@ usage = [
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "moxi-memory" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -1123,6 +1130,7 @@ provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache"
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-memory", editable = "packages/memory" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
