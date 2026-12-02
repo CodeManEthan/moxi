@@ -355,6 +355,21 @@ def test_the_upstream_reopens_once_50_ms_after_the_union_last_changed():
             for _ in range(50):
                 await asyncio.sleep(0)
 
+        async def finished(task, what):
+            # The loop clock is held, so a timeout on it does not come due. Count
+            # turns until the task has ended, then take its result.
+            await until(task.done, what)
+            await task
+
+        def reopen_at(at):
+            held = push.upstream("fx")
+            timer = None if held is None else held.timer
+            return timer is not None and abs(timer.when() - at) < 1e-6
+
+        push, client = fake_push()
+        readers = []
+        for topics in ("fx.one", "fx.two", "fx.three"):
+            readers.append(Reader(push, ask(topics)).start())
             await until(lambda: reopen_at(now[0] + reopen_after), f"{topics} moves the reopen")
             await later(0.02)
         # 30 ms before the reopen is due: more than the one clock step (15.6 ms) by which
