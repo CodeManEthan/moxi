@@ -1032,7 +1032,8 @@ export function passageText(text: string): string {
 }
 
 /** A waiting item's or a ruling's popover: its head, its text, its lines, its options, its
- * passage and the command that records an answer. */
+ * passage, a question's references (`seeWords`, drawn after the passage) and the command
+ * that records an answer. */
 export interface ItemView {
   title: string;
   sub: string;
@@ -1040,6 +1041,7 @@ export interface ItemView {
   lines: string[];
   options: { key: string; text: string }[];
   passage: { from: string; text: string } | null;
+  see: string;
   answer: string;
 }
 
@@ -1097,6 +1099,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   const lines: string[] = [];
   let options: ItemView["options"] = [];
   let passage: ItemView["passage"] = null;
+  let see = "";
   if (kind === "question") {
     lines.push([holdsWords(item), asked("asked")].filter(Boolean).join("; ") + ".");
     if (item.replied) {
@@ -1108,8 +1111,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
     if (record.passage && item.from) passage = { from: `From ${pointerPath(item.from)}`, text: passageText(record.passage) };
-    const see = seeWords(item.see);
-    if (see) lines.push(see);
+    see = seeWords(item.see);
   } else if (kind === "decision") {
     lines.push(DECISION_IS);
     const from = [item.from ? `From ${item.from}` : "", item.by ? `found by ${item.by}` : "",
@@ -1134,7 +1136,7 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
   const id = ruling ? ruling.id : item.id;
   return { title: `${ITEM_NOUNS[kind]} ${id}`, sub: holder.includes("/") ? slugOf(holder) : `${holder}, the project`,
            text: (ruling ? ruling.text : item.text) ?? "", lines: lines.filter((one) => one !== "."), options, passage,
-           answer: record.answer ?? "" };
+           see, answer: record.answer ?? "" };
 }
 
 // --- acting --------------------------------------------------------------------------------

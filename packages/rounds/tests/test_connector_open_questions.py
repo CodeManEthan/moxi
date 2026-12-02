@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from moxi import modules
@@ -397,3 +399,25 @@ def test_a_reference_does_not_match_the_message_filter():
     result = answer(found([q]), {"message": "77"})
 
     assert result.structured["items"] == []
+
+
+def test_the_real_notes_root_and_round_lookup_give_each_note(
+        add_project, capsys, monkeypatch):
+    root = Path.home() / "notes"
+    add_project("proj-a", notes_root=root)
+    opening.open_round(A, description="a placeholder round", by="planner",
+                       flow="fix", at=T1)
+    asking.ask(A, "Which base should we use?", by="scout", origin="file:design.md#why",
+               blocks="none", see=["file:versions/design-v1.md#rule", "comms:41"], at=T1)
+    capsys.readouterr()
+    monkeypatch.setattr(connector.log, "stamp", lambda when_s=None: NOW)
+
+    _state, provider = connector.build(API, items=api.operator_items, now=lambda: NOW,
+                                       secrets=lambda: plain, sessions=lambda: cut)
+    result, _fields = call(provider, connector.TOOL, {})
+
+    assert connector.notes_root() == os.path.realpath(root)
+    [item] = result.structured["items"]
+    assert item["from_note"] == "rounds/a-round/design.md"
+    assert [one["note"] for one in item["see"]] == [
+        "rounds/a-round/versions/design-v1.md", None]
