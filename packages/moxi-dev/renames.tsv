@@ -1331,11 +1331,13 @@ launcher	packages/launcher/src/moxi_launcher/api.py	launch	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/api.py	launch_kind	name	timeout	timeout_s
 launcher	packages/launcher/src/moxi_launcher/api.py	launch_kinds	name	timeout	timeout_s
 launcher	packages/launcher/src/moxi_launcher/api.py	preview	name	environ	env
+launcher	packages/launcher/src/moxi_launcher/api.py	token = _CALLED.set(name or None)	keep	set	set
 launcher	packages/launcher/src/moxi_launcher/api.py	`composition`): the caller's environment (`env`, else this process's) scrubbed of	keep	env	env
 launcher	packages/launcher/src/moxi_launcher/cachetimers.py	- `launcher.keep-warm` (`KEEP_WARM`): from 900 s before the session's cache expires until	use	`KEEP_WARM`	`KEEP_WARM_ENV`
 launcher	packages/launcher/src/moxi_launcher/cli.py	_handoffs	name	folder	handoff_dir
 launcher	packages/launcher/src/moxi_launcher/cli.py	handoff_dir, launch = read.folder, read.launch	use	folder	handoff_dir
 launcher	packages/launcher/src/moxi_launcher/cli.py	key, handoff_dir, launch = here.key, here.folder, None	use	folder	handoff_dir
+launcher	packages/launcher/src/moxi_launcher/cli.py	log.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	main	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/cli.py	one.add_argument("name", metavar="NAME", help="the hold's name: the work it stands for")	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	parser.add_argument("--child", action="append", metavar="NAME",	keep	NAME	NAME
@@ -1346,6 +1348,8 @@ launcher	packages/launcher/src/moxi_launcher/cli.py	print(_dump({"key": here.key
 launcher	packages/launcher/src/moxi_launcher/cli.py	print(_dump({"key": here.key, "handoff_dir": str(here.handoff_dir),	use	"handoff_dir"	"folder"
 launcher	packages/launcher/src/moxi_launcher/cli.py	print(here.folder)	use	folder	handoff_dir
 launcher	packages/launcher/src/moxi_launcher/cli.py	shown = {"key": key, "folder": str(handoff_dir)}	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/cli.py	signins.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	state.add_argument("--machine", metavar="NAME",	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/cli.py	"folder": str(taken.handoff_dir), "request_id": taken.request_id}))	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`environ` is the caller's environment; `child_environ` the one the child's is built	keep	environ	environ
 launcher	packages/launcher/src/moxi_launcher/compose/__init__.py	`request` gives `request_id`, `session_id` and `actor`, each read as None when it is	keep	actor	actor
@@ -1619,9 +1623,11 @@ launcher	packages/launcher/src/moxi_launcher/targets.py	Terminal.start	name	erro
 launcher	packages/launcher/src/moxi_launcher/targets.py	_cut	name	log	fh
 launcher	packages/launcher/src/moxi_launcher/targets.py	_start_deliverer	name	error	exc
 launcher	packages/launcher/src/moxi_launcher/targets.py	_wrapper_ended	name	error	exc
+launcher	packages/launcher/src/moxi_launcher/targets.py	home = env.get("HOME") or env.get("USERPROFILE")	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/targets.py	return lambda timeout: turns.wait_ready(**where, timeout=timeout)	use	timeout=	timeout_s=
 launcher	packages/launcher/src/moxi_launcher/targets.py	sweep	name	folder	run_dir
 launcher	packages/launcher/src/moxi_launcher/targets.py	notes["CLAUDE_TRUST_DIR"] = {"folder": str(seed.trust_root(launch.cwd)),	keep	folder	folder
+launcher	packages/launcher/src/moxi_launcher/targets.py	the home folder `env` names (`HOME`, else `USERPROFILE`); None when one is unset."""	keep	HOME	HOME
 launcher	packages/launcher/src/moxi_launcher/targets.py	trust = {"folder": seeded.root_dir, "file": seeded.file, "seed": seeded.outcome}	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/waits.py	Reads.shared	name	err	exc
 launcher	packages/launcher/src/moxi_launcher/waits.py	directed	name	err	exc
