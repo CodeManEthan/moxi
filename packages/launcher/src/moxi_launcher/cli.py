@@ -151,6 +151,10 @@ from moxi import exit as codes
 from moxi import store as core_store
 from moxi.config import ConfigError
 
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from . import store
+
 #: The tables `log --table` lists besides the launches.
 TABLES = ("runs", "exits", "holds", "declarations", "queue")
 #: The verbs that take the catalog's flags. Their parser is the launcher's rows plus the
@@ -1776,10 +1780,10 @@ def _queue_parsers(verbs) -> None:
                           "(repeatable); a conflict is left for the job")
     add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
                      "(the default) or folder")
-    add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "
+    add.add_argument("--chain", metavar="C", help="the chain name its notices carry; "
                      "default the job's id")
-    add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "
-                     "a cut-off and its chain's end; default queue.notify_default")
+    add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "
+                     "a cut-off; default queue.notify_default")
     add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
                      "rotation entry's")
     add.add_argument("--run-limit-s", metavar="N", type=int,
