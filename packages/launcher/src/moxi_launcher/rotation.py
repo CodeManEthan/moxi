@@ -245,8 +245,9 @@ def check_entry(item: Entry, found: presets.Presets, *,
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
             f"the run limit its preset sets, run_limit_s {limit_s}",
-            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit",
-            WARNING)
+            "write a wall_clock_s above the run limit; until then a job that sets no "
+            "--wall-clock-s, --run-limit-s or --preset of its own is passed over on it",
+            "wall-clock-under-run-limit", WARNING)
     if "limit" in values:
         limit = values["limit"]
         if not isinstance(limit, Mapping):
@@ -278,15 +279,50 @@ def check_entry(item: Entry, found: presets.Presets, *,
 
 def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
     """The run limit, `run_limit_s`, a run on `item` gets from its own preset, else from
-    `[defaults]`; None when neither sets a whole number."""
+    `[defaults]`; None when neither sets a whole number above 0."""
+    return preset_run_limit(found, item.preset)
+
+
+def preset_run_limit(found: presets.Presets | None, preset: str | None) -> int | None:
+    """The run limit, `run_limit_s`, a launch starting from `preset` (`seat.NAME` or
+    `project.NAME`, or None for no preset) gets: the preset's own, else `[defaults]`'s;
+    None when neither sets a whole number above 0 (0 is no limit)."""
+    if found is None:
+        return None
     value = found.defaults.get("run_limit_s")
-    kind, _, name = (item.preset or "").partition(".")
+    kind, _, name = (preset or "").partition(".")
     held = found.table(kind).get(name) if kind in presets.KINDS and name else None
     if held is not None and "run_limit_s" in held.values:
         value = held.values["run_limit_s"]
-    if isinstance(value, bool) or not isinstance(value, int):
+    return run_limit_value(value)
+
+
+def run_limit_value(value: object) -> int | None:
+    """A `run_limit_s` value as a limit: the whole number above 0, else None (0 is no
+    limit)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     return value
+
+
+def run_pair(settings: Mapping[str, object], item: Entry,
+             found: presets.Presets | None) -> tuple[int, int | None]:
+    """The wall-clock bound and the run limit a run of a job with `settings` on `item`
+    runs under, in seconds: the job's own `wall_clock_s`, else the entry's; the job's own
+    `run_limit_s`, else that of the preset the run starts from (the job's `preset`, else
+    the entry's), else `[defaults]`'s. The limit is None when nothing sets one above 0."""
+    own = settings.get("wall_clock_s")
+    bound = int(own) if wall_clock_ok(own) else item.wall_clock_s  # type: ignore[arg-type]
+    if "run_limit_s" in settings and settings["run_limit_s"] is not None:
+        return bound, run_limit_value(settings["run_limit_s"])
+    preset = settings.get("preset") or item.preset
+    return bound, preset_run_limit(found, preset if isinstance(preset, str) else None)
+
+
+def pair_holds(bound_s: int, limit_s: int | None) -> bool:
+    """Whether a wall-clock bound leaves a run its run limit: no limit, or a bound above
+    it. A bound at or under the limit would end the run before turns refused anything."""
+    return limit_s is None or bound_s > limit_s
 
 
 def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
@@ -508,4 +544,5 @@ __all__ = ["KEYS", "LIMIT_KEYS", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGET
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
            "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
            "line", "off_posture_rows", "parse_value", "person_only", "remove",
-           "run_limit_of", "save", "wall_clock_ok"]
+           "pair_holds", "preset_run_limit", "run_limit_of", "run_limit_value", "run_pair",
+           "save", "wall_clock_ok"]

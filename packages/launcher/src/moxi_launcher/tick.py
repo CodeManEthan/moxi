@@ -5,7 +5,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 `queue.enabled`; `moxi launcher queue tick` runs one by hand. A tick, in order:
 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
-   that finds it held does nothing;
+   that finds it held does nothing. It says which entries in rotation have a preset run
+   limit at or over their own `wall_clock_s` (`wall-clock-under-run-limit`), a warning,
+   since a job's own side can make a pair that holds;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on; a
    run that has ended and was not settled by its waiter is settled here (`settle`);
@@ -25,7 +27,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    (every entry, for `any`); a harness with no entry is skipped with its
    `harness-not-in-rotation <h>`; an entry out of rotation, refused by its checks, or not
    accepting the job's work is not walked; one whose harness can't carry a row the job
-   sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
+   sets, or whose wall-clock bound would cut the job's run limit short (each side the
+   job's own, else the entry's), is passed over (`row-refused <entry>: <row>`); then
+   `full <entry>` or
    `no-room <entry>: <why>`. The job goes to the first entry with a place and room;
 6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
@@ -128,6 +132,9 @@ from moxi.config import ConfigError
 from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
                waiter)
 
+#: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
+#: short.
+UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
 #: The queue's lock file and the file holding each entry's last room answer, beside the
 #: launch log.
 LOCK_NAME = "queue.lock"
@@ -361,6 +368,11 @@ class _Tick:
             problems = rotation.check_entry(item, self.found, check_rule=checker)
             self.refused[item.name] = [p.problem for p in problems
                                        if p.level == presets.ERROR]
+            for problem in problems:
+                if problem.code == UNDER_RUN_LIMIT and item.in_rotation:
+                    self.lines.append(f"rotation entry {item.name}: {problem.problem}; a "
+                                      "job that sets no --wall-clock-s, --run-limit-s or "
+                                      "--preset of its own is passed over on it")
 
     def _usable(self) -> list[rotation.Entry]:
         """The entries in rotation that their checks don't refuse, in rotation order."""
@@ -926,12 +938,10 @@ def command_bound_for(job: queue_store.Job,
 
 def row_refused(job: queue_store.Job, item: rotation.Entry,
                 found: presets.Presets | None) -> str | None:
-    """The first of `job`'s rows that `item`'s harness can't carry, or None. A run limit
-    the entry's wall-clock bound would cut short, for a job with no bound of its own, is
-    `run_limit_s`."""
-    limit = job.settings.get("run_limit_s")
-    if limit is not None and job.settings.get("wall_clock_s") is None \
-            and item.wall_clock_s <= limit:
+    """The first of `job`'s rows that `item`'s harness can't carry, or None. A run on
+    `item` whose wall-clock bound would cut its run limit short (each side the job's own,
+    else the entry's: `rotation.run_pair`) is `run_limit_s`."""
+    if not rotation.pair_holds(*rotation.run_pair(job.settings, item, found)):
         return "run_limit_s"
     for name in queue.TYPED_ROWS:
         value = job.settings.get(name)

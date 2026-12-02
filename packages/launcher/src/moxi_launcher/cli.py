@@ -1600,9 +1600,11 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
                      "rotation entry's")
     add.add_argument("--run-limit-s", metavar="N", type=int,
-                     help="seconds each turn may run; refused for now (not-yet)")
+                     help="seconds each turn may run before turns refuses its further "
+                          "tool calls; 0 for no limit; below the run's wall clock")
     add.add_argument("--run-limit-calls", metavar="N", type=int,
-                     help="tool calls each turn may make; refused for now (not-yet)")
+                     help="tool calls each turn may make before turns refuses the rest; "
+                          "0 for no limit")
     add.add_argument("--max-budget-usd", metavar="N", type=float,
                      help="Claude's own dollar stop for a headless run")
     add.add_argument("--keep-open", action="store_true",
