@@ -15,7 +15,7 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_launcher import (catalog, defaults, doctor, exits, first, fork, headless,
+from moxi_launcher import (catalog, defaults, doctor, exits, first, fork,
                            joiner, keepwarm, park, pagehandlers, recycle, relaunch, resume,
                            state, store, target, targets, waits)
 
@@ -72,14 +72,6 @@ def test_relaunch_refuses_a_plain_launch_before_asking_slots():
     with pytest.raises(catalog.PlainHarness) as caught:
         relaunch.offered(SimpleNamespace(row=toy_row()), api)
     assert plain_refused(caught.value, "relaunch") and not asked
-
-
-def test_continue_headless_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(store, "resolve", lambda c, sid: toy_row(target="headless"))
-    launched = []
-    with pytest.raises(catalog.PlainHarness) as caught:
-        headless.continue_headless(SID, "more", launch=lambda *a, **k: launched.append(1))
-    assert plain_refused(caught.value, "continue") and not launched
 
 
 def test_exit_session_ends_a_plain_launch_by_its_request_id(conn):

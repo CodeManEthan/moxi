@@ -18,7 +18,7 @@ from moxi import proc
 from moxi_dev.testing import wait_for
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import api, catalog, headless, live, store, targets, waiter
+from moxi_launcher import api, catalog, live, queue, store, targets, waiter
 from moxi_launcher.api import LaunchRequest
 
 REAL_UNDER_WAITER = targets._under_waiter
@@ -142,7 +142,7 @@ def test_a_headless_launch_runs_under_its_waiter_and_its_row_is_the_harness(
         assert held["pid"] not in (row.pid, os.getpid())
         assert proc.alive(proc.ProcId(held["pid"], held["started"]))
         assert [r.request_id for r in api.running()] == ["r1"]
-        assert api.end_headless("r1").outcome == "ended"
+        assert queue.end_tree(row) == "ended"
         wait_for(lambda: events(conn), timeout=30)
         [event] = events(conn)
         assert event.detail["signal"] in (signal.SIGTERM, signal.SIGKILL)

@@ -93,7 +93,7 @@ def test_the_guards_run_only_on_the_subagent_route():
 
 
 def test_a_record_of_another_route_never_awaits_a_subagent_fork():
-    a_record(pid=os.getpid(), route=recalls.HEADLESS)
+    a_record(pid=os.getpid(), route="headless")
     assert found() is None
     assert recall_guard.judge_call(call("Write")) is None
 

@@ -106,16 +106,16 @@ def _preset_text() -> str:
     return resources.files("moxi_memory").joinpath("presets.toml").read_text(encoding="utf-8")
 
 
-def test_the_shipped_preset_is_the_subconscious_child():
+def test_the_shipped_presets_are_the_subconscious_and_chat_recall():
     data = tomllib.loads(_preset_text())
     assert set(data) == {"child"}
-    assert set(data["child"]) == {"subconscious"}
+    assert set(data["child"]) == {"subconscious", "chat-recall"}
     child = data["child"]["subconscious"]
     report = child.pop("report")
     assert child == {
         "start": "fork",
         "route": "session",
-        "target": ["slot"],
+        "target": ["slot", "headless"],
         "trigger": "prompt-submit",
         "trigger_prompts": "own",
         "hold": "until-report",
@@ -126,6 +126,8 @@ def test_the_shipped_preset_is_the_subconscious_child():
         "tool_limit": "listed",
         "tool_limit_list": ["read", "search", "command:moxi memory search",
                             "command:moxi sessions read", "command:moxi turns report"],
+        "run_limit_s": 60,
+        "run_limit_calls": 8,
     }
     assert report == {
         "to": "parent",
@@ -134,24 +136,58 @@ def test_the_shipped_preset_is_the_subconscious_child():
         "nothing_found": "NOTHING",
         "deliver_nothing_found": False,
     }
+    assert data["child"]["chat-recall"] == {
+        "from": "subconscious", "start": "fresh", "context": "prompt",
+        "target": ["headless"], "trigger": "none", "hold": "none",
+        "report": {"to": "caller"},
+    }
 
 
 def test_the_launcher_accepts_the_shipped_preset_on_claude():
     entry = SimpleNamespace(module="memory", name="memory", target="moxi_memory:presets.toml")
     by_name, conflicts = shipped([entry])
-    assert conflicts == {} and set(by_name) == {"subconscious"}
+    assert conflicts == {} and set(by_name) == {"subconscious", "chat-recall"}
     assert by_name["subconscious"].origin == "memory"
     child = check_child("subconscious", by_name["subconscious"].values, "claude",
                         available=lambda module: True, conditions=lambda name: True,
                         briefs=lambda name: name == "memory.recall")
     assert child.name == "subconscious"
-    assert child.settings["target"] == ["slot"]
-    assert "run_limit_s" not in child.settings["rows"]
-    assert "run_limit_calls" not in child.settings["rows"]
+    assert child.settings["target"] == ["slot", "headless"]
+    assert child.settings["rows"]["run_limit_s"] == 60
+    assert child.settings["rows"]["run_limit_calls"] == 8
     assert child.settings["rows"]["tool_limit"] == "listed"
     listed = child.settings["rows"]["tool_limit_list"]
     assert listed.count("command:moxi turns report") == 1
     assert "read" in listed and "search" in listed
+
+
+def test_chat_recall_is_the_subconscious_for_a_caller_with_no_parent():
+    entry = SimpleNamespace(module="memory", name="memory", target="moxi_memory:presets.toml")
+    saved = children.Catalogue.of({}, [entry]).resolved("chat-recall")
+    child = check_child("chat-recall", saved.values, "claude",
+                        available=lambda module: True, conditions=lambda name: True,
+                        parent=False, caller=True, origin=saved.origin,
+                        briefs=lambda name: name == "memory.recall")
+    settings = child.settings
+    assert (settings["start"], settings["context"], settings["target"]) == (
+        "fresh", "prompt", ["headless"])
+    assert (settings["trigger"], settings["hold"]) == ("none", "none")
+    assert settings["report"]["to"] == "caller"
+    assert settings["report"]["references"] == ["path", "session"]
+    assert settings["report"]["nothing_found"] == "NOTHING"
+    assert settings["rows"]["run_limit_s"] == 60
+    assert settings["rows"]["run_limit_calls"] == 8
+    assert settings["rows"]["tool_limit_list"].count("command:moxi turns report") == 1
+
+
+def test_chat_recall_reports_to_its_caller_only():
+    entry = SimpleNamespace(module="memory", name="memory", target="moxi_memory:presets.toml")
+    saved = children.Catalogue.of({}, [entry]).resolved("chat-recall")
+    with pytest.raises(children.ChildRefused) as caught:
+        check_child("chat-recall", saved.values, "claude", available=lambda module: True,
+                    conditions=lambda name: True, parent=True, caller=False,
+                    origin=saved.origin, briefs=lambda name: name == "memory.recall")
+    assert caught.value.code == "child-no-caller"
 
 
 def test_memory_declares_the_preset_and_the_session_kind():

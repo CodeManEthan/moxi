@@ -84,7 +84,7 @@ line. A search for one word is a single search.
 - `--subagents`: search subagent sessions too, which are indexed only while
   `index.include_subagents` is on.
 - `--scratch`: search sessions launched as scratch too (below).
-- `--forks`: search sessions launched as forks of another session too (below).
+- `--forks`: search sessions launched as forks or as child presets too (below).
 - `--limit N`: how many hits, 10 by default.
 
 Each hit is two lines: its number, harness, session id, time (to the minute, in the
@@ -402,7 +402,8 @@ With the launcher installed, memory asks it how each session was launched. A ses
 launcher launched as `scratch` is left out of search, in every tier, unless you pass
 `--scratch`, and is in neither start list. A session launched as a `fork` (`moxi launcher
 fork`, a copy of another session's whole conversation) is treated the same way, found
-only with `--forks`. `project`, `seat` and `one-off` sessions, and
+only with `--forks`, and so is one launched as a child preset (kind `child`: the
+subconscious, a chat recall) in search; a child is still listed. `project`, `seat` and `one-off` sessions, and
 sessions with no kind (started by hand, by a script, or before the launcher was
 installed), are searched and listed. The kind is read from the session table at each
 search, so a kind learned later applies at once.
@@ -643,65 +644,37 @@ moxi config set memory subconscious.chat.enabled true
 
 A chat recall never blocks the chat. The chat calls `recall` at the start of every turn
 with the user's words and a short context; the call hands back the pieces earlier recalls
-of the conversation found, starts a recall for the new words, and returns. Each recall
-runs as a fresh headless Claude Code agent (`claude -p`, started, continued and ended
-through the launcher's interface 4), with its own brief: the chat's context, then the
-terminal recall's brief for the words, after a first search of every project. It is
-stamped `MOXI_MEMORY_SUBCONSCIOUS_FORK` with its recall id. Its
-records and lines are kept under the session key `chat-<conversation>`, so `moxi memory
-subconscious list --session chat-<conversation>` shows them.
+of the conversation found, starts a recall for the new words, and returns. memory starts
+no session for it: each recall is the launcher's `chat-recall` child preset, which memory
+ships beside the subconscious (`presets.toml`), launched with the launcher's
+`launch_child` (interface 5) in memory's `subconscious/chat` folder. It is the
+subconscious's preset, started fresh and headless with the words, then the chat's
+context, as its context; its brief is memory's recall brief for that text, after a first
+search of every project. It reports to the tool that launched it: turns checks its report
+as it checks the subconscious's and keeps the end, and a later call reads it with the
+launcher's `wait_report`, waiting for nothing. A report that passed becomes the
+conversation's piece; one that found nothing, failed its check, or whose agent ended
+without one, gives none.
 
-**The fence.** A chat recall's agent can read and nothing else, with nothing installed
-that could widen that and no person needed to keep it so. Every launch has `--tools
-Read,Grep,Glob` (plus `WebFetch` and `WebSearch`, with an allow rule for the two, only
-where the brief allows the web), `--disallowedTools mcp__*` and no MCP config,
-`--safe-mode` and `--restricted` (no CLAUDE.md, skills, plugins, hooks, MCP servers or
-settings files of yours or the project's), `--permission-mode dontAsk` and
-`--permission-prompts none`, and the limits `--max-budget-usd 0.50` and `--max-turns`
-(`subconscious.max_tools` plus 1). Every launcher row is typed or left out, so nothing
-in your `[defaults]`, a preset or the name template reaches it. Moxi's own launcher
-additions (turns' guards) still load; turns' hooks only deny or pass.
+**What it may do** is the preset's, the launcher's and turns' to enforce, not memory's: the
+subconscious's tool list (read and search, `moxi memory search`, `moxi sessions read`,
+and its report command), its run limits (60 seconds and 8 tool calls a turn) and its hold
+cap (120 seconds, past which the launcher ends the headless session). Change any of them
+for chat recall alone in `[defaults.child.chat-recall]` of the launcher's presets, its
+model included (`model = "..."`). `moxi launcher presets show child.chat-recall` shows the
+preset as resolved.
 
-**The probe.** What Claude Code's docs leave unconfirmed is checked on the machine: at
-the first chat recall after each change of the `claude` binary the launcher would start
-(its resolved path, size or modification time), the recall's child launches the same
-request with a one-word prompt and reads the session's first `system/init`: every flag
-must be taken (Claude Code 2.1.259 or later), the session's tools must be within Read,
-Grep, Glob, the web tools where allowed, and the harmless `EndConversation`, holding all
-three read tools, and no MCP server may be connected. The outcome is kept in
-`subconscious/chat/fence.json`. A failed part stops every chat recall on the machine
-(`skipped: fence`, naming the part) until `claude` changes; `moxi doctor memory` shows
-it. A probe that gets no `system/init` (no sign-in, no network) records nothing, and the
-next recall probes again. What no flag turns off: an organization's managed settings,
-their policy hooks and mods, and the mods Claude Code builds in, which can let through a
-read the session would deny, still only a read.
+**When the launcher refuses.** A launcher without interface 5 is `skipped: no-launcher`.
+A launch the launcher refuses or ends at once (the preset's harness has no headless
+mode here, the child's check refuses a key, the brief builder fails) is `skipped:
+refused`, with the launcher's words in `notes`.
 
-**When the launcher refuses.** Before a call starts a chat recall, it asks the launcher
-about the launch. A `claude` the launcher's PATH lookup can't find is `skipped:
-no-harness` (a connector run as a service may have a shorter PATH than your terminal);
-any other refusal, such as a launcher row it won't take or turns' additions failing, is
-`skipped: refused`, with the launcher's words in `notes`. The recall's child asks again
-about the very launch its first round runs, its own brief and notes folders included,
-before the probe. A refusal that depends on the brief, such as a brief past the launch
-log's 64 KiB cap, ends that recall `lost` with reason `denied` and the launcher's words,
-which `moxi memory subconscious list --session chat-<conversation>` prints. A refusal of
-the fence probe's own launch ends it the same way.
-
-**What it can't do** that the terminal recall can. It has no shell, so it can't search
-past sessions again with other words or read around a hit (`moxi memory search`, `moxi
-sessions read`): past sessions reach it only through the first search, at most
-`recall.prefetch_hits` hits. It reads the notes folders that search names with
-Read, Grep and Glob.
-
-**Its transcript stays out of the index.** Each recall's agent session id is minted and
-written on its line before the agent starts, and ingest leaves out every source whose
-main session is one of them, deleting any rows of it already stored.
+**Its transcript stays out of search.** Its launch kind is `child`, which default search
+leaves out with forks (`--forks` finds it).
 
 **Its bounds.** At most `subconscious.chat.running_max` recalls of one conversation run
-at once (a new one hurries the oldest past it), and at most 4 over every conversation,
-counted under one start lock; past that a call answers `skipped: busy`. A recall runs on
-the settings memory's config holds when it starts, the shared `subconscious.*` keys
-included; `subconscious.chat.model` picks its model.
+at once, and at most 4 over every conversation, counted under one start lock; past that
+a call answers `skipped: busy`.
 
 ## Setup
 
@@ -762,9 +735,9 @@ effect at the next read.
 | `recall.max_points` | `5` | the most points the brief allows in one answer; at least 1 |
 | `recall.prefetch_hits` | `8` | how many hits the first search puts in the brief from each of its parts (the project's, and under `project-first` the one beyond it); 0 runs none |
 | `subconscious.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
-| `subconscious.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; a new one hurries the oldest past it |
+| `subconscious.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; past it a call starts none (`busy`) |
 | `subconscious.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
-| `subconscious.chat.model` | `""` | the model a chat recall's agent runs on; empty means Claude Code's default |
+| `subconscious.chat.model` | `""` | not read: a chat recall's model is the `chat-recall` child preset's `model` |
 | `subconscious.fork_commands` | `moxi memory search`, `moxi sessions read`, `grep`, `cat`, `head`, `tail`, `ls`, `wc`, `cut` | the shell commands a recall's fork may run; a program you add must not run another from its arguments |
 
 A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
@@ -782,8 +755,7 @@ file itself and can't stops with its line `lost` (`config`).
 memory reads three environment variables of its own: `MOXI_MEMORY_SUBCONSCIOUS` and
 `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, which the launcher stamps on a session launched with
 the subconscious on (its mode, and its route; unset means `subagent`), and
-`MOXI_MEMORY_SUBCONSCIOUS_FORK`, which marks a recall's fork and is stamped on a chat
-recall's headless launch with the recall's id. Its folders move with the core's, like
+`MOXI_MEMORY_SUBCONSCIOUS_FORK`, which marks a recall's fork. Its folders move with the core's, like
 every module's: the session table, the writer lock and the rebuild lock in its state
 folder (`~/.local/state/moxi/memory` by default), with the subconscious's log and
 records under `subconscious/` there, the index in the `index` folder of its
@@ -810,7 +782,7 @@ a backticked path, which turns checks.
 | Link | Extra | With it | Without it |
 |---|---|---|---|
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
-| launcher | `launcher` (`moxi-launcher`) | each session's launch kind; scratch sessions searched only with `--scratch` and fork launches only with `--forks`, and neither in a list; the `subconscious` and `subconscious_route` rows; headless chat recalls | no kinds: every session is searched by default and may be listed; no session is launched with the terminal subconscious on, and chat recalls cannot run |
+| launcher | `launcher` (`moxi-launcher`) | each session's launch kind; scratch sessions searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork in a list; the `subconscious` and `subconscious_route` rows; chat recalls, as its `chat-recall` child preset | no kinds: every session is searched by default and may be listed; no session is launched with the terminal subconscious on, and chat recalls cannot run |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
 
 Two sessions share an identity only when comms' qualified names are the same, so
@@ -832,7 +804,7 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
-| `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a stored line from the retired comms route still `sending`, which can be ended with `moxi memory subconscious discard RECALL_ID`; for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on with the fence's outcome for the `claude` the launcher would start (passed, or not probed yet); `warn` while it is on and none can start, with the reason (`no-launcher`, `no-harness` when the launcher can't find `claude` on its PATH, `refused` with the launcher's refusal, or `fence` with the failed part, which stands until `claude` changes) |
+| `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a stored line from the retired comms route still `sending`, which can be ended with `moxi memory subconscious discard RECALL_ID`; for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on; `warn` while it is on and none can start, with the reason (`no-launcher` when the launcher doesn't offer interface 5) |
 
 A `config` row fails when memory's config can't be read, and a `record ingest` row shows a
 failed ingest child.
@@ -1014,19 +986,19 @@ said, up to 4000 characters; left out or empty, the call only collects) and `con
 (what the conversation is about now, up to 4000 characters). The server can't tell two
 chats apart, so two chats share pieces only when both make up the same label.
 
-It answers `pieces`, each piece not handed over before, oldest first: `id`
-(`<recall>:<round>`), `for_words` (the head of the words it answers), `age_s`, `stale`
+It answers `pieces`, each piece not handed over before, oldest first: `id` (the
+launch's request id), `for_words` (the head of the words it answers), `age_s`, `stale`
 and `text`. A piece is `stale` when a later call of the conversation carried words
 before the call that hands it: it answers something said before the user's last words,
 and the text part says "earlier:" before it. Beside the pieces: `started` (the new
 recall's id, or null), `skipped` (why none started: `no-words`, `no-keyword`, `off`,
-`busy`, `no-launcher`, `no-harness`, `refused` or `fence`), `running` (the conversation's recalls
+`busy`, `no-launcher` or `refused`), `running` (the conversation's recalls
 still running) and `notes`. A recall the call starts has no piece in that answer; its
 pieces come at later calls.
 
 A piece is handed once: when the answer is written, its pieces are marked handed; when
 it isn't, they wait for the next call. A line handed in the conversation in the last six
-hours is cut from later pieces and told to later recalls as already had. A piece not
+hours is cut from later pieces. A piece not
 handed within `subconscious.chat.drop_after_s` is dropped. At most 20 pieces go in one
 answer; `notes` says how many more wait.
 

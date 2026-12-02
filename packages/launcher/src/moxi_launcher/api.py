@@ -14,9 +14,6 @@
     fork(session_id) -> LaunchResult        # interface 3: fork a session, live or not
     exit_session(session_id) -> Result      # interface 3: exit a quiet launched session
     slots_here() -> bool                    # interface 3: whether tmux slots run here
-    continue_headless(session_id, text, by=None)  # interface 4: a headless resume
-    run_log(request_id) -> Path             # interface 4: a launch's run log
-    end_headless(request_id) -> Ended       # interface 4: end a headless launch's tree
     reuse_mismatch(request, parent_request_id)    # interface 5: compared row names
     launch_env(row) -> dict                 # interface 5: one row's recorded environment
     session_roots(row) -> dict              # interface 5: one row's transcript roots
@@ -127,7 +124,7 @@ then gets the request's `stamps`.
 **A launch's stamps** (interface 4): a `LaunchRequest`'s `stamps` are variables set on
 its environment after the scrub, under a fork's rule: each one a present module lists in
 its `SESSION_ENV` under its own prefix, never the launcher's or turns'. Its values keep
-them (`headless.STAMPS`), so a headless resume (`continue_headless`) stamps them again.
+them (`STAMPS`), and a replay given stamps keeps its own the same way.
 
 **Fresh headless reuse** (interface 5): `LaunchRequest.reuse` takes only a recorded
 Claude conversation by fork or resume. The request is otherwise resolved fresh. Every
@@ -188,7 +185,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
 
-from . import (caller, catalog, compose, fence, first, handoffs, headless, identity, live, names, parks,
+from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
                presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
@@ -709,6 +706,8 @@ _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
 })
 STABLE_PREFIX = "stable_prefix"
+#: The key a launch's values keep the stamps its request gave under.
+STAMPS = "stamps"
 
 
 def reuse_mismatch(request: LaunchRequest, parent_request_id: str, *,
@@ -858,8 +857,8 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
         if bound is not None:
             values[waiter.BOUND] = int(bound)
         if stamps and not request.fork_of:
-            # A headless resume's stamps, kept for the next one.
-            values = {**values, headless.STAMPS: stamps}
+            # A replay's stamps, kept for the next one.
+            values = {**values, STAMPS: stamps}
         if getattr(resolved, "model_pin", None) is None:
             return values
         # The pin is the relaunch's alone: the row keeps the stored model.
@@ -885,7 +884,7 @@ def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, o
             sources[name] = LAST
     if sources.get("identity") == presets.FILLED and "identity" not in filled:
         filled.append("identity")
-    kept: dict[str, object] = {headless.STAMPS: stamps} if stamps else {}
+    kept: dict[str, object] = {STAMPS: stamps} if stamps else {}
     stable_prefix = getattr(request, "stable_prefix", None)
     if stable_prefix is not None:
         kept[STABLE_PREFIX] = bool(stable_prefix)
@@ -1539,7 +1538,7 @@ def _stored(row: store.LaunchRow) -> LaunchResult:
 
 
 __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_EXPIRY_ENV",
-           "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline",
+           "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "STAMPS", "TURNS_ENV", "Busy", "CommsOffline",
            "CommsUnanswered", "ChildMark", "DeclarationOtherName", "DeclarationUnknown",
            "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
            "LaunchResult", "NoDirectory", "NotACallerChild", "Refusal", "Report", "ReplayRequest", "Replayed", "Running",
@@ -1578,31 +1577,6 @@ def wait_report(request_id: str, *, timeout_s: float,
     return caller.wait_report(request_id, timeout_s=timeout_s, env=env)
 
 
-#: What `end_headless` did (`headless.Ended`), and its outcomes.
-Ended = headless.Ended
-NotHeadless = headless.NotHeadless
-
-
-def continue_headless(session_id: str, text: str, *, request_id: str | None = None,
-                      by: str | None = None,
-                      wall_clock_s: int | None = None,
-                      env: Mapping[str, str] | None = None) -> LaunchResult:
-    """Interface 4, extended by interface 5: resume the headless session `session_id`
-    with `text` as its prompt, replaying its launch's stored values and the stamps its
-    request gave, under `request_id` (minted when None), the resume's idempotency key,
-    launched by `by` (as a `LaunchRequest`'s `actor`; the caller's identity when None).
-    `wall_clock_s` bounds this continuation when given. Raises a refusal with
-    nothing written: `not-launched`, `not-headless`, or `live` while the session runs."""
-    return headless.continue_headless(session_id, text, request_id=request_id, by=by,
-                                      wall_clock_s=wall_clock_s, env=env)
-
-
-def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:
-    """Interface 4: the run log of the launch `request_id`, where a headless launch's
-    output goes. Its path, whether or not it exists yet."""
-    return targets.run_log(request_id, env)
-
-
 def turn_result_path(request_id: str | None = None,
                      env: Mapping[str, str] | None = None) -> Path | None:
     """Interface 4: the latest harness-turn result for `request_id`, or for the launch
@@ -1612,11 +1586,3 @@ def turn_result_path(request_id: str | None = None,
     source = os.environ if env is None else env
     found = request_id or source.get(REQUEST_ENV)
     return brief.result_path(found, env) if found else None
-
-
-def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:
-    """Interface 4: end the running headless launch `request_id`'s whole process tree, on
-    every system, TERM first then KILL (`moxi.proc.end_tree`). Nothing is signalled when
-    the row's pid and start time no longer name a running process: `gone`. Never
-    raises."""
-    return headless.end_headless(request_id, env=env)

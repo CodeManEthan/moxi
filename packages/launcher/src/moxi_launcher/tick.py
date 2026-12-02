@@ -1810,9 +1810,7 @@ def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: s
 
 
 def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
-    from . import api
-
-    return str(api.run_log(request_id or "", env))
+    return str(targets.run_log(request_id or "", env))
 
 
 def _words(exc: BaseException) -> str:

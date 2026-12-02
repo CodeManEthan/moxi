@@ -14,6 +14,12 @@
   run and headless elsewhere. A headless child is ended through its process tree.
 - The launcher ends a process tree with the core's `moxi.proc.end_tree`; its own copy is
   gone.
+- Interface 4's headless resume and end are removed: `continue_headless`, `run_log`,
+  `end_headless`, `Ended` and `NotHeadless`, and the `headless` module. A caller reads a
+  headless child's answer through `launch_child` and `wait_report` instead. Interface 4
+  keeps a request's `stamps` (still kept in the launch's values), `turn_result_path`,
+  `child_env` and `settable_rows`. `moxi launcher queue remove --end` ends a headless
+  run's tree with `queue.end_tree`.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

@@ -160,8 +160,9 @@ headless launch needs a brief. It runs under a waiter: a small detached launcher
 that starts the harness as its child, records the harness's pid on the launch's row (so
 the row's pid is the harness's), keeps its own pid in the row's values as `waiter`, and
 writes the run's end to the launch log as an `ended` event (the exit status, or the
-signal on Linux and macOS, and the time). Ending the run (`end_headless`) ends the
-harness's tree, not the waiter, which then writes the end. `--max-budget-usd N` is
+signal on Linux and macOS, and the time). Ending the run (`moxi launcher queue remove
+--end`, or a child's end) ends the harness's tree with the core's tree ender
+(`moxi.proc.end_tree`), not the waiter, which then writes the end. `--max-budget-usd N` is
 Claude's own dollar stop, offered in its headless mode only. With a comms identity it
 runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
@@ -738,24 +739,13 @@ launcher exit-session` does and returns its verdict; a refusal is raised. It als
 one read, `slots_here()`: whether tmux slots run here, as the launcher reads it for a
 slot launch (slots installed, and its `supported()` says so; false on native Windows).
 
-Interface 4 is for a caller that runs its own headless agents. A `LaunchRequest` takes
-`stamps`, under the same rule as a fork's; the launch's values keep them.
-`continue_headless(session_id, text, request_id=None, by=None, wall_clock_s=None)` resumes a headless
-session with `text` as its prompt: a replay of its stored row, so it keeps that launch's
-values and stamps and reads no preset or `[defaults]`, under a request id of its own,
-which is the resume's idempotency key. `by` names who launches it, as a request's
-`actor` does; left out, it is the caller's identity. `wall_clock_s` records the bound a
-caller enforces on this run. It is refused `not-headless` for a launch that didn't run
-headless, and `live` while the session still runs. `run_log(request_id)` is the path of a
-launch's run log, where a headless launch's output goes. `end_headless(request_id)` ends a
-running headless launch's whole process tree on every system, TERM first and KILL to what
-is left 2 seconds later, and answers `ended`, `gone` (no process of it runs, or its pid now
-names another process, which is left alone) or `failed`. Two reads that start nothing
-come with it: `child_env(request, composition)`, the whole environment the launch's
-harness would get, and `settable_rows(harness)`, every row a request may type or leave
-out, from the shipped catalogs.
+Interface 4 is for a caller that runs its own agents. A `LaunchRequest` takes `stamps`,
+under the same rule as a fork's; the launch's values keep them. Two reads that start
+nothing come with it: `child_env(request, composition)`, the whole environment the
+launch's harness would get, and `settable_rows(harness)`, every row a request may type or
+leave out, from the shipped catalogs.
 
-Interface 5 adds bounded headless conversation reuse. `LaunchRequest.reuse` takes
+Interface 5 adds headless conversation reuse. `LaunchRequest.reuse` takes
 `Reuse(session_id, "fork")` or `Reuse(session_id, "resume")` for Claude Code. The
 launcher resolves the request as a fresh launch, then takes only the named conversation.
 `reuse_mismatch(request, parent_request_id)` lists the non-job rows that differ from the

@@ -15,14 +15,12 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: caller's own `SESSION_ENV` stamps set on it; `exit_session`, which exits a quiet
 #: launched session; and `slots_here`, whether tmux slots run on this machine.
 #: Interface 4 adds a launch request's `stamps`, under the same rule as a fork's;
-#: `continue_headless`, a headless resume with the stored values and stamps; `run_log`, a
-#: launch's run log; `turn_result_path`, where its adapter records answers until the
-#: first turn error; `end_headless`, which ends a headless launch's whole process tree;
+#: `turn_result_path`, where its adapter records answers until the first turn error;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
 #: get) and `settable_rows` (every row a request may type or leave out). Interface 5 adds
-#: fresh-request reuse, the headless fork fields and bounded headless continuation;
-#: `launch_child`, a child preset launched for a caller with its invocation minted, and
-#: `wait_report`, that child's checked report read through turns.
+#: fresh-request reuse and the headless fork fields; `launch_child`, a child preset
+#: launched for a caller with its invocation minted; and `wait_report`, that child's
+#: checked report read through turns.
 INTERFACES = frozenset({1, 2, 3, 4, 5})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
