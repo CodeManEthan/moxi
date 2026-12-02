@@ -9,6 +9,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from moxi_ui.testing.browser import READING_MARK
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
 
 # Holds back every `ui.servers` event the push stream brings, keeping the last one, until
@@ -83,6 +85,8 @@ _HOLD_SERVERS = """(() => {
 # once the one before is placed. The card's `Reading…` line doesn't show it, as a card in a
 # row of taller ones has height and drops the line, and a script import isn't a fetch; the
 # page root's `data-reading` mark counts every placing and every read the blocks send.
+# `modulesDrawn` says, too, that no card is still on its `Reading…` line and the page
+# root has no read out.
 _BOXES = """(() => {
   const walk = (visit) => {
     const go = (root) => {
@@ -124,13 +128,18 @@ _BOXES = """(() => {
     });
     return out;
   };
+  window.modulesDrawn = () => {
+    const view = document.querySelector("#moxi-panel > moxi-ui-page");
+    return view?.shadowRoot?.querySelector("[data-line='reading']") === null
+      && !document.getElementById("moxi-panel").hasAttribute("%s");
+  };
   let last = "", since = 0;
   window.modulesStill = () => {
     const now = JSON.stringify(boxes().map((box) => box.slice(1)));
     if (now !== last || loading().length) [last, since] = [now, performance.now()];
     return performance.now() - since > 500;
   };
-})()"""
+})()""" % READING_MARK
 
 
 def _moved(before, after):
@@ -159,10 +168,14 @@ def test_a_late_servers_list_moves_nothing_already_drawn_on_the_modules_view(ui_
     ui_page.wait_for_function(
         """() => (window.heldServers.frame ?? "").includes('"fixture"')""")
     # Every other block draws its own data as it comes; the servers list is the one late.
-    # Once all have it, news that would redraw a block on its own (usage's index pass
-    # ending, say) is held back, and the boxes are read once whatever was already on its
-    # way has drawn.
-    ui_page.wait_for_function("() => window.modulesStill()", polling="raf")
+    # Holding still alone is no sign a block is done: under load a block's script, read or a
+    # topic's first value can take longer than any stillness, so wait for all of them. The
+    # page counts a topic's first value as a read for at most 5 s, so the held servers list
+    # makes this wait about that long. Once all have it, news that would redraw a block on
+    # its own (usage's index pass ending, a late limits value, say) is held back, and the
+    # boxes are read once whatever was already on its way has drawn.
+    ui_page.wait_for_function("() => [window.modulesDrawn(), window.modulesStill()].every(Boolean)",
+                              polling="raf")
     ui_page.evaluate("() => window.holdOthers()")
     ui_page.wait_for_function("() => window.modulesStill()", polling="raf")
     assert ui_page.evaluate("() => window.modulesLoading()") == []

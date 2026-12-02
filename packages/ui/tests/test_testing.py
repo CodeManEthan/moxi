@@ -114,6 +114,40 @@ def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell)
     assert ui_shell.wait_server("fixture", lambda r: r["crashes"] >= 1)["crashes"] == 1
 
 
+def test_a_shell_call_tries_a_missed_proof_again_while_the_shell_runs(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    real, missed = api.call, []
+
+    def stalled(info, *args, **kwargs):
+        # The shell's first two proofs come too late, as under a memory stall.
+        if len(missed) < 2:
+            missed.append(kwargs["timeout"])
+            raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+        return real(info, *args, **kwargs)
+
+    monkeypatch.setattr(api, "call", stalled)
+    status, data = ui_shell.call("GET", "/m/ui/api/servers")
+    assert status == 200 and isinstance(data["servers"], list)
+    # Each try has what is left of the one timeout.
+    assert len(missed) == 2 and missed[1] <= missed[0]
+
+
+def test_a_shell_call_whose_proof_never_comes_fails_at_its_timeout(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    tries = []
+
+    def never(info, *args, **kwargs):
+        tries.append(kwargs["timeout"])
+        raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+
+    monkeypatch.setattr(api, "call", never)
+    with pytest.raises(api.NotOurServer):
+        ui_shell.call("GET", "/m/ui/api/servers", timeout=0.2)
+    assert len(tries) >= 2 and all(left <= 0.2 for left in tries)
+
+
 def test_the_shells_reads_reuse_one_sign_in_so_a_browsers_session_outlives_them(ui_shell):
     # A sign-in of its own stands in for a browser's, made after the shell's first.
     browser = Session.sign_in(ui_shell.port, ui_shell.ticket())

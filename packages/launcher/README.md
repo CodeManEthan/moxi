@@ -1323,6 +1323,106 @@ can't read a session's environment), as the launch's stamp and start text do. It
 red, with `failed` or `blocked` and why, when the latest run on the launch failed or was
 blocked and nothing has gone well since; a session merely waiting is never red.
 
+## On another machine
+
+With the machines module installed (`moxi install machines`, the launcher's `machines`
+extra), a machine in its record is a place to launch a session. The launch is handed to
+the launcher installed on that machine, which records, checks, composes and runs it as one
+typed there; that machine needs Moxi with the launcher. Nothing is written here: that
+machine's launch log holds the launch.
+
+```
+$ moxi launcher run --machine win-b --harness codex --target headless --cwd 'C:\work\site' --brief-file fix.md
+launched on win-b: headless, codex, request 7f3a..., pid 4412
+follow it: moxi launcher log --machine win-b
+```
+
+- **The words** after `--machine NAME` are sent as you typed them and read by the launcher
+  there, against its own catalog, presets and `[defaults]`. `--brief-file FILE` is the one
+  path read here: its text is sent as the brief. Every other path is a path on that
+  machine, and must be a full path there (`C:\work`, `\\server\share` or `~\work` on
+  Windows; `/srv/work` or `~/work` elsewhere), else it is refused `remote-path`. Quote a
+  `~` you mean for that machine (`--cwd '~/work'`): your shell expands an unquoted one to
+  this machine's home folder, and a `--cwd` or `--add-dir` under it gets a warning.
+- **A declaration** (`--declaration ID`) is made and checked on this machine, where you
+  ran `moxi launcher declare`, and is not sent: it is refused here as an unknown or used
+  one would be, and marked used by the launch's request id. The name it is for is not
+  checked, since the launch takes its name there. A launch refused there, or never taken
+  there, leaves it unused.
+- **Targets there**: `--target headless` (with a brief) on every system, and `--target
+  slot` where slots runs there (Linux, macOS, WSL2). The terminal target is refused
+  (`remote-terminal`): it needs a terminal over ssh, which this doesn't open. A launch
+  there needs its folder (`--cwd`, `--project`, `--scratch` or a preset with a place), else
+  it is refused `remote-place`.
+- **Asking again.** Each launch has a request id minted here. When the session to the
+  machine is lost before it answered, the line names the id, and `--request-id ID` asks
+  again under it: the launcher there answers a launch it already made and starts nothing
+  twice. Before that machine took the request it is `not-answering`, after it
+  `answer-lost`, both exit 75.
+- **No Moxi, no launcher, an older launcher there.** A machine that gives no answer is
+  asked once more what it runs, and the refusal says which (`no-moxi-there`,
+  `no-launcher-there`, `launcher-too-old-there`) with its fix.
+- **Nothing of this machine's environment** is sent: the request holds the words, a brief,
+  ids, this machine's host name and the name your record gives that machine, which
+  its lines call it by.
+
+`show`, `log` and `signins` take `--machine NAME` too and read that machine's (`show` with
+the launch's session id or request id there, which `log --machine NAME` lists). The acts on
+a launched session there (`exit-session`, `relaunch`, `resume`, `fork`, `park`,
+`keep-warm`) run there over ssh meanwhile: `ssh <host> moxi launcher ...`. A queued job, a
+preset or `[defaults]` naming a machine, and the page's machine choice are not there yet.
+
+### Sign-ins
+
+`moxi launcher signins [--harness H]... [--machine NAME] [--json]` reads, for each harness,
+where its command is and whether it is signed in, with the harness's own status command
+(`claude auth status`, `codex login status`), which spends no model request. A token the
+provider revoked shows when the launch fails. Each launch on another machine reads its
+harness's sign-in there before anything is written:
+
+| reading | the launch there |
+|---|---|
+| signed in | launches |
+| signed in, in the login keychain (Claude Code on macOS) | headless: runs in the desktop session; slot: refused `keychain-locked-there` |
+| not installed | refused `not-installed-there`: install it there, or add its folder to that PATH |
+| signed out | refused `signed-out-there`: user required: sign in to it there as the user ssh reaches, then launch again |
+| can't tell (a sign-in through the environment, a harness with no check) | launches, with a warning |
+
+"user required" marks a step only you can do, such as signing in or logging in at a
+desktop; installing a harness or Moxi over ssh is not one.
+
+**macOS and the login keychain.** Claude Code on macOS keeps its sign-in in the login
+keychain, which an ssh session can't open, so over ssh its status reads "Not logged in"
+even when it is signed in. The launcher reads the keychain item's presence instead (no
+secret is read), and a headless launch from another machine starts in your desktop session
+there, as a one-off launchd job (the core's `moxi.units`). With no one logged in at that
+Mac's desktop it is refused `no-desktop-there`: log in at the desktop, or give ssh sessions
+there a sign-in of their own (`claude setup-token` at the desktop, and
+`CLAUDE_CODE_OAUTH_TOKEN` in the environment ssh sessions get). The launcher can't see
+whether the login keychain is locked: a launch made while it is starts in the desktop
+session and fails in the harness, which `moxi launcher log --machine NAME` shows.
+
+**Search folders.** An ssh session's `PATH` is often shorter than a desktop's (npm's folder
+on Windows, `~/.local/bin` on macOS). A launch or a sign-in read asked from another machine
+also looks in each harness's install folders, which its catalog lists per system
+(`[catalog.search]`), after `PATH`; a command found there runs with its folder first on
+`PATH`, and the launch's `harness` event names where it was found. A launch typed on a
+machine itself finds the harness on `PATH` as before.
+
+### Every machine's launches
+
+`moxi launcher log --all-machines [--limit N] [--before TIME] [--json]` lists this
+machine's launches and every recorded machine's together, newest first, asking up to 8
+machines at once. Each row names its machine (`here` for this one), its request id, and
+its run as the machine it runs on reads it: `running` while its process lives (or its
+waiter is still to write the end), `ended` with its status, `gone` when it ended with no
+end written, `-` for a launch with no process. A machine that doesn't answer is one line,
+`<name>  not answering: <reason> (<fix>)`, and the list still exits 0. `log --machine NAME`
+is the same list for one machine.
+
+**Systems.** This side runs on Linux, macOS and Windows. The far side's proof covers a
+POSIX shell and PowerShell; cmd as the shell an ssh session lands in on Windows is untested.
+
 ## The wake guard
 
 A session whose cache has gone cold wakes when something outside it ends its background
@@ -1450,9 +1550,10 @@ settings, each a flag of `queue add`:
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--keep-open` | off | a slot run stays open after its first turn; refused for now (`not-yet`) |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
-| `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
+| `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
 | `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
+| `--no-reuse` | off | launch every run fresh: the job never forks a fork base, holds for one or counts toward building one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 
 ### Command jobs
 
@@ -1566,6 +1667,95 @@ tries again. The launch row records `stable_prefix = true` when the flag is pres
 `false` when it is absent. Without the flag, the run still starts fresh, with no flag,
 but it cannot serve as or reuse a queue base, fork, or chain.
 
+### Fork bases
+
+A fork base is a Claude session that has done the reading every job of one kind of work
+in one repository shares. Jobs of that work fork it instead of starting fresh, so each
+reads the shared part from the prompt cache. It is off unless a rotation entry has a
+`fork_base` table, and Moxi ships none:
+
+    [[rotation.claude.fork_base]]
+    work = "check"
+    repo = "/home/you/work/site"
+    ref = "refs/heads/main"
+    brief_file = "/home/you/briefs/check-base.md"
+    inputs = ["/home/you/work/site/AGENTS.md", "/home/you/briefs/check-rule.md"]
+    max_age_s = 3300
+    min_jobs = 6
+    builds_per_day = 8
+
+Only an in-rotation Claude entry with the `headless` target takes a table
+(`fork-base-entry`), with one table per repository and work (`fork-base-twice`). `work`
+must be one the entry accepts; `repo` a readable folder, the base's own place; `brief_file`
+and each input readable files; `ref` a ref that names a commit in `repo`
+(`fork-base-ref`); `max_age_s` a positive number of seconds; `min_jobs` 2 to 20 (default
+6); `builds_per_day` 1 to 96 (default 8). A table written wrong refuses its entry. A
+folder, file or ref that can't be read now (moved, removed, or a git read that fails) is
+a warning (`fork-base-unreadable`, `fork-base-ref`): the entry keeps its work, the
+table's jobs start fresh naming why, and the tick's output says so. The brief holds only the reading and setup
+common to every job of that work; the queue appends the inputs to read and the ask to
+write `state: done`.
+
+A job uses a base only of its own entry, work and repository: sibling worktrees share one,
+matched by their Git common directory (by file identity where the system gives one, else
+by real path, without case on Windows and macOS). When the walk gives a job such an entry,
+the job:
+
+- starts fresh with `--no-reuse`, while the installed Claude Code lacks
+  `--exclude-dynamic-system-prompt-sections`, while usage interface 8 or turns is
+  missing (a fork needs its context warning), in another repository, or when a row it
+  would launch differs from the base's (its own `--model`, `--effort`, `--add-dir`,
+  preset and the like; brief, folder, hand-off, posture, warning, budget and name are the
+  job's own and may differ);
+- forks an eligible base: the run is the job's own request, with its own request id,
+  bound, hand-off file, warning and settle, and records `fork_of` and its own
+  `session_id`. A fork the launcher refuses (`reuse-mismatch`,
+  `headless-fork-claude-only`) launches the same run fresh;
+- holds `base-building <job>` while a base job builds, never stall-told;
+- starts fresh when the build budget is spent or the generation is latched (below), or
+  in the 60 seconds after a failed build (300 after a second failure in a row);
+- otherwise, when at least `min_jobs` jobs wait that could use the base (reuse on, no
+  unmet `--after`, the same work, repository and rows, and the table's entry as the first
+  entry their harness order and the rotation reach that accepts their work, whatever its
+  room), makes a base job and holds for it; with fewer, it starts fresh.
+
+A job that starts fresh under a table records why on its run as `fresh_because`. A
+continuation forks the base again, with the prior hand-off; it never resumes the session
+it ran in.
+
+The base job is an ordinary queue job: `work` the table's, folder `repo`, the base brief,
+actor `queue`, and no preset, model, effort, folders, budget, declaration or bound of its
+own, so it resolves as a job of that work with no settings of its own. It is walked at
+the current place of the job whose decision made it, just before that job, so a rank that
+job gains or loses moves the base with it; once that job is not walked (started, held or
+ended) the base walks at its own place. It walks only its own entry and passes room, lane
+backoff, `max_running` and the folder gate (a job in `repo` itself makes it wait
+`folder-busy`; point `repo` at a worktree of its own to avoid that). It tells the jobs
+holding for it. It never continues: a run that would continue fails `base-not-done`. Its
+build is ready when it ends `done` and the base is eligible; any other end fails the
+build, and the jobs held for it start fresh.
+
+A base is eligible while its session resolves, it ended less than `max_age_s` ago, the
+ref still names the commit it read, its brief and inputs are unchanged (SHA-256 over the
+brief and each input's path and bytes), its resolved rows are unchanged, and, where cache
+is installed, cache reads its session `warm` under the base launch's own Claude config
+directory. With cache absent the age decides; no cache lifetime is assumed. A changed
+commit, inputs or rows starts a new generation; age or a cold reading is expiry.
+
+Every build, for any cause (`first`, `expiry`, `generation`, `retry`), spends one of
+the table's `builds_per_day` in any 24 hours; a spent budget sends matching jobs fresh,
+told once per window with the builds by cause and when the oldest leaves it. Three failed
+builds of one generation in a row latch it: its jobs start fresh, told once, until its
+commit, inputs or rows change. A success resets the count, and expiry is no failure.
+
+What the default of 6 rests on: one measured sibling-worktree fork, on Claude Code
+2.1.333 with no Moxi appended system file, read 13,127 of its parent's 17,457 prompt
+tokens (75.196%) from cache and wrote 7,875. Scaled by a model to a 100k-token base, a
+fork writes about 125.1k cache tokens against about 180k for a fresh check, and a base
+build about 100k; with fewer than six forks per base the modeled writes miss 80% of a
+fresh check's. Another account's or Claude Code version's cache reads may justify
+another value in the allowed range.
+
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
 another git failure ends the job `pre-merge-failed`, told, without launching. A merge
@@ -1618,12 +1808,14 @@ without waiting, so a slow tick never runs twice, then:
    a row the job sets is passed over (`row-refused <entry>: <row>`); an entry is `full`
    at its `max_running`, or has `no-room` by usage's answer. The job launches on the first
    entry with a place and room, its request id stored on the job before the launch, its
-   declaration on its first run only;
+   declaration on its first run only. Where that entry has a fork-base table for the
+   job's work, the job forks the base, holds `base-building <job>`, or starts fresh, as
+   "Fork bases" says; a base job made there is walked at the job's current place;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
    an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or
-   `no-entry-accepts`. A job held by hand, behind its `after` chain or by a busy folder
-   is not told a stall.
+   `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
+   by a fork base's build is not told a stall.
 
 Turning the switch off launches nothing more; a run already going runs to its end.
 `queue.on_switch_off` (`wrap` or `finish`) is kept for the wrap-up a later version asks
@@ -2114,6 +2306,11 @@ and the `launcher section` row says so.
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
 | `moxi launcher handoffs [--key KEY] [--json]` | a key's handoffs, newest first, and which still wait; a `--key` in the folder of its newest launch |
 | `moxi launcher deliver REQUEST_ID --pid PID` | internal: the detached process that sends a launch's first turn |
+| `moxi launcher run --machine NAME [--request-id ID] [the launch's words]` | launch on a recorded machine, through the launcher there (needs machines) |
+| `--machine NAME`, on `show`, `log` and `signins` | read that machine's, over ssh |
+| `moxi launcher log --all-machines [--limit N] [--before TIME] [--json]` | every recorded machine's launches and this one's, together |
+| `moxi launcher signins [--harness H]... [--json]` | whether each harness is installed and signed in, read with its status command |
+| `moxi launcher serve` | internal: the far side of a launch or a read another machine asks over ssh |
 | `moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]` | arm a relaunch of this session, with its handoff |
 | `moxi launcher relaunch SESSION_ID \| IDENTITY [--handoff FILE] [--dry-run] [--json]` | relaunch a session you direct, with a handoff for its new session |
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
