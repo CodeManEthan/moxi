@@ -129,9 +129,11 @@ With the folder in a git work tree and a branch checked out, it:
    commits included, with the secrets sets `push.sets` (default `credentials` and
    `private-names`, the sets notes' gates judge): the lines it adds, its author and
    committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
-   scans them) and its message (at `@message`);
+   scans them), its message (at `@message`) and the path of each file it adds (at
+   `@path`, line N the Nth new file in git's path order);
 3. commits the folder's changes through repo's committer, whose prepare step scans what
-   it staged with the same sets, then, in a second pass, pushes the branch;
+   it staged, and the paths of the files it adds, with the same sets, then, in a second
+   pass, pushes the branch;
 4. prints one line: `pushed N commits to origin main`, `clean: origin main has every
    commit`, `refused: not pushed: ...` with each hit, or `failed: not pushed: ...` with
    the reason. It exits 0 for pushed or clean, 3 refused and 1 failed. `--json` gives the
@@ -144,16 +146,23 @@ after that pass is scanned by the second, whose push still sends the branch alre
 scanned; the line then reads `refused: pushed N commits to origin main; not committed:
 ...`. The refusal names each hit's commit (its first 12 characters, or `staged` for a
 change not yet committed), path, line and rule (`author`, `committer` or `message line
-N` for a commit's own lines), never the matched text, and then says what to do:
+N` for a commit's own lines, `path N` for the name of the Nth file it adds), never the
+matched text, and then says what to do:
 
-- **A staged hit**: fix the file and run the push again.
+- **A staged hit**: fix the file (or, for `path N`, rename the Nth new file) and run the
+  push again.
 - **A hit in a commit**: the commit still holds the secret after you fix the file, and
-  the push would send it. Rewrite that commit (`git rebase -i <commit>~1` and edit or
-  reword it, or `git commit --amend` when it is the newest), and revoke the secret if it
-  was real.
+  the push would send it. Rewrite that commit (`git rebase -i <commit>~1` and edit it,
+  reword its message or rename its file, or `git commit --amend` when it is the newest),
+  and revoke the secret if it was real. For `path N`, `git show
+  --diff-merges=first-parent --no-renames --diff-filter=A --name-only --format=
+  <commit>` lists the commit's new files in that order.
 - **A hit in an author or committer line**: set `user.name` and `user.email` to what may
-  go out, then rewrite those commits with it (`git rebase <commit>~1 --exec 'git commit
-  --amend --no-edit --reset-author'`).
+  go out, then rewrite those commits with it (`git rebase --rebase-merges --exec 'git
+  commit --amend --no-edit --reset-author --allow-empty' <commit>~1`).
+- In a commit with no parent, the first of its history, `<commit>~1` doesn't exist: the
+  rewrite starts from `--root` instead (`git rebase -i --root`), and the refusal's
+  advice says so.
 - **A hit that is no secret**: keep it in the repo's private allowlist,
   `<common git dir>/secrets-allow-private`, which git never tracks. The refusal prints
   the line to add for each hit: path, rule and fingerprint (`sha256:` and 16 hex digits

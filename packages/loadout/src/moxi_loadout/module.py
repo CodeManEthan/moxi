@@ -20,7 +20,8 @@ OPTIONAL = {
     "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
             "commits and pushes the folder.",
     "secrets": "With repo, moxi loadout push scans every line it would send, each "
-               "commit's author, committer and message included, and refuses on a secret.",
+               "commit's author, committer, message and new file names included, and "
+               "refuses on a secret.",
     "ui": "The loadout page in the browser UI shell: items, states, the global file and "
           "installs.",
 }

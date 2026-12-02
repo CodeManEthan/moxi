@@ -15,17 +15,17 @@ tree and a branch checked out:
 2. It scans every commit reachable from `HEAD` and not from that tip (on a first push,
    every commit), the user's own commits included, with secrets' `scan_lines` and the
    sets `push.sets`: the lines each adds, its author and committer lines (at the path
-   `@author`, as notes' push gate scans them) and its message (at `@message`). A hit
-   refuses.
+   `@author`, as notes' push gate scans them), its message (at `@message`) and the path
+   of each file it adds (at `@path`). A hit refuses.
 3. It runs repo's committer with the spec `loadout/push`, whose path is the loadout
    folder's in its repo, in two passes. The spec's prepare step scans the lines a pass
-   staged with the same sets and refuses the pass on a hit. The first pass commits and
-   pushes nothing; a refused or failed first pass ends the push with nothing sent. The
-   second pass pushes the branch to `push.remote` when it is ahead, with no wait after a
-   failed push, and commits whatever changed in between, through the same scan. The
-   first pass, having no remote, also clears the committer's record of any other
-   branch's failed `loadout/push` push, so the second pushes the checked-out branch
-   alone. repo's push part runs whatever its commit part returned, so when the second
+   staged, and the paths of the files it adds, with the same sets and refuses the pass on
+   a hit. The first pass commits and pushes nothing; a refused or failed first pass ends
+   the push with nothing sent. The second pass pushes the branch to `push.remote` when
+   it is ahead, with no wait after a failed push, and commits whatever changed in
+   between, through the same scan. The first pass, having no remote, also clears the
+   committer's record of any other branch's failed `loadout/push` push, so the second
+   pushes the checked-out branch alone. repo's push part runs whatever its commit part returned, so when the second
    pass refuses something staged after the first, the branch step 2 scanned is still
    pushed, and the result says so.
 4. It returns a `Result` and keeps it in `STATE/loadout/push.json` (`last()`): `pushed` with the
@@ -42,8 +42,10 @@ A refusal never names the matched text. Each hit carries the commit it is in (or
 `staged`) and secrets' fingerprint of the match, which an allowlist line takes; the
 result's `advice()` says what to do: fix a staged file, rewrite a commit that holds the
 secret (fixing the file leaves the old commit, which the push would still send; a name
-in an author or committer line is rewritten with another identity), or, for a hit that
-is no secret, add a line to the private allowlist.
+in an author or committer line is rewritten with another identity, a message reworded, a
+file's name renamed), or, for a hit that is no secret, add a line to the private
+allowlist. A rewrite that reaches a commit with no parent names `git rebase --root`,
+since `<commit>~1` doesn't exist there.
 
 The scan reads secrets' two allowlist files as notes' judges do: the public
 `.secrets-allow` at the work tree's top (credentials lines only) and the private
@@ -103,7 +105,9 @@ class Result:
     `remote` and `branch` what
     it pushed to; `missing` the modules it needs and lacks; `fix` the one command that
     helps, or None; `allow_file` the private allowlist a hit can be kept in; `notes`
-    lines worth saying, such as an allowlist read as empty; `at` when it ended.
+    lines worth saying, such as an allowlist read as empty; `at` when it ended; `roots`
+    the hits' commits that have no parent, which a rewrite reaches with `git rebase
+    --root`.
     """
 
     status: str
@@ -117,6 +121,7 @@ class Result:
     allow_file: str | None = None
     notes: tuple[str, ...] = ()
     at: float = field(default_factory=time.time)
+    roots: tuple[str, ...] = ()
 
     @property
     def exit_code(self) -> int:
@@ -144,22 +149,42 @@ class Result:
             out.append(f"run: {self.fix}")
         staged = [h for h in self.hits if h.commit is None]
         made = [h for h in self.hits if h.commit is not None]
-        if staged:
+        if [h for h in staged if h.path != pushscan.PATH]:
             out.append("a staged hit is in a file not yet committed: fix the file, then "
                        "run moxi loadout push again")
+        if [h for h in staged if h.path == pushscan.PATH]:
+            out.append("a staged hit in a file's name (path N is the Nth new file under the "
+                       "loadout folder, in git's path order): rename the file, then run "
+                       "moxi loadout push again")
         people = [h for h in made if h.path == pushscan.AUTHOR]
         if people:
             out.append("a hit in an author or committer line: set user.name and user.email "
                        "to what may go out, rewrite those commits with it (git rebase "
-                       f"{people[0].commit[:12]}~1 --exec 'git commit --amend --no-edit "
-                       "--reset-author'), then run moxi loadout push again")
-        made = [h for h in made if h.path != pushscan.AUTHOR]
+                       "--rebase-merges --exec 'git commit --amend --no-edit --reset-author "
+                       f"--allow-empty' {self._upstream(people)}), then run moxi loadout "
+                       "push again")
+        said = [h for h in made if h.path == pushscan.MESSAGE]
+        if said:
+            out.append("a hit in a commit's message: reword the commit (git rebase -i "
+                       f"{self._upstream(said)} and reword it, or git commit --amend when "
+                       "it is the newest), then run moxi loadout push again; revoke a real "
+                       "secret too")
+        names = [h for h in made if h.path == pushscan.PATH]
+        if names:
+            out.append("a hit in a file's name: path N is the Nth name git show "
+                       "--diff-merges=first-parent --no-renames --diff-filter=A --name-only "
+                       f"--format= {names[0].commit[:12]} lists; rename the file in the "
+                       f"commit that adds it (git rebase -i {self._upstream(names)} and edit "
+                       "it, or git commit --amend when it is the newest), then run moxi "
+                       "loadout push again")
+        made = [h for h in made if h.path not in (pushscan.AUTHOR, pushscan.MESSAGE,
+                                                  pushscan.PATH)]
         if made:
-            oldest = made[0].commit[:12]
             out.append("a hit in a commit stays in that commit after the file is fixed, and "
                        "the push would send it: rewrite the commit (git rebase -i "
-                       f"{oldest}~1 and edit it, or git commit --amend when it is the "
-                       "newest), then run moxi loadout push again; revoke a real secret too")
+                       f"{self._upstream(made)} and edit it, or git commit --amend when it is "
+                       "the newest), then run moxi loadout push again; revoke a real secret "
+                       "too")
         if self.hits and self.allow_file:
             out.append(f"a hit that is no secret: add its line to {self.allow_file} (path, "
                        "rule, fingerprint, date, why, tab-separated), then push again:")
@@ -168,12 +193,20 @@ class Result:
                 out.append("  " + "\t".join((*h, today, "<why it is no secret>")))
         return out
 
+    def _upstream(self, hits) -> str:
+        """What a rebase that rewrites `hits`' commits starts from: the oldest one's parent,
+        or `--root` when one of them has no parent."""
+        if any(h.commit in self.roots for h in hits):
+            return "--root"
+        return f"{hits[0].commit[:12]}~1"
+
     def as_dict(self) -> dict:
         return {"status": self.status, "detail": self.detail,
                 "hits": [h.as_dict() for h in self.hits], "pushed": self.pushed,
                 "remote": self.remote, "branch": self.branch, "missing": list(self.missing),
                 "fix": self.fix, "allow_file": self.allow_file, "notes": list(self.notes),
-                "at": self.at, "line": self.line(), "advice": self.advice()}
+                "at": self.at, "roots": list(self.roots), "line": self.line(),
+                "advice": self.advice()}
 
     @classmethod
     def from_dict(cls, data: dict) -> Result:
@@ -182,7 +215,8 @@ class Result:
         return cls(str(data["status"]), str(data.get("detail") or ""), hits,
                    int(data.get("pushed") or 0), data.get("remote"), data.get("branch"),
                    tuple(data.get("missing") or ()), data.get("fix"), data.get("allow_file"),
-                   tuple(data.get("notes") or ()), float(data.get("at") or 0))
+                   tuple(data.get("notes") or ()), float(data.get("at") or 0),
+                   tuple(data.get("roots") or ()))
 
 
 def _commits(n: int) -> str:
@@ -371,10 +405,8 @@ def push() -> Result:
     try:
         _record(result)
     except OSError as exc:
-        result = Result(result.status, result.detail, result.hits, result.pushed,
-                        result.remote, result.branch, result.missing, result.fix,
-                        result.allow_file, (*result.notes, f"the result wasn't kept: {exc}"),
-                        result.at)
+        result = dataclasses.replace(
+            result, notes=(*result.notes, f"the result wasn't kept: {exc}"))
     return result
 
 
@@ -513,8 +545,11 @@ def _run(repo, secrets, machine, loadout_dir) -> Result:
     except (pushscan.ScanError, secrets.SetUnavailable, ValueError) as exc:
         return Result("failed", f"the scan can't run: {exc}", **base)
     if hits:
+        code, out, _ = git.text("rev-list", "--max-parents=0", "HEAD")
+        roots = set(out.split()) if code == 0 else set()
         return Result("refused", f"{len(hits)} hit{'s' * (len(hits) != 1)}",
-                      tuple(hits), **base)
+                      tuple(hits), roots=tuple(dict.fromkeys(
+                          h.commit for h in hits if h.commit in roots)), **base)
 
     # 3. The committer, its prepare step scanning what it staged.
     staged: list[Hit] = []

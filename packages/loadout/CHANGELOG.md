@@ -5,12 +5,14 @@
 - `moxi loadout push [--json]` commits the loadout folder and pushes its branch to the
   remote `push.remote` (default `origin`), through repo's committer, on demand only.
   Before anything is sent, secrets scans every commit the remote lacks, your own
-  commits included (the lines each adds, its author and committer lines at `@author`
-  and its message at `@message`), and what the pass stages, with the sets `push.sets`
+  commits included (the lines each adds, its author and committer lines at `@author`,
+  its message at `@message` and the paths of the files it adds at `@path`), and what
+  the pass stages, with the sets `push.sets`
   (default `credentials` and `private-names`). A hit refuses the push and names its
   commit (or `staged`), path, line and rule, never the matched text, and says what to
   do: fix the file, rewrite a commit that still holds it (with another identity for a
-  name in an author or committer line), or keep a hit that is no secret in the repo's
+  name in an author or committer line, and from `--root` for a commit with no parent),
+  or keep a hit that is no secret in the repo's
   private allowlist. A push the remote rejects because it has commits this clone lacks
   says to pull them first. It prints `pushed`, `clean`, `refused` or `failed`, exiting
   0, 0, 3 or 1, and keeps the last result in `STATE/loadout/push.json`. It needs repo

@@ -556,3 +556,103 @@ def test_the_push_row_gives_a_slow_first_start_of_git_most_of_its_time(world, mo
     row = doctor._push()
     assert row.state == "ok", row.detail
     assert len(given) == 2 and given[0] <= doctor.PUSH_GIT_SECONDS
+
+
+# -- the first commit, and the names of the files a commit adds -----------------------------
+
+def test_a_hit_in_a_commit_with_no_parent_says_to_rewrite_from_the_root():
+    first, later = "0123456789abcdef0123", "fedcba9876543210fedc"
+    result = push.Result("refused", "4 hits", (
+        hit(first), hit(first, pushscan.MESSAGE, 1), hit(first, pushscan.PATH, 2),
+        hit(first, pushscan.AUTHOR, 1)), remote="origin", branch="main", at=0,
+        roots=(first,))
+    advice = "\n".join(result.advice())
+    assert "~1" not in advice
+    assert advice.count("git rebase -i --root") == 3
+    assert "--reset-author --allow-empty' --root)" in advice
+    assert push.Result.from_dict(json.loads(json.dumps(result.as_dict()))) == result
+    # A commit with a parent still starts from that parent.
+    later_hit = push.Result("refused", "1 hit", (hit(later),), at=0, roots=(first,))
+    assert f"git rebase -i {later[:12]}~1" in "\n".join(later_hit.advice())
+
+
+def test_the_patch_reader_gives_the_paths_of_the_files_a_patch_adds():
+    patch = (b"diff --git a/old.md b/old.md\n--- a/old.md\n+++ b/old.md\n"
+             b"@@ -1 +1 @@\n-x\n+new file mode 100644\n"
+             b"diff --git a/gone.md b/gone.md\ndeleted file mode 100644\n"
+             b'diff --git "a/caf\\303\\251/e.md" "b/caf\\303\\251/e.md"\n'
+             b"new file mode 100644\nindex 0000000..e69de29\n"
+             b"diff --git a/n/x.md b/n/x.md\nnew file mode 100755\n--- /dev/null\n"
+             b"+++ b/n/x.md\n@@ -0,0 +1 @@\n+text\n")
+    assert pushscan.new_paths(patch) == ["café/e.md", "n/x.md"]
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_name_in_the_first_commits_author_is_rewritten_by_the_advice_as_given(world):
+    private_names("quillfeather")
+    subprocess.run(["git", "-C", str(world.work), "commit", "-q", "--amend", "--no-edit",
+                    "--reset-author"], check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "Quillfeather Jones"})
+    root = run(world.work, "rev-parse", "HEAD").strip()
+    commit_by_hand(world.work, "a later one")
+    result = push.push()
+    assert [h.words() for h in result.hits] == [
+        f"{root[:12]} author private-names/private-name"]
+    assert result.roots == (root,)
+    advice = next(a for a in result.advice() if "author or committer" in a)
+    command = advice[advice.index("(git rebase") + 1:advice.index("), then")]
+    assert command.endswith(" --root")
+    # Run as given, with an identity that may go out, the rewrite clears the hit.
+    run(world.work, "config", "user.name", "sample-user")
+    run(world.work, "config", "user.email", "sample@example.invalid")
+    import shlex
+
+    done = subprocess.run(["git", "-C", str(world.work), *shlex.split(command)[1:]],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert push.push().status == "pushed"
+    assert "quillfeather" not in run(world.remote, "log", "--format=%an %cn", "main").casefold()
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_private_name_in_the_path_of_a_file_a_commit_adds_refuses(world):
+    private_names("quillfeather")
+    skill = world.loadout_dir / "skills" / "quillfeather-notes"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("plain text\n", encoding="utf-8")
+    (world.loadout_dir / "a.md").write_text("plain\n", encoding="utf-8")
+    bad = commit_by_hand(world.work, "a skill")
+    # A later change to the file is no new path, and only the commit that adds it refuses.
+    (skill / "SKILL.md").write_text("more text\n", encoding="utf-8")
+    commit_by_hand(world.work, "an edit")
+    result = push.push()
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == [f"{bad[:12]} path 2 private-names/private-name"]
+    assert "quillfeather" not in json.dumps(result.as_dict()).casefold()
+    assert world.remote_tip() is None
+    named = run(world.work, "show", "--diff-merges=first-parent", "--no-renames",
+                "--diff-filter=A", "--name-only", "--format=", bad).split()
+    assert named[1] == "loadout/skills/quillfeather-notes/SKILL.md"
+    assert f"--format= {bad[:12]} lists" in "\n".join(result.advice())
+    # The allowlist line the refusal prints keeps it.
+    line = result.advice()[-1].strip()
+    assert line.startswith("@path\tprivate-names/private-name\tsha256:")
+    Path(result.allow_file).write_text(line.replace("<why it is no secret>", "a sample")
+                                       + "\n", encoding="utf-8")
+    assert push.push().status == "pushed"
+    assert world.remote_has("loadout/skills/quillfeather-notes/SKILL.md")
+
+
+@pytest.mark.slow
+@pytest.mark.touches(*GLOBS)
+def test_a_private_name_in_the_path_of_a_new_empty_file_refuses_before_its_commit(world):
+    private_names("quillfeather")
+    (world.loadout_dir / "quillfeather.md").write_text("", encoding="utf-8")
+    result = push.push()
+    assert result.status == "refused"
+    assert [h.words() for h in result.hits] == ["staged path 1 private-names/private-name"]
+    assert any("rename the file" in a for a in result.advice())
+    assert run(world.work, "rev-parse", "HEAD").strip() == world.first
+    assert world.remote_tip() is None

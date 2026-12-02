@@ -5,12 +5,14 @@ of what a committer pass stages.
   `tip` (every commit reachable from `rev` when `tip` is None), oldest first, each with
   the lines it sends as `(path, line number, text)`: the lines it adds, then its author
   and committer lines at the path `AUTHOR` (line 1 the author, line 2 the committer, each
-  `name <email>`, as notes' push gate reads them) and its message at the path `MESSAGE`,
-  a line each. A merge's added lines are those it adds against every parent, so a merge
-  brings in only what it wrote itself, such as a resolved conflict; the merged branch's
-  own commits are read on their own.
+  `name <email>`, as notes' push gate reads them), its message at the path `MESSAGE`, a
+  line each, and the path of each file it adds at the path `PATH` (line N the Nth new
+  file, in git's path order). A merge's added lines and files are those it adds against
+  every parent, so a merge brings in only what it wrote itself, such as a resolved
+  conflict; the merged branch's own commits are read on their own.
 - `staged_lines(git, pathspec, paths)` reads the lines the index adds against `HEAD`
-  under one literal pathspec, keeping only the files in `paths`.
+  under one literal pathspec, and the path of each file it adds at `PATH`, keeping only
+  the files in `paths`.
 - `scan(lines, sets, allow, *, commit)` runs secrets' `scan_lines` over one commit's (or
   the index's) lines and gives each hit as a `Hit`: the commit, the path, the line, the
   rule and the hit's fingerprint, never the text that matched.
@@ -33,6 +35,8 @@ from dataclasses import dataclass
 AUTHOR = "@author"
 #: The path a commit's message is scanned at.
 MESSAGE = "@message"
+#: The path the names of the files a commit adds are scanned at.
+PATH = "@path"
 #: git's own option that makes a read ignore `refs/replace/*`.
 NO_REPLACE = "--no-replace-objects"
 #: The patch every read asks for: added lines only, no renames, binary read as text.
@@ -62,13 +66,16 @@ class Hit:
 
     def words(self) -> str:
         """`<commit's 12> <path> line <n> <rule>`, or `staged <path> ...` for the index;
-        `<commit's 12> author <rule>` (or `committer`) and `<commit's 12> message line <n>
-        <rule>` for a commit's own lines."""
+        `<commit's 12> author <rule>` (or `committer`), `<commit's 12> message line <n>
+        <rule>` for a commit's own lines, and `<commit's 12> path <n> <rule>` (or `staged
+        path <n> ...`) for the name of the Nth file it adds."""
         where = self.commit[:12] if self.commit else "staged"
         if self.path == AUTHOR:
             return f"{where} {'author' if self.line == 1 else 'committer'} {self.rule}"
         if self.path == MESSAGE:
             return f"{where} message line {self.line} {self.rule}"
+        if self.path == PATH:
+            return f"{where} path {self.line} {self.rule}"
         return f"{where} {self.path} line {self.line} {self.rule}"
 
     def as_dict(self) -> dict:
@@ -158,6 +165,29 @@ def parse_patch(data: bytes) -> list[tuple[str, int, str]]:
     return out
 
 
+def new_paths(data: bytes) -> list[str]:
+    """The paths of the files a patch made with `DIFF_FLAGS` adds, in its order. A patch's
+    body lines each start with a mark, so no body line reads as a header."""
+    out: list[str] = []
+    path: str | None = None
+    for line in data.split(b"\n"):
+        if line.startswith(b"diff --git "):
+            path = _diff_path(line[len(b"diff --git "):])
+        elif path is not None and line.startswith(b"new file mode "):
+            out.append(path)
+            path = None
+        elif line.startswith(b"@@ "):
+            path = None
+    return out
+
+
+def path_lines(paths, keep=None) -> list[tuple[str, int, str]]:
+    """Each of `paths` at `PATH`, line N the Nth; those `keep` lacks left out, their
+    numbers kept."""
+    return [(PATH, n, path) for n, path in enumerate(paths, 1)
+            if keep is None or path in keep]
+
+
 # -- what a push sends ----------------------------------------------------------------------
 
 def _checked(git, *args: str, stdin_data: str | None = None) -> bytes:
@@ -206,31 +236,34 @@ def outgoing_lines(git, rev: str, tip: str | None) -> list[tuple[str, list]]:
                    "--no-show-signature", "--format=format:%x00%H %P",
                    "--diff-merges=first-parent", *DIFF_FLAGS,
                    stdin_data="\n".join(commits) + "\n")
-    per_commit: dict[str, tuple[list[str], list]] = {}
+    per_commit: dict[str, tuple[list[str], list, list[str]]] = {}
     for chunk in re.split(rb"(?m)^\x00", out):
         if not chunk.strip():
             continue
         first, _, patch = chunk.partition(b"\n")
         sha, *parents = first.decode("ascii").split()
-        per_commit[sha] = (parents, parse_patch(patch))
+        per_commit[sha] = (parents, parse_patch(patch), new_paths(patch))
     done = []
     for sha in commits:
-        parents, lines = per_commit.get(sha, ([], []))
+        parents, lines, paths = per_commit.get(sha, ([], [], []))
+        keep = set(paths)
         for parent in parents[1:]:
-            against = parse_patch(_checked(git, "diff", *DIFF_FLAGS, parent, sha, "--"))
-            added = {(path, n) for path, n, _ in against}
+            diff = _checked(git, "diff", *DIFF_FLAGS, parent, sha, "--")
+            added = {(path, n) for path, n, _ in parse_patch(diff)}
             lines = [t for t in lines if (t[0], t[1]) in added]
-        done.append((sha, lines))
+            keep &= set(new_paths(diff))
+        done.append((sha, [*lines, *path_lines(paths, keep)]))
     own = commit_lines(git, commits)
     return [(sha, [*lines, *own[sha]]) for sha, lines in done]
 
 
 def staged_lines(git, pathspec: str, paths) -> list[tuple[str, int, str]]:
     """The lines the index adds against `HEAD` (the empty tree on an unborn branch) under
-    the literal `pathspec`, for the files in `paths` alone."""
+    the literal `pathspec`, then the path of each file it adds at `PATH`, for the files in
+    `paths` alone."""
     keep = set(paths)
     out = _checked(git, "diff", "--cached", *DIFF_FLAGS, "--", pathspec)
-    return [t for t in parse_patch(out) if t[0] in keep]
+    return [*(t for t in parse_patch(out) if t[0] in keep), *path_lines(new_paths(out), keep)]
 
 
 def scan(lines, sets, allow, *, commit: str | None, scan_lines) -> list[Hit]:
@@ -243,6 +276,6 @@ def scan(lines, sets, allow, *, commit: str | None, scan_lines) -> list[Hit]:
             for h in scan_lines(lines, sets, allow=allow)]
 
 
-__all__ = ["AUTHOR", "MESSAGE", "NO_REPLACE", "DIFF_FLAGS", "ScanError", "Hit",
-           "parse_patch", "outgoing", "commit_lines", "outgoing_lines", "staged_lines",
-           "scan"]
+__all__ = ["AUTHOR", "MESSAGE", "PATH", "NO_REPLACE", "DIFF_FLAGS", "ScanError", "Hit",
+           "parse_patch", "new_paths", "path_lines", "outgoing", "commit_lines",
+           "outgoing_lines", "staged_lines", "scan"]
