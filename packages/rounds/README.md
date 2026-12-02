@@ -2292,10 +2292,12 @@ run. A step of your own carries neither.
 The page shows these times. The marker a line is at, when its step is owed, shows how
 long the line has been on it (`14m`) in place of the word `owed`. Every marker's name and
 hover title carries its times: `check of B1, ledger: done 2h ago, took 14m`, or `owed by
-builder for 14m`. A step's record opens with `Times`: due from, done at, and how long it
-took. Every length the page shows, these and a check run's, is worded by the shell's
-shared `duration` form (`<1m`, `14m`, `3h 05m`, `13h`, `2d 4h`, `12d`), and every moment
-by its shared `times`, which follows the shell's time settings.
+builder for 14m`. A step's record gives `Times` after its facts: due from, done at, and
+how long it took. Every length the page shows, these and a check run's, is worded by the
+shell's shared `duration` form (`<1m`, `14m`, `3h 05m`, `13h`, `2d 4h`, `12d`). The
+moments in `Times` are worded by its shared `times`, which follows the shell's time
+settings; the page's other moments, such as an event's, a check run's or a verdict's,
+are written in the browser's own zone and clock.
 
 The page server reads and records rounds in process and never runs the `moxi rounds`
 command. Its routes, none open to the phone gateway:
