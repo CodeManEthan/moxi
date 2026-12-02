@@ -143,6 +143,20 @@ modes = { interactive = { flag = "-c", value = "projects={{cwd_toml}={trust_leve
 harness = "codex"
 checked = "0.153.0"
 
+# Where Codex's own installers put it, tried after PATH for a launch or a sign-in read
+# asked from another machine, whose ssh session's PATH is often shorter.
+[catalog.search]
+windows = ['%APPDATA%\npm']
+macos = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+linux = ["~/.local/bin"]
+
+# How its sign-in is read: `codex login status` exits 0 signed in, 1 "Not logged in", and
+# spends no model request.
+[catalog.signin]
+status = ["login", "status"]
+login = "codex login"
+env = ["OPENAI_API_KEY", "CODEX_API_KEY"]
+
 [catalog.modes.interactive]
 words = "codex"
 
