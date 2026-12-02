@@ -193,27 +193,50 @@ def test_the_check_is_made_however_the_agent_ran_the_verb(
     assert cli.main(["run", "--seat", "ops-lead"]) == exits.REFUSED
 
 
-def test_run_in_your_own_terminal_launches(work, seat, no_exec, check_on, comms,
+@pytest.fixture
+def launched(monkeypatch) -> list:
+    """`api.launch` as a stand-in that keeps each request and says it launched."""
+    asked: list = []
+
+    def launch(request, *, warn=None, env=None):
+        asked.append(request)
+        return SimpleNamespace(exit_code=exits.OK, line="launched", outcome=None)
+
+    monkeypatch.setattr(api, "launch", launch)
+    return asked
+
+
+def test_run_in_your_own_terminal_launches(work, seat, check_on, comms, launched,
                                            monkeypatch):
     monkeypatch.chdir(work)
     assert cli.main(["run", "--seat", "ops-lead"]) == exits.OK
-    assert len(launches()) == 1
+    assert [r.seat for r in launched] == ["ops-lead"]
 
 
-def test_run_by_an_agent_with_the_setting_off_launches(work, seat, no_exec, comms,
+def test_run_by_an_agent_with_the_setting_off_launches(work, seat, comms, launched,
                                                        started_with, monkeypatch):
     monkeypatch.chdir(work)
     started_with("CLAUDECODE")
     assert cli.main(["run", "--seat", "ops-lead"]) == exits.OK
-    assert len(launches()) == 1
+    assert len(launched) == 1
 
 
-def test_run_by_an_agent_without_comms_launches(work, seat, no_exec, check_on,
+def test_run_by_an_agent_without_comms_launches(work, seat, check_on, launched,
                                                 started_with, monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: None)
     monkeypatch.chdir(work)
     started_with("CLAUDECODE")
     assert cli.main(["run", "--seat", "ops-lead"]) == exits.OK
+    assert len(launched) == 1
+
+
+def test_run_by_an_agent_with_a_declaration_goes_on_to_its_check(
+        work, seat, check_on, comms, launched, started_with, monkeypatch):
+    monkeypatch.chdir(work)
+    started_with("CLAUDECODE")
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", "4be1a07c93d2"]) \
+        == exits.OK
+    assert [r.declaration for r in launched] == ["4be1a07c93d2"]
 
 
 def test_run_help_is_not_refused(check_on, comms, started_with, capsys):
@@ -225,21 +248,24 @@ def test_run_help_is_not_refused(check_on, comms, started_with, capsys):
 
 
 def test_the_launcher_s_own_launches_are_not_refused(work, seat, no_exec, check_on, comms,
-                                                    started_with):
+                                                    started_with, monkeypatch):
     """The tick, a relaunch, keep-warm, a recycle, a resume and a fired child call
-    `api.launch`, which makes no such check."""
+    `api.launch`, which never makes the check."""
     started_with("CLAUDECODE")
+    checked = []
+    monkeypatch.setattr(declare_guard, "refuse_undeclared",
+                        lambda *a, **kw: checked.append(a))
     first = LaunchRequest(seat="ops-lead", cwd=str(work), request_id="r1", session_id=SID,
                           actor="queue")
-    assert api.launch(first).exit_code == exits.OK
+    api.launch(first)
     conn = store.connect()
     try:
         row = store.get(conn, "r1")
     finally:
         conn.close()
-    again = ReplayRequest(row, relaunch_of="r1", request_id="r2", actor="ann")
-    assert api.launch(again).exit_code == exits.OK
-    assert {r.request_id for r in launches()} == {"r1", "r2"}
+    assert row is not None
+    api.launch(ReplayRequest(row, relaunch_of="r1", request_id="r2", actor="ann"))
+    assert checked == []
 
 
 # -- queue add -----------------------------------------------------------------------------
