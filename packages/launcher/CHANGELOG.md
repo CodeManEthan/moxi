@@ -19,6 +19,10 @@
   crash discovery settles its slot. Park's line for a child reads `a child session, which
   the launcher ends; left alone`.
 
+- Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
+  so its trust screen does not hold the session or write a saved trust choice; an
+  explicit no-trust choice is refused for that target. Grok's startup probe found only
+  its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with

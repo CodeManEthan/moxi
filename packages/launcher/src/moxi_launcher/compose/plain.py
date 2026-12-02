@@ -77,6 +77,12 @@ class NoFirstTurn(catalog.Refused):
     code = "no-first-turn"
 
 
+class FixedTargetValue(catalog.Refused):
+    """A row chosen against the value a plain mode fixes for this target."""
+
+    code = "not-taken"
+
+
 def mode_of(harness: str, target: str) -> catalog.Mode:
     """The mode of a plain `harness` that composes in `target`; `NoMode` when none
     does."""
@@ -136,6 +142,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.mode is not None and ctx.mode != mode.name:
         raise ValueError(f"{harness} composes {target} launches in mode {mode.name}, "
                          f"not {ctx.mode}")
+    fixed = mode.target_values.get(target, {})
+    for name, value in fixed.items():
+        if name in ctx.chosen and values.get(name) != value:
+            raise FixedTargetValue(
+                name, f"{name} is fixed at {value!r} for {harness} {target} launches",
+                f"leave {name} out, or launch {harness} in another target")
+    values = {**values, **fixed}
     refuse_not_carried(harness, values)
     if ctx.resume:
         raise catalog.PlainHarness(harness, "resume")
@@ -183,6 +196,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        unset_env=cat.env_remove)
 
 
-__all__ = ["BRIEF_SUFFIX", "NOT_CARRIED", "NoFirstTurn", "NoMode", "NotCarried",
+__all__ = ["BRIEF_SUFFIX", "NOT_CARRIED", "FixedTargetValue", "NoFirstTurn", "NoMode",
+           "NotCarried",
            "brief_path", "compose", "launch_values", "mode_of", "not_carried",
            "refuse_not_carried"]

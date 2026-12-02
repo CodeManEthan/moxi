@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import (brake, dropping, freezing, index, log, opening, questions, ruling,
                          state, verdicts, versions)
@@ -1279,7 +1280,14 @@ def test_the_standing_the_decisions_and_the_records_only_versions_are_shown(
     lines = [f"records only: v4, {frozen_at} by scout   record: comms:1234567",
              "standing: lead-decision@v4",
              f"thread the-holds: close at v3, {at} by planner   record: {WHY}"]
-    assert "\n".join(lines) + "\n" in shown
+    shown_lines = [
+        f"records only: v4, {moxi_times.moment(frozen_at)} by scout   "
+        "record: comms:1234567",
+        "standing: lead-decision@v4",
+        f"thread the-holds: close at v3, {moxi_times.moment(at)} by planner   "
+        f"record: {WHY}",
+    ]
+    assert "\n".join(shown_lines) + "\n" in shown
     assert "thread.decided  the-holds, close\n" in shown
     for line in lines:
         assert f"- {line}\n" in note

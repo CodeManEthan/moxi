@@ -63,7 +63,7 @@ def exists(path: Path) -> bool:
 def stamp(when_s: float | None = None) -> str:
     """`when_s` (seconds since the epoch; now, with none) as an event's `at`: UTC to the
     second, `2026-11-04T10:44:00Z`."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when_s))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when_s))  # noqa: MX7 -- a stored UTC stamp
 
 
 def read(path: Path) -> list[dict]:
