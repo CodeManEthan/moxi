@@ -127,8 +127,8 @@ CLAUDE = "claude.exe" if sys.platform == "win32" else "claude"
 def test_claude_binary_falls_back_to_the_installers_place(tmp_path):
     exe = tmp_path / ".local" / "bin" / CLAUDE
     exe.parent.mkdir(parents=True)
-    env = {"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path),
-           "USERPROFILE": str(tmp_path)}
+    env = {"PATH": str(tmp_path / "empty"), "HOME": str(tmp_path)}
+    env["USERPROFILE"] = str(tmp_path)   # the home on Windows
     assert watch.claude_binary(env) is None
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
