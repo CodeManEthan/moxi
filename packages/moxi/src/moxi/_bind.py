@@ -23,8 +23,9 @@ WHOLE -- ARGV...`:
 - `WHOLE` is `1` to have the kernel end the scope's processes together when it kills one
   for memory: the binder, in its scope `UNIT`, writes `1` to the scope's
   `memory.oom.group`, as `OOMPolicy=kill` does where the user manager takes it (253 and
-  later). Where the write fails, the run goes on and such a kill ends one process. `-`
-  leaves the file alone, as does a binder outside `UNIT`.
+  later). Where the write fails, the binder exits 4 (`NOT_WHOLE`) with the reason on
+  stderr, before `STARTED` and without running anything. `-` leaves the file alone, as
+  does a binder outside `UNIT`.
 - `STARTED` is a descriptor to write one byte to just before the exec, or `-`.
 
 A command that can't be run exits 127 with the reason on stderr.
@@ -130,8 +131,11 @@ if whole == "1" and (place := scope_dir(unit)) is not None:
     try:
         with open(os.path.join(place, "memory.oom.group"), "w") as fh:
             fh.write("1")
-    except OSError:
-        pass
+    except OSError as exc:
+        print(f"the run's scope can't be made to end whole past its memory cap: "
+              f"its memory.oom.group can't be written ({exc.strerror}), and this user "
+              f"manager takes no OOMPolicy=kill", file=sys.stderr)
+        sys.exit(4)
 if waiter != "-":
     watch = pidfd(int(waiter))
     if ticks(int(waiter)) != start:
@@ -164,6 +168,10 @@ except OSError as exc:
 #: The binder's exit status when its waiter is gone before it starts.
 WAITER_GONE = 3
 
+#: The binder's exit status when `WHOLE` is `1` and its scope's `memory.oom.group` can't
+#: be written, so the scope could not end whole.
+NOT_WHOLE = 4
+
 
 def start_ticks(pid: int) -> str | None:
     """Process `pid`'s start time in clock ticks since boot, as Linux's `/proc/<pid>/stat`
@@ -180,4 +188,4 @@ def start_ticks(pid: int) -> str | None:
     return fields[19].decode()
 
 
-__all__ = ["BIND", "WAITER_GONE", "start_ticks"]
+__all__ = ["BIND", "NOT_WHOLE", "WAITER_GONE", "start_ticks"]

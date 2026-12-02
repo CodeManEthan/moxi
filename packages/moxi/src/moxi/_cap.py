@@ -322,7 +322,8 @@ def capped_argv(plan: CapPlan, argv: Sequence[str | os.PathLike], *,
     A scope: `systemd-run --user --scope` with the cap's properties, then the binder,
     then `argv`; a run's scope where the user manager takes no `OOMPolicy=` (below 253)
     has the binder set its `memory.oom.group`, so the kernel's kill there ends the whole
-    run, as `OOMPolicy=kill` does. A watch: `python -P -m moxi.capwatch`, which starts
+    run, as `OOMPolicy=kill` does; where that write fails the binder runs nothing and
+    exits `NOT_WHOLE` with the reason. A watch: `python -P -m moxi.capwatch`, which starts
     the watch and execs `argv`. Either writes one byte to `started_fd`, when given, just
     before `argv` runs, so a caller can tell a cap that failed from a command that did.
     The waiter, with

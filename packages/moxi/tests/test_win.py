@@ -394,6 +394,46 @@ def test_a_process_under_a_launcher_reads_its_ancestors_cap_job(monkeypatch):
     assert _win.cap_job_limit([4242]) == ("", 64 << 20)
 
 
+def test_a_child_of_a_capped_runs_root_in_the_same_job_reads_a_run(monkeypatch):
+    # The root, 4242, started this process with no launcher between: its own job is the
+    # run cap's job, which is named for the root.
+    run_job = 13
+    api = _JobApi({_win.cap_job_name("run", 4242): run_job})
+    monkeypatch.setattr(_win, "_bind", lambda: api)
+    limits = {None: 128 << 20, run_job: 128 << 20}
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: limits.get(handle))
+    assert _win.cap_job_limit([4242, 99]) == ("run", 128 << 20)
+
+
+def test_a_job_with_a_limit_of_its_own_inside_a_cap_job_is_the_nearer(monkeypatch):
+    run_job = 14
+    api = _JobApi({_win.cap_job_name("run", 4242): run_job})
+    monkeypatch.setattr(_win, "_bind", lambda: api)
+    limits = {None: 64 << 20, run_job: 128 << 20}
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: limits.get(handle))
+    assert _win.cap_job_limit([4242]) == ("", 64 << 20)
+
+
+#: Prints what `capped_here` reads here, then the same from a child this process starts
+#: with no launcher between.
+READ_KIND = """\
+import subprocess, sys
+from moxi import proc
+held = proc.capped_here()
+print(held.backend, held.kind, held.max_mib, flush=True)
+subprocess.run([sys.executable, "-c", "from moxi import proc; held = proc.capped_here(); "
+                "print(held.backend, held.kind, held.max_mib)"], check=True)
+"""
+
+
+@WINDOWS
+def test_a_capped_runs_root_and_its_child_both_read_a_run_inside():
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = proc.run([sys._base_executable, "-c", READ_KIND], timeout_s=60, cap=job_plan(),
+                    env=env)
+    assert done.stdout.decode().split() == ["job", "run", "128"] * 2, done.stderr.decode()
+
+
 @WINDOWS
 def test_a_capped_run_started_without_a_launcher_reads_its_kind_inside():
     code = ("from moxi import proc; held = proc.capped_here(); "

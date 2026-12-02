@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -132,6 +133,56 @@ def test_the_started_byte_comes_before_the_command():
         os.close(read_end)
         if write_end >= 0:
             os.close(write_end)
+
+
+#: Run in a user and mount namespace of its own: puts a tmpfs over the cgroup tree, makes
+#: this process's cgroup there with `memory.oom.group` a file (`$1` = file) or a
+#: directory that can't be written (`$1` = dir), and execs the binder with WHOLE `1` and
+#: the cgroup's name as its unit. The command prints what the file holds.
+IN_SCOPE = """\
+mount -t tmpfs none /sys/fs/cgroup || exit 77
+cg=$(sed -n 's/^0:://p' /proc/self/cgroup)
+mkdir -p "/sys/fs/cgroup$cg"
+if [ "$1" = dir ]; then mkdir "/sys/fs/cgroup$cg/memory.oom.group"
+else : > "/sys/fs/cgroup$cg/memory.oom.group"; fi
+exec "$2" -I -c "$3" "$4" - - "${cg##*/}" 1 -- cat "/sys/fs/cgroup$cg/memory.oom.group"
+"""
+
+
+def whole_in_scope(oom_group: str) -> tuple[subprocess.CompletedProcess, bytes]:
+    """The binder in a faked scope of its own, and the started byte it wrote."""
+    if shutil.which("unshare") is None:
+        pytest.skip("needs unshare")
+    read_end, write_end = os.pipe()
+    try:
+        done = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", "-c",
+                               IN_SCOPE, "sh", oom_group, sys.executable, _bind.BIND,
+                               str(write_end)], pass_fds=(write_end,), capture_output=True,
+                              text=True, timeout=30)
+        os.close(write_end)
+        write_end = -1
+        started = os.read(read_end, 1)
+    finally:
+        os.close(read_end)
+        if write_end >= 0:
+            os.close(write_end)
+    if done.returncode == 77 or "unshare:" in done.stderr:
+        pytest.skip(f"no user and mount namespace here: {done.stderr.strip()}")
+    return done, started
+
+
+@linux_only
+def test_a_binder_that_sets_its_scopes_oom_group_runs_the_command():
+    done, started = whole_in_scope("file")
+    assert (done.returncode, done.stdout, started) == (0, "1", b"x"), done.stderr
+
+
+@linux_only
+def test_a_binder_that_cant_set_its_scopes_oom_group_runs_nothing_and_says_why():
+    done, started = whole_in_scope("dir")
+    assert done.returncode == _bind.NOT_WHOLE
+    assert (done.stdout, started) == ("", b"")
+    assert "memory.oom.group can't be written" in done.stderr
 
 
 def test_start_ticks_names_a_live_process_and_nothing_else():

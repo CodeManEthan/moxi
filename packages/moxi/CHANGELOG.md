@@ -13,7 +13,8 @@
   (`moxi._bind`) ends the scope through `cgroup.kill` when that process ends, by any
   death, and on Windows the capped job is kill-on-close. Where the user manager is older
   than 253 and takes no `OOMPolicy=kill`, the binder sets a run scope's
-  `memory.oom.group`, so a run past its MemoryMax still ends whole. `reap()` ends any Moxi scope
+  `memory.oom.group`, so a run past its MemoryMax still ends whole; where it can't, the
+  run is refused with `CapError` and nothing starts. `reap()` ends any Moxi scope
   whose starter is gone, before each capped start and from `moxi doctor --fix`.
 - `capped_here()` says which cap can end this process: a cgroup's `memory.max`, a job's
   memory limit or a live watch. `capped_argv()` is a capped command line for a caller

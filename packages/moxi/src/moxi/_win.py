@@ -24,8 +24,7 @@ calls it needs when first called, so importing this module costs nothing anywher
 - `job_cpu_s(name)` is that CPU time for a named job the calling process is in.
 - `cap_job_name(kind, pid)` names the job a memory cap puts process `pid` in, and
   `cap_job_limit(ancestors)` finds the nearest job that holds the calling process with
-  a memory limit: a cap's job named for it, its own job, or a cap's job named for an
-  ancestor.
+  a memory limit: a cap's job named for it or for an ancestor, or its own job.
 - `is_below_normal()` says whether this process runs below the normal priority class.
 
 The module-level imports are the standard library only, and so is everything `Job` and
@@ -846,15 +845,17 @@ def cap_job_name(kind: str, pid: int) -> str:
 
 def cap_job_limit(ancestors) -> tuple[str, int] | None:
     """The nearest job holding the calling process that has a memory limit, as (kind,
-    bytes): a cap's job named by `cap_job_name` for the calling process itself first (a
-    cap put it in that job), then its own job (kind `""`, as nothing names it), then, for
-    each pid of `ancestors` nearest first, a cap's job named for that pid that holds the
-    calling process. A job's limit is its job-wide one, else its per-process one. None
-    when no such job is found; `OSError` when the own job can't be read.
+    bytes): a cap's job named by `cap_job_name` for the calling process itself or, nearest
+    first, for a pid of `ancestors`, that holds the calling process; else its own job
+    (kind `""`, as nothing names it). Where the own job has a limit other than that cap's
+    job, it is a job inside the cap's, and nearer, so the own job is the answer. A job's
+    limit is its job-wide one, else its per-process one. None when no such job is found;
+    `OSError` when the own job can't be read.
 
     The own job alone is not enough: Windows reads only the innermost job a process is
-    in, and a launcher between the cap's job and the process (a virtual environment's
-    `python.exe`) puts its own job inside."""
+    in, a launcher between the cap's job and the process (a virtual environment's
+    `python.exe`) puts its own job inside, and a process a capped run's root started sits
+    in the cap's job, which is named for the root, not for it."""
     api = _bind()
     ctypes = api.ctypes
     me = api.GetCurrentProcess()
@@ -863,17 +864,12 @@ def cap_job_limit(ancestors) -> tuple[str, int] | None:
         raise _error("IsProcessInJob")
     if not inside.value:
         return None
-    found = _cap_job_holding(api, me, os.getpid())
-    if found is not None:
-        return found
-    limit = _job_limit(None)
-    if limit is not None:
-        return "", limit
-    for pid in ancestors:
+    own = _job_limit(None)
+    for pid in (os.getpid(), *ancestors):
         found = _cap_job_holding(api, me, pid)
         if found is not None:
-            return found
-    return None
+            return found if own is None or own == found[1] else ("", own)
+    return None if own is None else ("", own)
 
 
 def _cap_job_holding(api, me, pid: int) -> tuple[str, int] | None:
