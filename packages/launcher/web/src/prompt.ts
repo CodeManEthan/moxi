@@ -34,7 +34,9 @@
 // the harness, the model and the effort the form is filled with, until one is set in its
 // menu. A read of either that failed is made again when the tab is shown again and when
 // the button's menu opens. The menu is three lists side by side, the harness first, each
-// harness led by its mark; `older…` opens a field for a model's full name.
+// harness led by its mark and its name whole, wrapped when the column is too narrow; in a
+// window 720 px or narrower the harness list runs the menu's width above the other two.
+// `older…` opens a field for a model's full name.
 // Another harness reads `/api/form` again for it and lets go of the model and the effort
 // set here and of the values filled from the last launch, which are the first harness's
 // own; the comms identity for the harness picked fills, unless one was set here.
@@ -496,6 +498,7 @@ const STYLES = css`
   .chip .v { margin-left: 8px; }
   .chip moxi-ui-harness, .model .row moxi-ui-harness { margin-right: 7px; }
   .model [data-list="harness"] .row { grid-template-columns: 20px auto 1fr; align-items: center; }
+  .model [data-list="harness"] .row .name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
   .open > .chip { border-color: var(--moxi-border-strong); }
   .menu.model { top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
   .cols { display: grid; grid-template-columns: 1.3fr 1fr 1fr; }
@@ -763,6 +766,8 @@ const STYLES = css`
     .rec > button { display: flex; justify-content: space-between; width: 100%; padding: 6px 0; }
     .rec .card { left: 0; width: auto; right: 0; max-width: none; }
     .panel[data-sheet] { inset: 0; width: auto; border: 0; }
+    .cols { grid-template-columns: 1fr 1fr; }
+    .cols > [data-list="harness"] { grid-column: 1 / -1; margin-bottom: 6px; }
   }
 `;
 

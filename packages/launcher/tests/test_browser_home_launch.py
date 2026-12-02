@@ -195,6 +195,37 @@ def test_a_typed_model_name_and_another_harness_show_on_the_chip(fake, ui_page):
     expect(said(piece, "started")).to_be_visible()
 
 
+#: Each harness name in the chip's menu: its text, the width it needs and the width it has,
+#: and whether its box lies inside the menu's.
+HARNESS_NAMES = """(menu) => {
+  const edge = menu.getBoundingClientRect();
+  return [...menu.querySelectorAll('[data-list="harness"] .row .name')].map((name) => {
+    const box = name.getBoundingClientRect();
+    return {text: name.textContent, needs: name.scrollWidth, has: name.clientWidth,
+            inside: box.left >= edge.left && box.right <= edge.right};
+  });
+}"""
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1440, 1920])
+def test_the_chip_menu_shows_each_harness_name_whole(fake, ui_page, ui_shell, width):
+    ui_page.set_viewport_size({"width": width, "height": 900})
+    piece = kit.open_home(ui_page)
+    piece.locator(".chip").click()
+    menu = piece.locator('[data-menu="chip"]')
+    expect(menu.locator('[data-list="harness"] .row moxi-ui-harness').first).to_be_visible()
+    names = menu.evaluate(HARNESS_NAMES)
+    assert [name["text"] for name in names][0] == harnesses.display_name("claude", env=ui_shell.env)
+    # Nothing of a name is hidden: it fits its column, wrapping if it must.
+    assert all(name["needs"] <= name["has"] and name["inside"] for name in names), names
+    lists = {key: menu.locator(f'[data-list="{key}"]').bounding_box() for key in ("harness", "model")}
+    if width < 720:
+        # On a narrow window the harness list runs the menu's width, above the other lists.
+        assert lists["harness"]["y"] + lists["harness"]["height"] <= lists["model"]["y"], lists
+    else:
+        assert lists["harness"]["y"] == lists["model"]["y"], lists
+
+
 # --- the button's words and its menu --------------------------------------------------------
 
 @pytest.mark.parametrize(("script", "words", "target"), [
