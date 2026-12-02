@@ -81,8 +81,9 @@ def test_the_stamp_reads_back():
     assert rp.read_duty({}) is None
 
 
-@pytest.mark.parametrize("raw", ["{", "[]", '{"target": "caller", "child": "a", '
+@pytest.mark.parametrize("raw", ["{", "[]", '{"target": "elsewhere", "child": "a", '
                                  '"parent": "p", "invocation": "i"}',
+                                 '{"target": "parent", "child": "a", "invocation": "i"}',
                                  '{"target": "parent", "child": "a", "parent": "p", '
                                  '"invocation": "a b"}',
                                  '{"target": "parent", "child": "a", "parent": "p", '
@@ -92,6 +93,13 @@ def test_the_stamp_reads_back():
 def test_a_stamp_turns_cannot_read_is_refused(raw):
     with pytest.raises(rp.DutyError):
         rp.read_duty({rp.REPORT_ENV: raw})
+
+
+def test_a_caller_target_reads_with_or_without_a_parent():
+    no_parent = rp.Duty(child="recall", parent=None, invocation="i9", target="caller")
+    assert rp.read_duty({rp.REPORT_ENV: no_parent.stamp()}) == no_parent
+    with_parent = duty(target="caller", grant=None)
+    assert rp.read_duty({rp.REPORT_ENV: with_parent.stamp()}) == with_parent
 
 
 def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
@@ -252,6 +260,103 @@ def test_the_childs_end_tells_child_gone_only_while_owed(tmp_path):
     assert parent2.calls == [("accepted", "i1")]
 
 
+# -- a caller's invocation, kept by the child ---------------------------------------------
+
+
+def caller_reporter(tmp_path, d=None):
+    kept = []
+    parent = Parent()
+    r = rp.Reporter(d or rp.Duty(child="recall", parent=None, invocation="i9",
+                                 target="caller"),
+                    cwd=str(tmp_path), session=lambda: "c-9", parent=lambda: parent,
+                    known=rp.kinds(entries=[]),
+                    keep=lambda end, reason, text: kept.append((end, reason, text)))
+    return r, kept, parent
+
+
+def test_a_callers_passing_report_is_kept_before_the_stop_passes(tmp_path):
+    r, kept, parent = caller_reporter(tmp_path)
+    r.hold("Found: it")
+    assert r.at_stop() is None
+    assert kept == [("passed", None, "Found: it")]
+    assert parent.calls == []                    # nothing travels
+    last = rp.outcomes()[-1]
+    assert (last["outcome"], last["target"], last["parent"]) == ("passed", "caller", None)
+    r.gone("the session ended")
+    assert len(kept) == 1
+
+
+def test_a_callers_nothing_found_failed_and_child_gone_are_kept_with_no_text(tmp_path):
+    base = {"child": "recall", "parent": None, "invocation": "i9", "target": "caller"}
+    r, kept, _ = caller_reporter(tmp_path, rp.Duty(**base, nothing_found="NOTHING"))
+    r.hold("NOTHING")
+    r.at_stop()
+    assert kept == [("nothing-found", None, None)]
+    r, kept, _ = caller_reporter(tmp_path, rp.Duty(**base, tries=1))
+    assert r.at_stop() == rp.NOT_SENT
+    assert r.at_stop() is None
+    assert kept == [("failed", rp.NOT_SENT, None)]
+    r, kept, _ = caller_reporter(tmp_path)
+    r.gone(None)
+    assert kept == [("child-gone", "the child session ended", None)]
+    r, kept, _ = caller_reporter(tmp_path, rp.Duty(**base, nothing_found="NOTHING",
+                                                   deliver_nothing_found=True))
+    r.hold("NOTHING")
+    r.at_stop()
+    assert kept == [("passed", None, "NOTHING")]
+
+
+def test_a_keep_that_fails_is_logged_and_lets_the_stop_through(tmp_path, caplog):
+    def broken(end, reason, text):
+        raise OSError("disk full")
+
+    r = rp.Reporter(rp.Duty(child="recall", parent=None, invocation="i9",
+                            target="caller"),
+                    cwd=str(tmp_path), session=lambda: "c-9", known={}, keep=broken)
+    r.hold("x")
+    with caplog.at_level("ERROR", logger="moxi.turns.report"):
+        assert r.at_stop() is None
+    assert any("was not kept: disk full" in m.getMessage() for m in caplog.records)
+
+
+@_POSIX
+def test_a_callers_end_is_kept_by_the_childs_endpoint_and_read_after_it_ends(
+        make_endpoint):
+    import os
+
+    import moxi_turns as turns
+    from conftest import end_endpoint
+
+    stamp = rp.Duty(child="recall", parent=None, invocation="i9", target="caller").stamp()
+    child, _ = make_endpoint(session_id="c-call", env={**os.environ, rp.REPORT_ENV: stamp})
+    context = child.ready("startup", "c-call")
+    assert context is not None and "moxi turns report" in context
+    assert turns.kept_report("i9", session_id="c-call") is None
+    session = Session(child.address, child.session(), endpoint_dir=child.dir)
+    assert session.report("Found: it")["held"] is True
+    session.close()
+    assert child.on_stop(StopFacts()) is None
+    kept = turns.kept_report("i9", session_id="c-call")
+    assert (kept["end"], kept["text"], kept["child"]) == ("passed", "Found: it", "recall")
+    end_endpoint(child)
+    assert turns.kept_report("i9", session_id="c-call")["end"] == "passed"
+    assert turns.ack("i9", session_id="c-call") is True
+    assert turns.kept_report("i9", session_id="c-call") is None
+
+
+@_POSIX
+def test_a_callers_child_ending_owing_its_report_keeps_child_gone(make_endpoint):
+    import os
+
+    import moxi_turns as turns
+    from conftest import end_endpoint
+
+    stamp = rp.Duty(child="recall", parent=None, invocation="i8", target="caller").stamp()
+    child, _ = make_endpoint(session_id="c-gone", env={**os.environ, rp.REPORT_ENV: stamp})
+    end_endpoint(child)
+    assert turns.kept_report("i8", session_id="c-gone")["end"] == "child-gone"
+
+
 # -- through two real endpoints ---------------------------------------------------------
 
 
@@ -301,6 +406,17 @@ def test_the_start_line_goes_into_the_childs_start_context(pair):
     _, child, _ = pair
     context = child.ready("startup", "c-real")
     assert context is not None and "moxi turns report" in context
+
+
+@_POSIX
+def test_a_late_ready_keeps_the_duty_line_for_the_first_prompt(pair):
+    _, child, _ = pair
+    context = child.ready("startup", "c-real", late=True)
+    assert context is None or "moxi turns report" not in context
+    first = child.prompt("find it", "composer")
+    assert first is not None and "moxi turns report" in first
+    second = child.prompt("again", "composer")
+    assert second is None or "moxi turns report" not in second
 
 
 @_POSIX

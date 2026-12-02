@@ -1,11 +1,12 @@
 """A child session's report: its duty, its candidate, the check at its Stop, and the log.
 
-A launcher that starts a session as a child of another stamps it with `MOXI_TURNS_REPORT`
-(`REPORT_ENV`), one JSON object (`Duty`): the child's name, its target (`parent`), the
-parent's session id, the first invocation's id (`invocations`), the grant id of its
-granted sender, the report's format (`fields`, `references`), `tries`, and the
-nothing-found text and switch. The child's endpoint then owes its target one report for
-that invocation, and is the one place it is accepted:
+A launcher that starts a session as a child of another, or for a caller, stamps it with
+`MOXI_TURNS_REPORT` (`REPORT_ENV`), one JSON object (`Duty`): the child's name, its
+target (`parent` or `caller`), the parent's session id (a `caller` target's is optional),
+the first invocation's id (`invocations`), the grant id of its granted sender, the
+report's format (`fields`, `references`), `tries`, and the nothing-found text and switch.
+The child's endpoint then owes its target one report for that invocation, and is the one
+place it is accepted:
 
 - The agent sends it with `moxi turns report`, which hands the text to its own session's
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
@@ -21,6 +22,14 @@ that invocation, and is the one place it is accepted:
   the stop passes.
 - An invocation the child's endpoint has neither announced nor ended when its endpoint
   ends is told to the parent as `child-gone`.
+
+A child reporting to its **caller** keeps its invocation itself: nothing travels. At the
+Stop an accepted report is written as the invocation's kept end, with its text, before the
+stop passes; a nothing-found answer with delivery off and the last try's failure are
+written as that end with no text, and an invocation still open when the endpoint ends as
+`child-gone`. The endpoint writes it through the `keep` it gives the `Reporter`, into
+turns' kept ends (`kept.py`) under the invocation's id, where the caller reads it with
+`turns.kept_report` and removes it with `turns.ack`.
 
 A **report route** carries an accepted report to its target. A module registers one in the
 entry point group `moxi.turns.report_routes` (`ROUTES_GROUP`), named by the route
@@ -41,7 +50,8 @@ reference) and `resolve(reference: str, cwd: str) -> bool`.
 
 Every report's outcome is logged for the child session and appended to turns' `reports`
 store (`STATE/turns/reports.jsonl`): `passed`, `nothing-found`, `failed`,
-`undeliverable`, `late` or `parent-gone`, with the tries it took. `moxi turns reports`
+`undeliverable`, `late`, `parent-gone` or, for a caller, `child-gone`, with the tries it
+took. `moxi turns reports`
 lists a session's children's outcomes.
 """
 
@@ -72,14 +82,15 @@ KINDS_GROUP = "moxi.turns.reference_kinds"
 #: The route a session child reporting to its parent posts through.
 SESSION_ROUTE = "session"
 #: The targets this turns serves.
-TARGETS = ("parent",)
+TARGETS = ("parent", "caller")
 #: The answer to a candidate, and the refusal with no invocation open.
 HELD = "held for check"
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
 #: The outcomes the log records.
-OUTCOMES = ("passed", "nothing-found", "failed", "undeliverable", "late", "parent-gone")
+OUTCOMES = ("passed", "nothing-found", "failed", "undeliverable", "late", "parent-gone",
+            "child-gone")
 #: The store.
 REPORTS_FILE = "reports.jsonl"
 #: The most a candidate may hold, in characters.
@@ -97,7 +108,8 @@ class Duty:
     """What one reporting child owes, as its launcher stamped it."""
 
     child: str
-    parent: str
+    #: The parent's session id; None for a `caller` target launched with no parent.
+    parent: str | None
     invocation: str
     target: str = "parent"
     grant: str | None = None
@@ -156,7 +168,8 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
     if not isinstance(nothing, str) or not isinstance(deliver, bool):
         raise DutyError(f"{REPORT_ENV}: nothing_found is text and deliver_nothing_found "
                         "true or false")
-    return Duty(child=text("child"), parent=text("parent"), invocation=invocation,
+    parent = text("parent", optional=target == "caller")
+    return Duty(child=text("child"), parent=parent, invocation=invocation,
                 target=target, grant=text("grant", optional=True), fields=names("fields"),
                 references=names("references"), tries=tries, nothing_found=nothing,
                 deliver_nothing_found=deliver)
@@ -328,17 +341,23 @@ class Reporter:
     """One reporting child's duty, kept by its endpoint.
 
     `parent()` returns a client `Session` on the parent's endpoint or None; `route` the
-    report route or None; `kinds` the reference kinds. Tests pass their own."""
+    report route or None; `kinds` the reference kinds. Tests pass their own. For a
+    `caller` target `keep(end, reason, text)` writes the invocation's kept end, raising
+    `OSError` when it can't; the endpoint gives it, and a target with no `keep` keeps
+    nothing (logged)."""
 
     def __init__(self, duty: Duty, *, cwd: str, session: Callable[[], str | None],
                  parent: Callable[[], Any] | None = None, route_obj: Any = "load",
                  known: Mapping[str, Kind] | None = None,
-                 env: Mapping[str, str] | None = None):
+                 env: Mapping[str, str] | None = None,
+                 keep: Callable[[str, str | None, str | None], None] | None = None):
         self.duty = duty
         self.cwd = cwd
         self._session = session
         self._parent = parent or self._find_parent
-        self._route = route(SESSION_ROUTE) if route_obj == "load" else route_obj
+        self._keep = keep
+        self._route = None if duty.target == "caller" else \
+            route(SESSION_ROUTE) if route_obj == "load" else route_obj
         self._known = known if known is not None else kinds()
         self._env = env
         self._s = _State()
@@ -409,24 +428,49 @@ class Reporter:
 
     def gone(self, reason: str | None) -> None:
         """The child's endpoint ends: an invocation neither announced nor ended is told
-        to the parent as `child-gone`."""
+        to the parent, or kept for the caller, as `child-gone`."""
         with self._s.lock:
             if self._s.state != "open":
                 return
             self._s.state = "ended"
-        self._tell("report.ended", "child-gone", reason or "the child session ended")
+        reason = reason or "the child session ended"
+        if self.duty.target == "caller":
+            self._kept("child-gone", reason, None)
+            return
+        self._tell("report.ended", "child-gone", reason)
 
     # -- inside -------------------------------------------------------------------------
 
     def _end(self, end: str, reason: str | None) -> None:
         with self._s.lock:
             self._s.state = "ended"
+        if self.duty.target == "caller":
+            self._kept(end, reason, None)
+            return
         answer = self._tell("report.ended", end, reason)
         self._record(end if answer is not None else "parent-gone", reason)
+
+    def _kept(self, end: str, reason: str | None, text: str | None) -> None:
+        """A caller's invocation ends here: its end, and an accepted report's text, are
+        written as its kept end before the stop passes. A write that fails is logged
+        loudly; the caller then reads no kept end."""
+        if self._keep is None:
+            log.error("report: no keeper for the caller's end %s of invocation %s",
+                      end, self.duty.invocation)
+        else:
+            try:
+                self._keep(end, reason, text)
+            except OSError as exc:
+                log.error("report: the caller's end %s of invocation %s was not kept: %s",
+                          end, self.duty.invocation, exc)
+        self._record(end, reason)
 
     def _accept(self, text: str) -> None:
         with self._s.lock:
             self._s.state = "announced"
+        if self.duty.target == "caller":
+            self._kept("passed", None, text)
+            return
         answer = self._tell("report.accepted")
         if answer is None:
             self._record("parent-gone", "the parent's endpoint did not answer")
@@ -493,8 +537,9 @@ class Reporter:
         log.info("report.%s session=%s invocation=%s tries=%d reason=%s", outcome,
                  self._session(), self.duty.invocation, tries, reason)
         record({"at": time.time(), "parent": self.duty.parent, "child": self.duty.child,
-                "session": self._session(), "invocation": self.duty.invocation,
-                "outcome": outcome, "tries": tries, "reason": reason}, self._env)
+                "target": self.duty.target, "session": self._session(),
+                "invocation": self.duty.invocation, "outcome": outcome, "tries": tries,
+                "reason": reason}, self._env)
 
 
 __all__ = ["REPORT_ENV", "ROUTES_GROUP", "KINDS_GROUP", "SESSION_ROUTE", "TARGETS", "HELD",

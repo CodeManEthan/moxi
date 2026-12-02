@@ -439,6 +439,8 @@ class Endpoint:
         #: cannot read is logged and owes nothing, so a broken launch is told loudly
         #: and never stops the session.
         self.reporter: turns_report.Reporter | None = None
+        #: A duty line a late ready could not give, for the next prompt's context.
+        self._duty_at_prompt: str | None = None
         try:
             duty = turns_report.read_duty(self.env)
         except turns_report.DutyError as exc:
@@ -447,7 +449,8 @@ class Endpoint:
         if duty is not None:
             self.reporter = turns_report.Reporter(
                 duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
-                session=lambda: self.ledger.session_id, env=self.env)
+                session=lambda: self.ledger.session_id, env=self.env,
+                keep=self._keep_report)
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -703,10 +706,12 @@ class Endpoint:
             self._pump()
 
     def ready(self, source: str | None, session_id: str | None, *,
-              announce: bool = True) -> str | None:
+              announce: bool = True, late: bool = False) -> str | None:
         """A session started, resumed, was cleared or compacted. Returns the listeners'
         added context for the event. `announce=False` asks the listeners without raising
-        ``Ready``, for an event whose ``Ready`` the host already raised."""
+        ``Ready``, for an event whose ``Ready`` the host already raised. `late=True` says
+        the answer reaches no one (the harness's start passed before it was asked): a
+        reporting child's duty line then goes with the next prompt's context."""
         with self._lock:
             if self._gone is not None:
                 return None
@@ -731,7 +736,11 @@ class Endpoint:
             threading.Thread(target=self.reporter.claim, daemon=True,
                              name="turns-report-claim").start()
             line = turns_report.duty_line(self.reporter.duty)
-            context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
+            if late:
+                with self._lock:
+                    self._duty_at_prompt = line
+            else:
+                context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
         return context
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
@@ -767,7 +776,8 @@ class Endpoint:
                                                     after=self.floors.after_call)
         with self._lock:
             late, self._late_reports = self._late_reports, []
-        parts = [t for t in (context, *late) if t]
+            duty, self._duty_at_prompt = self._duty_at_prompt, None
+        parts = [t for t in (duty, context, *late) if t]
         if not fired:
             return turns_listeners.JOIN.join(parts) or None
         lines = self._hold(fired, started)
@@ -2293,6 +2303,19 @@ class Endpoint:
         except OSError:
             log.exception("the kept end of %s (ref %r) was not written", d.id, d.ref)
         return True
+
+    def _keep_report(self, end: str, reason: str | None, text: str | None) -> None:
+        """A caller's invocation ended at this child's endpoint, which keeps it: write
+        its kept end, under the invocation's id. Raises `OSError`."""
+        duty = self.reporter.duty
+        record = turns_kept.report_entry(
+            endpoint=self.name, session_ids=self.session_ids(), invocation=duty.invocation,
+            end=end, reason=reason, text=text, child=duty.child)
+        with self._lock:
+            turns_kept.write(record, self.env)
+        log.info("invocation.ended session=%s invocation=%s child=%s end=%s by=child "
+                 "kept=caller reason=%s", self.ledger.session_id, duty.invocation,
+                 duty.child, end, reason)
 
     def ack(self, ref: str) -> bool:
         """The asker is done with the kept end of `ref`: remove it, from this

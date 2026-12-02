@@ -1492,6 +1492,18 @@ def ack(ref: str, *, session_id: str) -> bool:
         return session.ack(ref)
 
 
+def kept_report(invocation: str, *, session_id: str) -> dict[str, Any] | None:
+    """The kept end of an invocation that session `session_id`, a child reporting to its
+    caller, kept for its caller: `{end, reason, text, child, settled_at}`, `text` the
+    accepted report for `passed` and None otherwise. None while it keeps none: the child
+    is still running, or ended keeping nothing. It is read from turns' state folder,
+    where the child writes it before its stop passes, so it reads the same after the
+    session has ended. `ack(invocation, session_id=...)` removes it."""
+    from .invocations import check_id
+
+    return turns_kept.report_end(check_id(invocation), session_ids=(session_id,))
+
+
 __all__ = ["CONNECT_S", "READ_S", "LIVE_READ_S", "MCP_RELOAD_S", "EXIT_BOUND_S",
            "NOT_EXITED", "WHYS", "TurnsError", "VersionError", "Session", "Delivery", "Watch", "StopHandler",
-           "runtime_dir", "sessions", "find", "wait_ready", "wait_ref", "ack"]
+           "runtime_dir", "sessions", "find", "wait_ready", "wait_ref", "ack", "kept_report"]
