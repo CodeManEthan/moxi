@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_7():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+def test_the_announcement_offers_interfaces_2_to_8():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -62,7 +62,8 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=5).ok
     assert modules.load("sessions", interface=6).ok
     assert modules.load("sessions", interface=7).ok
-    assert not modules.load("sessions", interface=8).ok
+    assert modules.load("sessions", interface=8).ok
+    assert not modules.load("sessions", interface=9).ok
 
 
 def test_interface_3_adds_retention():
@@ -70,6 +71,12 @@ def test_interface_3_adds_retention():
     assert {"retention", "Retention"} <= set(api.__all__)
     assert api.retention is retention.retention and api.Retention is retention.Retention
     assert list(inspect.signature(api.retention).parameters) == ["env"]
+
+
+def test_interface_8_adds_skill_loads_and_their_version():
+    from moxi_sessions import shape
+    assert api.SkillLoad is shape.SkillLoad
+    assert api.SKILL_LOAD_VERSION == shape.SKILL_LOAD_VERSION == 1
 
 
 LIST_READS = ("sessions_list", "sessions_more", "sessions_newest", "session_dirs",
@@ -142,7 +149,8 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
     assert list(schema.keys) == ["claude.projects", "claude.archives", "codex.sessions",
                                  "codex.archives", "opencode.database",
                                  "archives.answer_wait_s", "guard.transcript_read",
-                                 "guard.transcript_read_escapes", "list.recent_s"]
+                                 "guard.transcript_read_escapes", "list.recent_s",
+                                 "cowork.enabled", "cowork.desktop_dirs"]
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")
@@ -178,7 +186,7 @@ def test_interface_2_reads_and_holds_the_shape():
         assert getattr(api, name) is getattr(shape, name), name
     assert api.SHAPE == 1
     assert set(api.KINDS) == {"request", "message", "tool_call", "tool_result", "marker",
-                              "limits", "hook", "malformed", "other"}
+                              "limits", "hook", "malformed", "other", "skill_load"}
     sig = inspect.signature(api.records_since)
     assert list(sig.parameters)[:4] == ["source", "cursor", "kinds", "max_bytes"]
     assert list(inspect.signature(api.last_request).parameters)[:3] == [

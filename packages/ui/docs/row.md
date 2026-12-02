@@ -120,6 +120,8 @@ wraps instead.
 
 The row is 14 px text with 7 px above and below; lines two and three are 13 px. The
 `acts-one` act stands 14 px after the fact, 10 px at 720 px and under. It takes
-its colours from the theme's tokens (`--moxi-text`, `--moxi-text-dim`, and
-`--moxi-accent` for the focus ring) and has no border of its own: the list that holds
-the rows draws any line between them. An opened row has 10 px under its content.
+its colours from the theme's tokens (`--moxi-text`, `--moxi-text-dim`, `--moxi-border`,
+and `--moxi-accent` for the focus ring). Every row but the last in its parent draws a
+1 px `--moxi-border` bottom divider; leave a hidden row out rather than hiding it with
+`hidden`, so the last shown row does not draw a second line beside the list's own bottom
+edge. An opened row has 10 px under its content.
