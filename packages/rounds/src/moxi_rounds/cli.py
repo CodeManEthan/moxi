@@ -11,6 +11,7 @@
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
+    moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
@@ -194,6 +195,14 @@ duration; when the tip moved or the worktree changed while it ran, nothing is
 recorded. Run with no round in a build's worktree, it checks that build. A check
 counts for a gate only at the tip being finished, with the command the repo declares
 then.
+`precheck` runs one part of a build's pre-check at its tip through the command the
+repo's check table names in `precheck_run`, and records the part's result in the round's
+log: in the build's worktree, clean on the build's branch, with no `GIT_` variable, a new
+run id in `MOXI_ROUNDS_PRECHECK_RUN`, the parts recorded at the tip under its merge-base
+and the settings fingerprint read now on stdin, and its output in `precheck-<n>.log` in
+the scratch folder. It takes no place of the machine's check lock. A result is recorded
+only when it carries the run id rounds made for it; a part that runs on detached is
+recorded as started, and `--wait` records its result once it ends.
 `finish` finishes a build at its branch's tip once every gate of finish holds there:
 it takes the repo's finish lock (a ref, `refs/rounds/finishing/<into>` or the repo's
 `lock_ref`), reads the gates the target's moves can change again, runs the repo's
@@ -1610,6 +1619,83 @@ def _check(args, out) -> int:
     return codes.OK if ran.passed else codes.ERROR
 
 
+# -- precheck ----------------------------------------------------------------------------
+
+def _declare_precheck(verbs) -> None:
+    said = ("Run one part of a build's pre-check at its tip, in the build's worktree, "
+            "through the command the repo's check table names in precheck_run, and record "
+            "the part's result: its commit, that commit's merge-base with the target, the "
+            "part, the run id rounds made for it and the settings fingerprint. A result "
+            "is recorded only when it carries that run id. Its output goes to "
+            "precheck-<n>.log in the build's scratch folder; it takes no place of the "
+            "machine's check lock. Nothing is recorded when the tip or the worktree "
+            "changed while it ran. Exits as the part's command did: 0 when the part "
+            "passed or nothing is owed, 1 when it failed, 2 when it couldn't run, 3 when "
+            "it runs on detached, or when refused.")
+    parser = verbs.add_parser("precheck", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND", nargs="?",
+                        help="the round, <project>/<slug>; left out in a build's "
+                             "worktree, the round of the open build on the branch "
+                             "checked out there")
+    parser.add_argument("stage", metavar="STAGE", nargs="?",
+                        help="the stage whose build is pre-checked, B<n>; given with ROUND")
+    form = parser.add_mutually_exclusive_group()
+    form.add_argument("--part", metavar="ID",
+                      help="run the part ID, as the pre-check names it, in place of the "
+                           "first one owed")
+    form.add_argument("--wait", action="store_true",
+                      help="read the part rounds started detached in this worktree, and "
+                           "record its result once it has ended")
+    _writes(parser)
+
+
+def _precheck(args, out) -> int:
+    from . import prechecking
+
+    name, stage = args.round, args.stage
+    if name is None:
+        from . import by_branch
+
+        found = by_branch.find(os.getcwd(), verb="precheck")
+        name, stage = found.round, found.stage
+    elif stage is None:
+        raise BadArgument(f"{name} is named with no stage, and a pre-check is of one build",
+                          f"moxi rounds precheck {name} B<n>, or moxi rounds precheck in "
+                          "the build's worktree")
+    done = prechecking.precheck(name, stage, by=_actor(args), part=args.part,
+                                wait=args.wait)
+    for line in done.lines:
+        print(line, file=out)
+    print(f"moxi rounds precheck: {_precheck_words(done)}", file=out)
+    if done.exit_code not in (prechecking.PASSED, prechecking.DETACHED):
+        print(f"output: {done.output}", file=out)
+    _warn_of(done.failed, args.prog, args.verb)
+    return done.exit_code
+
+
+def _precheck_words(done) -> str:
+    """What `precheck` says of a part's run, last: what became of the part, how many are
+    owed and the command to run next."""
+    from . import prechecking
+
+    at = f"{done.stage} of {done.name} at {done.commit[:12]}"
+    wait = f"{done.again} --wait"
+    if done.exit_code == prechecking.NOT_RUN:
+        return f"{at}: the pre-check part could not run (exit 2), so nothing is recorded"
+    if done.part is None:
+        return (f"{at}: nothing owed at {done.commit[:12]}; moxi rounds check {done.name} "
+                f"{done.stage} may take its place")
+    if done.exit_code == prechecking.DETACHED:
+        how = "still running" if done.recorded is None else "running detached"
+        return f"{at}: {how}: {done.part}; wait with {wait}"
+    how = ("pass" if done.exit_code == prechecking.PASSED
+           else "cut" if done.entry.get("cut") else "fail")
+    kept = ("recorded" if done.recorded is not None
+            else "recorded before" if done.already else "not recorded")
+    return (f"{at}: {done.part} {how}, {kept} | owed {len(done.owed)} | next: "
+            f"{done.again}")
+
+
 # -- merge-target ------------------------------------------------------------------------
 
 def _declare_merge_target(verbs) -> None:
@@ -2419,6 +2505,7 @@ def _list_questions(args, out) -> int:
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
                                   _declare_commission, _declare_claim, _declare_check,
+                                  _declare_precheck,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
@@ -2430,6 +2517,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
                                "commission": _commission, "claim": _claim,
                                "check": _check,
+                               "precheck": _precheck,
                                "finish": _finish, "merge-target": _merge_target,
                                "ask": _ask, "rule": _rule,
                                "mark": _mark, "drop": _drop, "next": _next,

@@ -17,6 +17,8 @@ def test_the_types_are_the_ones_a_log_holds():
         "question.put", "stage.declared", "stage.changed",
         "ruling.recorded", "ruling.shown", "build.commissioned", "build.claimed",
         "act.agent", "check.ran", "ci.read",
+        "precheck.ran",
+        "precheck.started",
         "finding.marked", "wait.marked", "wait.misfiled", "brief.sized", "finish.action",
         "finish.done",
         "finish.kept",

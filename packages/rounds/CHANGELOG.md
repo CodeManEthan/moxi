@@ -2,6 +2,14 @@
 
 ## 0.1.6 (unreleased)
 
+- `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
+  pre-check through the command a project's check table names in `precheck_run`,
+  and records its result in the round's log as `precheck.ran` (or a detached part
+  as `precheck.started`), with the tip, its merge-base and a settings fingerprint
+  made from the `settings` command's object and this machine's name. A result is
+  recorded only when it carries the run id rounds handed that call in
+  `MOXI_ROUNDS_PRECHECK_RUN`. `check.precheck_from` limits it to builds whose
+  merge-base holds a commit. With none of these keys set, nothing changes.
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and

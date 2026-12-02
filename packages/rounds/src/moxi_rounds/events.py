@@ -199,6 +199,23 @@ TYPES = _types(
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
                "carried")),
+    # A part of a build's pre-check ran and rounds recorded its result: the stage, the
+    # build (its commission's line), the tip and its merge-base with the target, the
+    # part's id and the run id rounds made for the run, the argv, exit code, duration and
+    # output file of the command rounds ran, the settings fingerprint with the settings
+    # it was made from, and the part's result as the command printed it (`entry`).
+    EventType("precheck.ran",
+              ("stage", "build", "commit", "merge_base", "part", "run", "argv",
+               "exit_code", "duration_s", "output", "fingerprint", "settings", "entry"),
+              required=("stage", "build", "commit", "merge_base", "part", "run",
+                        "fingerprint", "entry")),
+    # A part of a build's pre-check rounds started runs on detached: the stage, the
+    # build, the tip and its merge-base, the part, the settings fingerprint and the run
+    # id the part was started with, which its result must carry to be recorded.
+    EventType("precheck.started",
+              ("stage", "build", "commit", "merge_base", "part", "fingerprint", "run"),
+              required=("stage", "build", "commit", "merge_base", "part", "fingerprint",
+                        "run")),
     # The agent of an act (a claim, or a commission's `started_in`) was settled: the
     # act's id and the agent whose own record held the act's call result, its id as
     # that record names it, None for the session's main loop.
