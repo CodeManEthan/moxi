@@ -9,7 +9,9 @@ and HEAD it started on, its waiter and its end; its hand-off file is not stored,
 `queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
 as they were added. The `first_rank` settings key puts a job before those in added order;
 within the continuing and waiting groups, `walk_order` sorts ranked jobs by rank and then
-the rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
+the rest by `seq`; a base job with no rank of its own walks just before the job whose
+decision made it, at that job's current rank and `seq`, while that job is walked, and at its
+own place when it is not. Only `write_first_ranks` writes or removes that key. `update` keeps the
 stored value through every other settings write. A job id is held by at most one job not
 yet ended, compared without case; an ended job's id may be taken again.
 
@@ -25,8 +27,18 @@ Its `told` holds, as JSON, how it was told: the teller's key and its state as la
 (`trying`, `sent`, `incomplete`, `nobody`), or `not-sent` with why. A notice not yet told
 has none. A send the teller ended without a post is its own `notice-refused` event.
 
+`queue_bases` is the fork-base registry: one row per base build, keyed by rotation entry,
+work and the repository's canonical Git common directory, with the generation it was
+built for (the configured ref's commit, the inputs' digest and the resolved rows'
+digest), the cause of the build (`first`, `expiry`, `generation`, `retry`), its state
+(`building` until its base job ends, then `ready` or `failed`, with why), and its base
+job, launch and session. `add_base` adds a base job and its registry row in one
+transaction.
+
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
-`queue.keep_days`; a job bound by another's `after` reads, once swept, as the end it was
+`queue.keep_days`, and base builds that ended before then, except those of a generation
+whose builds failed `LATCH_FAILURES` times in a row, so a latched generation stays
+latched; a job bound by another's `after` reads, once swept, as the end it was
 swept with, kept on the binding.
 """
 
@@ -56,6 +68,10 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+
+#: A base build's states and the failures in a row that latch its generation.
+BASE_STATES = ("building", "ready", "failed")
+LATCH_FAILURES = 3
 
 _COLUMNS = ("seq", "job_id", "created_at", "actor", "work", "harness", "chain", "notify",
             "cwd", "state", "reason", "brief", "settings_json", "runs_json", "entry",
@@ -200,7 +216,77 @@ _EVENT_SELECT = ("SELECT id, at, job_seq, job_id, kind, detail_json, once_key, t
                  "step_key FROM queue_events")
 
 
+@dataclass(frozen=True)
+class Base:
+    """One `queue_bases` row: one base build."""
+
+    id: int
+    entry: str
+    work: str
+    common_dir: str
+    generation: str
+    oid: str
+    inputs_digest: str
+    rows_digest: str
+    cause: str
+    state: str
+    why: str | None
+    job_seq: int | None
+    job_id: str | None
+    request_id: str | None
+    session_id: str | None
+    started_at: str
+    ended_at: str | None
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.entry, self.work, self.common_dir)
+
+    def as_json(self) -> dict[str, Any]:
+        return dict(self.__dict__)
+
+
+_BASE_COLUMNS = ("id", "entry", "work", "common_dir", "generation", "oid", "inputs_digest",
+                 "rows_digest", "cause", "state", "why", "job_seq", "job_id", "request_id",
+                 "session_id", "started_at", "ended_at")
+_BASE_SELECT = "SELECT " + ", ".join(_BASE_COLUMNS) + " FROM queue_bases"
+
+
+def _base(values: Sequence[Any] | None) -> Base | None:
+    return None if values is None else Base(*values)
+
+
 # -- reading ----------------------------------------------------------------------------
+
+
+def bases(conn: sqlite3.Connection, key: tuple[str, str, str]) -> list[Base]:
+    """The base builds of `key` (entry, work, common directory), newest first."""
+    return [_base(v) for v in conn.execute(
+        _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? ORDER BY id DESC",
+        key)]
+
+
+def building(conn: sqlite3.Connection) -> list[Base]:
+    """Every base build whose base job has not been read as ended, oldest first."""
+    return [_base(v) for v in conn.execute(
+        _BASE_SELECT + " WHERE state = 'building' ORDER BY id")]
+
+
+def get_base(conn: sqlite3.Connection, base_id: int) -> Base | None:
+    return _base(conn.execute(_BASE_SELECT + " WHERE id = ?", (base_id,)).fetchone())
+
+
+def failures_in_a_row(found: Sequence[Base], generation: str) -> list[Base]:
+    """The failed builds of `generation` counted back from the newest of `found` (newest
+    first) until a build that did not fail; builds of other generations are skipped."""
+    out: list[Base] = []
+    for base in found:
+        if base.generation != generation:
+            continue
+        if base.state != "failed":
+            break
+        out.append(base)
+    return out
 
 
 def get(conn: sqlite3.Connection, seq: int) -> Job | None:
@@ -235,18 +321,39 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
-def walk_key(job: Job) -> tuple[bool, int, int]:
-    """A job's order within its continuing or waiting group."""
-    return (job.first_rank is None,
-            job.first_rank if job.first_rank is not None else 0, job.seq)
+def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, int, int, int]:
+    """A job's order within its continuing or waiting group. A base job with no rank of
+    its own is ordered just before the job whose decision made it, by that job's rank and
+    `seq` now, when `walked` (the walked jobs by `seq`) holds that job; else at its own
+    place."""
+    rank, seq, before = job.first_rank, job.seq, 1
+    made = job.settings.get("base")
+    maker = (walked.get(made["seq"]) if rank is None and isinstance(made, Mapping)
+             and _whole(made.get("seq")) else None)
+    if maker is not None:
+        rank, seq, before = maker.first_rank, maker.seq, 0
+    return (rank is None, rank if rank is not None else 0, seq, before)
+
+
+def walked_by_seq(jobs: Iterable[Job]) -> dict[int, Job]:
+    """The walked jobs among `jobs` (those `PICKABLE`) by `seq`: what `walk_key` reads a
+    base job's maker from."""
+    return {job.seq: job for job in jobs if job.state in PICKABLE}
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def walk_order(jobs: Iterable[Job]) -> list[Job]:
     """The jobs the pick walks: continuations, then waiting jobs, each by rank and
     added order."""
     found = list(jobs)
-    return (sorted((job for job in found if job.state == "continuing"), key=walk_key)
-            + sorted((job for job in found if job.state == "waiting"), key=walk_key))
+    walked = walked_by_seq(found)
+    return (sorted((job for job in found if job.state == "continuing"),
+                   key=lambda job: walk_key(job, walked))
+            + sorted((job for job in found if job.state == "waiting"),
+                     key=lambda job: walk_key(job, walked)))
 
 
 def positions(jobs: Iterable[Job]) -> dict[int, int]:
@@ -387,6 +494,62 @@ def add(conn: sqlite3.Connection, *, job_id: str, by: str, work: str, harness: s
             raise IdInUse(job_id) from None
         raise
     return job
+
+
+def add_base(conn: sqlite3.Connection, *, key: tuple[str, str, str], generation: str,
+             oid: str, inputs_digest: str, rows_digest: str, cause: str, job_id: str,
+             harness: str, cwd: str, brief: str, settings: Mapping[str, Any],
+             made_by: Job | None = None, at: str | None = None) -> tuple[Job, Base]:
+    """Add a base build of `key` and its base job, waiting, in one transaction. The job's
+    settings get `base`, naming the build and its entry, and the `seq` of `made_by`, the
+    job whose decision made it, at whose current place it walks (`walk_key`).
+    Raises `IdInUse` as `add` does."""
+    store._check_size("brief", brief)
+    when = at or store.now()
+    entry, work, common_dir = key
+    with store._writing(conn):
+        held = conn.execute(
+            "SELECT job_id FROM queue_jobs WHERE state NOT IN ('done','failed','removed') "
+            "AND lower(job_id) = lower(?) LIMIT 1", (job_id,)).fetchone()
+        if held is not None:
+            raise IdInUse(held[0])
+        cursor = conn.execute(
+            "INSERT INTO queue_bases (entry, work, common_dir, generation, oid, "
+            "inputs_digest, rows_digest, cause, state, job_id, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'building', ?, ?)",
+            (entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+             job_id, when))
+        base_id = int(cursor.lastrowid)
+        made = {"id": base_id, "entry": entry}
+        if made_by is not None:
+            made["seq"] = made_by.seq
+        kept = {**{k: v for k, v in settings.items() if k != FIRST_RANK}, "base": made}
+        cursor = conn.execute(
+            "INSERT INTO queue_jobs (job_id, created_at, actor, work, harness, chain, "
+            "notify, cwd, state, brief, settings_json, runs_json, updated_at) "
+            "VALUES (?, ?, 'queue', ?, ?, ?, NULL, ?, 'waiting', ?, ?, '[]', ?)",
+            (job_id, when, work, harness, job_id, cwd, brief, _encode(kept), when))
+        job = get(conn, int(cursor.lastrowid))
+        conn.execute("UPDATE queue_bases SET job_seq = ? WHERE id = ?", (job.seq, base_id))
+        _add_event(conn, job, NewEvent("added", {"by": "queue", "work": work,
+                                                 "harness": harness, "base": base_id,
+                                                 "cause": cause}), when)
+        return job, get_base(conn, base_id)
+
+
+def end_base(conn: sqlite3.Connection, base_id: int, state: str, *,
+             why: str | None = None, request_id: str | None = None,
+             session_id: str | None = None, at: str | None = None) -> Base | None:
+    """Record that base build `base_id` ended `ready` or `failed`, once: None while it is
+    no longer `building`."""
+    if state not in ("ready", "failed"):
+        raise ValueError(f"a base build ends ready or failed, not {state!r}")
+    with store._writing(conn):
+        cursor = conn.execute(
+            "UPDATE queue_bases SET state = ?, why = ?, request_id = ?, session_id = ?, "
+            "ended_at = ? WHERE id = ? AND state = 'building'",
+            (state, why, request_id, session_id, at or store.now(), base_id))
+        return get_base(conn, base_id) if cursor.rowcount == 1 else None
 
 
 def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
@@ -551,8 +714,10 @@ def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -
 
 def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
           limit: int = store.PRUNE_LIMIT) -> dict[str, int]:
-    """Delete ended jobs, and their events, that ended more than `keep_days` ago, and
-    events of no job older than that; say how many of each went. A job waiting on a swept
+    """Delete ended jobs, and their events, that ended more than `keep_days` ago, events
+    of no job older than that, and base builds that ended before then and whose
+    generation is not latched; say how many of each went (`queue_bases` only when one
+    did). A job waiting on a swept
     one through `after` keeps the swept job's end on its binding."""
     moment = store.parse_time(at) if at else datetime.now(timezone.utc)
     cutoff = store.stamp(moment - timedelta(days=keep_days))
@@ -581,6 +746,26 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
         gone["queue_events"] += conn.execute(
             "DELETE FROM queue_events WHERE id IN (SELECT id FROM queue_events "
             "WHERE job_seq IS NULL AND at < ? LIMIT ?)", (cutoff, limit)).rowcount
+        old_bases = [_base(v) for v in conn.execute(
+            _BASE_SELECT + " WHERE state != 'building' AND ended_at < ? ORDER BY id "
+            "LIMIT ?", (cutoff, limit))]
+        latched: dict[tuple[tuple[str, str, str], str], bool] = {}
+        doomed = []
+        for base in old_bases:
+            mark = (base.key, base.generation)
+            if mark not in latched:
+                found = [_base(v) for v in conn.execute(
+                    _BASE_SELECT + " WHERE entry = ? AND work = ? AND common_dir = ? "
+                    "ORDER BY id DESC", base.key)]
+                latched[mark] = len(failures_in_a_row(found, base.generation)) \
+                    >= LATCH_FAILURES
+            if not latched[mark]:
+                doomed.append(base.id)
+        if doomed:
+            conn.execute(f"DELETE FROM queue_bases WHERE id IN ({', '.join('?' * len(doomed))})",
+                         doomed)
+        if doomed:
+            gone["queue_bases"] = len(doomed)
     return gone
 
 
@@ -600,9 +785,11 @@ def event_line(event: QueueEvent) -> str:
     return f"{event.at[:19]}Z  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
-__all__ = ["ENDED", "FIRST_RANK", "HOLDING", "PICKABLE", "STATES", "FirstRefused",
-           "IdInUse", "Job", "NewEvent", "QueueEvent", "Ranked", "add", "add_event",
+__all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "PICKABLE",
+           "STATES", "Base", "FirstRefused", "IdInUse", "Job", "NewEvent", "QueueEvent",
+           "Ranked", "add", "add_base", "add_event", "bases", "building", "end_base",
+           "failures_in_a_row", "get_base",
            "event_line", "events", "events_log", "find", "get", "get_event", "has_once",
            "ids_like", "jobs", "last_chain_done", "last_event", "last_once", "mark_last_run", "of_request",
            "positions", "set_told", "sweep", "trying", "untold", "update", "walk_key",
-           "walk_order", "write_first_ranks"]
+           "walk_order", "walked_by_seq", "write_first_ranks"]
