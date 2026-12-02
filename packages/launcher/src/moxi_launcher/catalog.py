@@ -41,7 +41,9 @@ the catalog's own:
              a condition on this system or the launch's harness that must hold for the
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
              asks about the harness's sessions and can read a session's environment here;
-             `slots-here`, tmux slots run here
+             `profile-dir`, the selected harness publishes a profile variable;
+             `slots-here`, tmux slots run here; `usage-state-home`, usage publishes its
+             state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
              to do instead. Setting one is refused, code `retired`, before the row's
@@ -138,7 +140,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity")
 
 
 class _FromFiles(Mapping):
@@ -1488,9 +1490,14 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
 
     A row not in `values` is not offered here and is not looked at. First come
     `refuse_scratch_recycle` and `refuse_stop_mark`, so a launch, its preview and
-    `presets check` all refuse those pairs in their own words."""
+    `presets check` all refuse those pairs in their own words. Run limits are checked
+    here too, so a preset and a typed launch reject the same negative or unsupported
+    value."""
     refuse_scratch_recycle(values)
     refuse_stop_mark(values)
+    from . import run_limit
+
+    run_limit.refuse(harness, values)
     avail = _available(available)
     chosen = frozenset(chosen)
     for name, value in values.items():
@@ -1649,11 +1656,52 @@ def _slots_here(harness: str | None) -> str | None:
     return None if slots_here() else "needs tmux slots, which can't run here"
 
 
+#: usage's interface that publishes `STATE_HOME_ENV`, the usage state-home variable.
+USAGE_STATE_HOME_INTERFACE = 7
+
+
+def usage_state_home_env() -> str | None:
+    """The environment variable name usage publishes for its state root (interface 7),
+    or None when usage lacks that interface or does not publish a non-empty name."""
+    from moxi import modules
+
+    found = modules.load("usage", interface=USAGE_STATE_HOME_INTERFACE)
+    if not found.ok or found.api is None:
+        return None
+    name = getattr(found.api, "STATE_HOME_ENV", None)
+    return name if isinstance(name, str) and name else None
+
+
+def _profile_dir(harness: str | None) -> str | None:
+    """Why `harness` cannot take a private profile directory, or None when its core row
+    publishes the environment name that moves its own directory. With no harness named,
+    the general catalog offers the row; the selected harness checks it at resolution."""
+    from moxi import harnesses
+
+    if harness is None:
+        return None
+    facts = harnesses.built_in().get(str(harness))
+    if facts is not None and facts.own_dir_env:
+        return None
+    return f"needs {harness} to publish a profile variable"
+
+
+def _usage_state_home(harness: str | None) -> str | None:
+    """Why `usage_state_home` cannot be offered here, or None when usage publishes its
+    state-home variable (interface 7)."""
+    del harness
+    if usage_state_home_env() is not None:
+        return None
+    return "needs a newer usage that publishes its state-home variable"
+
+
 #: The conditions a row or a value may name, each giving the words for why it does not
 #: hold (after the row's name), or None when it holds.
 CONDITIONS: Mapping[str, Callable[[str | None], str | None]] = MappingProxyType({
     "cache-timer": lambda harness: _cache_timer(harness),
+    "profile-dir": lambda harness: _profile_dir(harness),
     "slots-here": lambda harness: _slots_here(harness),
+    "usage-state-home": lambda harness: _usage_state_home(harness),
 })
 
 
@@ -2054,6 +2102,14 @@ def _version_key(text: str) -> tuple:
 def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
     """`argv`'s output, run with this process's environment less the names `remove`
     lists (case-blind on Windows); None when its command is not on PATH."""
+    read = _read_help(argv, remove=remove)
+    return None if read is None else read[1]
+
+
+def _read_help(argv: Sequence[str], *,
+               remove: Sequence[str] = ()) -> tuple[int, str] | None:
+    """`argv`'s exit status and output, run as `_run_help` runs it; None when its
+    command is not on PATH."""
     import shutil
 
     from moxi import proc
@@ -2067,7 +2123,8 @@ def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
         gone = {norm(name) for name in remove}
         env = {name: value for name, value in os.environ.items() if norm(name) not in gone}
     done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT, env=env)
-    return (done.stdout or b"").decode("utf-8") + (done.stderr or b"").decode("utf-8")
+    return done.returncode, ((done.stdout or b"").decode("utf-8")
+                             + (done.stderr or b"").decode("utf-8"))
 
 
 # -- describing -----------------------------------------------------------------------

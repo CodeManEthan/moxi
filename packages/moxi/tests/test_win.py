@@ -1,10 +1,11 @@
 """moxi._win: private directories by access list, and Job Objects (Windows only).
 
-Off Windows only the import is checked: the module binds nothing until a call.
+Off Windows the import is checked, and `Job.start`'s order with the Win32 calls faked.
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -211,3 +212,134 @@ def test_a_process_started_suspended_runs_only_once_resumed(tmp_path):
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+# -- named jobs, their accounting, a suspended start and the priority class ---------------
+
+def _job_unbound():
+    """A `Job` made without the Win32 calls, for the parts that run on every system."""
+    job = object.__new__(_win.Job)
+    job._handle = None
+    return job
+
+
+class _FakeChild:
+    def __init__(self, args, **kwargs):
+        self.args, self.kwargs = args, kwargs
+        self.pid = 4242
+        self.killed = self.waited = False
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return 1
+
+
+def test_start_creates_the_process_suspended_and_places_it_before_resuming(monkeypatch):
+    made, order = [], []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: made.append(_FakeChild(*a, **k))
+                        or made[-1])
+    job = _job_unbound()
+    monkeypatch.setattr(job, "assign", lambda pid: order.append(("assign", pid)))
+    monkeypatch.setattr(_win, "_resume", lambda pid: order.append(("resume", pid)))
+    child = job.start(["prog", "arg"], creationflags=0x08000000, cwd="here")
+    assert child is made[0]
+    assert child.kwargs == {"creationflags": 0x08000000 | 0x4, "cwd": "here"}
+    assert order == [("assign", 4242), ("resume", 4242)]
+    assert not child.killed
+
+
+@pytest.mark.parametrize("failing", ["assign", "resume"])
+def test_a_start_that_cannot_place_or_resume_ends_the_process_and_raises(monkeypatch,
+                                                                         failing):
+    made = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: made.append(_FakeChild(*a, **k))
+                        or made[-1])
+    job = _job_unbound()
+
+    def refuse(pid):
+        raise OSError(f"{failing} refused")
+
+    monkeypatch.setattr(job, "assign", refuse if failing == "assign" else lambda pid: None)
+    monkeypatch.setattr(_win, "_resume", refuse if failing == "resume" else lambda pid: None)
+    with pytest.raises(OSError, match=f"{failing} refused"):
+        job.start(["prog"])
+    assert made[0].killed and made[0].waited
+
+
+BURN = "import time\nend = time.process_time() + {s}\nwhile time.process_time() < end: pass\n"
+
+
+@WINDOWS
+def test_a_named_job_is_read_by_name_from_a_child_inside_it():
+    name = f"Local\\moxi-test-{os.getpid()}-read"
+    code = (BURN.format(s=0.3)
+            + f"from moxi import _win\nprint(_win.job_cpu_s({name!r}))\n")
+    with _win.Job(name=name, kill_on_close=True) as job:
+        child = job.start([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        out, _ = child.communicate(timeout=60)
+    assert child.returncode == 0
+    assert float(out) >= 0.25
+
+
+@WINDOWS
+def test_job_cpu_s_refuses_a_job_this_process_is_not_in():
+    name = f"Local\\moxi-test-{os.getpid()}-outside"
+    with _win.Job(name=name), pytest.raises(OSError, match="not in the job"):
+        _win.job_cpu_s(name)
+
+
+@WINDOWS
+def test_job_cpu_s_refuses_a_name_no_job_has():
+    with pytest.raises(OSError):
+        _win.job_cpu_s(f"Local\\moxi-test-{os.getpid()}-none")
+
+
+@WINDOWS
+def test_cpu_s_counts_a_grandchild_that_ended_and_one_still_running():
+    burn = BURN.format(s=0.5)
+    code = ("import subprocess, sys, time\n"
+            f"subprocess.run([sys.executable, '-c', {burn!r}], check=True)\n"
+            f"running = subprocess.Popen([sys.executable, '-c', {burn + 'time.sleep(60)'!r}])\n"
+            "print('ready', flush=True)\n"
+            "running.wait()\n")
+    with _win.Job(kill_on_close=True) as job:
+        child = job.start([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        assert child.stdout.readline().strip() == "ready"
+        deadline = time.monotonic() + 30
+        while job.cpu_s() < 0.9 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert job.cpu_s() >= 0.9
+        job.terminate()
+        child.wait(timeout=30)
+
+
+@WINDOWS
+def test_a_second_job_with_a_name_in_use_raises():
+    name = f"Local\\moxi-test-{os.getpid()}-twice"
+    with _win.Job(name=name), pytest.raises(FileExistsError):
+        _win.Job(name=name)
+
+
+@WINDOWS
+def test_start_gives_a_process_inside_the_job_that_runs_to_its_end():
+    name = f"Local\\moxi-test-{os.getpid()}-start"
+    code = f"from moxi import _win\n_win.job_cpu_s({name!r})\nprint('in')\n"
+    with _win.Job(name=name, kill_on_close=True) as job:
+        child = job.start([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        out, _ = child.communicate(timeout=60)
+    assert (child.returncode, out.strip()) == (0, "in")
+
+
+@WINDOWS
+@pytest.mark.parametrize(("priority", "said"), [
+    ("NORMAL_PRIORITY_CLASS", "False"),
+    ("BELOW_NORMAL_PRIORITY_CLASS", "True"),
+])
+def test_is_below_normal_reads_this_process_priority_class(priority, said):
+    code = "from moxi import _win\nprint(_win.is_below_normal())"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          check=True, creationflags=getattr(subprocess, priority))
+    assert done.stdout.strip() == said

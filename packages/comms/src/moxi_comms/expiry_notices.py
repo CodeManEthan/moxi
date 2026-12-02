@@ -6,6 +6,7 @@ import dataclasses
 import sqlite3
 import time
 
+from moxi import times
 from moxi.store import transaction
 
 from . import config, teller
@@ -69,9 +70,9 @@ def key(notice: ExpiryNotice) -> tuple[str, str, str]:
 def text(notice: ExpiryNotice) -> str:
     """One expiry notice's complete human-readable detail."""
     source = f" from {notice.source_author}" if notice.source_author else ""
-    sent = f", sent {notice.source_sent_at}" if notice.source_sent_at else ""
+    sent = f", sent {times.moment(notice.source_sent_at)}" if notice.source_sent_at else ""
     return (f"Message {notice.message_id}{source}{sent} expired undelivered for "
-            f"{notice.expired_recipient} at {notice.expired_at}. Inspect unresolved "
+            f"{notice.expired_recipient} at {times.moment(notice.expired_at)}. Inspect unresolved "
             "expiry notices with: moxi comms notices")
 
 

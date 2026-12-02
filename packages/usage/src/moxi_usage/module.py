@@ -7,9 +7,12 @@
 #: Interface 5 is 4 plus the page's reads of a window and a session: `readings`,
 #: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
 #: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
-#: `LimitMark` and `RuleError`. A caller that needs a name asks for the interface that
-#: adds it or a later one; one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
+#: `LimitMark` and `RuleError`. Interface 7 is 6 plus `STATE_HOME_ENV`, the name that
+#: moves usage's state root. Interface 8 adds `session_roots` to `context`, `mark` and
+#: `session_restart_point`, so a caller can read a launch under its recorded transcript
+#: root. A caller that needs a name asks for the interface that adds it or a later one;
+#: one written against 1 still loads.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "

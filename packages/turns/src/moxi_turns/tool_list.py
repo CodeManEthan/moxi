@@ -49,10 +49,10 @@ the session's starting folder.
 (Claude Code), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
 (`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
 folder>"}` (`stamp`), and refuses every call the list does not admit with
-`not in this session's tool list: <tool>`. A stamp that does not read refuses every call.
-It fails closed: `on_error = "deny"`, and a stamped session whose table lacks the guard
-refuses every call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own
-copy).
+`not in this session's tool list: <tool>`. A refused shell call also names the shell
+forms the list admits. A stamp that does not read refuses every call. It fails closed:
+`on_error = "deny"`, and a stamped session whose table lacks the guard refuses every
+call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own copy).
 
 Standard library at import; turns' shell reader is imported at use.
 """
@@ -336,7 +336,7 @@ def _report_admitted(command: object, entries: Iterable[str]) -> bool:
             and one.words[3].quote == "single")
 
 
-def _report_attempt(command: object, entries: Iterable[str]) -> bool:
+def report_attempt(command: object, entries: Iterable[str]) -> bool:
     """Whether text appears to invoke the listed report command."""
     if not isinstance(command, str):
         return False
@@ -346,18 +346,44 @@ def _report_attempt(command: object, entries: Iterable[str]) -> bool:
     return command.lstrip().startswith("moxi turns report")
 
 
+def report_admitted(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
+    """Whether a shell call with `tool_input` is the listed report command in its one safe
+    single-quoted form, with no backgrounding or custom timeout."""
+    if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
+        return False
+    return _report_admitted(tool_input.get("command"), entries)
+
+
 def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
     """Whether a shell call with input `tool_input` is admitted by the shell part of the
     list `entries`."""
     if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
         return False
     entries = list(entries)
-    if _report_attempt(tool_input.get("command"), entries):
+    if report_attempt(tool_input.get("command"), entries):
         return _report_admitted(tool_input.get("command"), entries)
     commands = plain_pipeline(tool_input.get("command"))
     if commands is None:
         return False
     return all(_command_admitted(argv, entries) for argv in commands)
+
+
+def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
+    """A shell refusal that names its plain-pipeline rule and admitted forms."""
+    forms = []
+    for entry in entries:
+        kind = entry_kind(entry)
+        if kind == "read":
+            forms.append("read (" + ", ".join(READ_COMMANDS) + ")")
+        elif kind == "search":
+            forms.append("search (" + ", ".join(SEARCH_COMMANDS) + ")")
+        elif kind == "command":
+            forms.append(entry)
+    rule = ("plain pipelines only: start each command with the bare words shown, not "
+            "an executable path; use only '|' between commands, never ';', with no "
+            "redirection, substitution, comment, or background operator")
+    return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({rule}): "
+            + ("; ".join(forms) if forms else "none"))
 
 
 # -- the judge ---------------------------------------------------------------------------
@@ -417,8 +443,10 @@ def judge(call):
     column = tool_map(call.harness, env=call.env)
     if column is None or not admits(call, the_stamp, column):
         if column is not None and call.tool == column.shell \
-                and _report_attempt((call.input or {}).get("command"), the_stamp.entries):
+                and report_attempt((call.input or {}).get("command"), the_stamp.entries):
             return Deny(REPORT_REFUSAL)
+        if column is not None and call.tool == column.shell:
+            return Deny(_shell_refusal(call.tool, the_stamp.entries))
         return Deny(REFUSAL.format(tool=call.tool))
     return None
 
@@ -428,4 +456,5 @@ __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ
            "REPORT_REFUSAL", "BAD_STAMP",
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
-           "read_stamp", "stamped", "plain_pipeline", "shell_admits", "admits", "judge"]
+           "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
+           "shell_admits", "admits", "judge"]

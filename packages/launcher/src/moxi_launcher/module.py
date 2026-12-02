@@ -19,8 +19,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launch's run log; `turn_result_path`, where its adapter records answers until the
 #: first turn error; `end_headless`, which ends a headless launch's whole process tree;
 #: and two reads that start nothing, `child_env` (the environment a launch's harness would
-#: get) and `settable_rows` (every row a request may type or leave out).
-INTERFACES = frozenset({1, 2, 3, 4})
+#: get) and `settable_rows` (every row a request may type or leave out). Interface 5 adds
+#: fresh-request reuse, the headless fork fields and bounded headless continuation.
+INTERFACES = frozenset({1, 2, 3, 4, 5})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -76,6 +77,9 @@ OPTIONAL = {
     "fleet": "The fleet lead: the lead_fleet row stamps the variable that makes a launch "
              "the fleet lead, whose start text gives its role, its task paths and the "
              "Moxi modules installed. A fork drops it. Without it the row isn't offered.",
+    "loadout": "Loadout's project placements: the doctor reads project_folders to say "
+               "when that setting still points at a folder a person-only harness reads. "
+               "Without it the doctor still warns about the stale placement but gives no repair.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the

@@ -832,6 +832,7 @@ ACT_WORDS: dict[str, str] = {
     "queue.join": "joined the queue", "queue.left": "left the queue",
     "queue.batch": "batched", "queue.landed": "landed by the queue",
     "queue.ejected": "ejected from the queue", "queue.requeued": "back in the queue",
+    "queue.held": "held aside by the queue", "queue.released": "released by the queue",
     "decision.settled": "decision settled", "decision.raised": "decision made major"}
 
 
@@ -877,8 +878,10 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
     """The builds last acted on, newest first, `size` of them, ties to the later event
     in its log: each with its round, stage, the line of its commission (`build`), which
     tells two builds of one stage apart, whether its round has closed, its act and
-    when, the step it is on, the builder and branch, and its stage's cells as they read
-    now."""
+    when, the step it is on, the builder and branch, its workers, and its stage's cells
+    as they read now."""
+    parts = list(parts)
+    known = known_workers(parts)
     found = []
     for one in parts:
         for act in acts(one):
@@ -889,6 +892,7 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
     for one, act in found[:size]:
         build, event = act["build"], act["event"]
         stage_steps = [step for step in one.every if step.stage == build.stage]
+        build_id = workers.build_id(one.state, build)
         made.append({"round": one.name, "project": one.found.project,
                      "stage": build.stage, "build": build.n,
                      "closed": one.state.status != states.OPEN,
@@ -896,6 +900,7 @@ def strip(parts: Iterable[Part], *, size: int = STRIP_SIZE) -> list[dict]:
                      "on": _build_on(one, build),
                      "builder": checking.commission_of(one.state, build).get("builder"),
                      "branch": build.branch,
+                     "workers": known.of(one.name, build_id),
                      "steps": [step.step for step in stage_steps],
                      "cells": [cell(one, step, Items()) for step in stage_steps]})
     return made
@@ -942,6 +947,7 @@ EVENT_STEPS: dict[str, str | None] = {
     "queue.join": steps.FINISH, "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
     "queue.landed": steps.FINISH, "queue.ejected": steps.FINISH,
     "queue.requeued": steps.FINISH,
+    "queue.held": steps.FINISH, "queue.released": steps.FINISH,
     "decision.settled": steps.RATIFY, "decision.raised": steps.RATIFY}
 
 

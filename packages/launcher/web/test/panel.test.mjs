@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   choiceKey, choiceOf, chosenPreset, commandLine, dropsShown, emptyGroups, fieldsFor, filledFields, followedOf, formPath,
   HARNESS, keepLabel, launchBody, launchesView, leaveOutChoice, NO_PRESET, olderLaunchesPath, olderPath, outcomeOf, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, presetLines, presetProblems, presetsOf,
+  parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, personOnly, presetLines, presetProblems, presetsOf,
   quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf,
 } from "../src/panel.ts";
 
@@ -22,9 +22,9 @@ const LAUNCHER = [field("harness", { type: "enum", default: "claude", values: ["
 const CATALOG = {
   state: "up", detail: null,
   harnesses: [
-    { name: "claude", fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
+    { name: "claude", person_only: false, fields: [...LAUNCHER, field("model"), field("effort", { type: "enum", values: ["low", "high"] }),
                                field("remote_control", { optional_value: true })] },
-    { name: "codex", fields: [...LAUNCHER, field("model"), field("sandbox")] },
+    { name: "codex", person_only: true, fields: [...LAUNCHER, field("model"), field("sandbox")] },
   ],
 };
 const catalog = parseCatalog(CATALOG);
@@ -38,6 +38,9 @@ test("the catalog reads per harness, and an error or a bad body is told apart", 
                    { state: "error", detail: "it broke", harnesses: [] });
   assert.equal(parseCatalog({ state: "up", detail: null }), null);
   assert.equal(parseCatalog("nope"), null);
+  assert.equal(personOnly(catalog, "claude"), false);
+  assert.equal(personOnly(catalog, "codex"), true);
+  assert.equal(personOnly(catalog, "missing"), false);
 });
 
 test("a harness's form shows that harness in its harness row, each name once", () => {
@@ -330,7 +333,9 @@ test("the presets read by kind, with what each sets", () => {
   assert.deepEqual(presetsOf(presets, "project").map((p) => p.name), ["app", "web"]);
   assert.deepEqual(presetLines(presets.presets[0]), ["model o3", "add_dir /a, /b", "brief (set, not shown here)"]);
   assert.equal(parsePresets({ state: "up", detail: null }), null);
-  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), { state: "error", detail: "x", presets: [], problems: [] });
+  assert.deepEqual(parsePresets({ state: "error", detail: "x" }), {
+    state: "error", detail: "x", presets: [], problems: [], children: [], defaultChildren: [],
+  });
 });
 
 test("only the chosen presets' problems and the file's are shown", () => {

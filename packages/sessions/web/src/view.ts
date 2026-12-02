@@ -23,7 +23,7 @@ import { api } from "/m/ui/client.js";
 import { Feed, failureWhy, parseListing, parseWindow, refusedText } from "./feed.ts";
 import type { Listing, Row, WindowAnswer } from "./feed.ts";
 import {
-  headerFields, headingOf, keepEarlier, listingView, pages, subagentsPath, textView, unknownLine,
+  headerFields, headingOf, keepEarlier, listingView, pages, parentOf, routeOf, subagentsPath, textView, unknownLine,
   windowPath, windowView,
 } from "./views.ts";
 import type { EntryView, Field, Item, Pages, Target } from "./views.ts";
@@ -208,14 +208,18 @@ export abstract class SessionView extends LitElement {
   /** The header's facts as `fields` (none when null), the link to the parent session,
    * "Earlier" and the records. */
   protected renderTurns(target: Target, answer: WindowAnswer, fields: Field[] | null = headerFields(answer)) {
-    const header = answer.header;
-    const parent: Target | null = target.agent !== null ? { ...target, agent: null }
-      : typeof header.parent === "string" && header.parent !== "" ? { harness: target.harness, session: header.parent, agent: null }
-      : null;
+    const parent = parentOf(answer, target);
     const shown = pages(answer, this.#earlier);
     const start = shown.startLine !== null ? this.startLine(target) ?? shown.startLine : null;
+    const parentLink = (field: Field) => parent !== null && field.value === parent.session
+      ? html`<a href=${`/m/sessions/${routeOf(parent)}`} data-action="parent-link" @click=${(event: MouseEvent) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          this.openParent(parent);
+        }}><code>${field.value}</code></a>`
+      : field.code ? html`<code>${field.value}</code>` : field.value;
     return html`${fields !== null ? html`<dl data-part="header">${fields.map((field) => html`
-        <dt>${field.label}</dt><dd data-field=${field.name}>${field.code ? html`<code>${field.value}</code>` : field.value}</dd>`)}</dl>`
+        <dt>${field.label}</dt><dd data-field=${field.name}>${field.name === "parent" ? parentLink(field) : field.code ? html`<code>${field.value}</code>` : field.value}</dd>`)}</dl>`
         : nothing}
       ${parent !== null ? html`<p><button type="button" class="link" data-action="parent"
         @click=${() => this.openParent(parent)}>Open the parent session</button></p>` : nothing}

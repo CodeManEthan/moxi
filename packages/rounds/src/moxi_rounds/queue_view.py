@@ -63,6 +63,15 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         urgent = f", urgent (by {member.by})" if member.urgent else ""
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
                     f"{urgent}{where}")
+    holds = queue.held()
+    if holds:
+        said.append("held aside:")
+    for member in holds:
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: "
+                    "comparison did not prove the failure new; other builds keep "
+                    "landing")
+        said.append(f"    retry: moxi rounds finish {member.name} {member.stage}")
+        said.append(f"    leave: moxi rounds finish {member.name} {member.stage} --leave")
     if queue.mains:
         last = queue.mains[-1]
         said.append(f"main's last full run: {last['event']} at "

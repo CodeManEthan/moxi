@@ -62,10 +62,10 @@ a judge that asks where a call writes need not parse a Codex patch itself.
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
 command runs need not split shell text itself.
 
-It also holds turns' own `GUARDS`, the four it ships (removal, no-nested-agents and
-question mode, each off by default, and the tool-list guard, on only in a session whose
-launch stamped a tool list, `moxi_turns.tool_list`), and `LISTENERS`, question mode's prompt reminder and
-the session id start line (`moxi_turns.startline`).
+It also holds turns' own `GUARDS`, the five it ships (removal, no-nested-agents and
+question mode, each off by default, and the tool-list and run-limit guards, each on only
+in a session whose launch stamped it), and `LISTENERS`, question mode's prompt reminder
+and the session id start line (`moxi_turns.startline`).
 Their judges live in `removal` and `question` beside it, imported only when asked.
 """
 
@@ -153,7 +153,8 @@ class ToolCall:
     environment, which is the launch's. `prompts` holds the current main turn's prompts
     when the guard `wants` them, else nothing. `permission_mode` is the session's
     permission mode as an ask carries it (`bypassPermissions`, `plan`, ...), None at the
-    call step.
+    call step. `turn_started_at` is the endpoint ledger's wall-clock start of the open
+    main turn, or None when no start was reported.
     """
 
     harness: str
@@ -167,6 +168,9 @@ class ToolCall:
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
     prompts: tuple[Prompt, ...] = ()
     permission_mode: str | None = None
+    #: The endpoint ledger's wall-clock start of the open main turn, or None when no turn
+    #: is open or its start was not reported.
+    turn_started_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -194,8 +198,9 @@ class Guard:
     calls: Mapping[str, tuple[str, ...]]
     #: `any`, `main` or `agents`.
     who: str = "any"
-    #: `{input field: regex}`: every field must be a string the regex finds. It must
-    #: accept every call the judge could refuse; it only spares the trip.
+    #: `{input field: regex}`: every named field must be a string the regex finds; `*`
+    #: finds a matching string at any depth of the input. It must accept every call the
+    #: judge could refuse; it only spares the trip.
     match: Mapping[str, str] | None = None
     #: "" or "i" (case-blind).
     match_flags: str = ""
@@ -903,15 +908,15 @@ NO_NESTED_AGENTS_DENY = (
     "whether to start another worker."
 )
 
-#: turns' shipped guards, each off until its switch or `guards.run` turns it on, but the
-#: tool-list guard, which its `sessions` function turns on in a stamped session. The group
-#: entry `turns = "moxi_turns.guards"` names this module. Codex 0.153.0's hook names a
-#: subagent spawn `collaborationspawn_agent` (its namespace and name joined), and its own
-#: alias table names the spawn tool `spawn_agent`; no-nested-agents names both, and judges
-#: by the call's `agent_id` (none on the main loop). On OpenCode a subagent runs in a child
-#: session, whose id is the call's agent id. OpenCode 1 names the shell call `bash` and a
-#: spawn `task`, OpenCode 2 `shell` and `subagent`; the names don't collide, so each guard
-#: names both.
+#: turns' shipped guards, each off until its switch or `guards.run` turns it on, except
+#: `tool-list` and `run-limit`, which their `sessions` functions turn on in stamped
+#: sessions. The group entry `turns = "moxi_turns.guards"` names this module. Codex
+#: 0.153.0's hook names a subagent spawn `collaborationspawn_agent` (its namespace and
+#: name joined), and its own alias table names the spawn tool `spawn_agent`;
+#: no-nested-agents names both, and judges by the call's `agent_id` (none on the main
+#: loop). On OpenCode a subagent runs in a child session, whose id is the call's agent id.
+#: OpenCode 1 names the shell call `bash` and a spawn `task`, OpenCode 2 `shell` and
+#: `subagent`; the names don't collide, so each guard names both.
 GUARDS = (
     Guard(name="removal",
           calls={"claude": ("Bash",), "codex": ("Bash",),
@@ -939,6 +944,11 @@ GUARDS = (
           sessions="moxi_turns.tool_list:stamped",
           doc="Refuse every call a session's tool list does not admit, in a session whose "
               "launch stamped one."),
+    Guard(name="run-limit", calls={"claude": ("*",)},
+          judge="moxi_turns.run_limit:judge", on_error="deny", deadline_ms=1000,
+          sessions="moxi_turns.run_limit:stamped",
+          doc="Refuse further calls after a stamped turn reaches its seconds or tool-call "
+              "limit."),
 )
 
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at
