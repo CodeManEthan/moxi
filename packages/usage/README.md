@@ -557,6 +557,85 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
 | `notices.enabled` | `false` | Whether the core installs and runs the five-minute `notice` timer |
 | `notice` | `[]` | The `[[notice]]` rows described above, and the notices doctor row |
 
+## Skill loads
+
+    moxi usage skills [--utc] [--no-pass] [--json]
+
+`skills` prints each skill name loaded in the last 30 days, today included, most loaded
+first: its loads, the sessions that loaded it and its last load. Then, when the count did
+not read every transcript in the window, a line for each thing it did not read. It runs
+the pass first, waits for another pass up to `index.wait_s` and exits 75 past it;
+`--no-pass` reads the index as it is. `--json` prints the answer as one object: `{tz,
+days, rows, sessions, complete, missing, last_pass}` (also `api.report("skills")`).
+
+**What a load is.** A load is one of a harness's skill mechanisms firing for one skill:
+Claude Code's `Skill` tool, a typed `/NAME` and a subagent's preloaded skill; Codex
+injecting a skill the user named, its model reading a skill file that Codex's own skill
+list names, and `skills.read`; OpenCode's `skill` tool. sessions reads each one from the
+harness's own records (sessions' `skill_load` records), and the pass keeps them in the
+index beside the requests. A load the harness marks failed is not counted. A model that
+opens a skill's `SKILL.md` by its path, outside every skill mechanism, through a file or
+shell tool, is not a load in any harness.
+
+One consequence: Codex records a read that uses a listed skill the same way as a read that
+reviews it. So a Codex agent that opens a listed `SKILL.md` to review it counts as a load,
+while the same review in Claude Code or OpenCode does not.
+
+**Counted once.** A load whose record a harness writes more than once (a branch, a forked
+or teleported session, a fork subagent, an archive copy, a turn written again in the same
+file) keeps the harness's own id for it, and the index counts that id once, as it counts
+a request once. A copy the harness marks (a Claude Code branch) is never the one counted.
+A copy no harness marks (a Claude Code forked resume or teleport, a fork made inside a
+subagent, an OpenCode fork) counts the same, but the session and agent it is listed under
+may be the copy's. Then one skill loaded more than once in one turn of one agent, by any
+mechanisms, is one load, counted under the first one's mechanism: two `Skill` calls, or a
+typed `/NAME` and a `Skill` call. The same skill in two subagents of one turn is two
+loads. A subagent's or a spawned thread's loads count toward the main session it descends
+from.
+
+**The rows.** One per harness, skill name, folder and mechanism (`via`: `skill`, `typed`,
+`preload`, `injected`, `listed_read`, `skills_read`), with `counts` (one per day), `loads`,
+`last_at` and `in` (indexes into `sessions`, the main sessions that loaded it). `dir` is
+the folder the harness loaded the skill from, spelled one way: `\` read as `/`, no
+trailing `/`, and lower-cased when it starts with a drive letter. It is null for a skill
+with no files, such as one an MCP server serves.
+
+**Whether every transcript was read.** A count can only miss loads, never add them, so
+`complete` is true only when the count read every transcript in the window, and
+`missing` says what it did not read otherwise, each entry a code with its harness and a
+count or a date:
+
+- `index`: there is no index yet, or one at an older version, with the note naming
+  `moxi usage index`. The report is then empty.
+- `root`: a harness's live lane was not listed whole at the last pass.
+- `held`: transcripts changed in the window whose rows are held (a file the pass could not
+  read, a listing that came back empty), not counting a rollout Codex compressed after its
+  rows were read.
+- `unread`: no pass has run to its end, the last pass started has not (one runs now, or
+  it stopped short), or transcripts changed in the window still wait to be read again for
+  their loads after an upgrade.
+- `old`: the last whole pass ended more than 10 minutes ago, or none has.
+- `compressed`: Codex rollouts changed in the window that Codex compressed before the
+  index read them.
+- `kept`: Claude Code keeps fewer days than the window (`cleanupPeriodDays`; 30 when
+  unset), with the day the count runs from; with no count or date when the setting can't be
+  read.
+- `archived`: Codex rollouts in Codex's archive folder changed in the window, which no
+  reader reads.
+- `unsure`: records the count left out because it could not tell them (a Codex command
+  that names a listed skill's file but that Codex recorded in another form, a read in a
+  thread whose skill list can't be read, a forked rollout's load with no id), one entry per
+  harness, name and folder. These do not clear `complete`; a page draws no zero for the
+  skill they name.
+
+A harness with no transcripts on the machine (its live lane `absent`) is not missing.
+Codex deletes no rollout by age. sessions reads no OpenCode retention setting, so the
+count takes OpenCode as keeping its sessions.
+
+After an upgrade that changes how sessions reads loads, the next pass reads every
+transcript again (in `index.workers` processes when there are many), and `unread` holds
+until it has.
+
 ## Commands
 
     moxi usage limits [--harness claude|codex] [--no-pull] [--json]
@@ -568,6 +647,7 @@ way. If a later Codex passes the directory, the guard holds it to the same rule.
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage index [--rebuild] [--force] [--no-wait] [--check] [--json]
+    moxi usage skills [--utc] [--no-pass] [--json]
     moxi-usage-notice [--dry-run]
 
 `limits` prints one line per harness: each window's percent used (used, not left), when
@@ -1002,6 +1082,7 @@ The page server's reads and acts, each a route under `/api`:
 | `model-price` | POST body: `id` and every price (`input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`), each a string | `{model, saved}`: writes one exact `[[model]]` row to your usage config (replacing the prices of the exact row in effect today that the model's price comes from, a dated one before an undated one, and else adding an undated row), prices in dollars per million tokens; a 422 `{refused}` with the reason for a box left empty, a price that is not a number of 0 or more or a config that can't be read, and a 409 `{conflict}` when the config changed between its read and its write; a refusal writes nothing |
 | `restart-point` | `harness`, `session`, `agent` | `{harness, session, model, marks, reason}`: the session's restart point (or its agent's), worked out from its own requests in the index, each of `marks` a `{mark, tokens, reason}` for `1x`, `1.5x` and `2x`, with `reason` when there is none |
 | `status` | none | the index: its lanes, held rows and last pass |
+| `skill-loads` | `tz` | `{tz, days, rows, sessions, complete, missing, last_pass, running}`: each skill's loads in the last 30 days, cut in `tz` (the shown zone when none is given; a zone this system doesn't know is a 400), as `moxi usage skills --json` gives them, with `running`, whether a pass this server started runs now. `dir` carries the mark `path`; names, counts, times, session ids and the `missing` codes carry none |
 | `cost` | none | today and the six days before it, by day and model |
 | `summary` | none | Home's row: `{now, limits, cost}`, the main windows of the harness reported last (`harness`, `observed_at` the first read, `seen_at` the last report, `windows` of `window`, `used_percent`, `resets_at`, `full_at`) and today's cost (`day`, `dollars`, `complete`), each null when there is none |
 
@@ -1010,8 +1091,8 @@ The filters are `since`, `until`, `harness`, `project`, `folder`, `model` and `u
 (ISO 8601 with its offset, such as `2026-10-01T09:00:00+02:00`), which cuts at that
 instant, `since` included and `until` not; a time with no offset is refused. `folder` is a folder's whole path and keeps the sessions run in it,
 whatever project they were recorded under; a folder above matches nothing under it.
-Every answer but `prices` and `restart-point` carries `today`, the page server's local
-date. `POST /api/pass` starts a pass, and `GET /api/events` is the stream, with the
+Every answer but `prices`, `restart-point` and `skill-loads` carries `today`, the page
+server's local date; `skill-loads` ends its `days` with today in its zone. `POST /api/pass` starts a pass, and `GET /api/events` is the stream, with the
 topics `limits` and `index`.
 
 `limits` and `summary` make no Codex pull, so neither waits on turns or starts a Codex
@@ -1243,9 +1324,13 @@ roots = {"claude": "/profiles/work/projects"}
 api.context(session_id, session_roots=roots)
 api.mark(session_id, session_roots=roots)
 api.session_restart_point(session_id, session_roots=roots)
+
+# interface 9: modules.load("usage", interface=9)
+found = api.report("skills", tz="UTC")         # the last 30 days of skill loads
+api.skills_answer(found)                       # {tz, days, rows, sessions, complete, ...}
 ```
 
-usage offers interfaces 1 to 8. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 9. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1257,7 +1342,8 @@ Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's st
 root. Interface 8 lets `context`, `mark`, and `session_restart_point` take
 `session_roots`, a mapping from harness name to transcript root. This lets a caller read
 a session under the profile recorded by its launch instead of the caller's current
-profile.
+profile. Interface 9 adds the `skills` report kind and `skills_answer`, its answer as
+one object (see Skill loads).
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

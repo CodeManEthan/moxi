@@ -1242,8 +1242,23 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 
 # --- index version 3: prompts -------------------------------------------------------------
 
+def to_version_3():
+    """Take the index back to version 3, before it kept skill loads."""
+    conn = store.connect()
+    try:
+        conn.execute("DROP VIEW claimed_loads")
+        conn.execute("DROP TABLE loads")
+        conn.execute("ALTER TABLE files DROP COLUMN loads_read")
+        conn.execute("UPDATE meta SET value = '3' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 3")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def to_version_2():
     """Take the index back to version 2, before it kept prompts."""
+    to_version_3()
     conn = store.connect()
     try:
         conn.execute("DROP TABLE prompts")
@@ -1316,11 +1331,11 @@ def test_a_version_2_index_migrates_and_reads_each_claude_file_once_more(reading
     monkeypatch.setattr(sessions, "records_since", lambda source, cursor, **kw: (
         reads.append((harness_of(source), cursor)), real(source, cursor, **kw))[1])
     result = run(readings)
-    assert result.migrated == (2, 3) and not result.rebuild
-    # the transcript from no cursor; the rollouts reused, the database from its cursor
+    assert result.migrated == (2, store.INDEX_VERSION) and not result.rebuild
+    # every source from no cursor, for its loads; the imported rollout reused
     assert sorted((harness, cursor is None) for harness, cursor in reads) == [
-        ("claude", True), ("opencode", False)]
-    assert result.reused == 2
+        ("claude", True), ("codex", True), ("opencode", True)]
+    assert result.reused == 1
     assert requests() == before[1] and marks() == before[2]
     assert [f["path"] for f in files()] == [f["path"] for f in before[0]]
     assert {row["prompts_read"] for row in files()} == {1}

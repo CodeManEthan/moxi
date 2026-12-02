@@ -23,6 +23,11 @@ tz)` that returns a `Report`:
 * `status`: the index itself, by lane: its state at the last pass, its files, excluded,
   held and duplicate counts, the held rows' reasons, the last pass and the schema
   version. It counts no tokens, so the sections below are about the others.
+* `skills`: the skill loads of the last 30 days (`moxi_usage.skills`): one row per
+  harness, skill name, folder and mechanism with its daily counts, loads, newest load and
+  main sessions; `total` holds the window's `days`, the `sessions` the rows index into,
+  `complete`, `missing` and `last_pass`. It takes only `tz`, and `skills_answer` gives
+  its answer in one object. It counts no tokens either.
 
 Beside the reports, `session_context` and `session_contexts` read how full a session's
 context was at its newest request, one session at a time, `session_resume` what a cold
@@ -84,7 +89,7 @@ if TYPE_CHECKING:
     from .models import Table
 
 KINDS = ("daily", "monthly", "sessions", "models", "projects", "session", "terms",
-         "requests", "status")
+         "requests", "status", "skills")
 HARNESSES = harnesses.SESSIONS
 
 #: The model a request names: the one asked for, else the one that answered.
@@ -1804,10 +1809,79 @@ def _status_total(rows: list[dict[str, Any]], held_rows: list[dict[str, Any]], *
     return total
 
 
+# --- skills ---------------------------------------------------------------------------
+
+def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
+                  harness: str | None = None, project: Keys = None,
+                  model: str | None = None, tz: Any = None, table: Table | None = None,
+                  work_dir: Keys = None, env: Mapping[str, str] | None = None,
+                  now: float | None = None) -> Report:
+    """The skill loads of the last 30 days to `now` (the clock when None), cut in `tz`
+    (`moxi_usage.skills`). It covers a fixed window and every harness, so it refuses the
+    filters; `table` is not used. `env` is where sessions finds each harness's retention
+    setting."""
+    import time
+
+    from . import index, skills, store
+
+    _skills_args(since, until, harness, project, model, work_dir)
+    zone = Zone(tz)
+    now = time.time() if now is None else now
+    raw = store.get_meta(conn, store.META_LAST_PASS)
+    last_pass = None if raw is None else float(raw)
+    days, rows, sessions_in = skills.count(conn, zone, now=now)
+    missing = skills.missing(conn, zone, now=now, last_pass=last_pass,
+                             loads_version=index.loads_version(), env=env)
+    _days, lo, hi = skills.window(zone, now)
+    return Report(kind="skills", rows=rows, since=lo, until=hi, tz=zone.name, total={
+        "days": [day.isoformat() for day in days], "sessions": sessions_in,
+        "loads": sum(row["loads"] for row in rows), "complete": skills.complete(missing),
+        "missing": missing, "last_pass": last_pass})
+
+
+def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
+                 model: str | None, work_dir: Keys) -> None:
+    given = [name for name, value in (("since", since), ("until", until),
+                                      ("harness", harness),
+                                      ("project", project), ("folder", work_dir),
+                                      ("model", model))
+             if value is not None]
+    if given:
+        raise ReportError("skills covers the last 30 days of every harness; it takes no "
+                          + ", ".join(given))
+
+
+def _skills_empty(tz: Any, note: str) -> Report:
+    """The `skills` report with no index to read: no rows, and `missing` naming `index`
+    with usage's note."""
+    import time
+
+    from . import skills
+
+    zone = Zone(tz)
+    days, lo, hi = skills.window(zone, time.time())
+    return Report(kind="skills", rows=[], since=lo, until=hi, tz=zone.name, total={
+        "days": [day.isoformat() for day in days], "sessions": [], "loads": 0,
+        "complete": False, "missing": [skills.entry("index", note=note)],
+        "last_pass": None})
+
+
+def skills_answer(found: Report) -> dict[str, Any]:
+    """A `skills` report as one object: `{tz, days, rows, sessions, complete, missing,
+    last_pass}`."""
+    total = found.total
+    return {"tz": found.tz, "days": list(total.get("days") or ()),
+            "rows": [dict(row) for row in found.rows],
+            "sessions": list(total.get("sessions") or ()),
+            "complete": bool(total.get("complete")),
+            "missing": list(total.get("missing") or ()),
+            "last_pass": total.get("last_pass")}
+
+
 REPORTS: dict[str, Callable[..., Report]] = {
     "daily": daily, "monthly": monthly, "sessions": sessions, "models": models_report,
     "projects": projects, "session": session, "terms": terms, "requests": requests,
-    "status": status,
+    "status": status, "skills": skills_report,
 }
 
 #: The keywords beyond the filters that some reports read: per kind, the ones it takes
@@ -1907,11 +1981,15 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
     extra = _kind_args(kind, session=session, by=by, agent=agent)
     path = store.index_path(env)
     if not path.exists():
+        missing = "there is no index yet; run `moxi usage index` to build it"
+        if kind == "skills":
+            _skills_args(since, until, harness, project, model, work_dir)
+            return replace(_skills_empty(tz, missing), index={
+                "passed": passed, "last_pass": None, "note": missing})
         empty = _empty(kind, since, until, harness, project, model, tz, session=session,
                        agent=agent, work_dir=work_dir)
         return replace(empty, index={"passed": passed, "last_pass": None,
-                                     "note": "there is no index yet; run "
-                                             "`moxi usage index` to build it"})
+                                     "note": missing})
     conn = store.connect(env=env, create=False)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -1920,12 +1998,18 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
 
             if version > store.INDEX_VERSION:
                 raise moxi.store.StoreTooNew(str(path), version, store.INDEX_VERSION)
+            behind = (f"the index is at version {version}, before this usage's "
+                      f"{store.INDEX_VERSION}; run `moxi usage index` to bring it up")
+            if kind == "skills":
+                _skills_args(since, until, harness, project, model, work_dir)
+                return replace(_skills_empty(tz, behind), index={
+                    "passed": passed, "last_pass": None, "note": behind})
             empty = _empty(kind, since, until, harness, project, model, tz,
                            version=version, session=session, agent=agent, work_dir=work_dir)
-            return replace(empty, index={
-                "passed": passed, "last_pass": None,
-                "note": f"the index is at version {version}, before this usage's "
-                        f"{store.INDEX_VERSION}; run `moxi usage index` to bring it up"})
+            return replace(empty, index={"passed": passed, "last_pass": None,
+                                         "note": behind})
+        if kind == "skills":
+            extra["env"] = env
         result = fn(conn, since=since, until=until, harness=harness, project=project,
                     model=model, tz=tz, table=table, work_dir=work_dir, **extra)
         last = store.get_meta(conn, store.META_LAST_PASS)
