@@ -238,8 +238,9 @@ def _request(args: argparse.Namespace):
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api
+    from . import api, declare_guard
 
+    declare_guard.refuse_undeclared(getattr(args, "declaration", None))
     result = api.launch(_request(args), warn=_warn)
     out = sys.stdout if result.exit_code == codes.OK else sys.stderr
     print(result.line, file=out)

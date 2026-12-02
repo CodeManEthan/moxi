@@ -109,6 +109,19 @@ class UnknownOwner(catalog.Refused):
                          "shows the seats), or --owner none when no one does")
 
 
+class Undeclared(catalog.Refused):
+    """An agent's `run`, or `queue add` of an agent job, with no `--declaration` while
+    the setting `declare_guard.enabled` is on (`declare_guard.refuse_undeclared`)."""
+
+    code = "no-declaration"
+
+    def __init__(self):
+        from . import declare_guard
+
+        super().__init__("declaration", declare_guard.REFUSAL,
+                         "moxi launcher declare --help says what each answer is")
+
+
 @dataclass(frozen=True)
 class Declared:
     """What one declaration recorded and what the step prints: the stored row, whether
@@ -255,4 +268,4 @@ def _owner_state(owner: str, api: Any) -> str | None:
 
 __all__ = ["ABSENT", "APPROVAL", "NOTE", "NO_OWNER", "OWNER_STATES", "POINTER",
            "POINTER_SHAPE", "BadKind", "BadPointer", "Declared", "NeedsApproval",
-           "UnknownOwner", "declare", "facts", "note", "owner_line", "split"]
+           "Undeclared", "UnknownOwner", "declare", "facts", "note", "owner_line", "split"]

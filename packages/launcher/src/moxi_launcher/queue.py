@@ -24,7 +24,9 @@ every setting before it writes anything:
 - the folder: one that exists (`no-cwd`);
 - who is told: where comms is installed, `--notify` or `queue.notify_default`
   (`no-notify`);
-- the declaration: one the launcher's declaration check takes;
+- the declaration: one the launcher's declaration check takes; with none, an agent job
+  an agent adds is refused while `declare_guard.enabled` is on and comms is installed
+  (`no-declaration`, `declare_guard.refuse_undeclared`); a command job takes none;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
   entry's `wall_clock_s`. A run limit the bound would cut short is refused
@@ -78,7 +80,7 @@ from typing import Any
 
 from moxi import exit as codes
 
-from . import catalog, queue_store, rotation, store
+from . import catalog, declare_guard, queue_store, rotation, store
 
 #: What one unfinished job holds: its folder's git repository, or only its folder.
 ONE_PER = ("repo", "folder")
@@ -173,6 +175,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
+        declare_guard.refuse_undeclared(asked.declaration)
         for name, flag in NOT_YET.items():
             value = getattr(asked, name)
             if value not in (None, (), [], False):

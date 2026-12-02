@@ -2,6 +2,15 @@
 
 ## 0.1.5 (unreleased)
 
+- While `declare_guard.enabled` is on, `moxi launcher run` and `moxi launcher queue add`
+  of an agent job check the declaration themselves: a process started with a harness's
+  tool mark (`CLAUDECODE`, `CODEX_THREAD_ID` and the rest) that gives no
+  `--declaration` is refused (`no-declaration`), writing nothing, however the call was
+  run. Your own terminal, command jobs and the launcher's own launches (the queue's
+  tick, relaunch, keep-warm, recycle) are never refused, and the setting no longer
+  needs turns. The turns guard lets `queue add --command` through. Library:
+  `declare_guard.refuse_undeclared`, `declare.Undeclared`.
+
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

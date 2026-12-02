@@ -37,8 +37,9 @@ GUARDS = (
         match=declare_guard.MATCH, match_flags="i", judge="moxi_launcher.declare_guard:judge",
         on_error="allow", deadline_ms=declare_guard.DEADLINE_MS,
         switch=declare_guard.SETTING,
-        doc="Refuse an agent's moxi launcher run that carries no --declaration, naming "
-            "moxi launcher declare, the step that gives one."),
+        doc="Refuse an agent's moxi launcher run, or queue add of an agent job, that "
+            "carries no --declaration, naming moxi launcher declare, the step that gives "
+            "one."),
     _turns.api.Guard(
         name=person_guard.NAME, calls=person_guard.CALLS, who="any",
         match=person_guard.MATCH, match_flags="i",

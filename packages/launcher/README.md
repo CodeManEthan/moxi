@@ -1358,18 +1358,34 @@ in the same write as the launch's row, so one declaration makes one launch; a la
 fails used its declaration too, and its retry declares again. `relaunch`, `resume`,
 `fork`, `restore` and `unpark` start no new agent and take none.
 
-**The declare guard**, `launcher.declare`, is a turns guard that asks for the mark. Before
-an agent's shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in
-a main session or a subagent), it reads the call through turns' shell reader, as the wake
-guard does, and refuses a `moxi launcher run` or `moxi launcher queue add` (or `launcher
-run` and `launcher queue add`, the shortcut) that has no `--declaration` with a value. A
-queued job's declaration is checked at add and used by its first run. The refusal names the step and the flag, so the agent can
-declare and run the launch again. `run --help` passes, and so does every other verb. Where
-comms isn't installed it lets every call through, since there a launch takes no name but a
-seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
-from the page, never meets it. It ships off; turn it on with
-`moxi config set launcher declare_guard.enabled true`, which takes effect from each
-session's next start, or name `launcher.declare` on turns' `guards.run`.
+**The declare check** refuses an agent's launch that carries no `--declaration`, writing
+nothing, with words that name the step and the flag, so the agent can declare and run the
+launch again. It ships off; turn it on with
+`moxi config set launcher declare_guard.enabled true`. Where comms isn't installed it lets
+every launch through, since there a launch takes no name but a seat's. It is made in two
+places:
+
+- **The verbs.** `moxi launcher run`, and `moxi launcher queue add` of an agent job, check
+  it themselves at each call: they refuse (`no-declaration`, exit 3) when the process
+  started with one of the harness table's tool marks in its environment (`CLAUDECODE`,
+  `CODEX_THREAD_ID` and the rest, the variables a harness sets for every command its tools
+  run), which is how an agent's call is told. So a launch an agent runs through a variable,
+  a substitution or a script file meets it as a typed one does, on every system. A launch
+  you type in your own terminal carries no mark and never meets it, nor does one you make
+  from the page. A command job (`queue add --command`) launches no agent and needs no
+  declaration; neither does `--again` of a command job. The launches the launcher makes
+  itself never meet it either: the queue's tick launching a queued job (whose declaration
+  was checked at add), `relaunch`, `resume`, `fork`, `restore`, keep-warm, a recycle and a
+  fired child. `--help` passes.
+- **The turns guard**, `launcher.declare`, where turns is installed. Before an agent's
+  shell call runs (Claude Code's `Bash` and `PowerShell` tools, Codex's `Bash`, in a main
+  session or a subagent), it reads the call through turns' shell reader, as the wake guard
+  does, and refuses a `moxi launcher run` or `moxi launcher queue add` (or `launcher run`
+  and `launcher queue add`, the shortcut) that has no `--declaration` with a value, so the
+  call never starts. `--help` passes, and so does `queue add --command`. What the reader
+  can't see (a launch inside a script file, a command word held in a variable) goes on to
+  the verbs, which refuse it there. The guard takes the setting from each session's next
+  start, or from turns' `guards.run` naming `launcher.declare`.
 
 ## The run queue
 
@@ -1401,7 +1417,7 @@ settings, each a flag of `queue add`:
 | `--keep-open` | off | a slot run stays open after its first turn; refused for now (`not-yet`) |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list |
-| `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+| `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run; an agent adding an agent job needs one while `declare_guard.enabled` is on (see "Declaring a launch") |
 
 ### Command jobs
 
@@ -2229,8 +2245,8 @@ Set with `moxi config set launcher <key> <value>`:
 - `declare.new_name` (`note`): what `moxi launcher declare` does with a name no launch
   has used: `note` gives the mark with a note, `approval` asks for `--approved` (see
   "Declaring a launch").
-- `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
-  launch").
+- `declare_guard.enabled` (off): whether the declare check runs, in `run` and `queue
+  add` and in the turns guard (see "Declaring a launch").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").

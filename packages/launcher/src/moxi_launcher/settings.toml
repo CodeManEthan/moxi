@@ -290,13 +290,12 @@ group = "Declare"
 [declare_guard.enabled]
 type = "bool"
 default = false
-doc = "Run the declare guard: refuse an agent's moxi launcher run that carries no --declaration, and name moxi launcher declare, the step that gives one. Read at each session's start. Where comms is not installed it lets every launch through."
+doc = "Refuse an agent's moxi launcher run, and moxi launcher queue add of an agent job, that carries no --declaration, and name moxi launcher declare, the step that gives one. The two verbs check it themselves at each call, however the agent ran them (a process started with a harness's tool mark, such as CLAUDECODE, is an agent's); where turns is installed its guard refuses the call before it runs too, read at each session's start. A command job, your own terminal, and a launch the launcher makes itself (the queue's tick, a relaunch, keep-warm, a recycle) are never refused. Where comms is not installed it lets every launch through."
 read = "use"
-needs = "turns"
 label = "Declare guard"
 line = "Refuses an agent's launch that has no --declaration, and names the step that gives one."
 group = "Declare"
-hurts = { when = "on", says = "turns this guard on", confirm = "From each session's next start, an agent's moxi launcher run without --declaration is refused, naming moxi launcher declare." }
+hurts = { when = "on", says = "turns this check on", confirm = "From now, an agent's moxi launcher run or queue add of an agent job without --declaration is refused, naming moxi launcher declare." }
 
 [queue.enabled]
 type = "bool"
