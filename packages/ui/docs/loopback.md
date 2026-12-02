@@ -225,7 +225,8 @@ Route("/api/uploads/file", "upload", "moxi_usage.pagehandlers:take_file",
   and the checked query. The file is the handler's from then on: it moves or removes it.
 - Nothing is left behind: a body refused with 413, a client that goes away mid-body, a
   body that ends short of its `Content-Length` (400) and a handler that raises each have
-  their file removed before the answer.
+  their file removed before the answer; a handler cancelled when the server stops has its
+  file removed too.
 - An upload route takes no `body` fields and no `body_cap`, is never confirmed, never
   streams, and has its gates as an act's: the shell needs your sign-in and its key.
 - The gateway never reaches an upload route: `Page` refuses one with `gateway=True`, with

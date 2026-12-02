@@ -165,7 +165,7 @@ class Upload:
     folder holding the whole body, and `size_bytes`, its length.
 
     The file is the handler's from the call on: it moves or removes it. Only when the
-    handler raises does the base remove it.
+    handler raises or is cancelled does the base remove it.
     """
 
     path: Path
@@ -898,7 +898,8 @@ class PageApp:
         try:
             try:
                 result = await self._run(self._handlers[route.path], call)
-            except Exception:
+            except BaseException:
+                # Cancellation too: a handler cut short (the server stopping) keeps no file.
                 if upload is not None:
                     self._remove(upload.path)
                 raise

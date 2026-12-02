@@ -284,6 +284,32 @@ def test_a_handler_that_raises_has_its_file_removed(how, status):
     assert files_in(incoming_dir()) == []
 
 
+async def held(call):
+    """An async upload handler that waits until it is cancelled."""
+    SEEN.append({"upload": call.upload})
+    await asyncio.Event().wait()
+
+
+def test_an_async_handler_cancelled_mid_call_has_its_file_removed():
+    page = Page(routes=(Route("/api/upload", "upload", f"{__name__}:held",
+                              upload_cap_bytes=1024, upload_dir="incoming",
+                              returns={"size_bytes": Out("int")}),))
+
+    async def go():
+        sc = scope("POST", "/api/upload", headers=[*OCTET, (b"content-length", b"6")])
+        task = asyncio.create_task(drive(served_app(page), sc, b"doomed"))
+        while not SEEN:
+            await asyncio.sleep(0.01)
+        assert SEEN[0]["upload"].path.exists()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(asyncio.wait_for(go(), 10))
+    assert not SEEN[0]["upload"].path.exists()
+    assert files_in(incoming_dir()) == []
+
+
 def test_an_upload_of_the_wrong_content_type_never_reaches_the_upload_dir():
     answer = send(b"x", headers=[(b"content-type", b"application/json")])
     assert answer.status == 403
