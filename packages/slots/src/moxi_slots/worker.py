@@ -1,0 +1,989 @@
+"""The native Windows run worker (`moxi-slots-run`), job worker (`--job`), and
+WezTerm backend runtime operations (start, respawn, wait, jobs, screen answers, use).
+
+`moxi-slots-run` runs inside a slot's run tab (or a job's tab in `moxi-jobs`) and serves
+one random endpoint through `moxi.ipc.address("slots", <endpoint>)`. It accepts a launch
+only when the registry row's slot/job, server id and run token match, resolves `argv[0]`
+against the launch's cwd and environment, enforces the batch-file rule (`batch-argv`),
+applies the Windows terminal-names rule, and spawns one child at a time under
+`moxi.proc.spawn(..., lifeline="watch")`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+from moxi import aio, exit as codes, ipc, log, paths, proc
+
+from . import answer, launch, places, registry, runs, settings, slots, trampoline, watcher, wezterm
+from .errors import Refused, RegistryError, TmuxError, TryAgain, UsageError
+from .model import (ENDED, FAILED, FREE, MISSING, STARTED, UNCONFIRMED, Ended, Job, Last,
+                    PaneUse, Placed, RunEnd)
+from .registry import BackendRow, JobRecord, ProcRef, Row as SlotRow
+
+#: Windows batch file endings run through `cmd.exe`, equal to
+#: `moxi_launcher.targets.BATCH_ENDINGS`.
+BATCH_ENDINGS = (".cmd", ".bat")
+#: Characters whose `cmd.exe` meaning breaks batch argv preservation, equal to
+#: `moxi_launcher.tick.BATCH_ARGV_SPECIAL`.
+BATCH_ARGV_SPECIAL = frozenset('&|<>^%!"()\r\n')
+#: Seconds `start_run` / `respawn_run` / `run_job` wait for a worker launch verdict.
+LAUNCH_BOUND_S = 5.0
+#: Seconds waited for a newly spawned worker tab to register its IPC endpoint.
+WORKER_READY_S = 10.0
+#: ANSI/control sequences sent through `wezterm cli send-text --no-paste` for `answer.KEYS`.
+KEY_SEQUENCES = {"Enter": "\r", "Up": "\x1b[A", "Down": "\x1b[B"}
+
+
+def _has_dir_part(program: str) -> bool:
+    return "/" in program or "\\" in program or bool(os.path.dirname(program))
+
+
+def resolve_command(argv0: str, cwd: str, env: Mapping[str, str]) -> str | None:
+    """Resolve `argv0` against the launch's `cwd` and `env`, never the worker's cwd.
+
+    A relative path with a folder part is joined to `cwd` before `moxi.paths.which`
+    checks it with `env`'s `PATHEXT`. A bare name is looked up on `env`'s `PATH` only.
+    """
+    if not argv0:
+        return None
+    if _has_dir_part(argv0):
+        candidate = argv0 if settings._is_abs_path(argv0) else os.path.join(cwd, argv0)
+        return paths.which(candidate, env)
+    return paths.which(argv0, env)
+
+
+def check_batch_argv(program: str, argv: Sequence[str]) -> tuple[bool, str]:
+    """Check the batch-file rule for resolved `program` and `argv`.
+
+    Returns `(True, "")` when safe, or `(False, words)` when `program` ends in
+    `BATCH_ENDINGS` and any argument in `argv[1:]` holds a character of
+    `BATCH_ARGV_SPECIAL`.
+    """
+    if program.lower().endswith(BATCH_ENDINGS) and any(
+            BATCH_ARGV_SPECIAL.intersection(word) for word in argv[1:]):
+        return False, (
+            f"{program} can't take these words through a batch file safely; "
+            "run an .exe, or pass the words another way"
+        )
+    return True, ""
+
+
+def flush_console_input() -> None:
+    """Discard any unread console input events before starting the next child on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        std_input_handle = -10
+        handle = ctypes.windll.kernel32.GetStdHandle(std_input_handle)
+        if handle and handle != -1:
+            ctypes.windll.kernel32.FlushConsoleInputBuffer(handle)
+    except Exception:  # noqa: BLE001 -- best-effort console flush
+        pass
+
+
+def _watcher_call(method: str, params: dict[str, object], *,
+                  timeout_s: float = wezterm.CLI_TIMEOUT_S) -> dict | None:
+    try:
+        addr = ipc.address(places.MODULE, wezterm.WATCHER_ENDPOINT)
+        with ipc.connect(addr, timeout_s=timeout_s) as client:
+            ans = client.call(method, params, timeout_s=timeout_s)
+            return ans if isinstance(ans, dict) else None
+    except (ipc.IpcError, OSError, ValueError):
+        return None
+
+
+def _worker_call(endpoint: str, method: str, params: dict[str, object], *,
+                 timeout_s: float = LAUNCH_BOUND_S) -> dict:
+    addr = ipc.address(places.MODULE, endpoint)
+    with ipc.connect(addr, timeout_s=timeout_s) as client:
+        ans = client.call(method, params, timeout_s=timeout_s)
+        if not isinstance(ans, dict):
+            raise TmuxError(f"run worker at {endpoint} returned malformed answer")
+        return ans
+
+
+def _worker_ping(endpoint: str, *, timeout_s: float = 1.0) -> dict | None:
+    try:
+        return _worker_call(endpoint, "ping", {}, timeout_s=timeout_s)
+    except (ipc.IpcError, OSError, ValueError, TmuxError):
+        return None
+
+
+def _proc_alive(ref: ProcRef | None) -> bool:
+    if ref is None:
+        return False
+    return proc.alive(proc.ProcId(ref.pid, ref.started))
+
+
+def _worker_script() -> str:
+    try:
+        return str(paths.script(wezterm.RUN_SCRIPT))
+    except FileNotFoundError as exc:
+        raise TmuxError(f"{exc}; reinstall slots (`{settings.REINSTALL}`)") from None
+
+
+# -- run worker process (`moxi-slots-run`) -----------------------------------------------
+
+class RunWorker:
+    """In-tab IPC worker that launches one child at a time under a core watch lifeline."""
+
+    def __init__(self, *, endpoint: str, server_id: str, slot: int | None = None,
+                 job_name: str | None = None, pane_id: str | None = None,
+                 pane_env: Mapping[str, str] | None = None,
+                 watcher_call_fn: Callable[[str, dict[str, object]], dict | None] | None = None,
+                 spawn_fn: Callable[..., subprocess.Popen] | None = None,
+                 kill_pane_fn: Callable[[str], None] | None = None):
+        if (slot is None) == (job_name is None):
+            raise ValueError("RunWorker requires exactly one of slot or job_name")
+        self.endpoint = endpoint
+        self.server_id = server_id
+        self.slot = slot
+        self.job_name = job_name
+        self.pane_id = pane_id or os.environ.get("WEZTERM_PANE") or None
+        self.pane_env = dict(os.environ if pane_env is None else pane_env)
+        self._watcher_call = (
+            (lambda m, p: _watcher_call(m, p)) if watcher_call_fn is None else watcher_call_fn
+        )
+        self._spawn = (
+            (lambda argv, cwd, env: proc.spawn(argv, lifeline="watch", cwd=cwd, env=env))
+            if spawn_fn is None else spawn_fn
+        )
+        self._kill_pane = (
+            (lambda pid: wezterm.cli("kill-pane", "--pane-id", pid, check=False))
+            if kill_pane_fn is None else kill_pane_fn
+        )
+        self._lock = threading.Lock()
+        self._active_child: subprocess.Popen | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._wait_threads: list[threading.Thread] = []
+
+    def is_job(self) -> bool:
+        return self.job_name is not None
+
+    def child_running(self) -> bool:
+        with self._lock:
+            return self._active_child is not None and self._active_child.poll() is None
+
+    def register_with_watcher(self) -> bool:
+        if self.slot is None:
+            return True
+        ident = proc.identity(os.getpid())
+        started = ident.started if ident is not None else time.time()
+        ans = self._watcher_call("register_worker", {
+            "slot": self.slot,
+            "endpoint": self.endpoint,
+            "pane_id": self.pane_id,
+            "pid": os.getpid(),
+            "started": started,
+        })
+        return bool(ans and ans.get("ok"))
+
+    def _signal_stop(self) -> None:
+        if self._loop is not None and self._stop_event is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._stop_event.set)
+            except RuntimeError:
+                pass
+
+    def _verify_request(self, data: dict) -> tuple[str, list[str], dict[str, str], str]:
+        req_server = data.get("server")
+        token = data.get("token")
+        argv = data.get("argv")
+        env = data.get("env")
+        cwd = data.get("cwd")
+        if req_server != self.server_id or not isinstance(token, str) or not token:
+            raise ipc.RpcError(-32010, "launch server or token rejected")
+        if (not isinstance(argv, list) or not argv
+                or not all(isinstance(a, str) for a in argv)
+                or not isinstance(env, dict)
+                or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())
+                or not isinstance(cwd, str) or not cwd):
+            raise ipc.RpcError(-32602, "invalid launch payload")
+
+        try:
+            reg = registry.read()
+        except RegistryError as exc:
+            raise ipc.RpcError(-32011, f"registry unreadable: {exc}") from None
+
+        if self.slot is not None:
+            if data.get("slot") != self.slot:
+                raise ipc.RpcError(-32010, "launch slot mismatch")
+            row = reg.rows.get(self.slot)
+            if (row is None or row.last is None or row.last.run != token
+                    or row.last.server != self.server_id):
+                raise ipc.RpcError(-32010, "launch token does not match registry row")
+        else:
+            assert self.job_name is not None
+            if data.get("job") != self.job_name:
+                raise ipc.RpcError(-32010, "launch job mismatch")
+            jrec = reg.jobs.get(self.job_name)
+            if (jrec is None or jrec.worker_token != token
+                    or jrec.server != self.server_id):
+                raise ipc.RpcError(-32010, "job token does not match registry record")
+        return token, argv, env, cwd
+
+    def _finish_job_record(self, token: str) -> None:
+        assert self.job_name is not None
+        try:
+            with registry.locked(timeout=5.0):
+                reg = registry.read()
+                jrec = reg.jobs.get(self.job_name)
+                if jrec is not None and jrec.worker_token == token:
+                    del reg.jobs[self.job_name]
+                    registry.write(reg)
+        except Exception:  # noqa: BLE001 -- best-effort cleanup on job end
+            pass
+
+    def _record_slot_end(self, token: str, status: int | None) -> None:
+        assert self.slot is not None
+        try:
+            runs.write_ended(self.slot, token, status, None, time.time())
+        except Exception as exc:  # noqa: BLE001 -- logged for doctor; never stops watcher report
+            watcher.log_hook_failure(self.slot, token, "write", f"{type(exc).__name__}: {exc}")
+
+    def _wait_slot_child(self, child: subprocess.Popen, token: str) -> None:
+        assert self.slot is not None
+        try:
+            code = _wait_ignoring_interrupt(child)
+        finally:
+            _close_lifeline(child)
+            with self._lock:
+                if self._active_child is child:
+                    self._active_child = None
+        self._record_slot_end(token, code)
+        self._watcher_call("report_end", {
+            "slot": self.slot, "token": token, "status": code, "reason": "child-exit",
+        })
+
+    def _wait_job_child(self, child: subprocess.Popen, token: str) -> None:
+        try:
+            _wait_ignoring_interrupt(child)
+        finally:
+            _close_lifeline(child)
+            with self._lock:
+                if self._active_child is child:
+                    self._active_child = None
+        self._finish_job_record(token)
+        if self.pane_id:
+            try:
+                self._kill_pane(self.pane_id)
+            except Exception:  # noqa: BLE001 -- best-effort tab cleanup
+                pass
+        self._signal_stop()
+
+    def _handle_launch_sync(self, data: dict) -> dict[str, object]:
+        token, argv, launch_env, cwd = self._verify_request(data)
+        with self._lock:
+            if self._active_child is not None and self._active_child.poll() is None:
+                return {"status": "refused", "reason": "live-pane",
+                        "words": "a child is still running in this worker"}
+
+        resolved = resolve_command(argv[0], cwd, launch_env)
+        if resolved is not None:
+            safe, why = check_batch_argv(resolved, argv)
+            if not safe:
+                if self.is_job():
+                    self._finish_job_record(token)
+                    self._signal_stop()
+                return {"status": "refused", "reason": "batch-argv", "words": why}
+
+        # Register the run token with the watcher before starting (or failing lookup),
+        # so the watcher settles any prior run first.
+        if self.slot is not None:
+            self._watcher_call("register_run", {"slot": self.slot, "token": token})
+
+        if resolved is None:
+            line = f"failed: command not found: {argv[0]}"
+            if self.slot is not None:
+                self._record_slot_end(token, None)
+                self._watcher_call("report_end", {
+                    "slot": self.slot, "token": token, "reason": "lookup-failed",
+                })
+            else:
+                self._finish_job_record(token)
+                self._signal_stop()
+            return {"status": "failed", "line": line}
+
+        flush_console_input()
+        child_env = trampoline.windows_child_env(launch_env, self.pane_env)
+        try:
+            child = self._spawn([resolved, *argv[1:]], cwd, child_env)
+        except OSError as exc:
+            line = f"failed: {exc}"
+            if self.slot is not None:
+                self._record_slot_end(token, None)
+                self._watcher_call("report_end", {
+                    "slot": self.slot, "token": token, "reason": "spawn-failed",
+                })
+            else:
+                self._finish_job_record(token)
+                self._signal_stop()
+            return {"status": "failed", "line": line}
+
+        with self._lock:
+            self._active_child = child
+        ident = proc.identity(child.pid)
+        started = ident.started if ident is not None else time.time()
+
+        if self.slot is not None:
+            self._watcher_call("register_child", {
+                "slot": self.slot, "token": token, "pid": child.pid, "started": started,
+            })
+            thread = threading.Thread(
+                target=self._wait_slot_child, args=(child, token),
+                name=f"moxi-slots-wait-{self.slot}", daemon=True)
+        else:
+            thread = threading.Thread(
+                target=self._wait_job_child, args=(child, token),
+                name=f"moxi-slots-job-{self.job_name}", daemon=True)
+        self._wait_threads.append(thread)
+        thread.start()
+        return {"status": "started", "pid": child.pid, "started": started, "line": "exec"}
+
+    async def handle(self, conn: ipc.Connection, method: str, params: object) -> object:
+        del conn
+        data = params if isinstance(params, dict) else {}
+        if method == "ping":
+            ident = proc.identity(os.getpid())
+            return {
+                "ok": True,
+                "pid": os.getpid(),
+                "started": ident.started if ident is not None else time.time(),
+                "slot": self.slot,
+                "job": self.job_name,
+                "pane_id": self.pane_id,
+                "busy": self.child_running(),
+            }
+        if method == "launch":
+            return await asyncio.to_thread(self._handle_launch_sync, data)
+        if method == "stop":
+            self._signal_stop()
+            return {"ok": True}
+        raise ipc.RpcError(-32601, f"unknown method {method!r}")
+
+    async def serve(self, *, address: str | None = None,
+                    stop_event: asyncio.Event | None = None) -> int:
+        self._loop = asyncio.get_running_loop()
+        self._stop_event = asyncio.Event() if stop_event is None else stop_event
+        addr = ipc.address(places.MODULE, self.endpoint) if address is None else address
+        async with await ipc.serve(addr, self.handle):
+            if self.slot is not None:
+                await asyncio.to_thread(self.register_with_watcher)
+            await self._stop_event.wait()
+        return codes.OK
+
+
+def _wait_ignoring_interrupt(child: subprocess.Popen) -> int:
+    while True:
+        try:
+            return int(child.wait())
+        except KeyboardInterrupt:
+            continue
+
+
+def _close_lifeline(child: subprocess.Popen) -> None:
+    lifeline = getattr(child, "lifeline", None)
+    if lifeline is not None:
+        try:
+            lifeline.close()
+        except OSError:
+            pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`moxi-slots-run`: run-tab or one-shot job worker on native Windows."""
+    parser = argparse.ArgumentParser(prog=wezterm.RUN_SCRIPT)
+    parser.add_argument("--slot", type=int, default=None)
+    parser.add_argument("--job", type=str, default=None)
+    parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--server", required=True)
+    parser.add_argument("--pane-id", default=None)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    logger = log.setup(places.MODULE, "info")
+    if (args.slot is None) == (args.job is None):
+        logger.error("give either --slot or --job")
+        return codes.USAGE
+    worker = RunWorker(endpoint=args.endpoint, server_id=args.server,
+                       slot=args.slot, job_name=args.job, pane_id=args.pane_id)
+    while True:
+        try:
+            return aio.run(lambda: worker.serve(), workers=2)
+        except KeyboardInterrupt:
+            if worker.child_running():
+                continue
+            return codes.OK
+
+
+# -- backend runtime calls (start, respawn, wait, jobs, answers, pane_use) ---------------
+
+@dataclass(frozen=True)
+class _SpawnedWorker:
+    tab_id: str
+    pane_id: str
+    endpoint: str
+    worker_proc: ProcRef
+
+
+def _spawn_slot_worker(number: int, home_pane_id: str, server_id: str) -> _SpawnedWorker:
+    endpoint = f"run-{number}-{secrets.token_hex(6)}"
+    script = _worker_script()
+    spawned = wezterm.cli(
+        "spawn", "--pane-id", home_pane_id, "--",
+        script, "--slot", str(number), "--endpoint", endpoint, "--server", server_id,
+    )
+    pane_id = spawned.out.strip().splitlines()[-1].strip() if spawned.out.strip() else ""
+    if not pane_id:
+        raise TmuxError(f"wezterm cli spawn gave no pane id for slot {number}'s run worker")
+    ready = _watcher_call("wait_worker", {
+        "slot": number, "endpoint": endpoint, "timeout_s": WORKER_READY_S,
+    }, timeout_s=WORKER_READY_S + 2.0)
+    if not ready or not ready.get("ready"):
+        wezterm.cli("kill-pane", "--pane-id", pane_id, check=False)
+        raise TryAgain(f"slot {number}'s run worker did not register within {WORKER_READY_S:g} s")
+    listed = wezterm.parse_panes(wezterm.cli("list", "--format", "json").out)
+    pane = next((p for p in listed if p.pane_id == pane_id), None)
+    tab_id = pane.tab_id if pane is not None else pane_id
+    return _SpawnedWorker(
+        tab_id=tab_id,
+        pane_id=pane_id,
+        endpoint=endpoint,
+        worker_proc=ProcRef(int(ready["pid"]), float(ready["started"])),
+    )
+
+
+def _find_home_pane(number: int, be: BackendRow | None) -> str:
+    ws = wezterm.workspace_name(number)
+    listed = wezterm.parse_panes(wezterm.cli("list", "--format", "json").out)
+    hint = be.home_pane_id if be is not None else None
+    if hint is not None:
+        found = next((p for p in listed if p.workspace == ws and p.pane_id == hint), None)
+        if found is not None:
+            return found.pane_id
+    found = next((p for p in listed if p.workspace == ws and p.tab_title == wezterm.HOME_TITLE),
+                 None)
+    if found is None:
+        found = next((p for p in listed if p.workspace == ws), None)
+    if found is None:
+        raise Refused("missing", f"slot {number} has no live workspace; `moxi slots create "
+                                 f"{number}` makes it again")
+    return found.pane_id
+
+
+def _worker_is_usable(be: BackendRow | None, server_id: str) -> bool:
+    if (be is None or be.server != server_id or not be.worker_endpoint
+            or not be.run_pane_id or not _proc_alive(be.worker_proc)):
+        return False
+    pong = _worker_ping(be.worker_endpoint, timeout_s=1.0)
+    return bool(pong and pong.get("ok") and not pong.get("busy"))
+
+
+def _place_wezterm(backend_obj: wezterm.WezTermBackend, number: int, *,
+                   argv: list[str], env: dict[str, str], cwd: str, label: str,
+                   meta: dict | None, hold: str | None, status_trusted: bool,
+                   made_new: bool, respawn_only: bool) -> Placed:
+    del backend_obj
+    srv = wezterm.live_server()
+    if srv is None or srv.server_id is None:
+        raise TryAgain("no slots WezTerm server answers; start `moxi-slots-server`")
+    server_id = srv.server_id
+
+    # Check if we need a fresh run-worker tab before updating the row's launch token.
+    reg_pre = registry.read()
+    row_pre = reg_pre.rows[number]
+    be_pre = row_pre.backend
+    reuse = _worker_is_usable(be_pre, server_id)
+    old_run_pane: str | None = None
+    spawned_worker: _SpawnedWorker | None = None
+    if not reuse:
+        if be_pre is not None and be_pre.server == server_id and be_pre.run_pane_id:
+            old_run_pane = be_pre.run_pane_id
+        home_pane_id = _find_home_pane(number, be_pre)
+        spawned_worker = _spawn_slot_worker(number, home_pane_id, server_id)
+
+    token = runs.new_token()
+    with registry.locked():
+        reg = registry.read()
+        row = reg.rows.get(number)
+        if row is None or row.backend is None or row.backend.server != server_id:
+            raise Refused("missing", f"slot {number} has no live workspace")
+        prev_last = row.last
+        prev_hold = row.hold
+        if respawn_only and (row.last is None or row.last.server != server_id):
+            raise Refused("missing", f"slot {number} has no run pane to reuse; `start` places "
+                                     "a launch there")
+        be = row.backend
+        if spawned_worker is not None:
+            be.run_tab_id = spawned_worker.tab_id
+            be.run_pane_id = spawned_worker.pane_id
+            be.worker_endpoint = spawned_worker.endpoint
+            be.worker_proc = spawned_worker.worker_proc
+        assert be.worker_endpoint is not None and be.run_pane_id is not None
+        endpoint = be.worker_endpoint
+        run_pane_id = be.run_pane_id
+        run_tab_id = be.run_tab_id or run_pane_id
+        be.worker_token = token
+        be.child_proc = None
+        be.exec_outcome = None
+        be.exec_line = None
+        row.last = Last(time.time(), label, meta, run=token, server=server_id,
+                        status_trusted=status_trusted)
+        if hold is not None and row.hold is not None and row.hold.holder == hold:
+            row.hold = None
+        registry.write(reg)
+
+    # Send launch to the worker outside the module lock.
+    try:
+        ans = _worker_call(endpoint, "launch", {
+            "slot": number,
+            "server": server_id,
+            "token": token,
+            "argv": argv,
+            "env": env,
+            "cwd": cwd,
+            "label": label,
+        }, timeout_s=LAUNCH_BOUND_S)
+    except ipc.Timeout:
+        return Placed(number, run_pane_id, run_tab_id, UNCONFIRMED, "unconfirmed",
+                      None, made_new=made_new)
+    except (ipc.IpcError, OSError, TmuxError) as exc:
+        return Placed(number, run_pane_id, run_tab_id, FAILED, f"failed: {exc}",
+                      None, made_new=made_new)
+
+    status = ans.get("status")
+    if status == "refused":
+        reason = str(ans.get("reason") or "batch-argv")
+        words = str(ans.get("words") or "launch refused")
+        with registry.locked():
+            reg = registry.read()
+            row = reg.rows.get(number)
+            if row is not None and row.last is not None and row.last.run == token:
+                row.last = prev_last
+                row.hold = prev_hold
+                if row.backend is not None:
+                    row.backend.worker_token = prev_last.run if prev_last else None
+                registry.write(reg)
+        raise Refused(reason, words)
+
+    if status == "started":
+        child_ref = ProcRef(int(ans["pid"]), float(ans["started"]))
+        with registry.locked():
+            reg = registry.read()
+            row = reg.rows.get(number)
+            if (row is not None and row.last is not None and row.last.run == token
+                    and row.backend is not None):
+                row.backend.child_proc = child_ref
+                row.backend.exec_outcome = STARTED
+                row.backend.exec_line = str(ans.get("line") or "exec")
+                registry.write(reg)
+        wezterm.cli("set-tab-title", "--pane-id", run_pane_id, label, check=False)
+        wezterm.cli("activate-pane", "--pane-id", run_pane_id, check=False)
+        if old_run_pane and old_run_pane != run_pane_id:
+            wezterm.cli("kill-pane", "--pane-id", old_run_pane, check=False)
+        return Placed(number, run_pane_id, run_tab_id, STARTED,
+                      str(ans.get("line") or "exec"), None, made_new=made_new)
+
+    line = str(ans.get("line") or "failed")
+    with registry.locked():
+        reg = registry.read()
+        row = reg.rows.get(number)
+        if (row is not None and row.last is not None and row.last.run == token
+                and row.backend is not None):
+            row.backend.exec_outcome = FAILED
+            row.backend.exec_line = line
+            registry.write(reg)
+    if old_run_pane and old_run_pane != run_pane_id:
+        wezterm.cli("kill-pane", "--pane-id", old_run_pane, check=False)
+    return Placed(number, run_pane_id, run_tab_id, FAILED, line, None, made_new=made_new)
+
+
+def start_run(backend_obj: wezterm.WezTermBackend, slot: int | str | None,
+              argv: list[str], *, env: dict[str, str], cwd: str, label: str,
+              meta: dict | None, hold: str | None, create: bool,
+              status_trusted: bool) -> Placed:
+    backend_obj.ensure()
+    made_new = False
+    with registry.locked():
+        reg = registry.read()
+        listing = backend_obj.snapshot(reg)
+        if slot is None:
+            found = next((s for s in listing.slots
+                          if launch._takes(s, hold, create=create)), None)
+            if found is not None and found.state == MISSING:
+                number = found.number
+                backend_obj.create_slot(number, reg)
+                reg.rows[number].created = time.time()
+                registry.write(reg)
+            elif found is not None:
+                number = found.number
+            elif create:
+                slots.refuse_past_cap(reg, 1, launch=True)
+                number = slots._lowest_free(reg, listing)
+                if number is None:
+                    raise Refused("no-free-slot",
+                                  "every number from 1 to 999 is a slot and none takes a "
+                                  "launch")
+                reg.rows[number] = SlotRow(time.time())
+                try:
+                    backend_obj.create_slot(number, reg)
+                except BaseException:
+                    reg.rows.pop(number, None)
+                    raise
+                registry.write(reg)
+                made_new = True
+            else:
+                raise Refused("no-free-slot",
+                              "no slot is free; `moxi slots create` makes one, or start "
+                              "with create=True")
+        else:
+            number = slots.resolve(slot, reg)
+            found = launch._registered(listing.find(number), number, reg)
+            launch._taken(found, number, hold, occupied="occupied")
+
+    return _place_wezterm(
+        backend_obj, number, argv=argv, env=env, cwd=cwd, label=label, meta=meta,
+        hold=hold, status_trusted=status_trusted, made_new=made_new, respawn_only=False)
+
+
+def respawn_run(backend_obj: wezterm.WezTermBackend, slot: int | str,
+                argv: list[str], *, env: dict[str, str], cwd: str, label: str,
+                meta: dict | None, hold: str | None, status_trusted: bool) -> Placed:
+    backend_obj.ensure()
+    with registry.locked():
+        reg = registry.read()
+        listing = backend_obj.snapshot(reg)
+        number = slots.resolve(slot, reg)
+        found = launch._registered(listing.find(number), number, reg)
+        launch._taken(found, number, hold, occupied="live-pane")
+        if found.state != ENDED:
+            raise Refused("missing", f"slot {number} has no run pane to reuse; `start` "
+                                     "places a launch there")
+    return _place_wezterm(
+        backend_obj, number, argv=argv, env=env, cwd=cwd, label=label, meta=meta,
+        hold=hold, status_trusted=status_trusted, made_new=False, respawn_only=True)
+
+
+def wait_ended(number: int, *, pane_id: str, timeout_s: float) -> Ended:
+    """Wait for slot `number`'s run in `pane_id` to end; deciding read is the registry."""
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    srv = wezterm.live_server()
+    if srv is None or srv.server_id is None:
+        return Ended(number, pane_id, ended=True, dead_status=None, gone=True)
+    server_id = srv.server_id
+
+    reg = registry.read()
+    row = reg.rows.get(number)
+    if (row is None or row.backend is None or row.backend.server != server_id
+            or row.backend.run_pane_id != pane_id or row.last is None
+            or row.last.server != server_id or row.last.run is None):
+        return Ended(number, pane_id, ended=True, dead_status=None, gone=True)
+    token = row.last.run
+
+    while True:
+        reg = registry.read()
+        row = reg.rows.get(number)
+        if (row is None or row.backend is None or row.backend.server != server_id
+                or row.last is None or row.last.run != token):
+            return Ended(number, pane_id, ended=True, dead_status=None, gone=True)
+        if row.last.ended is not None:
+            dead_status = row.last.ended.status if row.last.status_trusted else None
+            return Ended(number, pane_id, ended=True, dead_status=dead_status)
+        if not _proc_alive(row.backend.worker_proc):
+            return Ended(number, pane_id, ended=True, dead_status=None, gone=True)
+        if row.backend.child_proc is not None and not _proc_alive(row.backend.child_proc):
+            # Give the worker a brief moment to write its trusted RunEnd.
+            time.sleep(0.05)
+            reg2 = registry.read()
+            row2 = reg2.rows.get(number)
+            if (row2 is not None and row2.last is not None and row2.last.run == token
+                    and row2.last.ended is not None):
+                dead_status = row2.last.ended.status if row2.last.status_trusted else None
+                return Ended(number, pane_id, ended=True, dead_status=dead_status)
+            return Ended(number, pane_id, ended=True, dead_status=None)
+
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return Ended(number, pane_id, ended=False)
+        slice_s = min(1.0, left)
+        ans = _watcher_call("wait_ended", {
+            "slot": number, "token": token, "timeout_s": slice_s,
+        }, timeout_s=slice_s + 1.0)
+        if ans is None:
+            if wezterm.live_server(timeout_s=0.5) is None:
+                return Ended(number, pane_id, ended=True, dead_status=None, gone=True)
+            time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+
+
+# -- jobs on WezTerm ---------------------------------------------------------------------
+
+def _clean_jobs_locked(reg: registry.Registry, server_id: str | None) -> tuple[bool, list[Job]]:
+    """Drop old-server and held job records from `reg` (removing held tabs on the current
+    server) and return `(changed, running_jobs)`."""
+    changed = False
+    running: list[Job] = []
+    live_panes: dict[str, wezterm.WezPane] | None = None
+
+    for name in list(reg.jobs):
+        rec = reg.jobs[name]
+        if server_id is None or rec.server != server_id:
+            del reg.jobs[name]
+            changed = True
+            continue
+        worker_up = _proc_alive(rec.worker_proc)
+        child_up = _proc_alive(rec.child_proc)
+        if not worker_up:
+            if rec.pane_id:
+                if live_panes is None:
+                    try:
+                        live_panes = {p.pane_id: p for p in wezterm.parse_panes(
+                            wezterm.cli("list", "--format", "json").out)}
+                    except (TryAgain, TmuxError):
+                        live_panes = {}
+                if rec.pane_id in live_panes:
+                    wezterm.cli("kill-pane", "--pane-id", rec.pane_id, check=False)
+            del reg.jobs[name]
+            changed = True
+            continue
+        if child_up and rec.child_proc is not None:
+            running.append(Job(name, rec.tab_id or "", rec.pane_id or "", running=True,
+                               pane_pid=rec.child_proc.pid))
+    return changed, running
+
+
+def list_jobs() -> list[Job]:
+    """Every running WezTerm job in `moxi-jobs`, cleaning up held/stale job records."""
+    srv = wezterm.live_server()
+    server_id = srv.server_id if srv is not None else None
+    reg = registry.read()
+    if not reg.jobs:
+        return []
+    with registry.locked():
+        reg = registry.read()
+        changed, running = _clean_jobs_locked(reg, server_id)
+        if changed:
+            registry.write(reg)
+    return running
+
+
+def _wait_job_worker_ping(endpoint: str, timeout_s: float) -> dict | None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        pong = _worker_ping(endpoint, timeout_s=0.5)
+        if pong is not None and pong.get("ok"):
+            return pong
+        time.sleep(0.05)
+    return None
+
+
+def run_job(name: str, argv: list[str], *, env: dict[str, str], cwd: str) -> Job:
+    """Run detached job `name` in a one-shot job worker tab in `moxi-jobs`."""
+    watcher.ensure()
+    srv = wezterm.live_server()
+    if srv is None or srv.server_id is None:
+        raise TryAgain("no slots WezTerm server answers; start `moxi-slots-server`")
+    server_id = srv.server_id
+    script = _worker_script()
+
+    with registry.locked():
+        reg = registry.read()
+        changed, running = _clean_jobs_locked(reg, server_id)
+        live = next((j for j in running if j.name == name), None)
+        if live is not None:
+            if changed:
+                registry.write(reg)
+            raise Refused("job-running", f"job {name} is running (pane {live.pane_id}); "
+                                         "wait for it to end, or pick another name")
+        endpoint = f"job-{secrets.token_hex(8)}"
+        token = runs.new_token()
+        listed = wezterm.parse_panes(wezterm.cli("list", "--format", "json").out)
+        job_pane = next((p for p in listed if p.workspace == wezterm.JOBS_WORKSPACE), None)
+        if job_pane is None:
+            spawned = wezterm.cli(
+                "spawn", "--new-window", "--workspace", wezterm.JOBS_WORKSPACE, "--",
+                script, "--job", name, "--endpoint", endpoint, "--server", server_id,
+            )
+        else:
+            spawned = wezterm.cli(
+                "spawn", "--pane-id", job_pane.pane_id, "--",
+                script, "--job", name, "--endpoint", endpoint, "--server", server_id,
+            )
+        pane_id = spawned.out.strip().splitlines()[-1].strip() if spawned.out.strip() else ""
+        if not pane_id:
+            raise TmuxError(f"wezterm cli spawn gave no pane id for job {name}")
+        listed_after = wezterm.parse_panes(wezterm.cli("list", "--format", "json").out)
+        created = next((p for p in listed_after if p.pane_id == pane_id), None)
+        window_id = created.window_id if created is not None else None
+        tab_id = created.tab_id if created is not None else pane_id
+        reg.jobs[name] = JobRecord(
+            kind="wezterm",
+            server=server_id,
+            window_id=window_id,
+            tab_id=tab_id,
+            pane_id=pane_id,
+            worker_endpoint=endpoint,
+            worker_token=token,
+        )
+        registry.write(reg)
+
+    pong = _wait_job_worker_ping(endpoint, WORKER_READY_S)
+    if pong is None:
+        wezterm.cli("kill-pane", "--pane-id", pane_id, check=False)
+        with registry.locked():
+            reg = registry.read()
+            if name in reg.jobs and reg.jobs[name].worker_token == token:
+                del reg.jobs[name]
+                registry.write(reg)
+        raise TryAgain(f"job {name}'s worker did not answer within {WORKER_READY_S:g} s")
+
+    worker_ref = ProcRef(int(pong["pid"]), float(pong["started"]))
+    with registry.locked():
+        reg = registry.read()
+        if name in reg.jobs and reg.jobs[name].worker_token == token:
+            reg.jobs[name].worker_proc = worker_ref
+            registry.write(reg)
+
+    try:
+        ans = _worker_call(endpoint, "launch", {
+            "job": name,
+            "server": server_id,
+            "token": token,
+            "argv": argv,
+            "env": env,
+            "cwd": cwd,
+        }, timeout_s=LAUNCH_BOUND_S)
+    except ipc.Timeout:
+        return Job(name, tab_id, pane_id, running=False, pane_pid=None,
+                   exec=UNCONFIRMED, exec_line="unconfirmed", dead_status=None)
+    except (ipc.IpcError, OSError, TmuxError) as exc:
+        return Job(name, tab_id, pane_id, running=False, pane_pid=None,
+                   exec=FAILED, exec_line=f"failed: {exc}", dead_status=None)
+
+    status = ans.get("status")
+    if status == "refused":
+        wezterm.cli("kill-pane", "--pane-id", pane_id, check=False)
+        raise Refused(str(ans.get("reason") or "batch-argv"),
+                      str(ans.get("words") or "launch refused"))
+    if status == "started":
+        child_ref = ProcRef(int(ans["pid"]), float(ans["started"]))
+        with registry.locked():
+            reg = registry.read()
+            if name in reg.jobs and reg.jobs[name].worker_token == token:
+                reg.jobs[name].child_proc = child_ref
+                registry.write(reg)
+        wezterm.cli("set-tab-title", "--pane-id", pane_id, name, check=False)
+        return Job(name, tab_id, pane_id, running=_proc_alive(child_ref),
+                   pane_pid=child_ref.pid, exec=STARTED,
+                   exec_line=str(ans.get("line") or "exec"), dead_status=None)
+    wezterm.cli("kill-pane", "--pane-id", pane_id, check=False)
+    return Job(name, tab_id, pane_id, running=False, pane_pid=None, exec=FAILED,
+               exec_line=str(ans.get("line") or "failed"), dead_status=None)
+
+
+# -- screens, answers and client use -----------------------------------------------------
+
+def _run_child_alive(number: int, pane_id: str) -> bool:
+    """Whether slot `number`'s recorded run in `pane_id` has a live child process."""
+    try:
+        reg = registry.read()
+    except RegistryError:
+        return False
+    row = reg.rows.get(number)
+    if row is None or row.backend is None or row.backend.run_pane_id != pane_id:
+        return False
+    if row.last is None or row.last.ended is not None:
+        return False
+    return _proc_alive(row.backend.worker_proc) and _proc_alive(row.backend.child_proc)
+
+
+class WezTermPane:
+    """A WezTerm run pane implementing `backend.PaneHandle` for `answer.drive`."""
+
+    def __init__(self, number: int, pane_id: str):
+        self.number = number
+        self.pane_id = pane_id
+
+    def read(self) -> answer.Frame | None:
+        try:
+            listed = wezterm.parse_panes(wezterm.cli("list", "--format", "json").out)
+        except TryAgain:
+            return None
+        pane = next((p for p in listed if p.pane_id == self.pane_id), None)
+        if pane is None:
+            return None
+        try:
+            text_res = wezterm.cli("get-text", "--pane-id", self.pane_id)
+        except TryAgain:
+            return None
+        dead = not _run_child_alive(self.number, self.pane_id)
+        # Copy mode and overlays live in the WezTerm GUI client and never block send-text,
+        # so `in_mode` is always False for a run pane.
+        return answer.Frame(text=text_res.out, width=pane.cols, dead=dead, in_mode=False)
+
+    def send(self, key: str) -> None:
+        if key not in answer.KEYS:
+            raise ValueError(f"slots sends only {', '.join(answer.KEYS)}, not {key!r}")
+        if not _run_child_alive(self.number, self.pane_id):
+            return
+        wezterm.cli("send-text", "--pane-id", self.pane_id, "--no-paste",
+                    stdin_data=KEY_SEQUENCES[key])
+
+    def ended(self, timeout_s: float) -> bool:
+        return wait_ended(self.number, pane_id=self.pane_id, timeout_s=timeout_s).ended
+
+    def ansi(self) -> str:
+        res = wezterm.cli("get-text", "--pane-id", self.pane_id, "--escapes", check=False)
+        return res.out if res.ok else ""
+
+    now = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+
+
+def pane_use(number: int, pane_id: str, *, now: float | None = None) -> PaneUse:
+    """Client attachment and human activity on slot `number`'s run pane from WezTerm's
+    `list-clients` output. Never substitutes output activity for human activity."""
+    try:
+        listed = wezterm.parse_panes(wezterm.cli("list", "--format", "json").out)
+    except TryAgain:
+        return PaneUse(number, None)
+    pane = next((p for p in listed if p.pane_id == pane_id), None)
+    if pane is None:
+        return PaneUse(number, None)
+    try:
+        clients = wezterm.parse_clients(wezterm.cli("list-clients", "--format", "json").out)
+    except TryAgain:
+        clients = []
+    pane_ws = {p.pane_id: p.workspace for p in listed}
+    ws = wezterm.workspace_name(number)
+    attached = sum(1 for c in clients if wezterm._client_workspace(c, pane_ws) == ws)
+    focused_idles = [
+        c.idle_s for c in clients
+        if c.focused_pane_id == pane_id and c.idle_s is not None
+    ]
+    now_t = time.time() if now is None else now
+    client_activity = (now_t - min(focused_idles)) if focused_idles else None
+    return PaneUse(
+        slot=number,
+        pane_id=pane_id,
+        pane_in_mode=False,
+        attached=attached,
+        client_activity=client_activity,
+        pane_activity=None,
+    )
+
+
+__all__ = ["BATCH_ENDINGS", "BATCH_ARGV_SPECIAL", "LAUNCH_BOUND_S", "WORKER_READY_S",
+           "KEY_SEQUENCES", "resolve_command", "check_batch_argv", "flush_console_input",
+           "RunWorker", "main", "start_run", "respawn_run", "wait_ended", "list_jobs",
+           "run_job", "WezTermPane", "pane_use"]

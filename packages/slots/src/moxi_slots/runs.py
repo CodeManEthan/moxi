@@ -356,10 +356,13 @@ def _number(text: str) -> int | None:
 def write_ended(number: int, token: str, status: int | None, signal: int | None,
                 at: float | None, *, state_dir: Path | None = None,
                 timeout_s: float = LOCK_WAIT_S,
-                only_if_absent: bool = False) -> bool:
+                only_if_absent: bool = False,
+                trust: bool | None = None) -> bool:
     """Write `last.ended` for slot `number` when its `last.run` is `token`; True when
     written. `at` None is now. With `only_if_absent`, writes nothing when `last.ended` is
-    already recorded. Raises `TryAgain` when the lock is not had in `timeout_s` seconds."""
+    already recorded. With `trust` False, also marks `last.status_trusted` False so an
+    untrusted end never reads as a clean end. Raises `TryAgain` when the lock is not had
+    in `timeout_s` seconds."""
     path = lock = None
     if state_dir is not None:
         path, lock = Path(state_dir) / "slots.json", Path(state_dir) / "slots.lock"
@@ -371,14 +374,16 @@ def write_ended(number: int, token: str, status: int | None, signal: int | None,
         if only_if_absent and row.last.ended is not None:
             return False
         ended = RunEnd(time.time() if at is None else float(at), status, signal)
-        row.last = _with_ended(row.last, ended)
+        row.last = _with_ended(row.last, ended, trust=trust)
         registry.write(reg, path)
         return True
 
 
-def _with_ended(last: Last, ended: RunEnd) -> Last:
+def _with_ended(last: Last, ended: RunEnd, *, trust: bool | None = None) -> Last:
     from dataclasses import replace
 
+    if trust is False:
+        return replace(last, ended=ended, status_trusted=False)
     return replace(last, ended=ended)
 
 
