@@ -155,6 +155,18 @@ export interface QueuePlace {
   label: string;
 }
 
+export interface QueueActAnswer {
+  refused: Refusal | null;
+  lines: string[];
+}
+
+export interface QueueTickAnswer {
+  refused: Refusal | null;
+  outcome: string;
+  enabled: boolean | null;
+  lines: string[];
+}
+
 type Fields = Record<string, unknown>;
 
 const ENDED_STATES = new Set(["done", "failed", "removed"]);
@@ -412,6 +424,20 @@ export function wallClockText(seconds: number): string {
   return `${seconds} s`;
 }
 
+/** One running job's wall-clock bound, source and ends-by time, from `queue list`'s data. */
+export function runBoundText(
+  job: Pick<QueueJob, "ends_by" | "bound_s" | "bound_from">,
+): string {
+  const endsBy = shortStamp(job.ends_by);
+  const bound = job.bound_s !== null
+    ? `${wallClockText(job.bound_s)}${job.bound_from ? ` from ${job.bound_from}` : ""}`
+    : null;
+  if (endsBy && bound) return `ends by ${endsBy} (${bound})`;
+  if (endsBy) return `ends by ${endsBy}`;
+  if (bound) return `wall clock ${bound}`;
+  return "";
+}
+
 /** One rotation entry's usage answer line, showing only what usage gave (`unread` when
  * none), `room expected` from `room_at`, and the early-clear note for harnesses usage
  * cannot pull. */
@@ -484,4 +510,24 @@ export function placeHref(place: QueuePlace): string {
   return place.route.startsWith("#")
     ? `/m/${place.module}/${place.route}`
     : `/m/${place.module}/${place.route}`;
+}
+
+/** Parses `/api/queue-hold`, `/api/queue-release` or `/api/queue-remove`. */
+export function parseQueueAct(data: unknown): QueueActAnswer | null {
+  if (!isTable(data)) return null;
+  return {
+    refused: parseRefusal(data.refused),
+    lines: texts(data.lines),
+  };
+}
+
+/** Parses `/api/queue-tick`. */
+export function parseQueueTick(data: unknown): QueueTickAnswer | null {
+  if (!isTable(data) || typeof data.outcome !== "string") return null;
+  return {
+    refused: parseRefusal(data.refused),
+    outcome: data.outcome,
+    enabled: typeof data.enabled === "boolean" ? data.enabled : null,
+    lines: texts(data.lines),
+  };
 }

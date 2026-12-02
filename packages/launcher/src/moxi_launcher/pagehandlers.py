@@ -1590,6 +1590,75 @@ def read_queue_job(call: Any) -> dict[str, Any]:
         return queue_job_detail(call.query.get("job_id"), seq=call.query.get("seq"))
 
 
+async def _notify_changed() -> None:
+    """Refresh active stream topics on the current event loop after a queue mutation."""
+    if _current is not None and _current.loop is asyncio.get_running_loop():
+        await _current.on_changed()
+
+
+def _queue_refusal(exc: queue.QueueRefused) -> dict[str, Any]:
+    return {"code": exc.code, "row": None, "problem": exc.problem, "hint": exc.hint}
+
+
+async def hold_queue_job(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-hold`: hold a waiting or continuing job by hand."""
+    job_id = str(call.body["job_id"])
+    reason = call.body.get("reason")
+    with call.busy("queue-hold"):
+        try:
+            said = await aio.offload(
+                lambda: queue.hold(job_id, reason=reason if reason else None))
+        except queue.QueueRefused as exc:
+            return {"refused": _queue_refusal(exc), "lines": []}
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "holding a queued job failed"), "lines": []}
+    await _notify_changed()
+    return {"refused": None, "lines": list(said.lines)}
+
+
+async def release_queue_job(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-release`: let a held job return to its waiting group."""
+    job_id = str(call.body["job_id"])
+    with call.busy("queue-release"):
+        try:
+            said = await aio.offload(lambda: queue.release(job_id))
+        except queue.QueueRefused as exc:
+            return {"refused": _queue_refusal(exc), "lines": []}
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "releasing a queued job failed"), "lines": []}
+    await _notify_changed()
+    return {"refused": None, "lines": list(said.lines)}
+
+
+async def remove_queue_job(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-remove`: take a waiting, continuing or held job out."""
+    job_id = str(call.body["job_id"])
+    with call.busy("queue-remove"):
+        try:
+            said = await aio.offload(lambda: queue.remove(job_id, end=False))
+        except queue.QueueRefused as exc:
+            return {"refused": _queue_refusal(exc), "lines": []}
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "removing a queued job failed"), "lines": []}
+    await _notify_changed()
+    return {"refused": None, "lines": list(said.lines)}
+
+
+async def tick_queue(call: Any) -> dict[str, Any]:
+    """`POST /api/queue-tick`: run one queue tick now, asking every eligible entry afresh."""
+    with call.busy("queue-tick"):
+        try:
+            done = await aio.offload(tick.tick)
+        except Exception as exc:
+            return {"refused": _unexpected(exc, "running a queue tick failed"),
+                    "outcome": "error", "enabled": None, "lines": []}
+    await _notify_changed()
+    enabled = done.data.get("enabled")
+    return {"refused": None, "outcome": str(done.data.get("outcome") or "ticked"),
+            "enabled": enabled if isinstance(enabled, bool) else None,
+            "lines": list(done.lines)}
+
+
 def running_entry(found: api.Running) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
     is the last segment of its directory, and the directory itself is not sent."""
@@ -2878,7 +2947,8 @@ __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "
            "remove_child_preset", "removed_child_preset", "save_child_attachment",
            "saved_child_attachment", "save_child_preset", "saved_child_preset",
            "save_preset", "saved_preset", "read_form", "read_last", "read_launches", "read_queue",
-           "read_queue_job", "queue_job_detail",
+           "read_queue_job", "queue_job_detail", "hold_queue_job", "release_queue_job",
+           "remove_queue_job", "tick_queue",
            "read_name", "read_places", "read_presets", "read_recent", "read_recents", "read_running", "read_runs", "read_sessions", "read_state",
            "read_targets", "recent", "recents", "refusal", "request_of", "resumable", "resume", "resumed", "run_entry", "running_entry",
            "session_state", "spelled", "spelled_table", "targets_now", "ticket", "tokens", "unreadable",

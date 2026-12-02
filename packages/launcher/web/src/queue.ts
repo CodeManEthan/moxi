@@ -16,8 +16,8 @@ import { api, gateway, installed, navigate, place, subscribe } from "./client.ts
 import { Feed, parseQueue } from "./feed.ts";
 import type { QueueEntry, QueueJob, QueueJobs } from "./feed.ts";
 import {
-  entryRoomText, groupJobs, jobKindText, parseQueueDetail, placeHref, positionText,
-  sessionLink, shortStamp, wallClockText,
+  entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
+  placeHref, positionText, runBoundText, sessionLink, shortStamp, wallClockText,
 } from "./queue-model.ts";
 import type { QueueJobDetail, QueuePlace, QueueRun } from "./queue-model.ts";
 
@@ -66,6 +66,13 @@ export class LauncherQueue extends LitElement {
               padding: 0; border: 0; background: none; color: inherit; font: inherit;
               text-align: left; cursor: pointer; min-width: 0; }
     .toggle:hover .name { text-decoration: underline; }
+    .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; min-width: 0; }
+    button.act { padding: 2px 9px; border: 1px solid var(--moxi-border-strong, var(--moxi-border));
+                 border-radius: var(--moxi-radius, 4px); background: var(--moxi-bg, transparent);
+                 color: var(--moxi-text); font: inherit; font-size: 12px; line-height: 1.5;
+                 cursor: pointer; }
+    button.act:hover:not(:disabled) { background: var(--moxi-bg-hover, var(--moxi-bg-sunken)); }
+    button.act:disabled { opacity: 0.6; cursor: progress; }
     .badge { display: inline-block; padding: 0 6px; border-radius: var(--moxi-radius, 4px);
              font-size: 12px; line-height: 1.5; background: var(--moxi-bg-sunken);
              color: var(--moxi-text-dim); }
@@ -102,12 +109,22 @@ export class LauncherQueue extends LitElement {
     hasLimits: { state: true },
     openSeq: { state: true },
     detail: { state: true },
+    tickBusy: { state: true },
+    tickNote: { state: true },
+    tickError: { state: true },
+    busySeq: { state: true },
+    actErrors: { state: true },
   };
 
   open = false;
   hasLimits = false;
   openSeq: number | null = null;
   detail: DetailState | null = null;
+  tickBusy = false;
+  tickNote: string | null = null;
+  tickError = false;
+  busySeq: number | null = null;
+  actErrors = new Map<number, string>();
 
   #feed: Feed<QueueJobs> | null = null;
   #stop: (() => void) | null = null;
@@ -234,6 +251,51 @@ export class LauncherQueue extends LitElement {
     }
   }
 
+  async #tick(): Promise<void> {
+    if (this.tickBusy) return;
+    this.tickBusy = true;
+    this.tickNote = null;
+    this.tickError = false;
+    const answer = await api("launcher", "api/queue-tick", {});
+    if (!this.isConnected) return;
+    this.tickBusy = false;
+    const parsed = answer.status === 200 ? parseQueueTick(answer.data) : null;
+    if (parsed === null) {
+      this.tickError = true;
+      this.tickNote = `Tick failed (${answer.status || "no answer"}).`;
+    } else if (parsed.refused !== null) {
+      this.tickError = true;
+      this.tickNote = parsed.refused.problem;
+    } else {
+      this.tickError = false;
+      this.tickNote = parsed.lines.join(" · ") || "ticked";
+      void this.#feed?.refresh();
+    }
+  }
+
+  async #act(job: QueueJob, kind: "hold" | "release" | "remove"): Promise<void> {
+    if (this.busySeq === job.seq) return;
+    this.busySeq = job.seq;
+    const cleared = new Map(this.actErrors);
+    cleared.delete(job.seq);
+    this.actErrors = cleared;
+    const answer = await api("launcher", `api/queue-${kind}`, { job_id: job.job_id });
+    if (!this.isConnected) return;
+    this.busySeq = null;
+    const parsed = answer.status === 200 ? parseQueueAct(answer.data) : null;
+    if (parsed === null) {
+      this.actErrors = new Map(this.actErrors).set(
+        job.seq, `Could not ${kind} ${job.job_id} (${answer.status || "no answer"}).`,
+      );
+      return;
+    }
+    if (parsed.refused !== null) {
+      this.actErrors = new Map(this.actErrors).set(job.seq, parsed.refused.problem);
+      return;
+    }
+    void this.#feed?.refresh();
+  }
+
   render() {
     if (gateway()) return nothing;
     const feed = this.#feed;
@@ -259,7 +321,10 @@ export class LauncherQueue extends LitElement {
       <div class="main">
         <div class="head">
           <h2>Queue <span class="count">${liveCount} waiting or running</span></h2>
+          <button type="button" class="act" data-act="tick" ?disabled=${this.tickBusy}
+              @click=${() => void this.#tick()}>${this.tickBusy ? "Ticking…" : "Tick now"}</button>
         </div>
+        ${this.tickNote ? html`<p class="${this.tickError ? "problem" : "dim"} small" data-line="tick-result">${this.tickNote}</p>` : nothing}
         ${status}
         ${showBody ? html`
           ${this.#entriesPart(entries, value.presets_error)}
@@ -320,7 +385,7 @@ export class LauncherQueue extends LitElement {
     }, sessions);
     const kind = jobKindText(job);
     const since = shortStamp(job.since ?? job.updated_at);
-    const endsBy = shortStamp(job.ends_by);
+    const boundLine = runBoundText(job);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
         data-harness=${job.harness} data-state=${job.state}>
       <button type="button" class="toggle" aria-expanded=${String(expanded)}
@@ -333,7 +398,7 @@ export class LauncherQueue extends LitElement {
         ${job.entry ? html`<span>on ${job.entry}</span>` : nothing}
         ${job.model ? html`<span>model ${job.model}</span>` : nothing}
         ${since ? html`<span>since ${since}</span>` : nothing}
-        ${endsBy ? html`<span data-field="ends-by">ends by ${endsBy}${job.bound_s ? ` (${wallClockText(job.bound_s)})` : ""}</span>` : nothing}
+        ${boundLine ? html`<span data-field="ends-by">${boundLine}</span>` : nothing}
         ${job.ended_by_hand ? html`<span class="warn">ended by hand; session still runs</span>` : nothing}
         ${link ? html`<a data-link="session" href=${placeHref(link)}
             @click=${(event: MouseEvent) => this.#go(event, link)}>${link.label}</a>` : nothing}
@@ -356,6 +421,9 @@ export class LauncherQueue extends LitElement {
   #waitingRow(job: QueueJob, walked: number, sessions: boolean) {
     const expanded = this.openSeq === job.seq;
     const kind = jobKindText(job);
+    const busy = this.busySeq === job.seq;
+    const err = this.actErrors.get(job.seq) ?? null;
+    const held = job.state === "held";
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
         data-harness=${job.harness} data-state=${job.state}>
       <button type="button" class="toggle" aria-expanded=${String(expanded)}
@@ -371,6 +439,16 @@ export class LauncherQueue extends LitElement {
       </div>
       ${job.reason ? html`<p class="dim small" data-field="reason">${job.reason}</p>` : nothing}
       <code class="folder">${job.cwd}</code>
+      <div class="acts" data-field="acts">
+        ${held
+          ? html`<button type="button" class="act" data-act="release" ?disabled=${busy}
+              @click=${() => void this.#act(job, "release")}>Release</button>`
+          : html`<button type="button" class="act" data-act="hold" ?disabled=${busy}
+              @click=${() => void this.#act(job, "hold")}>Hold</button>`}
+        <button type="button" class="act" data-act="remove" ?disabled=${busy}
+            @click=${() => void this.#act(job, "remove")}>Remove</button>
+      </div>
+      ${err ? html`<p class="problem small" data-field="act-error">${err}</p>` : nothing}
       ${expanded ? this.#detailPart(job, sessions) : nothing}
     </li>`;
   }

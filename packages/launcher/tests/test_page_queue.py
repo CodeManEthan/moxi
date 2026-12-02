@@ -19,7 +19,7 @@ from moxi_launcher import (
     store,
     tick,
 )
-from test_page import get
+from test_page import get, post
 
 
 def _write_presets(text: str) -> Path:
@@ -320,3 +320,101 @@ def test_version_reads_queue_room_and_presets_stamps():
         assert after != before
     finally:
         version.close()
+
+
+def test_queue_acts_hold_release_remove_and_refuse_running_or_ended(tmp_path):
+    conn = store.connect()
+    try:
+        waiting = queue_store.add(
+            conn, job_id="act-wait", by="ann", work="build", harness="any", chain="act-wait",
+            notify="lead", cwd=str(tmp_path), brief="Wait.", settings={"cwd": str(tmp_path)},
+        )
+        running = queue_store.add(
+            conn, job_id="act-run", by="ann", work="build", harness="codex", chain="act-run",
+            notify="lead", cwd=str(tmp_path), brief="Run.", settings={"cwd": str(tmp_path)},
+        )
+        queue_store.update(conn, running.seq, expect=("waiting",), state="running", entry="codex")
+    finally:
+        conn.close()
+
+    # Hold waiting job.
+    status, said = post("/api/queue-hold", {"job_id": "act-wait", "reason": "wait a minute"})
+    assert status == 200 and said["refused"] is None
+    assert any("held act-wait" in line for line in said["lines"])
+
+    # Holding again refuses cleanly.
+    status, refused = post("/api/queue-hold", {"job_id": "act-wait"})
+    assert status == 200 and refused["refused"]["code"] == "not-waiting"
+
+    # Release back to waiting.
+    status, said = post("/api/queue-release", {"job_id": "act-wait"})
+    assert status == 200 and said["refused"] is None
+    assert any("released act-wait" in line for line in said["lines"])
+
+    # Releasing a non-held job refuses cleanly.
+    status, refused = post("/api/queue-release", {"job_id": "act-wait"})
+    assert status == 200 and refused["refused"]["code"] == "not-held"
+
+    # Remove refuses a running job (the page removes waiting jobs only).
+    status, refused = post("/api/queue-remove", {"job_id": "act-run"})
+    assert status == 200 and refused["refused"]["code"] == "running"
+
+    # Remove succeeds on a waiting job and refuses once ended.
+    status, said = post("/api/queue-remove", {"job_id": "act-wait"})
+    assert status == 200 and said["refused"] is None
+    assert any("removed act-wait" in line for line in said["lines"])
+
+    status, refused = post("/api/queue-remove", {"job_id": "act-wait"})
+    assert status == 200 and refused["refused"]["code"] == "ended"
+    assert waiting.seq
+
+
+def test_queue_tick_act_runs_tick_and_asks_usage_afresh(monkeypatch, tmp_path):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
+    monkeypatch.setattr(tick, "teller_api", lambda: None)
+    status, said = post("/api/queue-tick", {})
+    assert status == 200 and said["refused"] is None
+    assert said["outcome"] == "ticked" and said["enabled"] is False
+    assert any("queue.enabled" in line for line in said["lines"])
+
+    # With switch on, a waiting job and a rotation entry, Tick now asks usage afresh and
+    # writes the new answer into queue-room.json.
+    _write_presets(
+        """
+[rotation.codex]
+max_running = 1
+[rotation.codex.limit]
+marks = [{ window = "5h", percent = 90 }]
+"""
+    )
+    conn = store.connect()
+    try:
+        queue_store.add(
+            conn, job_id="tick-wait", by="ann", work="build", harness="codex", chain="tick-wait",
+            notify="lead", cwd=str(tmp_path), brief="Tick me.",
+            settings={"harness": ["codex"], "cwd": str(tmp_path)},
+        )
+    finally:
+        conn.close()
+    asks: list[str] = []
+    fake_usage = SimpleNamespace(
+        check_rule=lambda h, r: [],
+        room=lambda h, r: (
+            asks.append(h),
+            SimpleNamespace(has_room=False, wrap=False, reason="at-mark",
+                            why="5h at 95% (mark 90%)", window="5h", used_percent=95.0,
+                            room_at=1_796_000_000.0),
+        )[1],
+    )
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(room, "usage_api", lambda: fake_usage)
+
+    status, said = post("/api/queue-tick", {})
+    assert status == 200 and said["refused"] is None
+    assert said["outcome"] == "ticked" and said["enabled"] is True
+    assert asks == ["codex"]
+
+    status, listed, _ = get("/api/queue")
+    assert status == 200
+    [entry] = listed["entries"]
+    assert entry["answer"]["why"] == "5h at 95% (mark 90%)"

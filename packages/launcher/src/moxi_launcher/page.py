@@ -55,6 +55,14 @@
     GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
                         order, last ended), from `queue list`'s data
     GET  /api/queue-job one queued job's settings, prompt, runs, hand-offs and events
+    POST /api/queue-hold
+                        hold a waiting or continuing queued job by hand
+    POST /api/queue-release
+                        release a held queued job back to its waiting group
+    POST /api/queue-remove
+                        remove a waiting, continuing or held queued job
+    POST /api/queue-tick
+                        run one queue tick now, asking every eligible entry afresh
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
 
 **The page server only translates requests.** Every key a body may carry and every key an
@@ -479,6 +487,13 @@ QUEUE_JOB_DETAIL = _table(
 )
 QUEUE_DETAIL = {**STANDING, "item": QUEUE_JOB_DETAIL,
                 "refused": Out("table", items=REFUSAL.items, nullable=True)}
+#: The answer of a queue job act (`hold`, `release`, `remove`).
+QUEUE_ACTED = {"refused": Out("table", items=REFUSAL.items, nullable=True),
+               "lines": _texts()}
+#: The answer of `POST /api/queue-tick`.
+QUEUE_TICKED = {"refused": Out("table", items=REFUSAL.items, nullable=True),
+                "outcome": _text(), "enabled": Out("bool", nullable=True),
+                "lines": _texts()}
 
 #: One place the user launched in: a project's key, or null for a folder, with the folder
 #: and the time of the newest launch there.
@@ -773,6 +788,18 @@ PAGE = lb.Page(
                  query={"job_id": Field("string", required=False, max=QUERY_MAX),
                         "seq": Field("int", required=False)},
                  returns=QUEUE_DETAIL),
+        lb.Route("/api/queue-hold", "act", _target("hold_queue_job"),
+                 body={"job_id": Field("string", max=QUERY_MAX),
+                       "reason": Field("string", required=False, max=QUERY_MAX)},
+                 returns=QUEUE_ACTED),
+        lb.Route("/api/queue-release", "act", _target("release_queue_job"),
+                 body={"job_id": Field("string", max=QUERY_MAX)},
+                 returns=QUEUE_ACTED),
+        lb.Route("/api/queue-remove", "act", _target("remove_queue_job"),
+                 body={"job_id": Field("string", max=QUERY_MAX)},
+                 returns=QUEUE_ACTED),
+        lb.Route("/api/queue-tick", "act", _target("tick_queue"),
+                 body={}, returns=QUEUE_TICKED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),

@@ -3,8 +3,8 @@ import test from "node:test";
 
 import { parseQueue } from "../src/feed.ts";
 import {
-  entryRoomText, groupJobs, jobKindText, parseQueueDetail, placeHref, positionText,
-  sessionLink, shortStamp, wallClockText,
+  entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
+  placeHref, positionText, runBoundText, sessionLink, shortStamp, wallClockText,
 } from "../src/queue-model.ts";
 
 test("parseQueue preserves rotation entry order and waiting job order without sorting", () => {
@@ -117,6 +117,15 @@ test("jobKindText, wallClockText, shortStamp and sessionLink format cleanly", ()
   assert.equal(wallClockText(14400), "4h (14400 s)");
   assert.equal(wallClockText(180), "3m (180 s)");
   assert.equal(wallClockText(95), "95 s");
+  assert.equal(
+    runBoundText({ ends_by: "2026-12-01T14:00:00Z", bound_s: 14400, bound_from: "entry" }),
+    "ends by 2026-12-01 14:00Z (4h (14400 s) from entry)",
+  );
+  assert.equal(
+    runBoundText({ ends_by: null, bound_s: 3600, bound_from: "job" }),
+    "wall clock 1h (3600 s) from job",
+  );
+  assert.equal(runBoundText({ ends_by: null, bound_s: null, bound_from: null }), "");
   assert.equal(shortStamp("2026-12-01T14:20:33.123Z"), "2026-12-01 14:20Z");
 
   const withSessions = sessionLink({ request_id: "r1", session_id: "s1", harness: "codex" }, true);
@@ -154,4 +163,21 @@ test("parseQueueDetail parses settings, prompt, runs, hand-offs and events", () 
   assert.equal(parsed.item.prompt, "Do the work.");
   assert.equal(parsed.item.runs[0].handoff_first_line, "state: done");
   assert.equal(parsed.item.events[0].kind, "added");
+});
+
+test("parseQueueAct and parseQueueTick parse success and refusals", () => {
+  const ok = parseQueueAct({ refused: null, lines: ["held j1: held by hand"] });
+  assert.deepEqual(ok, { refused: null, lines: ["held j1: held by hand"] });
+
+  const bad = parseQueueAct({
+    refused: { code: "running", row: null, problem: "job j1 is running", hint: "end it first" },
+    lines: [],
+  });
+  assert.equal(bad.refused.code, "running");
+
+  const ticked = parseQueueTick({ refused: null, outcome: "ticked", enabled: false,
+                                  lines: ["the queue is off (queue.enabled): nothing launched"] });
+  assert.equal(ticked.outcome, "ticked");
+  assert.equal(ticked.enabled, false);
+  assert.equal(parseQueueTick({ lines: [] }), null);
 });

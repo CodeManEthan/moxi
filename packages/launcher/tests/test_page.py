@@ -39,7 +39,8 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
           "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
-          "/api/running", "/api/queue", "/api/queue-job", "/api/events"]
+          "/api/running", "/api/queue", "/api/queue-job", "/api/queue-hold",
+          "/api/queue-release", "/api/queue-remove", "/api/queue-tick", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
@@ -149,7 +150,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment"}
+        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
+        "/api/queue-hold", "/api/queue-release", "/api/queue-remove", "/api/queue-tick"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
     assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
