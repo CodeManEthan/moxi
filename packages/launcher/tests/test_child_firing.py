@@ -448,14 +448,169 @@ def test_a_launch_whose_invocation_ended_is_ended(conn):
 def test_an_earlier_child_in_flight_is_waited_out_then_ended(conn, monkeypatch):
     parent(conn)
     child_launch(conn, "c1", invocation="inv-1")
-    monkeypatch.setattr(live, "alive", lambda row: True)
+    order = []
+    monkeypatch.setattr(live, "alive", lambda row: ("end", row.request_id) not in order)
     turns = FakeTurns()
     turns.states = [{"state": "in-flight", "end": None}] * 2
-    order = []
     run(turns, job(), launch=lambda j, b: order.append("launch") or firing.Launched("c9"),
         ending=lambda row: order.append(("end", row.request_id)))
     assert [c for c in turns.calls if c[0] == "state"] == [("state", "inv-1")] * 3
     assert order == [("end", "c1"), "launch"]
+
+
+def test_a_firing_launches_nothing_beside_an_earlier_child_that_still_runs(
+        conn, monkeypatch):
+    parent(conn)
+    child_launch(conn, "c1", invocation="inv-1")
+    monkeypatch.setattr(live, "alive", lambda row: True)
+    turns = FakeTurns()
+    run(turns, job(), launch=lambda j, b: pytest.fail("launched beside it"),
+        ending=lambda row: "not-exited")
+    assert turns.calls[-1] == ("ended", "inv-9", "launch-failed",
+                               "the earlier sub child (launch c1) could not be ended")
+
+
+# -- a child still in its turn ------------------------------------------------------------
+
+
+@pytest.fixture
+def stuck(conn):
+    """A child launch whose turn never ends: a sleeping process stands in for it, its pid
+    and start time recorded on the row and its endpoint claimed. Returns the row and the
+    process; every process is killed at the end."""
+    made = []
+
+    def make(request_id="c1", **over):
+        options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+                   if sys.platform == "win32" else {"start_new_session": True})
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                   **options)
+        made.append(process)
+        child_launch(conn, request_id, **over)
+        ident = proc.identity(process.pid)
+        store.set_facts(conn, request_id, pid=process.pid, pid_started=ident.started)
+        conn.execute("UPDATE launches SET endpoint = ? WHERE request_id = ?",
+                     (f"{process.pid}@{ident.started}", request_id))
+        conn.commit()
+        return store.get(conn, request_id), process
+
+    yield make
+    for process in made:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=PROC_WAIT_S)
+
+
+class Asked:
+    """`exit_session` for a child mid-turn: each ask answers the next of `answers`, the
+    last again once they run out; `then`, when given, runs at the answer it names."""
+
+    def __init__(self, answers, then=None):
+        self.answers, self.then = list(answers), then or {}
+        self.calls: list = []
+
+    def __call__(self, sid, *, mode):
+        self.calls.append((sid, mode))
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if answer in self.then:
+            self.then[answer]()
+        return SimpleNamespace(data={"outcome": answer})
+
+
+def _ends_in_place(monkeypatch, asked, *, grace_s=15.0):
+    """The rows' detached ends, run in place through `end_child` with `asked` for the
+    exit and a clock that moves only when it sleeps. Returns the clock and the
+    outcomes."""
+    clock, outcomes = Clock(), []
+    monkeypatch.setattr(
+        firing, "start_end",
+        lambda row, env=None: outcomes.append(firing.end_child(
+            row, turns=FakeTurns(), comms=FakeComms(), exit_session=asked,
+            grace_s=grace_s, clock=clock, sleep=clock.sleep)))
+    return clock, outcomes
+
+
+def _ended(process):
+    process.wait(timeout=PROC_WAIT_S)
+    return True
+
+
+def test_a_cap_forces_out_a_child_still_in_its_turn_once_its_grace_is_over(
+        conn, monkeypatch, stuck):
+    parent(conn)
+    _, process = stuck("c1", invocation="inv-1")
+    asked = Asked(["held"])
+    clock, outcomes = _ends_in_place(monkeypatch, asked)
+    listen_children.invocation(Event("invocation", "claude", PARENT_SID,
+                                     {listeners.REQUEST_ENV: "p1"}, invocation="inv-1",
+                                     child="sub", end="capped"))
+    assert outcomes == ["forced"] and _ended(process)
+    assert clock.now == 15.0 and len(asked.calls) == 1 + 15.0 / firing.HELD_STEP_S
+    [ended] = store.exits_log(conn)
+    assert ended.request_id == "c1" and ended.verdict == "exited"
+
+
+def test_a_parents_end_forces_out_a_child_still_in_its_turn_once_its_grace_is_over(
+        conn, monkeypatch, stuck):
+    parent(conn)
+    _, process = stuck("c1")
+    asked = Asked(["held"])
+    clock, outcomes = _ends_in_place(monkeypatch, asked)
+    listen_children.gone(Event("gone", "claude", PARENT_SID,
+                               {listeners.REQUEST_ENV: "p1"}, reason="exit"))
+    assert outcomes == ["forced"] and _ended(process) and clock.now == 15.0
+
+
+def test_the_crashed_parent_sweep_forces_out_a_child_still_in_its_turn(
+        conn, monkeypatch, stuck):
+    parent(conn)
+    conn.execute("UPDATE launches SET endpoint = '100@1' WHERE request_id = 'p1'")
+    conn.commit()
+    _, process = stuck("c1")
+    monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
+    clock, outcomes = _ends_in_place(monkeypatch, Asked(["held"]))
+    [(row, said)] = firing.end_orphaned_children(conn)
+    assert row.request_id == "c1" and said == "started"
+    assert outcomes == ["forced"] and _ended(process) and clock.now == 15.0
+
+
+def test_a_refire_forces_out_the_earlier_child_before_it_launches(conn, monkeypatch, stuck):
+    from moxi.paths import Layout
+
+    from moxi_launcher import exits
+
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[child]\nend_grace_s = 1\n", encoding="utf-8")
+    assert firing.end_grace_s() == 1.0
+    monkeypatch.setattr(firing, "HELD_STEP_S", 0.1)
+    monkeypatch.setattr(firing, "_comms", lambda given: FakeComms())
+    asked = Asked(["held"])
+    monkeypatch.setattr(exits, "exit_session", asked)
+    parent(conn)
+    _, process = stuck("c1", invocation="inv-1")
+    ident = proc.identity(process.pid)
+    seen = []
+
+    def launch(the_job, brief):
+        seen.append(proc.alive(ident))
+        return firing.Launched("c9", CHILD_SID)
+
+    run(FakeTurns(), job(), launch=launch)
+    assert seen == [False] and len(asked.calls) > 1
+
+
+def test_a_child_whose_turn_ends_within_its_grace_exits_clean(conn, monkeypatch, stuck):
+    from moxi_launcher import exits
+
+    row, process = stuck("c1")
+    asked = Asked(["held", "held", "exited"], then={"exited": process.terminate})
+    monkeypatch.setattr(exits, "end_process_tree", lambda *a, **kw: pytest.fail("forced"))
+    clock = Clock()
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms(), exit_session=asked,
+                            grace_s=15.0, clock=clock, sleep=clock.sleep) == "exited"
+    assert len(asked.calls) == 3 and clock.now == 2 * firing.HELD_STEP_S
+    assert _ended(process)
 
 
 # -- launching a child ---------------------------------------------------------------------

@@ -195,19 +195,23 @@ def test_a_child_fork_takes_its_mark_rows_name_stamps_and_brief(work, harness, n
     assert fork.child_launch(new) and not fork.child_launch(row("r1"))
 
 
-def test_a_plain_fork_takes_none_of_the_sessions_children(work, harness, no_exec):
-    parent(work)
+def _with_children(children):
     conn = store.connect()
     try:
-        stored = {**row("r1").values, "children": [{"preset": "sub"}]}
+        stored = {**row("r1").values, "children": children}
         conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'",
                      (json.dumps(stored),))
         conn.commit()
     finally:
         conn.close()
+
+
+def test_a_fork_made_by_hand_keeps_the_sessions_children(work, harness, no_exec):
+    parent(work)
+    _with_children([{"preset": "sub"}])
     fork.fork(SID, request_id="r2")
     new = row("r2")
-    assert "children" not in new.values and new.child_of is None
+    assert new.values["children"] == [{"preset": "sub"}] and new.child_of is None
 
 
 def test_a_fork_of_a_row_recorded_with_compact_and_limit_at_composes(work, harness,
@@ -453,7 +457,8 @@ def memory_lists(monkeypatch):
 
     real_installed, real_load = modules.installed, modules.load
     fake = SimpleNamespace(ok=True, state=modules.PRESENT,
-                           session_env={FORK_ENV: "a subconscious fork"})
+                           session_env={FORK_ENV: "a subconscious fork"},
+                           api=SimpleNamespace(SUBCONSCIOUS_FORK_ENV=FORK_ENV))
     monkeypatch.setattr(modules, "installed", lambda: [
         *(e for e in real_installed() if e.name != "memory"),
         SimpleNamespace(name="memory")])
@@ -476,6 +481,15 @@ def test_the_api_forks_with_stamps(work, harness, no_exec, memory_lists):
     assert no_exec[-1]["env"][FORK_ENV] == "recall-1"
     assert (row("r2").fork_of, row("r2").kind) == (SID, "fork")
     assert row("r2").env[FORK_ENV] == "recall-1"
+
+
+def test_a_recalls_fork_takes_none_of_the_sessions_children(work, harness, no_exec,
+                                                            memory_lists):
+    parent(work)
+    _with_children([{"preset": "sub"}])
+    fork.fork(SID, request_id="r2", stamps={FORK_ENV: "recall-1"})
+    assert "children" not in row("r2").values
+    assert fork.recall_fork(row("r2"))
 
 
 def test_a_recalls_fork_is_known_by_memorys_stamp_in_its_recorded_env(work, harness,

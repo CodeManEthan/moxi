@@ -97,15 +97,22 @@ def recall_fork(row: store.LaunchRow | None) -> bool:
     memory's fork stamp."""
     if row is None:
         return False
-    found = moxi_modules.load("memory", interface=1)
-    name = getattr(found.api, "SUBCONSCIOUS_FORK_ENV", None) if found.ok else None
-    if not name:
-        return False
     try:
         env = row.env
     except ValueError:
         return False
-    return isinstance(env, Mapping) and bool(env.get(name))
+    return recall_stamped(env)
+
+
+def recall_stamped(env: Mapping[str, str] | None) -> bool:
+    """Whether `env`, a fork's stamps or a launch's recorded environment, carries
+    memory's fork stamp (its `SUBCONSCIOUS_FORK_ENV`), which marks a recall's fork."""
+    if not isinstance(env, Mapping) or not env:
+        return False
+    found = moxi_modules.load("memory", interface=1)
+    name = getattr(getattr(found, "api", None), "SUBCONSCIOUS_FORK_ENV", None) \
+        if found.ok else None
+    return bool(name) and bool(env.get(name))
 
 
 def child_launch(row: store.LaunchRow | None) -> bool:

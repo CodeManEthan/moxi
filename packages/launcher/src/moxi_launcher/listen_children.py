@@ -173,15 +173,15 @@ def trigger_problem(child: Mapping[str, Any], row) -> str | None:
 
 def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
     """The most the firing may take to give word of its launch: the brief builder's bound,
-    the launcher's wait for a started session, and the flight bound for an earlier child's
-    report it may wait out first."""
-    from . import children, settings
+    the launcher's wait for a started session, and for an earlier child it ends first, the
+    flight bound for its report and the grace it gets to end (`firing.end_grace_s`)."""
+    from . import children, firing, settings
 
     try:
         ready_s = float(settings.current()["ready.wait_s"])
     except Exception:  # noqa: BLE001 -- the shipped default stands in
         ready_s = 60.0
-    return children.brief_bound_s(child) + ready_s + flight_s
+    return children.brief_bound_s(child) + ready_s + flight_s + firing.end_grace_s()
 
 
 def prompt(event):

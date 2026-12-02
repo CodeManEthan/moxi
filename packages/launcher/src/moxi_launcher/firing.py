@@ -15,7 +15,9 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
 2. ends each earlier child of the same name for this parent (`children_of`): it waits
    while the earlier child's invocation is in flight, at most the flight bound, so ending
    it never cuts a report that was accepted, then ends it (`end_child`), which revokes its
-   granted sender before this firing's launch asks for its own;
+   granted sender before this firing's launch asks for its own. An earlier child still
+   running once it was ended tells the parent `launch-failed`, and nothing launches
+   beside it;
 3. builds the brief (`children.build_brief`): a builder's None tells the parent
    `declined`, a builder that raises or overruns `launch-failed`;
 4. launches the child (`launch_child`): a child reporting to its parent is granted its
@@ -38,7 +40,11 @@ granted sender is revoked (comms' `revoke_grant`, when comms offers it), then th
 launcher's `exit_session` ends the session without waiting for its turn to become quiet;
 a headless child's process tree is ended with the core's tree ender.
 A launch already ended is left as it is. Revoking first frees the child's name for a
-newer firing even while the earlier child's turn still runs.
+newer firing even while the earlier child's turn still runs. A child whose exit is held,
+because its turn still runs, gets the `child.end_grace_s` setting's grace: its exit is
+asked again within it, and once it is over its recorded process tree is ended. The
+sweep for children whose parent's endpoint crashed (`end_orphaned_children`) starts one
+detached end per child, so the grace holds up no caller.
 """
 
 from __future__ import annotations
@@ -72,6 +78,16 @@ DECLINED, LAUNCH_FAILED = "declined", "launch-failed"
 BY = "launcher"
 #: comms' interface that grants senders.
 GRANTS_INTERFACE = 4
+#: The setting that bounds how long a child still in its turn gets to end.
+END_GRACE_KEY = "child.end_grace_s"
+#: How often a held child's exit is asked again within its grace, in seconds: each ask
+#: writes one row in the exit log.
+HELD_STEP_S = 3.0
+#: `end_child`'s outcome for another act open on the launch, and for a child whose
+#: process tree was ended once its grace was over.
+RUN_OPEN, FORCED = "run-open", "forced"
+#: The outcomes that are asked again within the grace.
+ASK_AGAIN = ("held", RUN_OPEN)
 
 
 @dataclass(frozen=True)
@@ -261,48 +277,101 @@ def revoke_grant(row: store.LaunchRow, *, turns: Any = None,
 
 
 def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
-              exit_session: Callable[..., Any] | None = None) -> str:
-    """End the child launch `row`: revoke its granted sender, then exit its session once
+              exit_session: Callable[..., Any] | None = None,
+              grace_s: float | None = None,
+              clock: Callable[[], float] = time.monotonic,
+              sleep: Callable[[float], None] = time.sleep) -> str:
+    """End the child launch `row`: revoke its granted sender, then exit its session
     without waiting for its turn to become quiet. A headless child, which has no
     terminal to exit, and a child that has not claimed a turns endpoint are ended
-    through their recorded process tree (`moxi.proc.end_tree`). Returns the exit's
-    outcome, or why nothing was exited (`not-launched`, `not-live`, ...). Never
-    raises."""
+    through their recorded process tree (`moxi.proc.end_tree`) at once; one of the
+    latter with no process to end is asked to exit all the same.
+
+    A child whose exit is held (its turn still runs) is asked again every `HELD_STEP_S`
+    within a grace of `grace_s` seconds (the `child.end_grace_s` setting when None); a
+    child whose exit was taken but whose process still runs is waited for within the
+    same grace. A child still running when the grace is over has its recorded process
+    tree ended (`forced`). Returns the exit's outcome, or why nothing was exited
+    (`not-launched`, `not-live`, ...). Never raises."""
     from . import exits, target
     from .catalog import Refused
 
     revoke_grant(row, turns=turns, comms=comms)
     if row.target == "headless":
-        try:
-            with contextlib.closing(store.connect(create=False)) as conn:
-                result = exits.end_process_tree(conn, row)
-        except Refused as exc:
-            return getattr(exc, "code", None) or "refused"
-        except Exception as exc:  # noqa: BLE001 -- logged; its own end ends it
-            log.warning("firing.end-failed launch=%s: %s", row.request_id, exc)
-            return "failed"
-        return str((result.data or {}).get("outcome") or "exited")
+        return _end_tree(row)
     try:
         with contextlib.closing(store.connect(create=False)) as conn:
             known = store.session_ids(conn, row.request_id)
-            if not row.endpoint:
-                result = exits.end_process_tree(conn, row)
-                return str((result.data or {}).get("outcome") or "exited")
     except Exception:  # noqa: BLE001 -- the row's own id stands in
         known = []
+    else:
+        if not row.endpoint:
+            ended = _end_tree(row)
+            if ended in ("exited", "not-exited"):
+                return ended
     sid = known[-1][0] if known else row.session_id
     if not sid:
         return "no-session-id"
+
+    def ask() -> str:
+        try:
+            result = (exit_session or exits.exit_session)(sid, mode="child")
+        except target.NotLaunched:
+            return "not-launched"
+        except Refused as exc:
+            return getattr(exc, "code", None) or "refused"
+        except store.RunOpen:
+            return RUN_OPEN
+        except Exception as exc:  # noqa: BLE001 -- logged; the grace's end ends it
+            log.warning("firing.exit-failed launch=%s session=%s: %s", row.request_id,
+                        sid, exc)
+            return "failed"
+        return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
+
+    from . import live
+
+    deadline = clock() + (end_grace_s() if grace_s is None else max(0.0, grace_s))
+    outcome = ask()
+    while outcome != "exited" and live.alive(row):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            log.info("firing.end-grace-over launch=%s session=%s outcome=%s: ending its "
+                     "process tree", row.request_id, sid, outcome)
+            forced = _end_tree(row)
+            return FORCED if forced == "exited" else forced
+        sleep(min(HELD_STEP_S, remaining))
+        if outcome in ASK_AGAIN:
+            outcome = ask()
+    return outcome
+
+
+def end_grace_s() -> float:
+    """The `child.end_grace_s` setting, in seconds; its default when the launcher's
+    config can't be read."""
+    from . import settings
+
     try:
-        result = (exit_session or exits.exit_session)(sid, mode="child")
-    except target.NotLaunched:
-        return "not-launched"
+        value = settings.current()[END_GRACE_KEY]
+    except Exception:  # noqa: BLE001 -- a config that can't be read keeps the default
+        value = settings.schema().keys[END_GRACE_KEY].default
+    return max(0.0, float(value))
+
+
+def _end_tree(row: store.LaunchRow) -> str:
+    """End the child launch `row`'s recorded process tree (`exits.end_process_tree`) and
+    return the outcome, or why nothing was ended. Never raises."""
+    from . import exits
+    from .catalog import Refused
+
+    try:
+        with contextlib.closing(store.connect(create=False)) as conn:
+            result = exits.end_process_tree(conn, row)
     except Refused as exc:
         return getattr(exc, "code", None) or "refused"
-    except Exception as exc:  # noqa: BLE001 -- logged; the child's own end ends it
-        log.warning("firing.exit-failed launch=%s session=%s: %s", row.request_id, sid, exc)
+    except Exception as exc:  # noqa: BLE001 -- logged; its own end ends it
+        log.warning("firing.end-failed launch=%s: %s", row.request_id, exc)
         return "failed"
-    return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
+    return str((result.data or {}).get("outcome") or "exited")
 
 
 def orphaned_children(conn) -> list[store.LaunchRow]:
@@ -321,8 +390,10 @@ def orphaned_children(conn) -> list[store.LaunchRow]:
 
 def end_orphaned_children(conn, *, ending: Callable[[store.LaunchRow], Any] | None = None) \
         -> list[tuple[store.LaunchRow, str]]:
-    """End each live child whose parent endpoint is gone and return its outcome."""
-    ending = ending or end_child
+    """End each live child whose parent endpoint is gone and return its outcome. Each is
+    ended by its own detached `end-child` process (`start_end`) unless `ending` is given,
+    so a child still in its turn holds no caller for its grace."""
+    ending = ending or _start_end
     ended = []
     for row in orphaned_children(conn):
         outcome = str(ending(row))
@@ -330,6 +401,17 @@ def end_orphaned_children(conn, *, ending: Callable[[store.LaunchRow], Any] | No
         log.info("firing.ended-orphan launch=%s parent=%s outcome=%s", row.request_id,
                  row.child_of, outcome)
     return ended
+
+
+def _start_end(row: store.LaunchRow) -> str:
+    """Start the detached end of the child launch `row`: `started`, or why it could not
+    start."""
+    try:
+        start_end(row)
+    except OSError as exc:
+        log.warning("firing.end-not-started launch=%s: %s", row.request_id, exc)
+        return "not-started"
+    return "started"
 
 
 def _comms(comms: Any) -> Any:
@@ -587,7 +669,12 @@ def _earlier(job: Job) -> list[store.LaunchRow]:
 
 
 def _end_earlier(turns: Any, job: Job, *, clock, sleep,
-                 ending: Callable[[store.LaunchRow], Any]) -> None:
+                 ending: Callable[[store.LaunchRow], Any]) -> list[store.LaunchRow]:
+    """End each earlier child of the job's name for its parent (step 2) and return those
+    still running after their end, which the new child must not be launched beside."""
+    from . import live
+
+    left = []
     for row in _earlier(job):
         earlier = duty_of(row, turns).get("invocation")
         if earlier and earlier != job.invocation:
@@ -601,6 +688,9 @@ def _end_earlier(turns: Any, job: Job, *, clock, sleep,
         said = ending(row)
         log.info("firing.ended-earlier invocation=%s earlier=%s launch=%s outcome=%s",
                  job.invocation, earlier, row.request_id, said)
+        if live.alive(row):
+            left.append(row)
+    return left
 
 
 def fire(invocation: str, *, turns: Any = None,
@@ -635,7 +725,12 @@ def fire(invocation: str, *, turns: Any = None,
         return 0
     getattr(parent_obj, "close", lambda: None)()
     ending = ending or (lambda row: end_child(row, turns=turns))
-    _end_earlier(turns, job, clock=clock, sleep=sleep, ending=ending)
+    left = _end_earlier(turns, job, clock=clock, sleep=sleep, ending=ending)
+    if left:
+        _end_word(turns, job, LAUNCH_FAILED,
+                  f"the earlier {job.name} child (launch {left[0].request_id}) could not "
+                  "be ended", deadline=deadline, clock=clock, sleep=sleep)
+        return 0
     child = children.Child(str(job.child.get("preset") or job.name),
                            {k: v for k, v in job.child.items()
                             if k not in ("preset", "origin")},
@@ -741,7 +836,8 @@ def end(request_id: str) -> int:
 
 
 __all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "STEP_S", "duty_of", "end", "end_child", "end_orphaned_children", "fire",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "duty_of", "end",
+           "end_child", "end_grace_s", "end_orphaned_children", "fire",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
