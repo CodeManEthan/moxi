@@ -1,7 +1,9 @@
-"""`<moxi-ui-rail>` in a browser: each state's marker, its word, count and `here`, the line
-solid through what is settled and dashed after, the cell widths, a wide mark's children,
-the `moxi-rail-mark` event for a click, Enter and Space, a quiet mark, `open`, the small
-and vertical rails, the plain marks of an engine below the floor, and the three state
+"""`<moxi-ui-rail>` in a browser: each state's marker, its word, count, `here` and hover
+title, a count of several digits on one line at desk and phone widths, the line solid
+through what is settled and dashed after, the cell widths, a wide mark's children, the
+`moxi-rail-mark` event for a click, Enter and Space, a quiet mark, `open`, the small and
+vertical rails, the plain marks of an engine below the floor, the three state colours in
+every colour set, and the moving and stalled rings, still under reduced motion, in their
 colours in every colour set.
 
 The rails are put in the shell's panel by the test: the element is the client's, so no
@@ -136,7 +138,7 @@ def test_each_state_draws_its_marker_and_an_unset_or_unknown_state_draws_none(ui
     assert errors == []
 
 
-def test_word_count_label_and_here_are_drawn_and_text_stays_text(ui_page):
+def test_word_count_label_here_and_the_hover_title_are_drawn_and_text_stays_text(ui_page):
     _place(ui_page, [("r", {}, [
         ({"state": "done", "word": "v8", "label": "design: done, v8", "settled": ""}, None),
         ({"state": "yours", "count": "3", "here": "", "label": "docket: 3 waiting on you"}, None),
@@ -156,12 +158,32 @@ def test_word_count_label_and_here_are_drawn_and_text_stays_text(ui_page):
     svg, under = _box(_cell(ui_page, "r-0").locator("svg")), _box(word)
     assert under["y"] >= svg["y"] + svg["height"] - 2
     assert abs((under["x"] + under["width"] / 2) - (svg["x"] + svg["width"] / 2)) < 1
+    # A marker's hover title is its name.
+    expect(_cell(ui_page, "r-0").locator(".mk")).to_have_attribute("title", "design: done, v8")
+    expect(_cell(ui_page, "r-2").locator(".mk")).to_have_attribute("title", "failed or sent back, <b>red</b>")
     # A changed attribute is drawn again; a removed one goes.
     ui_page.locator("#r-0").evaluate("(node) => { node.setAttribute('word', 'v9'); node.removeAttribute('label'); }")
     expect(_cell(ui_page, "r-0").locator(".word")).to_have_text("v9")
     expect(ui_page.get_by_role("button", name="done, v9")).to_be_visible()
+    expect(_cell(ui_page, "r-0").locator(".mk")).to_have_attribute("title", "done, v9")
     ui_page.locator("#r-1").evaluate("(node) => node.removeAttribute('count')")
     expect(_cell(ui_page, "r-1").locator(".count")).to_have_count(0)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_count_of_two_or_three_digits_stays_on_one_line(ui_page, width):
+    ui_page.set_viewport_size({"width": width, "height": 800})
+    _place(ui_page, [("r", {}, [
+        ({"state": "done", "settled": ""}, None),
+        ({"state": "yours", "count": "21", "here": ""}, None),
+        ({"state": "yours", "count": "121"}, None),
+        ({"state": "todo"}, None),
+    ])])
+    for i, digits in ((1, "21"), (2, "121")):
+        count = _cell(ui_page, f"r-{i}").locator(".count")
+        expect(count).to_have_text(digits)
+        # One line is the count's line height; a wrapped count is two or three of them.
+        assert _box(count)["height"] == 11, (width, digits, _box(count))
 
 
 def test_the_line_is_solid_through_settled_marks_to_the_first_not_settled_and_dashed_after(ui_page):
@@ -410,3 +432,123 @@ def test_the_other_states_stay_ink_and_grey(ui_page):
             for prop in ("fill", "stroke"):
                 value = _style(part, prop)
                 assert value == "none" or value in greys, (state, prop, value)
+
+
+def _motion(page, mark_id: str) -> dict:
+    """What a mark draws for its motion: the cell's classes, and the ring's and the pause
+    sign's parts as they are drawn."""
+    return _cell(page, mark_id).evaluate("""(cell) => {
+      const style = (node) => node === null ? null : getComputedStyle(node);
+      const ring = cell.querySelector(".p-moving, .p-stalled");
+      const look = style(ring);
+      return {
+        classes: [...cell.classList].filter((name) => name === "moving" || name === "stalled"),
+        ring: ring === null ? null : ring.getAttribute("class"),
+        stroke: look?.stroke ?? null,
+        dashes: look?.strokeDasharray ?? null,
+        animation: look?.animationName ?? null,
+        pause: cell.querySelectorAll(".p-pause").length,
+      };
+    }""")
+
+
+def test_a_moving_mark_draws_a_pulsing_ring_and_a_stalled_one_a_still_dashed_ring_and_a_pause(ui_page):
+    _place(ui_page, [("r", {}, [
+        ({"state": "done", "settled": ""}, None),
+        ({"state": "owed", "here": "", "moving": "", "word": "14m", "label": "check: owed"}, None),
+        ({"state": "owed", "stalled": ""}, None),
+        ({"state": "owed", "moving": "", "stalled": ""}, None),
+        ({"wide": "", "state": "owed", "moving": ""}, [["span", "B1"]]),
+        ({"moving": "", "stalled": ""}, None),
+    ])])
+    live, warn = _token(ui_page, "live"), _token(ui_page, "warn")
+    moving = _motion(ui_page, "r-1")
+    assert moving == {"classes": ["moving"], "ring": "p-moving", "stroke": live, "dashes": "none",
+                      "animation": "moxi-rail-pulse", "pause": 0}
+    stalled = _motion(ui_page, "r-2")
+    assert stalled["classes"] == ["stalled"] and stalled["ring"] == "p-stalled" and stalled["stroke"] == warn
+    assert stalled["dashes"] != "none" and stalled["animation"] == "none" and stalled["pause"] == 2
+    for part in _cell(ui_page, "r-2").locator(".p-pause").all():
+        assert _style(part, "fill") == warn
+    # A mark said to be both is drawn stalled.
+    assert _motion(ui_page, "r-3")["ring"] == "p-stalled"
+    # The name ends with the motion, after the label or the state words.
+    expect(ui_page.get_by_role("button", name="check: owed, moving", exact=True)).to_be_visible()
+    expect(ui_page.get_by_role("button", name="owed by an agent, stalled", exact=True)).to_have_count(2)
+    # A wide mark and a mark with no state draw no marker, so no ring.
+    for i in (4, 5):
+        assert _motion(ui_page, f"r-{i}") == {"classes": [], "ring": None, "stroke": None, "dashes": None,
+                                              "animation": None, "pause": 0}
+    # The ring stays clear of the `here` sign over it and passes under the word, which
+    # keeps the marker's background; the pause sign stays clear of the sign and the count.
+    ring = _box(_cell(ui_page, "r-1").locator(".p-moving"))
+    here = _box(_cell(ui_page, "r-1").locator(".here"))
+    assert ring["y"] >= here["y"] + here["height"]
+    assert _style(_cell(ui_page, "r-1").locator(".word"), "background-color") == _token(ui_page, "bg")
+    ui_page.locator("#r-2").evaluate("(node) => { node.setAttribute('here', ''); node.setAttribute('count', '21'); }")
+    pause = _cell(ui_page, "r-2").locator(".p-pause")
+    for part in (".here", ".count"):
+        other = _box(_cell(ui_page, "r-2").locator(part))
+        for bar in (_box(pause.nth(0)), _box(pause.nth(1))):
+            assert bar["x"] + bar["width"] <= other["x"] or bar["y"] >= other["y"] + other["height"], part
+    # Taking the flag away takes the ring away; a changed flag is drawn again.
+    ui_page.locator("#r-1").evaluate("(node) => node.removeAttribute('moving')")
+    expect(_cell(ui_page, "r-1").locator(".p-moving")).to_have_count(0)
+    expect(ui_page.get_by_role("button", name="check: owed", exact=True)).to_be_visible()
+    ui_page.locator("#r-1").evaluate("(node) => node.setAttribute('stalled', '')")
+    expect(_cell(ui_page, "r-1").locator(".p-stalled")).to_have_count(1)
+    expect(ui_page.get_by_role("button", name="check: owed, stalled", exact=True)).to_be_visible()
+
+
+def test_a_small_and_a_vertical_rail_draw_the_same_rings_and_name_them(ui_page):
+    marks = [({"state": "done", "settled": ""}, None),
+             ({"state": "owed", "moving": "", "label": "check"}, None),
+             ({"state": "waiting", "stalled": "", "label": "verify"}, None)]
+    _place(ui_page, [("s", {"size": "small"}, marks), ("v", {"vertical": ""}, marks)])
+    for rail in ("s", "v"):
+        assert _motion(ui_page, f"{rail}-1")["ring"] == "p-moving"
+        assert _motion(ui_page, f"{rail}-1")["animation"] == "moxi-rail-pulse"
+        assert _motion(ui_page, f"{rail}-2")["ring"] == "p-stalled"
+        assert _motion(ui_page, f"{rail}-2")["pause"] == 2
+    expect(ui_page.locator("#s").get_by_role("img", name="check, moving", exact=True)).to_have_count(1)
+    expect(ui_page.locator("#v").get_by_role("button", name="verify, stalled", exact=True)).to_have_count(1)
+    # Each marker's hover title is its name, on a small rail's pictures too.
+    for rail in ("s", "v"):
+        expect(_cell(ui_page, f"{rail}-1").locator(".mk")).to_have_attribute("title", "check, moving")
+        expect(_cell(ui_page, f"{rail}-0").locator(".mk")).to_have_attribute("title", "done")
+    # The small rail keeps its size: the ring is drawn past the marker, not beside it.
+    assert _box(ui_page.locator("#s"))["width"] == 11 * 3 + 7 * 2
+
+
+def test_with_reduced_motion_the_moving_ring_is_still_and_solid_and_the_stalled_one_dashed(ui_page):
+    ui_page.emulate_media(reduced_motion="reduce")
+    _place(ui_page, [("r", {}, [({"state": "owed", "moving": ""}, None), ({"state": "owed", "stalled": ""}, None)])])
+    moving, stalled = _motion(ui_page, "r-0"), _motion(ui_page, "r-1")
+    assert moving["animation"] == "none" and moving["dashes"] == "none"
+    assert _style(_cell(ui_page, "r-0").locator(".p-moving"), "opacity") == "1"
+    assert stalled["animation"] == "none" and stalled["dashes"] != "none" and stalled["pause"] == 2
+
+
+@pytest.mark.parametrize(("theme", "mode", "colour_set"), SETS)
+def test_the_moving_and_stalled_rings_take_the_live_and_warn_colours_in_each_set(ui_page, theme, mode, colour_set):
+    _place(ui_page, [("r", {}, [({"state": "owed", "moving": ""}, None), ({"state": "owed", "stalled": ""}, None)])])
+    ui_page.evaluate("([theme, mode]) => { document.documentElement.dataset.theme = mode;"
+                     " document.documentElement.dataset.themeName = theme; }", [theme, mode])
+    for i, token in enumerate(("live", "warn")):
+        want = _rgb(TOKENS[token]["$extensions"]["moxi"]["sets"][colour_set])
+        assert _motion(ui_page, f"r-{i}")["stroke"] == want, (token, colour_set)
+
+
+def test_at_phone_width_a_vertical_rail_draws_its_rings_inside_the_screen(ui_page):
+    ui_page.set_viewport_size({"width": 390, "height": 800})
+    _place(ui_page, [("v", {"vertical": ""}, [
+        ({"state": "done", "settled": "", "label": "build"}, None),
+        ({"state": "owed", "here": "", "moving": "", "label": "check", "word": "14m"}, None),
+        ({"state": "owed", "stalled": "", "label": "verify"}, None),
+    ])])
+    for i, ring in ((1, ".p-moving"), (2, ".p-stalled")):
+        box = _box(_cell(ui_page, f"v-{i}").locator(ring))
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 390, (i, box)
+    pause = _box(_cell(ui_page, "v-2").locator(".p-pause").first)
+    assert pause["x"] >= 0
+    assert ui_page.evaluate("() => document.documentElement.scrollWidth") <= 390

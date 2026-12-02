@@ -20,6 +20,22 @@ export interface Cell {
   who: string | null;
 }
 
+/** Where a build was started. `agent` is null for the main loop and while `known` is
+ * false. */
+export interface StartedIn {
+  harness: string | null;
+  session: string | null;
+  agent: string | null;
+  known: boolean;
+  at: string | null;
+}
+
+/** One claim to work on a build. */
+export interface Worker extends StartedIn {
+  role: string;
+  ended: { why: string; at: string | null } | null;
+}
+
 export interface Column {
   id: string;
   label: string;
@@ -29,7 +45,10 @@ export interface Column {
 
 /** A part of a "where it is" phrase. */
 export interface PhrasePart {
+  /** Its words. */
   text: string;
+  /** Its short code, such as `21Q` or `B2 check failed`, which the board shows. */
+  code: string;
   /** `yours`, `bad`, `waits`, `moves` or `quiet`. */
   weight: string;
 }
@@ -86,6 +105,29 @@ export interface Entry {
   until?: string | null;
   /** A question's newest prepared answer; null when it has none. */
   prepared?: Prepared | null;
+  /** An open question's rulings made since it was asked: how many, and the newest few. */
+  since?: Since | null;
+  /** A reply of the operator's that may answer it, not yet paired. */
+  replied?: Mark | null;
+  /** The operator's answer to it, for an agent to word. */
+  answered?: Mark | null;
+}
+
+/** The rulings made since a question was asked that might answer it: how many, and the
+ * newest few, newest first. */
+export interface Since {
+  count: number;
+  newest: { holder: string; id: string; text: string | null }[];
+}
+
+/** A mark on an open question: the pointer to the operator's words, the words when no
+ * message carries them, and who was told. */
+export interface Mark {
+  record: string | null;
+  words?: string | null;
+  told?: string | null;
+  by?: string | null;
+  at?: string | null;
 }
 
 /** A job for the operator. */
@@ -99,25 +141,12 @@ export interface Job {
   at: string | null;
 }
 
-/** A ruling not yet shown to the operator. */
-export interface Shown {
-  holder: string;
-  id: string;
-  text: string | null;
-  rules?: string | null;
-  record?: string | null;
-  /** The ruling this one replaces, when it rules the same thing again. */
-  supersedes?: string | null;
-  at?: string | null;
-}
-
 export interface Waiting {
   questions: Entry[];
   /** The parked questions: not put to the operator, listed apart. */
   parked_questions?: Entry[];
   decisions: Entry[];
   waits: Job[];
-  not_shown: { project: string; through: string | null; rows: Shown[] }[];
   parked: number;
 }
 
@@ -131,8 +160,13 @@ export interface Recent {
   closed: boolean;
   act_at: string | null;
   act: string;
+  /** The step the build is on, its stage's first step not settled, and that step's
+   * state; `landed` or `dropped`, done, once the build has ended. */
+  on?: { step: string; state: string } | null;
   builder: string | null;
   branch: string | null;
+  /** The workers of this exact build, newest first. */
+  workers: Worker[];
   /** The stage's step ids, parallel to `cells`. */
   steps: string[];
   cells: (Cell | null)[];
@@ -148,6 +182,8 @@ export interface Line {
   phrase: PhrasePart[];
   /** One per column, in the columns' order. */
   cells: (Cell | null)[];
+  workers: Worker[];
+  started_in: StartedIn | null;
 }
 
 export interface Folds {
@@ -165,7 +201,7 @@ export interface Round {
   standing: string | null;
   version: number | null;
   step: { step: string; stage: string | null; state: string } | null;
-  counts: { open: number | null; parked: number | null; not_shown: number | null };
+  counts: { open: number | null; parked: number | null };
   lead?: Lead | null;
   /** `yours`, `stuck`, `wrapping` or `moving`. */
   group: string;
@@ -175,6 +211,8 @@ export interface Round {
   rev: string;
   lines: Line[];
   folds: Folds;
+  /** Where the newest build of the round was started. */
+  started_in: StartedIn | null;
 }
 
 export interface Closed {
@@ -226,13 +264,26 @@ export interface Findings {
 }
 
 /** A ruling as a record gives it. */
+/** What a ruling answers: the question's or decision's id and sentence, the key or
+ * `accept` or `reject` it chose (null when it chose none), and that option's line (null
+ * for a decision, or a key the question offers no longer). */
+export interface Answered {
+  id: string;
+  text: string | null;
+  chose: string | null;
+  line: string | null;
+}
+
 export interface RulingFields {
   id: string;
   text: string | null;
   record: string | null;
   actor: string | null;
   at: string | null;
-  shown: boolean;
+  /** The operator's words kept with the ruling, as whoever heard them wrote them. */
+  said?: string | null;
+  /** The question or decision it answers, with the option it chose. */
+  answers?: Answered | null;
 }
 
 /** A record: a step's, a card's, a waiting item's or a ruling's. Each holds only its own
@@ -267,7 +318,9 @@ export interface RecordValue {
     step: string | null; exit_code: number | null; duration_s: number | null; commit: string | null;
     at: string | null; output: string | null; lane?: string | null;
   }[];
-  drift?: { why: string | null; owed: boolean; moved: number | null; meeting: string[]; shared: string[] } | null;
+  drift?: {
+    why: string | null; owed: boolean; moved: number | null; meeting: string[]; shared: string[]; ignored: string[];
+  } | null;
   gates?: {
     unmet: { number: number | null; reason: string; fix: string | null }[];
     actions: { id: string; kind: string | null; state: string | null; landing: string | null; n: number; at: string | null }[];
@@ -279,6 +332,9 @@ export interface RecordValue {
   fixes?: { id: string; since: string | null }[];
   events?: Happened[];
   rev?: string | null;
+  // a stage build's workers and where it was started
+  workers?: Worker[];
+  started_in?: StartedIn | null;
   // a round's card
   name?: string;
   project?: string;
@@ -290,13 +346,16 @@ export interface RecordValue {
   /** What the finishes of the round's builds left behind, counted. */
   kept?: number;
   rulings?: number;
-  newest_rulings?: { id: string; text: string | null; at: string | null }[];
+  /** The three newest rulings, each with the operator's words kept with it and what it
+   * answers. */
+  newest_rulings?: { id: string; text: string | null; at: string | null; said?: string | null;
+                     answers?: Answered | null }[];
   phrase?: PhrasePart[];
   ended?: { how: string | null; at: string | null } | null;
   ends?: { stage: string; how: string }[];
   // a waiting item's record
   what?: string;
-  item?: Entry & Partial<Job> & Partial<Shown> & { project?: string | null; ruling?: string | null; chose?: string | null };
+  item?: Entry & Partial<Job> & { project?: string | null; ruling?: string | null; chose?: string | null };
   answer?: string;
   passage?: string | null;
   /** The ruling that put a question where it is: ruled, parked or withdrawn; in a ruling's
@@ -305,7 +364,7 @@ export interface RecordValue {
   // a ruling's record
   /** The round or project whose log holds the ruling. */
   holder?: string;
-  /** The newest ruling that replaces it, shown or not; null while none has. */
+  /** The newest ruling that replaces it; null while none has. */
   replaced_by?: RulingFields | null;
   lead?: Lead | null;
 }
@@ -347,7 +406,6 @@ export function parseBoard(data: unknown): Board | null {
       parked_questions: list<Entry>(waiting.parked_questions, kept),
       decisions: list<Entry>(waiting.decisions, kept),
       waits: list<Job>(waiting.waits, kept),
-      not_shown: list<Waiting["not_shown"][number]>(waiting.not_shown, (one) => Array.isArray(one.rows)),
       parked: typeof waiting.parked === "number" ? waiting.parked : 0,
     },
     recent: list<Recent>(recent, (one) => typeof one.round === "string" && Array.isArray(one.cells)),

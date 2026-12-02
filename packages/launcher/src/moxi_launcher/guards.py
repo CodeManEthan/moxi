@@ -1,11 +1,14 @@
-"""The launcher's guard for turns: the wake guard (`moxi_launcher.wake`).
+"""The launcher's guards for turns: the wake guard (`moxi_launcher.wake`) and the declare
+guard (`moxi_launcher.declare_guard`).
 
-turns reads `GUARDS` from the `moxi.turns.guards` entry `launcher`, so the guard's id is
-`launcher.wake`. It covers Claude Code's `Bash` and `PowerShell` and Codex's `Bash`, main
-loop and subagents, and turns' pre-filter passes only a command holding a kill-family
-word. It runs where cache loads and the launcher's setting `wake_guard.enabled` isn't false
-(`wake.on_for`), or where turns' `guards.run` names `launcher.wake`. A break lets the call
-run.
+turns reads `GUARDS` from the `moxi.turns.guards` entry `launcher`, so the guards' ids are
+`launcher.wake` and `launcher.declare`. Each covers Claude Code's `Bash` and `PowerShell`
+and Codex's `Bash`, main loop and subagents. The wake guard's pre-filter passes only a
+command holding a kill-family word; it runs where cache loads and the launcher's setting
+`wake_guard.enabled` isn't false (`wake.on_for`), or where turns' `guards.run` names
+`launcher.wake`. The declare guard's pre-filter passes only a command holding the word
+`launcher`; it runs where the launcher's setting `declare_guard.enabled` is true, or where
+turns' `guards.run` names `launcher.declare`. A break lets the call run.
 
 turns is reached through `moxi.modules.load`, since the launcher installs it only as an
 extra; turns' loader is the only importer of this module, so turns is there when it runs.
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 from moxi import modules
 
+from . import declare_guard, person_guard
 from .wake import CALLS, DEADLINE_MS, MATCH, NAME
 
 _turns = modules.load("turns")
@@ -28,6 +32,20 @@ GUARDS = (
         sessions="moxi_launcher.wake:on_for",
         doc="Refuse a shell call that would end processes under another live session "
             "whose cache is cold, since ending them would give it a turn on a cold cache."),
+    _turns.api.Guard(
+        name=declare_guard.NAME, calls=declare_guard.CALLS, who="any",
+        match=declare_guard.MATCH, match_flags="i", judge="moxi_launcher.declare_guard:judge",
+        on_error="allow", deadline_ms=declare_guard.DEADLINE_MS,
+        switch=declare_guard.SETTING,
+        doc="Refuse an agent's moxi launcher run that carries no --declaration, naming "
+            "moxi launcher declare, the step that gives one."),
+    _turns.api.Guard(
+        name=person_guard.NAME, calls=person_guard.CALLS, who="any",
+        match=person_guard.MATCH, match_flags="i",
+        judge="moxi_launcher.person_guard:judge", on_error="deny",
+        deadline_ms=person_guard.DEADLINE_MS,
+        sessions="moxi_launcher.person_guard:on_for",
+        doc="Refuse an agent call that would start or drive a person-only harness."),
 )
 
 __all__ = ["GUARDS"]

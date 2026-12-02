@@ -1,10 +1,12 @@
 """What `moxi rounds queue` says of a repo's queue, as lines: whether a lander runs, a
 pause and its reason, a wait on something outside the queue, each running batch and its
-CI reading (two or more while a red batch is split) or the CI run it waits on to end,
+CI reading, the batch below a stacked batch, the stack's count when members wait at its
+cap, or the CI run it waits on to end,
 each member still in the queue in the order it is taken, the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
-candidate's run, a full run still running at the newest head read, and the messages the
-lander could not send.
+candidate's run (a carried landing names the head it was carried onto), a running
+batch that has been carried and not yet landed (`carrying onto` that head), a full
+run still running at the newest head read, and the messages the lander could not send.
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
 """
@@ -18,7 +20,7 @@ UNDELIVERED_SHOWN = 5
 
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
-          started: str | None = None) -> list[str]:
+          started: str | None = None, batches_at_once: int = 1) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
     and `started` how one was started by this command, None when none was."""
     said = [f"queue of {queue.repo}"]
@@ -33,15 +35,25 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     if queue.waiting_on is not None:
         said.append(f"waiting: {queue.waiting_on.get('reason')}")
     for running in queue.running_batches():
-        run = running.run or {}
-        reading = run.get("reading") or "not read yet"
-        url = f"   {run['url']}" if run.get("url") else ""
         read = next((one for one in reversed(running.runs) if one.get("kind") == "read"),
                     None)
-        if read is not None and read.get("running"):
-            reading = f"still running: {_running(read)}"
+        run = read or {}
+        reading = run.get("reading") or "not read yet"
+        url = f"   {run['url']}" if run.get("url") else ""
+        if run.get("running"):
+            reading = f"still running: {_running(run)}"
+        carry = next((one for one in reversed(running.runs)
+                      if one.get("kind") == "carry" and one.get("carried")), None)
+        carrying = (f", carrying onto {str(carry.get('onto') or '')[:12]}"
+                    if carry is not None else "")
+        stacked = f", on {running.on}" if running.on is not None else ""
         said.append(f"batch {running.id} on {running.main[:12]}: {len(running.members)} "
-                    f"member(s), CI {reading}{url}")
+                    f"member(s), CI {reading}{stacked}{carrying}{url}")
+    running = queue.running_batches()
+    if (queue.waiting() and len(running) >= batches_at_once
+            and not any(one.source for one in running) and not queue.regrouped()):
+        said.append(f"stack: {len(running)}/{batches_at_once} batches running; members "
+                    "wait at batches_at_once")
     members = queue.queued()
     if not members:
         said.append("members: none waiting")
@@ -51,6 +63,15 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         urgent = f", urgent (by {member.by})" if member.urgent else ""
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
                     f"{urgent}{where}")
+    holds = queue.held()
+    if holds:
+        said.append("held aside:")
+    for member in holds:
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}: "
+                    "comparison did not prove the failure new; other builds keep "
+                    "landing")
+        said.append(f"    retry: moxi rounds finish {member.name} {member.stage}")
+        said.append(f"    leave: moxi rounds finish {member.name} {member.stage} --leave")
     if queue.mains:
         last = queue.mains[-1]
         said.append(f"main's last full run: {last['event']} at "
@@ -72,8 +93,10 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         if one.get("kind") == "gave up" and one.get("ref"):
             said.append(f"main's full run at {str(one.get('head'))[:12]} never started: "
                         f"{one.get('ref')} was pushed twice")
-        elif one.get("kind") == "gave up":
-            said.append(f"main's full run at {str(one.get('head'))[:12]} never showed, "
+        elif one.get("kind") == "gave up" and one.get("why") == "no ref":
+            what = ("was cancelled" if one.get("reading") == "cancelled" else
+                    "never showed")
+            said.append(f"main's full run at {str(one.get('head'))[:12]} {what}, "
                         "and the ci setting names no ref to push it to")
     return said + told_lines(queue)
 
@@ -112,8 +135,11 @@ def landing_line(queue: queue_file.Queue) -> str | None:
                        for job, stood in (one.get("stands_for") or {}).items())
     named = "; ".join(part for part in (paths, stands) if part)
     runs = ", ".join(map(str, read.get("runs") or [])) or "unknown"
+    carried = landed.get("carried") or {}
+    onto = (f", carried onto {str(carried.get('onto') or '')[:12]}"
+            if carried.get("onto") else "")
     return (f"last landing: {landed.get('round')} {landed.get('stage')} at "
-            f"{str(landed.get('landing') or '')[:12]}, on its candidate's run {runs}"
+            f"{str(landed.get('landing') or '')[:12]}{onto}, on its candidate's run {runs}"
             + (f" ({named})" if named else ""))
 
 
@@ -123,13 +149,17 @@ def _running(read: dict) -> str:
 
 
 def spell_line(queue: queue_file.Queue) -> str | None:
-    """The red spell main is in, as `queue` and `next` say it: since which head and who
-    owns the fix, and, when comms read no running session for the owner nor for the
+    """The red spell main is in, as `queue` and `next` say it: since which head, the
+    commit it was last read at and how many landings came after that read unread, and
+    who owns the fix; and, when comms read no running session for the owner nor for the
     director, that the notice waits. None when main's last full run read is not red."""
     red = queue.mains[-1] if queue.mains else None
     if red is None or red.get("event") != queue_file.RED:
         return None
-    since = str(red.get("since") or red.get("head"))[:12]
+    unread = _landed_after(queue, red)
+    since = (f"{str(red.get('since') or red.get('head'))[:12]} (last read at "
+             f"{str(red.get('head'))[:12]}, {unread} landing{'' if unread == 1 else 's'} "
+             "after it unread)")
     owner = red.get("owner")
     notice = next((one for one in reversed(queue.told)
                    if one.get("about") == "director"
@@ -143,6 +173,14 @@ def spell_line(queue: queue_file.Queue) -> str | None:
     if owner:
         return f"main red since {since}: {owner} owns the fix"
     return f"main red since {since}: no landing with a lead owns it; the director gives it"
+
+
+def _landed_after(queue: queue_file.Queue, read: dict) -> int:
+    """How many landings the queue file records after the full run read `read`."""
+    position = next((index for index, one in enumerate(queue.events) if one is read),
+                    len(queue.events))
+    return sum(1 for one in queue.events[position + 1:]
+               if one.get("event") == queue_file.LANDED and one.get("landing"))
 
 
 def told_lines(queue: queue_file.Queue) -> list[str]:

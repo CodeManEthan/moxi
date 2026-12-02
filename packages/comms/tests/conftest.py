@@ -84,6 +84,17 @@ def write_config(env, text: str) -> Path:
     return path
 
 
+def same_history_lines(text: str, out: str) -> bool:
+    """The MCP text and verb lines agree apart from their different time forms."""
+    def drop(line: str) -> str:
+        fields = line.split("  ", 2)
+        return (f"{fields[0]}  <stamp>  {fields[2]}"
+                if len(fields) == 3 and fields[0].isdigit() else line)
+
+    return [drop(line) for line in text.splitlines()] == [
+        drop(line) for line in out.splitlines()]
+
+
 #: The mark of a test of the token store's POSIX modes (0600 files in 0700 directories).
 POSIX_MODES = pytest.mark.skipif(
     sys.platform == "win32",
@@ -263,6 +274,19 @@ def only_comms_additions(monkeypatch) -> None:
         return [e for e in found if e.name == "comms"]
 
     monkeypatch.setattr(modules, "extensions", extensions)
+
+
+@pytest.fixture(autouse=True)
+def no_asks_provider(monkeypatch) -> None:
+    """No module answers `moxi.comms.asks` in this test unless it plugs one in.
+
+    The workspace installs every module together, so a module that keeps questions would
+    otherwise gate every message to a person that wants an answer, and teach its line in
+    every context block. A test that wants a provider patches `asks._entries` itself."""
+    from moxi_comms import asks
+
+    monkeypatch.setattr(asks, "_entries", list)
+    monkeypatch.setattr(asks, "_found", [])
 
 
 @pytest.fixture(autouse=True)

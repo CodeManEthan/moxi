@@ -2,7 +2,7 @@
 // row when the daemon isn't answering, the agent rows and which one is open, the empty
 // state, the foot and the dim lines under it. From the roster's feed, the last roster that
 // was up, `/api/mail-state`, the address and, with launcher, each bound address's running
-// launch with the presses of `Keep warm`. Every string here goes into the page as text.
+// launch. Every string here goes into the page as text.
 //
 // - A roster that is up draws the rows. One that is `offline` or `error` draws the first
 //   row in their place and keeps the last rows that were up, dim, with no acts and no box.
@@ -13,10 +13,9 @@ import type { Address } from "./address-model.ts";
 import { agentsOf, noteText, operatorAddresses } from "./agents-model.ts";
 import type { AgentRow, Launched, MailState, OtherName, Owed, PageRoster } from "./agents-model.ts";
 import type { Failure } from "./feed.ts";
-import { NO_PRESSES } from "./launched-model.ts";
-import type { Presses } from "./launched-model.ts";
-import { LOCAL, namesWords } from "./mail-model.ts";
-import type { Clock } from "./mail-model.ts";
+import type { Times } from "/m/ui/client.js";
+
+import { namesWords } from "./mail-model.ts";
 import { whenWords } from "./words.ts";
 
 export const READING = "Reading…";
@@ -40,7 +39,7 @@ export const NO_LONGER_OWED = "That message no longer waits for your reply.";
 export const COPY = "Copy";
 export const COPIED = "Copied";
 export const COPIED_MS = 2000;
-export const ACT_WORDS = { reply: "Reply", message: "Message", "keep-warm": "Keep warm" } as const;
+export const ACT_WORDS = { reply: "Reply", message: "Message", launch: "Launch" } as const;
 export const CLOSE = "Close";
 /** The label of a thread that opens with no message row between its pair in the lists. */
 export const THREAD_LABEL = "Thread";
@@ -78,12 +77,13 @@ export interface FrameFacts {
   today: string | null;
   hasCache: boolean;
   hasLauncher: boolean;
+  /** Home's box opens from this page: launcher is installed and the page is not on the
+   * phone, where Home seats no box. A name with mail and no session then offers `Launch`. */
+  opensBox?: boolean;
   /** Each bound address's running launch, with launcher installed; null without it. */
   launched?: ReadonlyMap<string, Launched> | null;
   /** The address the open box writes to while it holds a Send's answer: its row stays. */
   keep?: string | null;
-  /** The presses of `Keep warm` waiting, and the notes refused ones leave. */
-  presses?: Presses;
   /** The line of launcher's read that failed, or null. */
   runningLine?: string | null;
   /** How long ago the page opened. */
@@ -134,8 +134,6 @@ export interface FrameRow {
   open: boolean;
   /** The address the opened row speaks for and its box writes to; null when closed. */
   to: string | null;
-  /** Its `Keep warm` was pressed and waits for the answer and the next value. */
-  pressing: boolean;
 }
 
 export interface Empty {
@@ -241,9 +239,9 @@ function dimmed(row: AgentRow): AgentRow {
 }
 
 /** The frame at `facts.now`. */
-export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
+export function frameModel(facts: FrameFacts, times: Times): Frame {
   const { roster, kept, mail, today } = facts;
-  const when = (at: number): string => whenWords(at, today, clock);
+  const when = (at: number): string => whenWords(at, today, times);
   const blank: Frame = { state: "loading", reading: null, down: null, lastRead: null, stale: false, label: null,
                          rows: [], others: [], empty: null, foot: null, lines: [], opened: { kind: "pending" },
                          placed: facts.placed ?? null };
@@ -261,8 +259,8 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
   const stale = !up;
   const mailValue = mail.value;
   const agents = shown === null || facts.now === null ? { rows: [], others: [] }
-    : agentsOf(shown, mailValue, { now: facts.now, when, hasCache: facts.hasCache, launched: facts.launched ?? null,
-                                       keep: facts.keep ?? null });
+    : agentsOf(shown, mailValue, { now: facts.now, when, hasCache: facts.hasCache, opensBox: facts.opensBox === true,
+                                   launched: facts.launched ?? null, keep: facts.keep ?? null });
 
   let down: Down | null = null;
   if (value.state === "offline") down = { what: DOWN_WHAT, line: DOWN_LINE, copy: DOCTOR };
@@ -288,16 +286,10 @@ export function frameModel(facts: FrameFacts, clock: Clock = LOCAL): Frame {
     ? { line: NO_AGENTS, sentence: WHAT_AN_AGENT_IS, offersLaunch: facts.hasLauncher, command: facts.hasLauncher ? null : NAME_COMMAND }
     : null;
   const openName = opened.kind === "agent" || opened.kind === "mail" ? opened.name : null;
-  const presses = facts.presses ?? NO_PRESSES;
   const rows = agents.rows.map((row): FrameRow => {
     const open = row.name === openName;
     const to = !open ? null : opened.kind === "agent" ? opened.to : opened.kind === "mail" ? opened.qualified : null;
-    // A refused press's note leads line three until the next value of `running`.
-    const request = row.addresses.find((address) => address.qualified === row.lead)?.launched?.request_id ?? null;
-    const pressNote = request !== null ? presses.notes[request] ?? null : null;
-    const note = [pressNote, noteText(row)].filter((part): part is string => !!part).join("; ") || null;
-    return { row: stale ? dimmed(row) : row, note, open, to,
-             pressing: request !== null && presses.waiting[request] !== undefined };
+    return { row: stale ? dimmed(row) : row, note: noteText(row) || null, open, to };
   });
   return {
     state: "drawn",

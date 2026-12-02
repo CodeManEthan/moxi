@@ -1,19 +1,27 @@
-"""The run on main afterwards: the target's head always gets a full run, pushed to its
-`ci` ref when it has none and never while one is going; the lander stays until that run
-has ended and been read, and gives a head up after two pushes show no run. A red run,
-after its one rerun, starts a red spell owned by the lead of the earliest landing it
-covers that has a lead, or goes to the director; the owner is reached by what comms
-reads of its session; a green run ends the spell."""
+"""The target's full runs: the lander pushes a head to its `ci` ref only when a red
+candidate, still red after its rerun, needs the target's own failures at its `M`, or when
+main is known red and the head is a landing never pushed; a green landing pushes
+nothing. One push helper never pushes while an older owed head's run still goes; an
+owed head whose push shows no run is pushed again only while its run is still wanted,
+else given up quietly, and given up with the director told after a second push; a
+given-up head is still read. The lander stays only while a head it pushed is owed a
+read. The head is read each pass with no push, so a run there starts or ends a red
+spell: a red run, after its one rerun, starts a spell owned by the lead of the earliest
+landing it covers that has a lead (told every covered landing and its lead), or goes to
+the director; the owner is reached by what comms reads of its session; a green run ends
+the spell, and the spell line says the commit last read and the landings after it."""
 
 from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, configure, fake, queue, read_through_queue_ci, ready, repo)
+    IN_LINUX, IN_SCOPED, OTHER, ROUND, configure, fake, queue, read_through_queue_ci, ready,
+    repo)
 from test_queue_telling import (  # noqa: F401 -- fixtures
     comms, config_text, lander_pass, no_lander_process, told)
 
-from moxi_rounds import batching, ci, lander, leads, queue_file, queue_view, telling
+from moxi_rounds import (batching, ci, lander, leads, queue_ci, queue_file, queue_view,
+                         telling)
 from moxi_rounds.cli import main
 
 ONE_FAILS = {"job": "linux", "test": "tests/test_a.py::test_one"}
@@ -35,6 +43,12 @@ def landed(lander_pass, name: str = ROUND) -> None:
     lander_pass()
     lander_pass()
     assert queue().member(name, "B1").state == queue_file.LANDED
+
+
+def read_at(head: str, unread: int = 0) -> str:
+    """How the spell line names a spell since `head`, read last there."""
+    return (f"{head[:12]} (last read at {head[:12]}, {unread} landing"
+            f"{'' if unread == 1 else 's'} after it unread)")
 
 
 def main_pushes(fake) -> list[str]:
@@ -81,29 +95,40 @@ def test_an_old_green_naming_a_candidates_run_counts_as_mains_and_says_so():
         found, lander_runs=False)
 
 
-def test_a_head_with_no_ref_and_no_run_is_given_up(repo, ready, fake, lander_pass,
-                                                    write_config, comms):
-    write_config(config_text(table='director = "dir-a"'))
-    ready()
-    lander_pass()
-    fake.full_word = ci.ABSENT
-    landed(lander_pass)
+def red_listed(lander_pass, fake, now: float) -> None:
+    """Take each running batch, pushed and not yet read, red through its one rerun until
+    its failures are listed, over the passes at `now`, `now + 1` and `now + 2`: read red
+    and rerun, the rerun going, red again."""
+    fake.word = ci.RED
+    lander_pass(now)
+    fake.word = ci.PENDING
+    lander_pass(now + 1)
+    fake.word = ci.RED
+    lander_pass(now + 2)
+
+
+def a_red_batch_on(repo, ready, fake, lander_pass, *, word: str = ci.ABSENT,
+                   others: bool = False) -> str:
+    """One batch built on the target's head `M` (and a second member with `others`),
+    `M`'s full run reading `word`, its candidate red through its rerun with a failure
+    of its own by the pass at 3.0. Returns `M`."""
     head = repo.rev("main")
-    assert main_pushes(fake) == [] and not lander.settled("proj-a", queue())
-    lander_pass(batching.ABSENT_S - 1)
-    assert not lander.settled("proj-a", queue())
-    lander_pass(batching.ABSENT_S)
-    gave_up = [one for one in queue().head_runs if one.get("kind") == batching.GAVE_UP]
-    assert [(one["head"], one["why"]) for one in gave_up] == [(head, batching.NO_REF_WHY)]
-    assert lander.settled("proj-a", queue())
-    lander_pass(2 * batching.ABSENT_S)
-    told_dir = comms.to("dir-a")
-    assert len(told_dir) == 1 and "names no ref" in told_dir[0]
-    assert (f"main's full run at {head[:12]} never showed, and the ci setting names no "
-            "ref to push it to") in queue_view.lines(queue(), lander_runs=False)
+    ready()
+    if others:
+        ready(OTHER, branch="other", file="other.txt")
+    fake.failed, fake.failed_at[head] = [IN_SCOPED], [IN_LINUX]
+    fake.words[head] = word
+    lander_pass(0.0)
+    red_listed(lander_pass, fake, 1.0)
+    return head
 
 
-def test_a_candidates_scoped_run_at_the_head_does_not_stand_in_for_its_full_run(
+def gave_up() -> list[tuple[str, str | None]]:
+    return [(one["head"], one.get("why")) for one in queue().head_runs
+            if one.get("kind") == batching.GAVE_UP]
+
+
+def test_a_green_landing_pushes_nothing_and_the_lander_settles(
         repo, ready, fake, lander_pass, with_ref):
     ready()
     lander_pass()
@@ -112,60 +137,243 @@ def test_a_candidates_scoped_run_at_the_head_does_not_stand_in_for_its_full_run(
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     head = repo.rev("main")
     # The candidate read green at this very commit; only a full run counts for main.
-    assert head in fake.full_reads
-    assert queue().main_at(head) is None
-    assert main_pushes(fake) == [head]
-    assert not lander.settled("proj-a", queue())
+    assert head in fake.full_reads and queue().main_at(head) is None
+    assert main_pushes(fake) == [] and lander.settled("proj-a", queue())
+    lander_pass(batching.ABSENT_S + 1)
+    assert main_pushes(fake) == [] and gave_up() == []
+    # a full run there all the same (pushed by hand) is read, with no push
     fake.full_word = ci.GREEN
-    lander_pass(60.0)
+    lander_pass(batching.ABSENT_S + 2)
     assert queue().main_at(head)["event"] == queue_file.GREEN
-    assert lander.settled("proj-a", queue())
 
 
-def test_a_head_with_no_run_is_pushed_and_a_newer_head_waits_for_the_run_going(
-        repo, ready, fake, lander_pass, with_ref):
+@pytest.mark.parametrize("word, others, end", [
+    (ci.RED, False, queue_file.LANDED),
+    (ci.GREEN, False, batching.CONFIRM_WHY),
+    (ci.GREEN, True, batching.EACH_ALONE_WHY),
+], ids=["lands", "confirms", "tests-each-alone"])
+def test_a_red_candidate_pushes_m_only_after_its_rerun_and_goes_on_once_ms_run_is_read(
+        repo, ready, fake, lander_pass, with_ref, word, others, end):
+    head = repo.rev("main")
     ready()
-    landed(lander_pass)
-    first = hand_commit(repo, "one.txt")
-    fake.words[first] = ci.ABSENT
-    lander_pass()
-    assert main_pushes(fake) == [first]
-    assert not lander.settled("proj-a", queue())
-    lander_pass(60.0)
-    assert main_pushes(fake) == [first]
-
-    fake.words[first] = ci.PENDING
-    second = hand_commit(repo, "two.txt")
-    fake.words[second] = ci.ABSENT
-    lander_pass(120.0)
-    assert main_pushes(fake) == [first]
-    assert lander.ensure("proj-a", spawn=lambda argv, env: None) is not None
-
-    fake.words[first] = ci.GREEN
-    lander_pass(180.0)
-    assert queue().main_at(first)["event"] == queue_file.GREEN
-    assert main_pushes(fake) == [first, second]
-    fake.words[second] = ci.GREEN
-    lander_pass(240.0)
-    assert queue().main_at(second)["covers"] == []
-    assert lander.settled("proj-a", queue())
-
-
-def test_a_head_whose_pushes_show_no_run_is_given_up_and_the_director_told(
-        repo, ready, fake, lander_pass, with_ref, comms):
-    ready()
-    landed(lander_pass)
-    head = hand_commit(repo, "one.txt")
+    if others:
+        ready(OTHER, branch="other", file="other.txt")
+    fake.failed, fake.failed_at[head] = [IN_SCOPED], [IN_LINUX]
     fake.words[head] = ci.ABSENT
     lander_pass(0.0)
+    fake.word = ci.RED
+    lander_pass(1.0)
+    # read red: rerun, and M is not pushed yet
+    assert ("101",) in [runs for runs, _failed in fake.reruns] and main_pushes(fake) == []
+    fake.word = ci.PENDING
+    lander_pass(2.0)
+    assert main_pushes(fake) == []
+    fake.word = ci.RED
+    lander_pass(3.0)
+    assert main_pushes(fake) == [head]
+    if others:
+        assert queue().batches[0].why == batching.EACH_ALONE_WHY
+    else:
+        assert queue().waiting_on["reason"] == f"the full run of main at {head[:12]}"
+    fake.words[head] = word
+    lander_pass(4.0)
+    lander_pass(4.0 + batching.ABSENT_S)
+    assert main_pushes(fake) == [head]
+    if end in (batching.CONFIRM_WHY, batching.EACH_ALONE_WHY):
+        assert queue().batches[0].why == end
+        roles = {one.role for one in queue().running_batches()}
+        expected = {batching.CONFIRMATION}
+        assert roles == expected
+    else:
+        assert queue().member(ROUND, "B1").state == end
+        assert lander.settled("proj-a", queue())
+
+
+def test_a_target_moved_before_ms_push_pushes_nothing_and_ends_the_batch(
+        repo, ready, fake, lander_pass, with_ref):
+    head = repo.rev("main")
+    ready()
+    fake.failed, fake.words[head] = [IN_SCOPED], ci.ABSENT
+    lander_pass(0.0)
+    fake.word = ci.RED
+    lander_pass(1.0)
+    fake.word = ci.PENDING
+    lander_pass(2.0)
+    hand_commit(repo, "hand.txt")
+    fake.word = ci.RED
+    lander_pass(3.0)
+    assert main_pushes(fake) == []
+    assert queue().batches[0].why == batching.MOVED_WHY
+    assert queue().member(ROUND, "B1").state == queue_file.QUEUED
+
+
+def test_a_red_batch_whose_m_was_read_compares_with_it_though_the_target_moved(
+        repo, ready, fake, lander_pass, with_ref):
+    head = repo.rev("main")
+    ready()
+    fake.failed, fake.words[head] = [IN_SCOPED], ci.GREEN
+    lander_pass(0.0)
+    assert queue().main_at(head)["event"] == queue_file.GREEN
+    fake.word = ci.RED
+    lander_pass(1.0)
+    fake.word = ci.PENDING
+    lander_pass(2.0)
+    hand_commit(repo, "hand.txt")
+    fake.word = ci.RED
+    lander_pass(3.0)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().batches[0].why == batching.CONFIRM_WHY
+    assert main_pushes(fake) == []
+
+
+@pytest.mark.parametrize("older", [ci.PENDING, ci.RED, ci.ABSENT],
+                         ids=["going", "red-awaiting-its-rerun", "no-run"])
+def test_a_requested_head_stays_wanted_after_the_target_moves(
+        repo, ready, fake, lander_pass, with_ref, older):
+    first = a_red_batch_on(repo, ready, fake, lander_pass)
+    assert main_pushes(fake) == [first]
+    fake.words[first] = older
+    second = hand_commit(repo, "hand.txt")
+    fake.words[second] = ci.ABSENT
+    lander_pass(4.0)
+    assert queue().batches[0].why is None
+    assert queue().running().main == first
+    assert first[:12] in queue().waiting_on["reason"]
+    assert main_pushes(fake) == [first]
+
+
+@pytest.mark.parametrize("word", [ci.ABSENT, queue_ci.CANCELLED])
+def test_with_no_ref_a_requested_head_is_given_up_though_the_target_moved_first(
+        repo, ready, fake, lander_pass, write_config, word):
+    write_config(config_text(table='director = "dir-a"'))
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    assert gave_up() == []
+    hand_commit(repo, "hand.txt")
     lander_pass(batching.ABSENT_S)
+    assert gave_up() == [(head, batching.NO_REF_WHY)]
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    assert queue().running() is None
+
+
+def test_a_requested_head_held_back_by_an_older_run_is_pushed_after_the_target_moves(
+        repo, ready, fake, lander_pass, with_ref):
+    older = repo.rev("main")
+    hand_commit(repo, "older.txt")
+    queue_file.append("proj-a", {"event": queue_file.RUN, "head": older,
+                                 "kind": batching.PUSHED, "ref": "ci/main",
+                                 "pushed_s": 0.0, "code": 0, "said": ""})
+    fake.words[older] = ci.PENDING
+    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    assert main_pushes(fake) == []
+    hand_commit(repo, "hand.txt")
+    fake.words[older] = ci.GREEN
+    lander_pass(4.0)
+    assert main_pushes(fake) == [head]
+    assert queue().running().main == head
+
+
+def test_two_batches_red_on_the_same_m_push_it_once(
+        repo, ready, fake, lander_pass, with_ref):
+    head = a_red_batch_on(repo, ready, fake, lander_pass, others=True)
+    assert main_pushes(fake) == [head]
+    fake.words[head] = ci.PENDING
+    batch = queue().running()
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
+        "why": batching.SPLIT_WHY, "regroups": [[list(one)] for one in batch.members]})
+    lander_pass(4.0)
+    halves = queue().running_batches()
+    assert len(halves) == 2 and {one.main for one in halves} == {head}
+    red_listed(lander_pass, fake, 5.0)
+    for one in queue().running_batches():
+        assert any(run.get("kind") == batching.FAILURES for run in one.runs)
+    lander_pass(5.0 + batching.ABSENT_S)
+    assert main_pushes(fake) == [head]
+
+
+def test_an_owed_head_no_batch_needs_is_given_up_quietly_and_the_lander_settles(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    assert main_pushes(fake) == [head]
+    hand_commit(repo, "hand.txt")
+    fake.word = ci.GREEN
+    lander_pass(4.0)
+    lander_pass(4.0)
+    lander_pass(5.0)
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert batching.owed_heads(queue()) == [head]
+    assert not lander.settled("proj-a", queue())
+    lander_pass(3.0 + batching.ABSENT_S)
+    assert gave_up() == [(head, batching.UNNEEDED_WHY)]
+    assert main_pushes(fake) == [head] and lander.settled("proj-a", queue())
+    assert not any("never" in text for text in comms.to("dir-a"))
+    assert not any("never" in line for line in queue_view.lines(queue(),
+                                                               lander_runs=False))
+
+
+def test_a_head_given_up_quietly_is_pushed_again_by_a_batch_that_needs_it(
+        repo, ready, fake, lander_pass, with_ref):
+    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    batch = queue().running()
+    queue_file.append("proj-a", {"event": queue_file.BATCH, "state": queue_file.ENDED,
+                                 "id": batch.id, "why": "ended by hand"})
+    later = 3.0 + batching.ABSENT_S
+    lander_pass(later)
+    assert queue().running().main == head
+    assert gave_up() == [(head, batching.UNNEEDED_WHY)]
+    red_listed(lander_pass, fake, later + 1)
     assert main_pushes(fake) == [head, head]
-    lander_pass(2 * batching.ABSENT_S)
+    assert batching.owed_heads(queue()) == [head]
+
+
+def test_a_given_up_m_is_still_read_and_a_run_pushed_by_hand_lets_its_batch_go_on(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    head = a_red_batch_on(repo, ready, fake, lander_pass)
+    lander_pass(3.0 + batching.ABSENT_S)
     assert main_pushes(fake) == [head, head]
+    lander_pass(3.0 + 2 * batching.ABSENT_S)
+    assert gave_up() == [(head, None)]
+    notice = comms.to("dir-a")[-1]
+    for words in ("never started", "ci/main was pushed twice",
+                  f"push {head[:12]} to ci/main by hand and the lander reads that run",
+                  "a red batch waiting on it goes on"):
+        assert words in notice, words
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    assert any("comparison did not prove" in line for line in
+               queue_view.lines(queue(), lander_runs=False))
     assert lander.settled("proj-a", queue())
-    assert "never started" in comms.to("dir-a")[0]
-    assert any("never started" in line for line in queue_view.lines(queue(),
-                                                                   lander_runs=False))
+    lander_pass(4.0 + 3 * batching.ABSENT_S)
+    assert main_pushes(fake) == [head, head] and len(comms.to("dir-a")) == 1
+    fake.words[head] = ci.GREEN
+    lander_pass(5.0 + 3 * batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().running().role == batching.CONFIRMATION
+
+
+@pytest.mark.parametrize("word, said", [
+    (ci.ABSENT, "never showed"),
+    (queue_ci.CANCELLED, "was cancelled"),
+], ids=["absent", "cancelled"])
+def test_with_no_ref_a_red_batchs_m_with_no_run_or_a_cancelled_one_is_given_up_and_still_read(
+        repo, ready, fake, lander_pass, write_config, comms, word, said):
+    write_config(config_text(table='director = "dir-a"'))
+    head = a_red_batch_on(repo, ready, fake, lander_pass, word=word)
+    assert main_pushes(fake) == [] and gave_up() == []
+    lander_pass(batching.ABSENT_S)
+    assert gave_up() == [(head, batching.NO_REF_WHY)]
+    lander_pass(2 * batching.ABSENT_S)
+    told_dir = comms.to("dir-a")
+    assert len(told_dir) == 1 and "names no ref" in told_dir[0]
+    assert f"main's full run at {head[:12]} {said}" in told_dir[0]
+    assert "run the full workflows there by hand and the lander reads that run" in (
+        told_dir[0])
+    assert (f"main's full run at {head[:12]} {said}, and the ci setting names no "
+            "ref to push it to") in queue_view.lines(queue(), lander_runs=False)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    fake.words[head] = ci.GREEN
+    lander_pass(3 * batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.IN_BATCH
+    assert queue().running().role == batching.CONFIRMATION
 
 
 def test_mains_run_still_running_is_not_rerun_or_read(
@@ -181,7 +389,8 @@ def test_mains_run_still_running_is_not_rerun_or_read(
     read = [one for one in queue().head_runs if one.get("head") == head]
     assert [(one["kind"], one["reading"], one["running"]) for one in read] == [
         (batching.READ, ci.PENDING, ["101"])]
-    assert not lander.settled("proj-a", queue())
+    # the lander pushed nothing, so nothing keeps it; while it runs it reads on
+    assert lander.settled("proj-a", queue())
     runs.finish()
     lander_pass(2 * batching.ABSENT_S)
     assert fake.reruns == [(("101",), True)] and fake.failure_reads == []
@@ -247,7 +456,7 @@ def test_a_red_run_is_rerun_once_and_green_after_the_rerun_is_green(
     head = repo.rev("main")
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
     assert fake.reruns == [(("202",), True)]
-    assert queue().main_at(head) is None and not lander.settled("proj-a", queue())
+    assert queue().main_at(head) is None and main_pushes(fake) == []
     fake.landed_word = ci.PENDING
     lander_pass(60.0)
     fake.landed_word = ci.GREEN
@@ -269,15 +478,18 @@ def test_a_red_run_starts_a_spell_its_earliest_landings_lead_owns(
     assert (red["event"], red["owner"], red["owning"], red["since"], red["starts"]) == (
         queue_file.RED, "lead-a", [ROUND, "B1"], head, True)
     assert [one["round"] for one in red["covers"]] == [ROUND]
-    assert "lead-a owns the fix" in comms.to("lead-a")[-1]
+    assert "lead-a likely owns the fix" in comms.to("lead-a")[-1]
+    assert f"The run covers: {ROUND} B1 at {head[:12]} (lead lead-a)." in comms.to(
+        "lead-a")[-1]
     assert "finish --urgent" in comms.to("lead-a")[-1]
     assert comms.to("dir-a") == []
-    assert queue_view.spell_line(queue()) == f"main red since {head[:12]}: lead-a owns the fix"
+    assert queue_view.spell_line(queue()) == (
+        f"main red since {read_at(head)}: lead-a owns the fix")
 
     # a build that adds no new failure lands past it, and the owner is told
     ready(OTHER, branch="other", file="other.txt")
     assert main(["next", OTHER]) == 0
-    assert f"main red since {head[:12]}: lead-a owns the fix" in capsys.readouterr().out
+    assert f"main red since {read_at(head)}: lead-a owns the fix" in capsys.readouterr().out
     fake.word, fake.failed = ci.RED, [ONE_FAILS]
     fake.landed_word = None
     fake.words[head] = ci.RED
@@ -307,7 +519,30 @@ def test_a_landing_with_no_lead_passes_ownership_to_the_next_with_one(
     lander_pass(batching.ABSENT_S)
     red = queue().mains[-1]
     assert [one["round"] for one in red["covers"]] == [ROUND, OTHER]
+    # the likely owner hears every landing the run covers, with its lead
+    landings = [str(one["landing"])[:12] for one in red["covers"]]
+    assert (f"The run covers: {ROUND} B1 at {landings[0]} (lead none); {OTHER} B1 at "
+            f"{landings[1]} (lead lead-b).") in comms.to("lead-b")[-1]
     assert (red["owner"], red["owning"]) == ("lead-b", [OTHER, "B1"])
+
+
+def test_the_spell_line_names_the_commit_last_read_and_the_landings_after_it():
+    since, read, landing = "s" * 40, "r" * 40, "l" * 40
+
+    def landed(name: str) -> dict:
+        return {"event": queue_file.LANDED, "round": name, "stage": "B1",
+                "tip": "t" * 40, "landing": landing}
+
+    events = [landed(ROUND),
+              {"event": queue_file.RED, "head": read, "since": since, "owner": "lead-a",
+               "failures": [ONE_FAILS]},
+              landed(OTHER)]
+    assert queue_view.spell_line(queue_file.fold("proj-a", events)) == (
+        f"main red since {since[:12]} (last read at {read[:12]}, 1 landing after it "
+        "unread): lead-a owns the fix")
+    events.append(landed("proj-a/c-round"))
+    assert "2 landings after it unread" in queue_view.spell_line(
+        queue_file.fold("proj-a", events))
 
 
 def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_the_notice(
@@ -321,9 +556,11 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
     landed(lander_pass)
     head = repo.rev("main")
     lander_pass(batching.ABSENT_S)
-    assert "lead-a owns the fix" in comms.to("lead-a")[-1]
+    assert "lead-a likely owns the fix" in comms.to("lead-a")[-1]
     notice = comms.to("dir-a")[-1]
-    for words in ("main is red at", f"{ROUND} B1 at", "comms reads no running session",
+    assert "lead-a owns the fix" not in notice.replace("lead-a likely owns", "")
+    for words in ("main is red at", f"{ROUND} B1 at",
+                  "lead-a likely owns the fix, and comms reads no running session",
                   "moxi launcher resume SESSION_ID --brief-file FILE",
                   "finish --urgent"):
         assert words in notice, words
@@ -331,7 +568,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
     assert (record["owner_state"], record["director_state"], record["delivery"]) == (
         "standing", "free", "unbound")
     assert queue_view.spell_line(queue()) == (
-        f"main red since {head[:12]}; lead-a and dir-a have no running session; the "
+        f"main red since {read_at(head)}; lead-a and dir-a have no running session; the "
         "notice waits")
 
 
@@ -360,7 +597,7 @@ def test_an_owner_read_offline_is_read_again_at_each_try_and_the_director_told_o
         "standing", "free")
     assert told("red")[-1]["owner_state"] == "standing"
     assert queue_view.spell_line(queue()) == (
-        f"main red since {head[:12]}; lead-a and dir-a have no running session; the "
+        f"main red since {read_at(head)}; lead-a and dir-a have no running session; the "
         "notice waits")
 
 
@@ -427,6 +664,104 @@ def test_a_red_run_covering_no_landing_goes_to_the_director(
     assert "covers no landing" in comms.to("dir-a")[-1]
     assert not any("red" in text for text in comms.to("lead-a"))
     assert "no landing with a lead owns it" in queue_view.spell_line(queue())
+
+
+THIRD = "proj-a/c-round"
+
+
+def a_spell_open(repo, ready, fake, lander_pass) -> tuple[dict[str, str], str]:
+    """A landing of `ROUND`, led by `lead-a`, whose head's full run (there with no
+    push) reads red with `ONE_FAILS`, so a spell is open from that head. The full run
+    of every commit reads as the returned map says, absent where it is silent."""
+    full: dict[str, str] = {}
+    fake.read_full = lambda place, commit: queue_ci.Read(full.get(commit, ci.ABSENT),
+                                                         ("303",))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.failed = [ONE_FAILS]
+    landed(lander_pass)
+    head = repo.rev("main")
+    full[head] = ci.RED
+    lander_pass(1.0)
+    lander_pass(1.0 + batching.ABSENT_S)
+    assert queue().main_at(head)["starts"] and main_pushes(fake) == []
+    return full, head
+
+
+def land(repo, ready, lander_pass, name: str, now: float) -> str:
+    """Join `name` and land it at `now`; the target's head after."""
+    slug = name.split("/")[1]
+    ready(name, branch=slug, file=f"{slug}.txt")
+    lander_pass(now)
+    lander_pass(now)
+    assert queue().member(name, "B1").state == queue_file.LANDED
+    return repo.rev("main")
+
+
+def test_while_a_spell_is_open_a_landing_pushes_its_head_once_and_green_ends_it(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    full, first = a_spell_open(repo, ready, fake, lander_pass)
+    later = 2 * batching.ABSENT_S
+    fix = land(repo, ready, lander_pass, OTHER, later)
+    assert main_pushes(fake) == [fix]
+    assert not lander.settled("proj-a", queue())
+    lander_pass(later + 60)
+    assert main_pushes(fake) == [fix]
+    full[fix] = ci.GREEN
+    lander_pass(later + 120)
+    green = queue().main_at(fix)
+    assert green["event"] == queue_file.GREEN
+    assert [one["round"] for one in green["covers"]] == [OTHER]
+    assert "is over" in comms.to("lead-a")[-1] and first[:12] in comms.to("lead-a")[-1]
+    assert queue_view.spell_line(queue()) is None and lander.settled("proj-a", queue())
+    # main green again: a landing pushes nothing
+    after = land(repo, ready, lander_pass, THIRD, later + 180)
+    lander_pass(later + 240)
+    assert main_pushes(fake) == [fix] and queue().main_at(after) is None
+    assert lander.settled("proj-a", queue())
+
+
+def test_several_landings_during_a_run_push_only_the_newest_head_after_it(
+        repo, ready, fake, lander_pass, with_ref):
+    full, _first = a_spell_open(repo, ready, fake, lander_pass)
+    later = 2 * batching.ABSENT_S
+    second = land(repo, ready, lander_pass, OTHER, later)
+    full[second] = ci.PENDING
+    third = land(repo, ready, lander_pass, THIRD, later + 60)
+    lander_pass(later + 120)
+    assert main_pushes(fake) == [second]
+    full[second] = ci.RED
+    lander_pass(later + 180)
+    # red, awaiting its rerun: still going
+    assert main_pushes(fake) == [second]
+    lander_pass(later + 180 + batching.ABSENT_S)
+    assert queue().main_at(second)["event"] == queue_file.RED
+    assert main_pushes(fake) == [second, third]
+    full[third] = ci.GREEN
+    lander_pass(later + 240 + batching.ABSENT_S)
+    assert [one["round"] for one in queue().main_at(third)["covers"]] == [THIRD]
+
+
+def test_a_landings_run_red_again_carries_the_spell_and_tells_the_owner_only_of_a_change(
+        repo, ready, fake, lander_pass, with_ref, comms):
+    full, first = a_spell_open(repo, ready, fake, lander_pass)
+    told_before = len(told("red"))
+    later = 2 * batching.ABSENT_S
+    same = land(repo, ready, lander_pass, OTHER, later)
+    full[same] = ci.RED
+    lander_pass(later + 60)
+    lander_pass(later + 60 + batching.ABSENT_S)
+    red = queue().main_at(same)
+    assert (red["event"], red["since"], red["owner"]) == (queue_file.RED, first, "lead-a")
+    assert "starts" not in red and len(told("red")) == told_before
+    later += 2 * batching.ABSENT_S
+    other = land(repo, ready, lander_pass, THIRD, later)
+    assert main_pushes(fake) == [same, other]
+    full[other], fake.failed_at[other] = ci.RED, [TWO_FAILS]
+    lander_pass(later + 60)
+    lander_pass(later + 60 + batching.ABSENT_S)
+    assert queue().main_at(other)["owner"] == "lead-a"
+    assert "differ from the run before" in comms.to("lead-a")[-1]
 
 
 def test_a_red_run_after_red_tells_the_owner_only_when_its_failures_differ(

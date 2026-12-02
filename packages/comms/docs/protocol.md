@@ -23,7 +23,11 @@ live. Numbers named here are in `src/moxi_comms/constants.py`.
   speaking through voice, which binds the operator's name as it. Both are person kinds,
   so their mail is never held and their cache is never read.
   A send-only name is one a module or a registered program sends under and nobody binds
-  or mails ([adapters.md](adapters.md#send-only-names)). A scoped sender is a send-only
+  or mails ([adapters.md](adapters.md#send-only-names)). A module that tells something
+  once per key sends under its reserved name through the teller (`api.tell`), which
+  records each try before its send and its outcome after, in `STATE/comms/told/`, and
+  tries a send again while comms can't be reached; it uses the same send path and adds
+  no method. A scoped sender is a send-only
   name comms forms from one parent name and a word a module declares, which reaches that
   parent alone ([adapters.md](adapters.md#scoped-senders)).
 - **The CLI**, `moxi comms`, sends and reads through the daemon. With the daemon down
@@ -181,6 +185,16 @@ containment (`bound_at <= T <= released_at`, second resolution). A daemon that s
 without releasing has its open intervals closed at its next start, marked fenced. A
 binding history that won't open costs verification and nothing else.
 
+Beside it the daemon keeps **session spans**, the `spans` table of `comms.db`: which
+session id each binding served, and from when to when. A span opens at the bind when the
+adapter names its session there, and whenever the binding's session id changes (a
+`/clear` starts a new one); it ends at the next change or the release, and the boot fence
+ends every span a daemon left open. The spans are kept within fixed bounds of their own,
+not `retain_days`: a span that ended more than 90 days ago is dropped, and past 10,000
+spans the oldest ended ones go first. Nothing about the spans touches the binding
+history, which the never-bound check reads. The page's `/api/name-of` answers a session's
+spans, so a page can name the session's name even after the binding has ended.
+
 ## What a model is shown
 
 One digest per turn. Each message gets a frame line, its body indented two spaces, and
@@ -212,9 +226,10 @@ first: `(standing)`, `(ephemeral)`, `(send-only)`, `(unverified)`. `(send-only)`
 message a module or a registered program sent under its send-only name, from the time
 the name was reserved or registered until it was freed, or a module sent under a scoped
 sender (`[comms] from builder-digest@acme (send-only) · msg <id> · [no reply]`). `in <room>` prints
-only outside `#names`. Control and format characters are removed from bodies, and a
-body line can never start at column zero, so a frame line forged inside a body is
-visibly indented.
+only outside `#names`. Control and format characters are removed from bodies, every
+line break a reader could take for one (U+2028 and a lone `\r` among them) starts a new
+body line, and a body line can never start at column zero, so a frame line forged
+inside a body is visibly indented.
 
 A batch delivered from the record says so in its header, with its age:
 
@@ -451,7 +466,7 @@ directory; Moxi's short socket path for it when that one is too long). Each adap
 claim socket speaks the same wire. Every connection opens with `rpc.hello`: the client
 offers a range of comms wire versions, and the daemon answers the highest common one and
 its capabilities (`remove`, `expiry`, `interrupt`, `reserved-names`, `mcp`, `connector`,
-`scoped-senders`), or refuses with
+`scoped-senders`, `granted-senders`), or refuses with
 -32001 naming both ranges. The wire is version 1. A version is raised only for a
 breaking change; an addition is a new capability, which a client tests by name. A verb
 or adapter refused at its hello says which side is older and the cure: restart the
@@ -492,7 +507,13 @@ send-only name, is its holder's: the daemon checks the send against the holder's
 credential, so the module's token under it is refused `credential`. The verbs and the
 API read the store first and refuse a send under a held name `scoped-conflict` before
 it reaches the daemon. A client sends under a scoped
-sender only to a daemon whose hello lists `scoped-senders`.
+sender only to a daemon whose hello lists `scoped-senders`. A send under a granted
+sender presents the claim's credential and a `report` parameter, the invocation id;
+the daemon refuses it `grant-refused` when the grant is revoked, the credential does
+not match, line zero names anyone but the recipient, or `report` is missing. The
+invocation id is handed to the recipient with the message and is not part of the
+message text. A client sends under a granted sender only to a daemon whose hello
+lists `granted-senders`.
 
 An adapter's methods, on the connection that holds its binding: `bind` (answers the
 identity, a fresh binding token and `high`, the catch-up boundary), `open_digest`,
@@ -531,7 +552,12 @@ doesn't authenticate them.
 The session reports ride `bind` and every `activity`. A Claude session's adapter sends
 `session_id`, `projects_root` (where its session's Claude Code writes transcripts),
 `turned` (whether a turn has been seen in that session) and `endpoint` (whether it has
-found the session's Moxi turns endpoint). A turn's start sends an `activity` at once, so the daemon learns
+found the session's Moxi turns endpoint). Every adapter's `bind` also names `folder`, the
+absolute path of the folder its session was launched in (a Claude adapter's own working
+folder, a Codex or OpenCode roster row's `cwd`, a module's own process's). The daemon
+keeps it on the binding, taken only from the `bind` that made it, and a relative path is
+dropped; comms' tools hand it to a module that keeps questions as the sender's folder,
+and it is never answered to anyone. A turn's start sends an `activity` at once, so the daemon learns
 `turned` before the turn ends; it releases nothing. The daemon reads a missing transcript
 as `fresh` only on that evidence. A bound name whose adapter reports `endpoint: false`
 reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `agents`
@@ -599,7 +625,7 @@ Errors use comms' codes, outside JSON-RPC's reserved range: refusals 1101-1149
 `not-mailable` 1105, `credential` 1106, `too-long` 1107, `not-sender` 1108,
 `already-delivered` 1109, `unknown-message` 1110, `unknown-adapter` 1111, `not-bound`
 1112, `mcp-token-taken` 1113, `mcp-token-revoked` 1114, `scoped-conflict` 1115,
-`scoped-recipient` 1116) and try-again 1150-1199 (`stopping` 1150, `failed` 1151, `busy` 1152, past 256
+`scoped-recipient` 1116, `grant-refused` 1117) and try-again 1150-1199 (`stopping` 1150, `failed` 1151, `busy` 1152, past 256
 connections, and `store-busy` 1153). A try-again code means the daemon committed nothing
 for the request. An error's `data` carries `reason`, the text a verb prints, and what the
 refusal names. A verb exits 3 on a refusal and 75 on a try-again; a read that timed out
@@ -746,6 +772,7 @@ binding's `handed`.
 | `STATE/comms/comms.db` | the daemon; provisioning, the reserved-names listener and `moxi comms send-only` their own tables | messages, rooms, the queue, digests, cursors, the binding history, identities, operators, send-only names (a module's or a registered program's, by `reserved.holder`), the words modules declare for scoped senders (`scoped`), dropped mail and the hashes of the tools' tokens (0600, WAL) |
 | `DATA/comms/cards/<identity>` | each identity | the card `moxi comms whois` reads |
 | `STATE/comms/tokens/` | provisioning, the reserved-names listener, `moxi comms send-only` | the credential chain's token store (0600) |
+| `STATE/comms/told/` | the teller, in each module's process that tells (`api.tell`, `api.retry_told`) | one JSON-lines file per module, `<module>.jsonl`, with its lock `<module>.lock`: each told key, its recipients, each try and its outcome; a key kept for its `keep_days` after its last line (0600) |
 | `STATE/comms/codex/`, `STATE/comms/opencode/` | the Codex and OpenCode adapters | thread and session ids per identity |
 | `RUNTIME/comms/daemon.sock` | the daemon | the daemon socket |
 | `RUNTIME/comms/claim-<key>.sock` | each adapter | its session's claim socket (Moxi's short socket path when this one is too long) |

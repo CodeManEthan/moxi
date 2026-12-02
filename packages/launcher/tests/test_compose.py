@@ -658,30 +658,72 @@ def test_a_handoff_alone_owes_a_first_turn():
 
 
 def test_the_identity_block_shows_only_lines_with_values():
-    assert common.identity_block(session_id=SID, cwd="/work", posture="") == (
-        f"{common.HEADER}\nsession id:    {SID}\nproject cwd:   /work")
-    full = common.identity_block(session_id=SID, cwd="/work", posture="with:lead",
-                                 project_key="moxi", identity="planner", scope="moxi",
-                                 handoff_dir="/h", agent_role="reviewer")
+    assert common.identity_block(cwd="/work") == f"{common.HEADER}\nproject cwd:   /work"
+    full = common.identity_block(cwd="/work", project_key="moxi", identity="planner",
+                                 scope="moxi", handoff_dir="/h", agent_role="reviewer")
     assert full.splitlines()[1:] == [
-        f"session id:    {SID}", "project cwd:   /work", "project key:   moxi",
-        "identity:      planner@moxi", "handoff dir:   /h", "start posture: with:lead",
-        "agent role:    reviewer"]
+        "project cwd:   /work", "project key:   moxi", "identity:      planner@moxi",
+        "handoff dir:   /h", "agent role:    reviewer"]
 
 
-def test_the_claude_prompt_file_holds_the_block_then_the_instructions():
+def test_the_launch_lines_hold_the_session_id_then_the_posture():
+    assert common.launch_lines(session_id=SID, posture="with:lead").splitlines() == [
+        common.LAUNCH_HEADER, f"session id:    {SID}", "start posture: with:lead"]
+    assert common.launch_lines(session_id=SID, posture="") == (
+        f"{common.LAUNCH_HEADER}\nsession id:    {SID}")
+    assert common.launch_lines(session_id=None, posture="") == ""
+
+
+def test_the_claude_prompt_file_holds_the_block_the_instructions_then_the_launch():
     got = claude.compose(
         claude_values(identity="planner", scope="moxi", posture="go", agent="reviewer"),
         ctx(modules=frozenset({"comms"}), project_key="moxi", handoff_dir="/h",
             role_found=False, instructions="\nYou plan.\n"))
     assert got.prompt_file.path == PF
     assert got.prompt_file.text == "\n".join([
-        common.HEADER, f"session id:    {SID}", "project cwd:   /work",
-        "project key:   moxi", "identity:      planner@moxi", "handoff dir:   /h",
-        "start posture: go", "agent role:    reviewer, requested, did not resolve", "",
-        "You plan."])
+        common.HEADER, "project cwd:   /work", "project key:   moxi",
+        "identity:      planner@moxi", "handoff dir:   /h",
+        "agent role:    reviewer, requested, did not resolve", "",
+        "You plan.", "",
+        common.LAUNCH_HEADER, f"session id:    {SID}", "start posture: go"])
     # Neither the block nor the instructions is on the argv.
     assert not any("You plan." in word or common.HEADER in word for word in got.argv)
+
+
+def test_the_session_id_reads_back_from_the_prompt_file_by_its_label():
+    text = claude.compose(claude_values(), ctx(instructions="You plan.")).prompt_file.text
+    found = [line.removeprefix("session id:").strip() for line in text.splitlines()
+             if line.startswith("session id:")]
+    assert found == [SID]
+
+
+def test_two_launches_of_one_seat_share_their_prompt_file_up_to_the_launch_lines():
+    # A harness's prompt cache reuses a prefix only while every byte matches, so what
+    # changes from launch to launch closes the file.
+    seat = claude_values(identity="planner", scope="moxi", posture="go", keep_warm="on")
+    seat_ctx = {"modules": frozenset({"comms"}), "project_key": "moxi",
+                "handoff_dir": "/h", "instructions": "You plan.\n" * 50}
+    one = claude.compose(seat, ctx(**seat_ctx)).prompt_file.text
+    two = claude.compose(seat, ctx(**seat_ctx, request_id="r2",
+                                   session_id="0e1d2c3b-4a59-4687-9a0b-c1d2e3f40516",
+                                   posture="relaunched (handoff: /h/one.md)",
+                                   relaunched=True)).prompt_file.text
+    assert one != two
+    tail = one.index(common.LAUNCH_HEADER)
+    assert two.index(common.LAUNCH_HEADER) == tail and one[:tail] == two[:tail]
+    assert one[:tail].endswith("You plan.\n\n")
+
+
+def test_a_stable_prefix_moves_launch_facts_into_the_first_turn():
+    got = claude.compose(
+        claude_values(target="headless", posture="go"),
+        ctx(brief="Check it.", stable_prefix=True))
+    assert "project cwd:" not in got.prompt_file.text
+    assert "session id:" not in got.prompt_file.text
+    assert "start posture:" not in got.prompt_file.text
+    assert "project cwd:   /work" in got.prompt
+    assert f"session id:    {SID}" in got.prompt
+    assert "start posture: go" in got.prompt
 
 
 def test_the_codex_listener_loads_no_composer_until_it_holds_a_launch():

@@ -15,7 +15,9 @@ import re
 import socket
 import threading
 import time
+from datetime import datetime
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
@@ -355,15 +357,16 @@ def gw(tmp_path_factory, fixture_site):
 
 @pytest.fixture
 def phones(ui_browser, tmp_path_factory):
-    """`phones(bridge)`: a fresh phone context through `bridge`; closed at the test's end.
+    """`phones(bridge, **context_args)`: a fresh phone context through `bridge`, with the
+    browser's own zone and locale when given; closed at the test's end.
     Chromium is launched per bridge, since its SPKI flag is a launch argument."""
     engine = _engine(ui_browser)
     opened: list = []
 
-    def open_phone(bridge: PhoneBridge):
+    def open_phone(bridge: PhoneBridge, **context_args):
         browser = bridge.launch(ui_browser.browser_type)
         opened.append(browser)
-        context = browser.new_context(**PhoneBridge.context_args(engine))
+        context = browser.new_context(**PhoneBridge.context_args(engine, **context_args))
         context.set_default_timeout(WAIT_MS)
         return context
 
@@ -476,15 +479,18 @@ def test_the_fixture_panel_hides_its_desk_only_acts_and_fits_360_px(gw, phones,
 
 
 def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_only_line(
-        gw, phones, ui_width_check):
+        gw, phones, ui_times, ui_width_check):
     shell, bridge = gw
-    page = pair_page(phones(bridge), shell)
+    ui_times.apply(shell)
+    page = pair_page(phones(bridge, **ui_times.context_args), shell)
     page.set_viewport_size({"width": 360, "height": 740})
     home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
     row = home.get_by_role("button", name=re.compile("Health"))
     # The counts alone: the worst check's sentence can hold a path.
     expect(row.locator(".fact")).to_have_text("1 check failing, 2 warnings")
-    expect(row.locator(".time")).to_have_text(re.compile(r"^checked \d\d?:\d\d"))
+    clock = r"\d{1,2}:\d{2} [AP]M" if ui_times.clock == "12-hour" else r"\d{2}:\d{2}"
+    expect(row.locator(".time")).to_have_text(re.compile(rf"^checked {clock}$"))
+    ui_times.check(home)
     # No spot and no sentence: the rows start under the shell's line, which says the
     # phone only reads and sits first under the top line.
     expect(home.locator(".spot")).to_have_count(0)
@@ -525,6 +531,46 @@ def test_on_the_phone_home_is_the_rows_with_no_spot_and_no_act_under_the_reads_o
     expect(page.locator("#moxi-panel > moxi-fixture-page")).to_be_attached()
     expect(reads).to_be_visible()
     assert reads.bounding_box() == line
+
+
+def test_on_the_phone_the_kit_takes_no_key_pops_nothing_out_and_its_sheet_points_to_the_desk(gw, phones):
+    shell, bridge = gw
+    page = pair_page(phones(bridge), shell)
+    page.goto(ORIGIN + "/m/fixture/kit")
+    kit = page.locator("#moxi-panel > moxi-fixture-page")
+    frame = kit.locator("moxi-ui-frame")
+    expect(frame).to_be_attached()
+    # `listKeys` takes nothing here: no key line, and `j` reads nothing.
+    expect(kit.locator(".keys")).to_be_hidden()
+    page.keyboard.press("j")
+    expect(frame).not_to_have_attribute("open", "")
+    expect(page).to_have_url(ORIGIN + "/m/fixture/kit")
+
+    # The open pane stands under the reads-only line, which stays in view.
+    kit.locator(".item[data-name='kestrel']").click()
+    expect(frame).to_have_attribute("open", "")
+    reads, pane = page.locator("#moxi-reads"), frame.locator(".pane")
+    expect(reads).to_be_visible()
+    expect(pane).to_be_visible()
+    assert reads.bounding_box()["y"] + reads.bounding_box()["height"] <= pane.bounding_box()["y"]
+
+    # `popOut` opens no window and gives null.
+    popped = "() => document.querySelector('#moxi-panel > moxi-fixture-page').popped"
+    page.evaluate("() => { document.querySelector('#moxi-panel > moxi-fixture-page').popped = 'not yet'; }")
+    pages = len(page.context.pages)
+    kit.get_by_role("button", name="Pop out").click()
+    assert page.evaluate(popped) is None
+    assert len(page.context.pages) == pages
+    assert page.evaluate("async () => (await import('/m/ui/client.js')).popOut('fixture', 'kit')") is None
+
+    # `confirmRun` opens its sheet in the desk mode, and the page's act never runs.
+    kit.get_by_role("button", name="Replace…").click()
+    sheet = page.locator("moxi-ui-confirm")
+    expect(sheet.locator("p.desk")).to_have_text("Do this at the desk: the phone only reads here.")
+    expect(sheet.get_by_role("button", name="Replace the file")).to_have_count(0)
+    sheet.get_by_role("button", name="Close").click()
+    expect(sheet).not_to_be_attached()
+    assert page.evaluate("() => window.__kit.actions") == ["replace desk"]
 
 
 def test_on_the_phone_settings_is_hidden_and_its_address_says_where_settings_are_changed(gw, phones):
@@ -574,26 +620,72 @@ def test_code_holding_a_real_session_gets_a_404_on_every_act_path(gw, phones):
     assert page.evaluate(ACT_PATHS) == [200, 404, 404, 404, 404, 404]
 
 
+#: Waits until the offline page the worker makes carries the zone and clock given, which
+#: it keeps from the gateway's documents it passes on.
+KEEPS = """async ([zone, clock]) => {
+  const until = Date.now() + 15000;
+  while (Date.now() < until) {
+    try {
+      const text = await (await fetch("/offline")).text();
+      if (text.includes(`data-time-zone="${zone}"`) && text.includes(`data-clock="${clock}"`)) {
+        return true;
+      }
+    } catch {
+      // Asked again below.
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return false;
+}"""
+
+
+def _clocks(times, start: float, end: float) -> set[str]:
+    """Each clock time from `start` to `end` (epoch seconds), as `times`' zone and clock
+    word it."""
+    shown = set()
+    for at in range(int(start), int(end) + 1):
+        when = datetime.fromtimestamp(at, ZoneInfo(times.zone))
+        shown.add(f"{when.hour:02d}:{when.minute:02d}" if times.clock == "24-hour" else
+                  f"{when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}")
+    return shown
+
+
+def _expect_answered(page, times, start: float, said: str) -> None:
+    """The offline page says `said`, then when the gateway last answered, a time since
+    `start` in `times`' zone and clock, and holds no other time."""
+    offline = page.locator("main#moxi-offline")
+    expect(offline).to_contain_text(said)
+    expect(offline).to_contain_text("Moxi last answered at ")
+    shown = re.search(r"Moxi last answered at (.+?)\.", offline.inner_text()).group(1)
+    assert shown in _clocks(times, start, time.time()), shown
+    times.check(page)
+
+
 def test_the_offline_page_for_a_stopped_shell_the_off_answer_and_no_answer(
-        tmp_path_factory, fixture_site, phones):
+        tmp_path_factory, fixture_site, phones, ui_times):
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     bridge = PhoneBridge(shell.home, shell.gateway_port).start()
     try:
-        context = phones(bridge)
+        ui_times.apply(shell)
+        context = phones(bridge, **ui_times.context_args)
+        start = time.time()
         page = pair_page(context, shell)
         assert page.evaluate(WORKER) == ORIGIN + "/sw.js"
+        # A document the worker passes on gives it the shell's zone and clock.
+        page.goto("/m/ui/")
+        assert page.evaluate(KEEPS, [ui_times.zone, ui_times.clock]) is True
         set_gateway(shell, enabled=False)  # the entry stays: the off answer
         assert page.evaluate(OFF) == 503  # the shell's next tick turns the gateway off
         page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(DOWN)
+        _expect_answered(page, ui_times, start, DOWN)
         shell.stop()
         page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(DOWN)
+        _expect_answered(page, ui_times, start, DOWN)
         # Nothing answers: the bridge, the phone's way to the computer, is gone. Firefox's
         # offline mode leaves a worker's own fetches on the network, so it can't stand in.
         bridge.stop()
         page.goto("/m/ui/")
-        expect(page.locator("main#moxi-offline")).to_contain_text(AWAY)
+        _expect_answered(page, ui_times, start, AWAY)
     finally:
         bridge.stop()
         shell.stop()

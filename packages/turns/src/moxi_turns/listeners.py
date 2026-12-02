@@ -25,12 +25,16 @@ named options. The events:
   start, so a module hears of an endpoint that replaced another before the session's
   next start, resume, clear or compaction. When that line carries no id, `load` comes
   just before the first `ready`. Observe only, like `ready`.
-- `prompt` adds context at each prompt: the texts, joined in module-name order.
+- `prompt` adds context at each prompt: the texts, joined in module-name order. A row
+  that fires a child answers `results.Fired` in place of text (or a list holding text
+  and `Fired`s): turns registers its invocation and holds the prompt as it asks.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
 - `usage`: a usage reading from the harness, as given; answers ignored.
 - `codex_limits`: a Codex rate-limits reading, as given; answers ignored.
+- `invocation`: an invocation of the session (a child it fired) ended, with the id, the
+  child, the end and its reason; answers ignored.
 
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
@@ -44,6 +48,9 @@ The options, each naming a function `"package.module:function"`:
   none. The session's prompt bound is the longest of `listen.wait_ms` and these
   (`prompt_wait_ms`); a function that raises or returns something other than a whole
   number of at least 0 adds nothing, logged.
+- `recent_turns`: called with the session's environment, it returns how many of the
+  session's recent turns the row wants on each prompt's event (0 for none); turns reads
+  them live from the harness and puts them on the event as `recent_turns`.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
 only by optional trailing items; this turns reads a longer row as its first three items
@@ -68,12 +75,13 @@ entries: when the bound passes first, turns stops waiting and kills the program'
 group. A program with work past the bound starts that work in a session of its own and
 exits, and gives it other output than its own stdout: turns reads stdout until it closes,
 so a program that exits while a process it started holds stdout open adds nothing, and the
-log says so. The total is `start.limit_chars`, at most the harness's ceiling. Each entry on the
-effective list gets an equal share; in list order, an answer shorter than what it holds
-passes the rest on to the entries after it, and one longer is cut on a line boundary,
-with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads the list
-and its shares as a session of a harness would get them, running nothing: no listener and
-no run entry.
+log says so. The total is `start.limit_chars`, at most the harness's ceiling. An entry with
+nothing to say takes no room: the total is shared equally over the entries that answered,
+as if a silent entry weren't on the list. In list order, an answer shorter than what it
+holds passes the rest on to the answers after it, and one longer is cut on a line
+boundary, with a last line `[turns: <entry> cut at <n> characters]`. `start_plan` reads
+the list and its shares as a session of a harness would get them, running nothing: no
+listener and no run entry.
 
 Asking: every function that names the event runs in its own thread; all start together
 and are bounded together by one `listen.wait_ms`, or for `prompt` by the session's prompt
@@ -97,9 +105,13 @@ Floors (`Floors`): each after-tool row's floor function is read at each `ready` 
 each call of its row's listener, on whatever event, bounded by `after_tool.wait_ms`. A
 floor that raises, overruns or answers something other than an int reads 0, logged once
 per endpoint. While one read of a row is still running inside its bound a second one
-shares it; one running past its bound reads 0 and starts no other thread. A row with no
-floor reads 0, which means "always call". A harness that gates the main loop's calls by
-the floors is told each time a value changes.
+shares it; one running past its bound reads 0 and starts no other thread. A `ready` whose
+source is `compact` or `clear` (`CYCLE_READY_SOURCES`) is the exception: it always begins
+a read of its own, carrying that event, even while another read runs, so the floor
+function sees it, and the row reads 0 until that read answers. A row keeps the value of
+the newest read begun for it: an older read that finishes later never overwrites it. A
+row with no floor reads 0, which means "always call". A harness that gates the main
+loop's calls by the floors is told each time a value changes.
 """
 
 from __future__ import annotations
@@ -123,7 +135,7 @@ from pathlib import Path
 
 from moxi import names
 
-from .results import SessionEvent
+from .results import Fired, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
 
@@ -131,11 +143,11 @@ log = logging.getLogger("moxi.turns.listeners")
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
 EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load")
+          "load", "invocation")
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
-OPTIONS = ("floor", "wait_ms")
+OPTIONS = ("floor", "wait_ms", "recent_turns")
 #: The events whose answers turns passes back.
 CONTEXT_EVENTS = ("start", "prompt")
 #: How listener texts are joined into one added context.
@@ -164,6 +176,10 @@ class Listener:
     floor: str | None = None
     #: The row's prompt-wait function, `"package.module:function"`, or None for none.
     wait_ms: str | None = None
+    #: The row's recent-turns function, `"package.module:function"`, or None: called
+    #: with the session's environment, it returns how many recent turns the row wants
+    #: on each prompt's event (0 for none).
+    recent_turns: str | None = None
     _fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _floor_fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -279,8 +295,8 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
             broken.append(Broken(name, f"its registration does not load: "
                                        f"{type(exc).__name__}: {exc}"))
             continue
-        listeners.extend(Listener(name, events, target, floor, wait_ms)
-                         for events, target, floor, wait_ms in rows)
+        listeners.extend(Listener(name, events, target, floor, wait_ms, recent)
+                         for events, target, floor, wait_ms, recent in rows)
         notices.extend(Notice(name, reason) for reason in said)
     for b in broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
@@ -301,11 +317,12 @@ def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
     return tuple(settings["start.order"]), int(settings["start.limit_chars"])
 
 
-def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None]],
+def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None,
+                                      str | None]],
                           list[str]]:
-    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms)`, and what the doctor should
-    say of what was ignored: options this turns doesn't know, and rows longer than
-    three items."""
+    """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns)`,
+    and what the doctor should say of what was ignored: options this turns doesn't
+    know, and rows longer than three items."""
     rows = getattr(module, "LISTENERS", None)
     if not isinstance(rows, (tuple, list)):
         raise ValueError("it defines no LISTENERS tuple")
@@ -318,7 +335,8 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if len(row) > 3:
             longer += 1
         events, target = row[0], row[1]
-        floor, wait_ms, unknown_options = _options(row, row[2] if len(row) > 2 else None)
+        floor, wait_ms, recent, unknown_options = _options(
+            row, row[2] if len(row) > 2 else None)
         said.extend(f"this turns doesn't know option {k!r} (row {target!r}); it is "
                     "ignored" for k in unknown_options)
         if isinstance(events, str):
@@ -335,7 +353,7 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if not isinstance(target, str) or not _TARGET.fullmatch(target):
             raise ValueError(f"the row {row!r} has target {target!r}; use "
                              '"package.module:function"')
-        out.append((events, target, floor, wait_ms))
+        out.append((events, target, floor, wait_ms, recent))
     if longer:
         said.append(f"{longer} of its rows carry more than (events, target, options); "
                     "this turns is older than the row and reads only its first three "
@@ -343,12 +361,12 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
     return out, said
 
 
-def _options(row, options) -> tuple[str | None, str | None, list[str]]:
-    """A row's floor and prompt-wait function from its options table, and the option names
-    this turns doesn't know. A table that isn't one, or an option that isn't a target,
-    refuses the row."""
+def _options(row, options) -> tuple[str | None, str | None, str | None, list[str]]:
+    """A row's floor, prompt-wait and recent-turns functions from its options table,
+    and the option names this turns doesn't know. A table that isn't one, or an option
+    that isn't a target, refuses the row."""
     if options is None:
-        return None, None, []
+        return None, None, None, []
     if not isinstance(options, Mapping):
         raise ValueError(f"the row {row!r} has a third item that is not a table of "
                          "options; use {\"floor\": \"package.module:function\"}")
@@ -360,8 +378,33 @@ def _options(row, options) -> tuple[str | None, str | None, list[str]]:
             raise ValueError(f"the row {row!r} has {key} {value!r}; use "
                              '"package.module:function"')
         named.append(value)
-    floor, wait_ms = named
-    return floor, wait_ms, sorted(str(k) for k in options if k not in OPTIONS)
+    floor, wait_ms, recent = named
+    return floor, wait_ms, recent, sorted(str(k) for k in options if k not in OPTIONS)
+
+
+def recent_turns_wanted(registry: Registry, env: Mapping[str, str]) -> int:
+    """How many recent turns the `prompt` rows want for this session: the most any
+    row's `recent_turns` function (called with `env`) asks for; 0 when none asks. A
+    function that does not import, raises, or answers something other than a whole
+    number of at least 0 adds nothing, logged. Never raises."""
+    wanted = 0
+    for ls in registry.naming("prompt"):
+        if ls.recent_turns is None:
+            continue
+        try:
+            value = _import(ls.recent_turns)(env)
+        except Exception as exc:  # noqa: BLE001 - one row's fault costs its own turns
+            log.warning("the recent_turns %s of row %s failed: %s: %s; it adds nothing",
+                        ls.recent_turns, ls.target, type(exc).__name__, exc)
+            continue
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            log.warning("the recent_turns %s of row %s answered %r, not a whole number; "
+                        "it adds nothing", ls.recent_turns, ls.target, value)
+            continue
+        wanted = max(wanted, value)
+    return wanted
 
 
 def prompt_wait_ms(registry: Registry, env: Mapping[str, str], listen_wait_ms: int) -> int:
@@ -486,14 +529,15 @@ def start_total(registry: Registry, harness: str) -> int:
 class StartEntry:
     """One entry of a start plan.
 
-    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what the entry
-    holds when every entry before it fills its own: the total split equally as the start
-    does it, the first entry taking the remainder and each later one giving up the
-    two-character separator before it. It is a floor, not a promise: an earlier entry
-    that answers short passes its room on. `size` is a file's present length in
-    characters, read up to the total (a longer file reads as the total; one that cannot
-    be read now as 0), and None for a listener or run entry, whose length is known only by
-    running it.
+    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `share` is what
+    the entry holds when every entry before it fills its own: the total split equally as
+    the start does it, the first entry taking the remainder and each later one giving up
+    the two-character separator before it. It is a floor, not a promise: an earlier entry
+    that answers short passes its room on, and an entry with nothing to say takes no room,
+    so the entries that answer split the total among fewer. `size` is a file's present
+    length in characters, read up to the total (a longer file reads as the total; one that
+    cannot be read now as 0), and None for a listener or run entry, whose length is known
+    only by running it.
     """
 
     name: str
@@ -523,9 +567,9 @@ class StartPlan:
 def start_plan(harness: str, env=None) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
-    here, each entry's nominal share of the total, and a file entry's present size. A read
-    only: it runs no listener and opens no endpoint. Raises `ValueError` for a harness
-    turns does not know."""
+    here, each entry's nominal share of the total (what it holds when every entry answers),
+    and a file entry's present size. A read only: it runs no listener and opens no
+    endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
     if harness not in START_CEILINGS:
@@ -610,19 +654,18 @@ def cut(text: str, holds: int, entry: str) -> str:
 
 
 def share_out(answers: list[tuple[str, str | None]], total: int) -> str | None:
-    """Join the entries' answers, in list order, within `total` characters. Each entry
-    holds an equal share plus what the entries before it left; the separator between two
-    answers comes out of the later one's."""
-    if not answers:
+    """Join the entries' answers, in list order, within `total` characters. A silent entry
+    (None or empty) takes no room: each entry that answered holds an equal share of the
+    total, taken over the answering entries alone, plus what the answers before it left;
+    the separator between two answers comes out of the later one's."""
+    answered = [(entry, text) for entry, text in answers if text]
+    if not answered:
         return None
-    share = total // len(answers)
-    carry = total - share * len(answers)
+    share = total // len(answered)
+    carry = total - share * len(answered)
     parts: list[str] = []
-    for entry, text in answers:
+    for entry, text in answered:
         holds = share + carry
-        if not text:
-            carry = holds
-            continue
         if parts:
             holds -= len(JOIN)
         kept = cut(text, max(0, holds), entry)
@@ -665,6 +708,31 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
     texts = [t for t in (_text(ls, event, answers[i], done=done[i], wait_s=wait_s)
                          for i, ls in enumerate(chosen)) if t]
     return JOIN.join(texts) if texts else None
+
+
+def ask_prompt(registry: Registry, event: SessionEvent, wait_s: float, *,
+               after: After | None = None) -> tuple[str | None, list[Fired]]:
+    """Ask the `prompt` rows, as `ask` does, and also read the children they fired: a row
+    may answer text, a `Fired`, or a list of both. Returns the texts joined in
+    module-name order, or None, and every `Fired` in that order."""
+    chosen = registry.naming(event.event)
+    if not chosen:
+        return None, []
+    answers, done, threads = _launch(chosen, event, after)
+    _join(threads, wait_s)
+    texts: list[str] = []
+    fired: list[Fired] = []
+    for i, ls in enumerate(chosen):
+        items = answers[i] if done[i] and isinstance(answers[i], (list, tuple)) \
+            else [answers[i]]
+        for item in items:
+            if done[i] and isinstance(item, Fired):
+                fired.append(item)
+                continue
+            text = _text(ls, event, item, done=done[i], wait_s=wait_s)
+            if text:
+                texts.append(text)
+    return (JOIN.join(texts) if texts else None), fired
 
 
 def _start(registry: Registry, event: SessionEvent, wait_s: float,
@@ -1009,6 +1077,12 @@ class AfterTool:
             self._cond.notify_all()
 
 
+#: The sources of a `ready` that always begin a floor read of their own: a compaction or a
+#: clear can change what a floor function answers, and a read already running for an
+#: earlier call began before it.
+CYCLE_READY_SOURCES = ("compact", "clear")
+
+
 class _Read:
     """One floor read in flight: its thread, its bound and, once done, its value."""
 
@@ -1050,29 +1124,36 @@ class Floors:
         rid = self._by_listener.get(id(listener))
         if rid is None:
             return
-        read = self._begin(rid, event)
-        self._set({rid: self._finish(rid, read)})
+        read, late = self._begin(rid, event)
+        self._set({rid: (read, self._finish(rid, read, late=late))})
 
     def refresh(self, event: SessionEvent) -> None:
         """Read every floor again (a `ready`), together, under one bound."""
         reads = {rid: self._begin(rid, event) for rid in self._by_listener.values()}
         if reads:
-            self._set({rid: self._finish(rid, read) for rid, read in reads.items()})
+            self._set({rid: (read, self._finish(rid, read, late=late))
+                       for rid, (read, late) in reads.items()})
 
-    def _begin(self, rid: str, event: SessionEvent) -> _Read | None:
-        """The read of `rid` to wait for: the one already running inside its bound, else
-        a new one; None when one runs past its bound (it reads 0)."""
+    def _begin(self, rid: str, event: SessionEvent) -> tuple[_Read, bool]:
+        """The read of `rid` to wait for, and whether it already runs past its bound (it
+        then reads 0): the one already running inside its bound, else a new one. A
+        `compact` or `clear` `ready` always begins a new one, and the row reads 0 until
+        it answers."""
         now = self._clock()
+        own = (event.event == "ready"
+               and getattr(event, "source", None) in CYCLE_READY_SOURCES)
         with self._lock:
             running = self._reads.get(rid)
-            if running is not None and not running.done.is_set():
-                return running if running.deadline > now else None
+            if not own and running is not None and not running.done.is_set():
+                return running, running.deadline <= now
             read = self._reads[rid] = _Read(now + self.wait_s)
+        if own:
+            self._set({rid: (read, 0)})
         listener = self.rows[rid]
         threading.Thread(target=self._read, args=(rid, listener, replace(
             event, env=dict(event.env)), read), daemon=True,
             name=f"turns-floor-{listener.module}").start()
-        return read
+        return read, False
 
     def _read(self, rid: str, listener: Listener, event: SessionEvent, read: _Read) -> None:
         try:
@@ -1086,8 +1167,8 @@ class Floors:
         read.value = max(0, value)
         read.done.set()
 
-    def _finish(self, rid: str, read: _Read | None) -> int:
-        if read is None:
+    def _finish(self, rid: str, read: _Read, *, late: bool) -> int:
+        if late:
             self._say(rid, "late", "is still running from an earlier read")
             return 0
         if not read.done.wait(max(0.0, read.deadline - self._clock())):
@@ -1095,8 +1176,12 @@ class Floors:
             return 0
         return read.value
 
-    def _set(self, new: dict[str, int]) -> None:
+    def _set(self, new: dict[str, tuple[_Read, int]]) -> None:
+        """Take each row's value from its read, unless a newer read has begun for the row
+        since."""
         with self._lock:
+            new = {rid: value for rid, (read, value) in new.items()
+                   if self._reads.get(rid) is read}
             changed = builtins.any(self._values.get(rid) != v for rid, v in new.items())
             self._values.update(new)
             if changed and self._send is not None:
@@ -1117,4 +1202,5 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "Listener",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
-           "share_out", "ask", "after_rows", "AfterTool", "Floors", "prompt_wait_ms"]
+           "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
+           "prompt_wait_ms", "recent_turns_wanted"]

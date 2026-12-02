@@ -8,7 +8,7 @@
 // fails keeps the last line; an answer saying the daemon is offline or erroring reports
 // no row.
 
-import { api } from "/m/ui/client.js";
+import { api, times } from "/m/ui/client.js";
 
 import { mailLine, parseMail } from "./mail-model.ts";
 
@@ -44,7 +44,7 @@ export class CommsMail extends HTMLElement {
       const answer = await api("comms", "api/mail");
       if (answer.status !== 200 || !this.isConnected) return;
       const value = parseMail(answer.data);
-      if (value !== null) this.#report(mailLine(value, Date.now() / 1000));
+      if (value !== null) this.#report(mailLine(value, Date.now() / 1000, times));
     } finally {
       this.#reading = false;
     }

@@ -11,6 +11,7 @@ import re
 
 import pytest
 from moxi import modules
+from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
@@ -23,6 +24,14 @@ def _modules(page):
     return page.locator("#moxi-panel > moxi-ui-page")
 
 
+def _open_home(page) -> None:
+    """Open Home and wait until it has placed what it places: a main piece may take the
+    focus as it arrives, which would close an open band under a later click."""
+    page.goto("/m/ui/")
+    expect(_modules(page).locator("moxi-ui-home")).to_be_attached()
+    settled(page)
+
+
 def _button(page):
     return page.locator("#moxi-pages-button")
 
@@ -32,8 +41,9 @@ def _band(page):
 
 
 def _pick(page, module: str, route: str = "") -> None:
-    """Open the band and pick `module`'s page there."""
-    _button(page).click()
+    """Open the band once the page has settled and pick `module`'s page there: a main
+    piece still arriving on Home takes the focus, which closes the band under the pick."""
+    press(_button(page))
     page.locator(f"#moxi-pages a[data-module={module}][data-route='{route}']").click()
     expect(_band(page)).to_be_hidden()
 
@@ -133,6 +143,7 @@ def test_the_modules_view_holds_the_servers_block_and_the_fixture_block(ui_page)
 
 
 def test_the_band_opens_the_fixture_panel_in_the_same_document_and_back_returns(ui_shell, ui_page):
+    _open_home(ui_page)
     ui_page.evaluate("window.__sameDocument = true")
     button, band = _button(ui_page), _band(ui_page)
     expect(button).to_have_accessible_name("Home")
@@ -320,13 +331,32 @@ def test_the_band_closes_on_escape_on_a_click_outside_and_when_the_focus_leaves(
     expect(band).to_be_visible()
     ui_page.locator("#moxi-panel").click(position={"x": 5, "y": 300})
     expect(band).to_be_hidden()
-    # The focus moving on into the page: the panel is made focusable to take it, since
-    # what the page holds depends on the modules installed here.
+    # A focus the page moves by itself leaves the band open, and a person's Tab on into the
+    # page closes it: the panel is made focusable, with a button at its end, to take the
+    # focus, since what the page holds depends on the modules installed here.
+    panel = ui_page.locator("#moxi-panel")
+    panel.evaluate("""(node) => {
+      node.tabIndex = -1;
+      const next = document.createElement("button");
+      next.textContent = "Next";
+      node.append(next);
+    }""")
     button.click()
-    band.locator("a").last.focus()
-    ui_page.locator("#moxi-panel").evaluate("(node) => node.tabIndex = -1")
-    ui_page.locator("#moxi-panel").focus()
+    expect(band).to_be_visible()
+    panel.focus()
+    expect(panel).to_be_focused()
+    expect(band).to_be_visible()
+    ui_page.keyboard.press("Tab")
     expect(band).to_be_hidden()
+    assert ui_page.evaluate(_IN_PANEL)
+    # A person's press on the page closes it as the press moves the focus, before any click.
+    button.click()
+    expect(band).to_be_visible()
+    box = panel.bounding_box()
+    ui_page.mouse.move(box["x"] + 5, box["y"] + 300)
+    ui_page.mouse.down()
+    expect(band).to_be_hidden()
+    ui_page.mouse.up()
     # A name picked from the keyboard.
     button.focus()
     ui_page.keyboard.press("Enter")
@@ -346,6 +376,7 @@ def test_the_top_line_names_the_page_on_every_route(ui_shell, ui_page):
         expect(ui_page).to_have_title(title)
         expect(band.locator("a[aria-current=page]")).to_have_text([current] if current else [])
 
+    _open_home(ui_page)
     shows("Home", "Home - Moxi", "Home")
     _pick(ui_page, "ui", "modules")
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/modules")
@@ -377,6 +408,7 @@ def test_the_top_line_names_the_page_on_every_route(ui_shell, ui_page):
 
 
 def test_the_shells_own_views_carry_no_title_of_their_own(ui_page):
+    _open_home(ui_page)
     expect(_modules(ui_page).locator("moxi-ui-home .rows")).to_be_visible()
     expect(_modules(ui_page).locator("h1")).to_have_count(0)
     ui_page.goto("/m/ui/modules")

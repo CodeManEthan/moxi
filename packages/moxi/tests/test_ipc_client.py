@@ -344,7 +344,7 @@ class Opened:
     close = shutdown
 
 
-PIPE = r"\\.\pipe\moxi-demo-a-0123abcd"
+PIPE = r"\\.\pipe\moxi-demo-a-0123abcd-fedcba98"
 
 
 @pytest.mark.parametrize("code", [2, 3])
@@ -488,12 +488,20 @@ def test_on_windows_a_pipe_whose_server_pid_cant_be_read_is_refused_and_closed(o
 
 
 @pytest.mark.parametrize("address", [r"\\.\pipe\other", r"\\.\pipe\moxi-demo-a",
+                                     r"\\.\pipe\moxi-demo-a-0123abc",
                                      rf"\\.\pipe\moxi-test-pair-{'0' * 32}"])
 def test_on_windows_a_pipe_name_moxi_doesnt_make_is_not_checked(opens, address):
     end = Opened(pid=AssertionError("the server was checked"))
     opens.answers = [end]
     with ipc.connect(address) as client:
         assert client._sock is end and end.asked == 0
+
+
+def test_on_windows_an_old_form_pipe_is_checked(opens):
+    end = Opened()
+    opens.answers = [end]
+    with ipc.connect(r"\\.\pipe\moxi-demo-a-0123abcd") as client:
+        assert client._sock is end and end.asked == 1
 
 
 # -- connect on Windows, on real pipes -----------------------------------------------------

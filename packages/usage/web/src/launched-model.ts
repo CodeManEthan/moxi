@@ -24,6 +24,19 @@ export interface Launch {
   runs: string;
   /** The effort it was launched with; null where it set none. */
   effort: string | null;
+  /** The project it was launched in, launcher's `where.project_key`; null with none. */
+  project: string | null;
+  /** Launcher's own word on the session's prompt cache; null where it gives none. */
+  cache: LaunchCache | null;
+}
+
+/** Launcher's cache fact for a running launch: `warm` or `cold`, and when it goes (or
+ * went) cold, epoch seconds, null where launcher gives no time. `estimated` where
+ * launcher marks the lifetime as estimated. */
+export interface LaunchCache {
+  state: "warm" | "cold";
+  until: number | null;
+  estimated: boolean;
 }
 
 /** The running launches by `<harness>/<session id>`. */
@@ -47,6 +60,14 @@ export function runsWord(where: unknown): string | null {
   return slot === null ? "slot" : `slot ${slot}`;
 }
 
+/** Launcher's cache fact from a running entry's `cache`; null for anything but a `warm`
+ * or `cold` fact. */
+export function launchCache(cache: unknown): LaunchCache | null {
+  if (!isTable(cache) || (cache.state !== "warm" && cache.state !== "cold")) return null;
+  const until = typeof cache.until === "string" ? Date.parse(cache.until) / 1000 : NaN;
+  return { state: cache.state, until: Number.isFinite(until) ? until : null, estimated: cache.estimated === true };
+}
+
 /**
  * The running launches from a value of `/api/running` or of the topic `running`, by
  * harness and session id. A launch with no session id, no name or no target is left
@@ -66,7 +87,9 @@ export function parseLaunched(data: unknown): Launched | null {
     if (harness === null || session === null || name === null || runs === null) continue;
     const key = keyOf(harness, session);
     if (found.has(key)) continue;
-    found.set(key, { name: name.replace(/\s+/g, " "), runs, effort: text(entry.effort) });
+    const project = isTable(entry.where) ? text(entry.where.project_key) : null;
+    found.set(key, { name: name.replace(/\s+/g, " "), runs, effort: text(entry.effort), project,
+                     cache: launchCache(entry.cache) });
   }
   return found;
 }

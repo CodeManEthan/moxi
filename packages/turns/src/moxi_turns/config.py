@@ -39,6 +39,8 @@ COMMANDS_ENV = "MOXI_TURNS_COMMANDS"
 BOUND = ":"
 #: The stop handler's wait.
 STOP_WAIT = "stop_handler.wait_ms"
+#: The most an invocation stays in flight, in seconds.
+FLIGHT = "report.flight_s"
 #: The prompt origins that count as the person's own: a `prompt` event's `own`.
 OWN_ORIGINS = "prompt.own_origins"
 
@@ -55,6 +57,12 @@ def reader(env: Mapping[str, str] | None = None) -> moxi_config.Config:
 def load(env: Mapping[str, str] | None = None) -> moxi_config.Settings:
     """turns' settings now. Raises `moxi.config.ConfigError`."""
     return reader(env).start()
+
+
+def report_flight_s(env: Mapping[str, str] | None = None) -> float:
+    """turns' flight bound now (`report.flight_s`), in seconds. Raises
+    `moxi.config.ConfigError`."""
+    return float(max(0, int(load(env)[FLIGHT])))
 
 
 def grant(commands: Iterable[str], session_id: str | None = None) -> str:

@@ -6,7 +6,7 @@
 # with its release tag): `moxi install` then wants `--from`. The core release after a
 # module's first release drops its mark. Every module on the workspace's not-ready list is
 # marked.
-version = 8
+version = 10
 
 [[module]]
 name = "cache"
@@ -33,6 +33,12 @@ summary = "Named directory kinds for every project, such as media: found for eac
 unreleased = true
 
 [[module]]
+name = "fleet"
+distribution = "moxi-fleet"
+summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start"
+unreleased = true
+
+[[module]]
 name = "launcher"
 distribution = "moxi-launcher"
 summary = "Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot"
@@ -42,6 +48,12 @@ unreleased = true
 name = "loadout"
 distribution = "moxi-loadout"
 summary = "Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode"
+unreleased = true
+
+[[module]]
+name = "machines"
+distribution = "moxi-machines"
+summary = "A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start"
 unreleased = true
 
 [[module]]

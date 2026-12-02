@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Every time services shows follows the core's time zone and clock settings: `list`'s
+  "since" and last run, `show`'s runs, stop and "added" lines, the verdicts' "stopped by
+  hand at" and "last run failed (... at ...)", `watch`'s lines, and the page's times,
+  which ui's shared formatter writes. A schedule's times show in the clock setting, with
+  "machine time" after them when the zone setting names another zone than the
+  machine's; `--at`, the add panel and `/api/add`'s `at` take a time in either clock
+  (`5:30 PM`, `17:30`).
+  The page's runs today are counted by the day in the shown zone, and `/api/rows` says
+  `in_machine_zone`. services now requires moxi 0.1.13 or later; the page needs moxi-ui
+  0.2.9.
+
+- The doctor's `project:<key>` rows, `off` while projects is not installed, now say so
+  in a field of their own: `moxi doctor --json` writes `"needs": "projects"` on them.
+  With a projects that is installed but won't load they carry none. Their words are
+  unchanged. services needs moxi 0.1.10 or later.
+
+- The package metadata names Linux, macOS and Windows as the systems CI covers.
+- The page needs moxi-ui 0.2.9, the first to define the kit's switch that the add
+  panel's choices are drawn with, so the `ui` extra asks for moxi-ui 0.2.9 or later.
+- The add panel's choices of two or three (how it runs, what it is, the schedule, on or
+  off) are moxi-ui's `<moxi-ui-switch>`: the chosen one is outlined in the accent, and the
+  arrow keys step the choice. Needs the moxi-ui that defines it.
 - `moxi services enable` of a timer (a module's or yours) and a `moxi services add
   --enable` that makes a timer (`--timer`, or an adopted systemd `.timer`, which is a
   timer without the flag) refuse with exit 3, writing nothing, when an agent's session

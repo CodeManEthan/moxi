@@ -186,11 +186,15 @@ def match_every(tokens: tuple[str, ...]) -> str:
 
 def since_seconds(since: float | int | datetime | None) -> float | None:
     """`since` as seconds since the epoch: a number as given, a datetime with no zone
-    read as local time."""
+    read in the time setting's zone (`moxi.times.read_local`)."""
     if since is None:
         return None
     if isinstance(since, datetime):
-        return (since if since.tzinfo else since.astimezone()).timestamp()
+        if since.tzinfo is not None:
+            return since.timestamp()
+        from moxi import times
+
+        return times.read_local(since.isoformat())
     if isinstance(since, bool) or not isinstance(since, (int, float)):
         raise TypeError(f"since is {since!r}: give seconds since the epoch or a datetime")
     return float(since)

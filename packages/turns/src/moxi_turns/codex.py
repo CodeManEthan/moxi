@@ -75,7 +75,10 @@ only when that table covers Codex, with a matcher built from its Codex patterns
 (``codex_hooks``), so the hook exists even when nothing loaded. At each ``PreToolUse``
 ping it matches the call against its table (``guards.run.decide``): a data-only guard or a
 stand-in refuses at once, judge guards are judged in this process, and the answer goes
-back in Codex's hook output form. The command also carries the cover rule of each entry
+back in Codex's hook output form. The host sets ``codex_hooks.HOST_ENV`` on its
+app-server, naming its hook socket, so the guards hook turns places in the user's Codex
+config asks it (``answers_for``) whether it holds the call's thread and its matcher names
+the call's tool, and leaves those calls to it. The command also carries the cover rule of each entry
 that refuses when the host doesn't answer (``codex_hooks``): with no window, the removal,
 no-nested-agents and ask-step entries (at ``on_error = "deny"`` there), the stand-ins and
 every guard that declared ``on_error = "deny"``; with a window, only the guards that
@@ -154,6 +157,10 @@ BACKOFF_JITTER = 0.2
 VERIFY_WAIT = 30.0
 #: How long one ``thread/backgroundTerminals/list`` may take, in seconds.
 TERMINALS_WAIT = 2.0
+#: The most output bytes kept for one running terminal.
+TAIL_MAX_BYTES = 4096
+#: The most running terminal buffers kept for one session.
+SHELLS_LIVE_MAX = 64
 #: The developer item a fresh thread is opened with. It stays in the thread's
 #: model-visible history for every later turn, so it is a plain statement, not an
 #: instruction. Codex refuses an empty item list.
@@ -212,6 +219,20 @@ def _backoff_delays(rng=random):
         delay = min(delay * BACKOFF_FACTOR, BACKOFF_MAX)
 
 
+def _turn_error(value) -> str | None:
+    """One line from Codex's turn error, including its machine reason when distinct."""
+    if not isinstance(value, dict):
+        return None
+    message = " ".join(str(value.get("message") or "").split())
+    info = value.get("codexErrorInfo") or value.get("codex_error_info")
+    if isinstance(info, dict):
+        info = info.get("type") or info.get("code") or info.get("reason")
+    reason = " ".join(str(info or "").split())
+    if reason and reason.casefold() not in message.casefold():
+        return f"{message} ({reason})" if message else reason
+    return message or reason or None
+
+
 class Generation:
     """One app-server connection, from connect until close or replacement."""
 
@@ -224,6 +245,16 @@ class Generation:
 
 class _VerifyFailed(RuntimeError):
     pass
+
+
+@dataclass
+class _LiveShellBuffer:
+    process_id: str
+    item_id: str
+    tail: bytes = b""
+    tail_cut: bool = False
+    tail_at: float | None = None
+    aligned: bool = True
 
 
 class CodexTooOld(RuntimeError):
@@ -250,7 +281,7 @@ class _Compaction:
 class CodexHarness(Harness):
     name = "codex"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "compact",
-                     "agents", "stop-shells", "guards", "after-tool", "usage",
+                     "agents", "shells", "stop-shells", "guards", "after-tool", "usage",
                      "mcp-token", "environ", "keep"})
     mod_version = None
 
@@ -304,6 +335,8 @@ class CodexHarness(Harness):
         #: `guards.max_wait_ms` at the launch, once read: the `PreToolUse` ping waits this
         #: long (and a margin), so a later `ready` never raises a guard's bound past it.
         self._guard_wait_ms: int | None = None
+        #: The `PreToolUse` matcher built at attach; None when the launch has no such hook.
+        self.pre_matcher: str | None = None
         #: The thread's rollout, from the load answer; None until a load names one.
         self.record_path: str | None = None
         #: The main thread's last token reading, `(thread id, tokens)`.
@@ -383,6 +416,19 @@ class CodexHarness(Harness):
         #: hold them, so the record keeps them as they stood and is not whole until a live
         #: notice names each again.
         self._unconfirmed: set[str] = set()
+        #: Running command buffers by process id, in start order, and the item-to-process
+        #: join learned from starts or terminal lists.
+        self._live_shells: dict[str, _LiveShellBuffer] = {}
+        self._shell_items: dict[str, str] = {}
+        self._dropped_shell_items: set[str] = set()
+        self._shells_complete = True
+        self._shells_session_id: str | None = None
+        #: True after a reconnect whose terminal seed could not be read, until a
+        #: whole terminal list reconciles the buffers the gap left unreconciled.
+        self._shells_needs_reconcile = False
+        #: The process ids whose buffers or joins predate that gap: the only ones
+        #: that reconcile may drop, since a start seen since is the host's own.
+        self._shells_in_doubt: set[str] = set()
 
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
@@ -408,6 +454,7 @@ class CodexHarness(Harness):
             p for e in self.guards.entries for p in e.calls)
         refuse = [e for e in self.guards.entries
                   if not self.guards.watched or not e.id.startswith(STAND_IN_PREFIX)]
+        self.pre_matcher = pre_matcher
         flags, self.hook_keys = codex_hooks.session_flags(
             list(ping), hook_socket, hold_wait_s=endpoint.stop_wait_s,
             listen_wait_s=endpoint.listen_wait_s, prompt_wait_s=endpoint.prompt_wait_s,
@@ -416,17 +463,34 @@ class CodexHarness(Harness):
             after_tool=bool(endpoint.floors.rows), after_wait_s=endpoint.after_tool_wait_s,
         )
 
-        from .codex_appserver import AppServer, listen_argv, program
+        from .codex_appserver import AppServer, listen_argv, native_program, program
 
         if self.binary is None:
             # A set codex.program that isn't there refuses the launch here.
             self.binary = program(self.env) or BINARY
-        argv = listen_argv(self.app_socket, self.binary) + flags
+        else:
+            self.binary = native_program(self.binary)
+        argv = listen_argv(self.app_socket, self.binary, flags)
         factory = self._app_server_factory or AppServer
+        # Every hook Codex runs for this session reads the app-server's environment, so
+        # the user-level guards hook finds this host's socket there.
+        app_env = {**self.env, codex_hooks.HOST_ENV: str(hook_socket)}
         self.app_server = factory(
-            self.app_socket, env=self.env, cwd=self.cwd, argv=argv,
+            self.app_socket, env=app_env, cwd=self.cwd, argv=argv,
         )
         self.hook_server = codex_hooks.HookServer(self, hook_socket)
+
+    def answers_for(self, session_id: str, tool: str) -> bool:
+        """Whether this host's own `PreToolUse` hook judges a call: it holds `session_id`
+        now (a load of it was accepted, after `hooks/list` listed every hook of the
+        host's as trusted, and its connection hasn't ended) and the matcher it built at
+        attach names `tool`."""
+        with self._lock:
+            generation = self.generation
+            held = (generation is not None and generation.ready.is_set()
+                    and not generation.ended.is_set()
+                    and generation.thread_id == session_id == self.session_id)
+        return held and codex_hooks.selects(self.pre_matcher, tool)
 
     def _guard_settings(self) -> tuple[list[str], int]:
         """`guards.run` and `guards.max_wait_ms` now, the wait held to the launch's value,
@@ -739,6 +803,7 @@ class CodexHarness(Harness):
                     result = ws.call("thread/resume", proto.resume_params(
                         thread_id, self.instructions, self.options,
                     ))
+                self._shell_session(thread_id)
                 warning = self._verify_answer(result)
                 if warning and not starting:
                     raise _VerifyFailed(warning)
@@ -751,6 +816,14 @@ class CodexHarness(Harness):
                 # this connection or this host saw its items.
                 collab, whole, unreadable = ({}, True, False) if starting \
                     else self._read_collab(ws, thread_id)
+                if not starting:
+                    try:
+                        terminals = self._terminal_entries(ws, thread_id)
+                        self._reconcile_terminal_entries(terminals)
+                    except Exception as exc:  # noqa: BLE001 - a later read can retry
+                        self._mark_shell_buffers_cut()
+                        log.warning("the running terminals could not seed live tails: %s",
+                                    exc)
                 active = False if starting else proto.thread_is_active(thread)
                 turn_id = None
                 unturned = False
@@ -895,6 +968,22 @@ class CodexHarness(Harness):
         if busy is None or shells is None:
             return Live(None, draft=False, without_shells=busy)
         return Live(busy + len(shells), draft=False, shells=len(shells))
+
+    def shells(self) -> dict:
+        """The running commands' buffered output on this thread, from memory only."""
+        with self._lock:
+            entries = []
+            for buffer in self._live_shells.values():
+                if buffer.tail_at is None:
+                    tail = None
+                else:
+                    visible = buffer.tail if buffer.aligned else b""
+                    tail = visible.decode("utf-8", errors="replace")
+                entries.append({"id": buffer.process_id, "tail": tail,
+                                "tail_cut": buffer.tail_cut,
+                                "tail_at": buffer.tail_at})
+            complete = self._shells_complete
+        return {"entries": entries, "complete": complete, "at": time.time()}
 
     def agents(self) -> Agents:
         """The collab subagents as the host recorded Codex's notices, and the background
@@ -1182,20 +1271,201 @@ class CodexHarness(Harness):
             shells = None
         self.endpoint.command_ran(request.id, shells=shells)
 
-    def _terminals(self, ws, thread_id: str | None,
-                   deadline: float | None = None) -> list[str]:
-        """The background terminals' process ids, read from Codex. Raises on any failure,
-        a list of another shape included: never an empty list in place of an error."""
+    def _terminal_entries(self, ws, thread_id: str | None,
+                          deadline: float | None = None) -> list[tuple[str, str | None]]:
+        """The whole background terminal list as process and item ids. Raises on any
+        failure: a partial or unreadable list is never read as complete."""
         if ws is None or not thread_id:
             raise proto.AppServerOffline("the Codex app-server is not connected")
-        timeout = TERMINALS_WAIT
+        read_deadline = time.monotonic() + TERMINALS_WAIT
         if deadline is not None:
-            timeout = min(timeout, deadline - time.monotonic())
+            read_deadline = min(read_deadline, deadline)
+        entries = []
+        cursor = None
+        seen = set()
+        while True:
+            timeout = read_deadline - time.monotonic()
             if timeout <= 0:
                 raise proto.NoReply("no time was left to list the background terminals")
-        result = ws.call("thread/backgroundTerminals/list",
-                         proto.terminals_params(thread_id), timeout=timeout)
-        return proto.terminal_ids(result)
+            result = ws.call("thread/backgroundTerminals/list",
+                             proto.terminals_params(thread_id, cursor), timeout=timeout)
+            page = proto.terminal_entries(result)
+            _ids, cursor = proto.terminal_page(result)
+            entries.extend(page)
+            if cursor is None:
+                with self._lock:
+                    needs_reconcile = self._shells_needs_reconcile
+                if needs_reconcile:
+                    self._reconcile_terminal_entries(entries, clear_kept=False)
+                else:
+                    self._remember_terminal_entries(entries)
+                return entries
+            if cursor in seen:
+                raise ValueError("the background terminal list repeated its next cursor")
+            seen.add(cursor)
+
+    def _terminals(self, ws, thread_id: str | None,
+                   deadline: float | None = None) -> list[str]:
+        """The whole background terminal list's process ids."""
+        return [process_id for process_id, _item_id
+                in self._terminal_entries(ws, thread_id, deadline)]
+
+    def _shell_session(self, thread_id: str) -> None:
+        """Keep buffers across a reconnect of one thread, and clear them for another."""
+        with self._lock:
+            if self._shells_session_id == thread_id:
+                return
+            self._live_shells.clear()
+            self._shell_items.clear()
+            self._dropped_shell_items.clear()
+            self._shells_complete = True
+            self._shells_needs_reconcile = False
+            self._shells_in_doubt.clear()
+            self._shells_session_id = thread_id
+
+    def _remember_terminal_entries(
+            self, entries: list[tuple[str, str | None]]) -> None:
+        with self._lock:
+            for process_id, item_id in entries:
+                if item_id:
+                    self._shell_items[item_id] = process_id
+
+    def _mark_shell_buffers_cut(self) -> None:
+        """Mark every live buffer cut at a connection gap whose terminals are
+        unknown, and leave the buffers for the next whole terminal list to
+        reconcile."""
+        with self._lock:
+            for buffer in self._live_shells.values():
+                buffer.tail = b""
+                buffer.tail_cut = True
+                buffer.tail_at = None
+                buffer.aligned = False
+            self._shells_in_doubt |= set(self._live_shells)
+            self._shells_in_doubt |= set(self._shell_items.values())
+            self._shells_needs_reconcile = True
+
+    def _reconcile_terminal_entries(
+            self, entries: list[tuple[str, str | None]], *,
+            clear_kept: bool = True) -> None:
+        """Re-seed live terminal joins and buffers after a connection gap. A
+        kept buffer restarts at the next whole line after the gap, unless its
+        tail already restarts there and only its membership is in doubt. Then
+        only a buffer or join from before the gap is dropped when the list
+        leaves it out: one started since may be newer than the list."""
+        with self._lock:
+            listed = {process_id: item_id for process_id, item_id in entries}
+            old_items = dict(self._shell_items)
+            in_doubt = None if clear_kept else self._shells_in_doubt
+
+            def doubted(process_id: str) -> bool:
+                return in_doubt is None or process_id in in_doubt
+
+            for process_id in list(self._live_shells):
+                buffer = self._live_shells[process_id]
+                if process_id not in listed:
+                    if not doubted(process_id):
+                        continue
+                    self._live_shells.pop(process_id)
+                    continue
+                item_id = listed[process_id]
+                if item_id:
+                    buffer.item_id = item_id
+                if clear_kept:
+                    buffer.tail = b""
+                    buffer.tail_cut = True
+                    buffer.tail_at = None
+                    buffer.aligned = False
+            self._shell_items = {
+                item_id: process_id for process_id, item_id in entries if item_id
+            }
+            for item_id, process_id in old_items.items():
+                if not doubted(process_id):
+                    self._shell_items.setdefault(item_id, process_id)
+            for process_id, buffer in self._live_shells.items():
+                self._shell_items.setdefault(buffer.item_id, process_id)
+            self._dropped_shell_items = {
+                item_id for item_id in self._dropped_shell_items
+                if old_items.get(item_id) in listed or item_id in self._shell_items
+            }
+            self._shells_needs_reconcile = False
+            self._shells_in_doubt = set()
+
+    def _new_shell_buffer(self, process_id: str, item_id: str, *, cut: bool) -> None:
+        old = self._live_shells.pop(process_id, None)
+        if old is not None:
+            self._shell_items.pop(old.item_id, None)
+        if SHELLS_LIVE_MAX <= 0:
+            self._dropped_shell_items.add(item_id)
+            self._shells_complete = False
+            return
+        while len(self._live_shells) >= SHELLS_LIVE_MAX:
+            old_process = next(iter(self._live_shells))
+            dropped = self._live_shells.pop(old_process)
+            self._shell_items.pop(dropped.item_id, None)
+            self._dropped_shell_items.add(dropped.item_id)
+            self._shells_complete = False
+        self._live_shells[process_id] = _LiveShellBuffer(
+            process_id, item_id, tail_cut=cut, aligned=not cut)
+
+    def _append_shell_delta(self, buffer: _LiveShellBuffer, delta: str) -> None:
+        buffer.tail += delta.encode("utf-8")
+        buffer.tail_at = time.time()
+        if not buffer.aligned:
+            newline = buffer.tail.find(b"\n")
+            if newline >= 0:
+                buffer.tail = buffer.tail[newline + 1:]
+                buffer.aligned = True
+            elif len(buffer.tail) > TAIL_MAX_BYTES:
+                buffer.tail = buffer.tail[-TAIL_MAX_BYTES:]
+            return
+        if len(buffer.tail) <= TAIL_MAX_BYTES:
+            return
+        buffer.tail_cut = True
+        buffer.tail = buffer.tail[-TAIL_MAX_BYTES:]
+        newline = buffer.tail.find(b"\n")
+        if newline >= 0:
+            buffer.tail = buffer.tail[newline + 1:]
+        else:
+            buffer.aligned = False
+
+    def _track_shell(self, method: str, params: dict) -> None:
+        thread_id = params.get("threadId")
+        with self._lock:
+            if thread_id not in (None, self.session_id):
+                return
+            if method == "item/commandExecution/outputDelta":
+                item_id, text = params.get("itemId"), params.get("delta")
+                if not isinstance(item_id, str) or not isinstance(text, str):
+                    return
+                process_id = self._shell_items.get(item_id)
+                if process_id is None or item_id in self._dropped_shell_items:
+                    return
+                buffer = self._live_shells.get(process_id)
+                if buffer is None:
+                    self._new_shell_buffer(process_id, item_id, cut=True)
+                    buffer = self._live_shells.get(process_id)
+                if buffer is not None:
+                    self._append_shell_delta(buffer, text)
+                return
+            item = params.get("item")
+            if not isinstance(item, dict) or item.get("type") != "commandExecution":
+                return
+            item_id, process_id = item.get("id"), item.get("processId")
+            if not isinstance(item_id, str):
+                return
+            if method == "item/started":
+                if not isinstance(process_id, (str, int)) or isinstance(process_id, bool):
+                    return
+                process_id = str(process_id)
+                self._shells_in_doubt.discard(process_id)
+                self._dropped_shell_items.discard(item_id)
+                self._shell_items[item_id] = process_id
+                self._new_shell_buffer(process_id, item_id, cut=False)
+                return
+            process_id = self._shell_items.pop(item_id, process_id)
+            self._dropped_shell_items.discard(item_id)
+            if isinstance(process_id, (str, int)) and not isinstance(process_id, bool):
+                self._live_shells.pop(str(process_id), None)
 
     def _stop_terminals(self, listed: list[str] | None, deadline: float) -> Shells:
         """Terminate each background terminal and read what is left, by `deadline`."""
@@ -1421,9 +1691,12 @@ class CodexHarness(Harness):
         elif method == "turn/completed":
             self._on_completed(params)
         elif method in ("item/started", "item/completed"):
+            self._track_shell(method, params)
             self._track_collab(params)
             if method == "item/completed":
                 self._note_message(params)
+        elif method == "item/commandExecution/outputDelta":
+            self._track_shell(method, params)
         elif method == "thread/tokenUsage/updated":
             self._token_usage(params)
         elif method == LIMITS_UPDATED:
@@ -1576,7 +1849,7 @@ class CodexHarness(Harness):
         status = turn.get("status")
         outcome = {"completed": "answer", "interrupted": "aborted",
                    "failed": "error"}.get(status, "refusal")
-        self.settle_turn(turn.get("id"), outcome)
+        self.settle_turn(turn.get("id"), outcome, error=_turn_error(turn.get("error")))
 
     def stop_answered(self, turn_id: str | None) -> None:
         """The hold did not block the Stop of `turn_id`, and its answer is about to go
@@ -1597,7 +1870,8 @@ class CodexHarness(Harness):
                 log.warning("a turn/steer for turn %s was not answered within %g s of its "
                             "Stop; the Stop is answered anyway", turn, STEER_DRAIN_WAIT)
 
-    def settle_turn(self, turn_id: str | None, outcome: str) -> None:
+    def settle_turn(self, turn_id: str | None, outcome: str, *,
+                    error: str | None = None) -> None:
         with self._lock:
             actual = turn_id or self.active_turn_id
             if actual is None or actual in self._settled_turns:
@@ -1614,7 +1888,7 @@ class CodexHarness(Harness):
             said, text = self._last_message
             # An empty agent message is no answer (None), as on Claude Code.
             answer = text if said == actual and text else None
-        self.endpoint.turn_ended(actual, outcome, answer=answer)
+        self.endpoint.turn_ended(actual, outcome, answer=answer, error=error)
 
     def stop_facts(self, frame: dict) -> StopFacts:
         task_types = frame.get("task_types")
@@ -1813,7 +2087,8 @@ def _launch(cwd, *, instructions=None, env=None, window=True, options=None, veri
     try:
         harness.start()
         session = (turns_client.find(session_id=harness.session_id)
-                   if harness.session_id else turns_client.find(pid=harness.pid))
+                   if harness.session_id else
+                   turns_client.find(harness_pid=harness.pid))
         if session is None:
             raise RuntimeError("the Codex endpoint opened but could not be found")
     except BaseException as exc:
@@ -1837,16 +2112,22 @@ def launch_args(argv) -> dict:
 
 
 def rows() -> list[moxi_doctor.Row]:
-    """The Codex host's doctor rows. The host is optional: a missing extra or binary is
-    `off`; a missing hook command in an installed turns is a fault, and so is a
-    `codex.program` that names no program here."""
+    """The Codex rows. The host is optional: a missing extra or binary is `off`; a
+    missing extra needs `turns[codex]`; a
+    missing hook command in an installed turns is a fault, and so is a `codex.program`
+    that names no program here. With Codex not installed (`codex_user.installed`) the hook
+    command row reads `off` in the words of the hook's row. Last, the guards hook in the
+    user's Codex config (`codex_user.row`), which asks Codex whether it trusts the hook,
+    then the run of the hook's command through Codex's hook shell
+    (`codex_user.run_row`)."""
     from .codex_host import EXTRA_IMPORT, codex_host_available
 
     installed = codex_host_available()
     output = [moxi_doctor.Row(
         MODULE, "Codex extra", "ok" if installed else "off",
         f"{EXTRA_IMPORT} is installed" if installed else "the Codex host is not installed",
-        None if installed else "moxi install turns --with codex")]
+        None if installed else "moxi install turns --with codex",
+        needs=None if installed else "turns[codex]")]
     from .codex_appserver import program
 
     try:
@@ -1857,12 +2138,21 @@ def rows() -> list[moxi_doctor.Row]:
     else:
         output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
                                       binary or "codex is not on PATH"))
-    try:
-        ping = script("moxi-turns-ping")
-    except FileNotFoundError as exc:
-        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
+    from . import codex_user
+
+    if not codex_user.installed():
+        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "off",
+                                      f"{codex_user.NOT_INSTALLED}, so turns places no "
+                                      "hook for it"))
     else:
-        output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
+        try:
+            ping = script("moxi-turns-ping")
+        except FileNotFoundError as exc:
+            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
+        else:
+            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
+    output.append(codex_user.row())
+    output.append(codex_user.run_row())
     return output
 
 

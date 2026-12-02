@@ -10,7 +10,7 @@ import { hierarchy, treemap, treemapSquarify } from "d3-hierarchy";
 import type { Table } from "./chart-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
 import type { Sum } from "./cost-model.ts";
-import { LOCAL, whenWord } from "./days.ts";
+import { whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, RequestRow, RequestsTotal } from "./feed.ts";
 import { contextLine, requestsLine, requestsTable } from "./opened-session.ts";
@@ -21,8 +21,11 @@ import { fmtTokens, requestNotes, UNKNOWN_MODEL } from "./views.ts";
 /** How many rows `Show` lists first, and how many more each `Show` under them adds. */
 export const AGENTS_FIRST = 10;
 export const AGENTS_PAGE = 30;
-/** The act that takes the rows away again. */
+/** The act that lists the rows, and the act that takes them away again. */
+export const SHOW = "Show";
 export const HIDE = "Hide";
+/** The act on a subagent's row that opens its requests. */
+export const OPEN = "Open";
 /** The agent whose requests are the opened session's own. */
 export const MAIN = "main";
 
@@ -59,7 +62,7 @@ function dearestFirst(one: { agent: string; sum: Sum }, other: { agent: string; 
 
 /** The session's agents other than `main`, dearest first, each with its share of the
  * session's cost. */
-export function subagentLines(report: Report<AgentRow>, today: string | null, clock: Clock = LOCAL): AgentLine[] {
+export function subagentLines(report: Report<AgentRow>, today: string | null, clock: Clock ): AgentLine[] {
   const whole = report.total.cost;
   return byAgent(report.rows).filter((one) => one.agent !== MAIN).sort(dearestFirst).map((one) => {
     const firsts = one.rows.map((row) => row.first_ts).filter((ts): ts is number => ts !== null);
@@ -166,7 +169,7 @@ function lastContext(rows: RequestRow[]): { tokens: number; window: number | nul
 /** One agent's requests opened under its row: the requests line, its last context, the
  * chart, the notes and the table; `Reading…` while the read is out. */
 export function openedAgent(read: Read<Report<RequestRow, RequestsTotal>>, today: string | null,
-                            clock: Clock = LOCAL): OpenedAgent {
+                            clock: Clock ): OpenedAgent {
   const report = read.value;
   if (report === null) return { items: read.loading ? [{ kind: "reading", key: "agent" }] : [], notes: [], table: null };
   const items: Item[] = [];

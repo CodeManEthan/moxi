@@ -246,6 +246,89 @@ def test_find_matches_an_id_start_or_the_work_dir_last_segment_and_nothing_else(
     assert find("Done")["total"] == 0           # nor what was said
 
 
+def named(roots, n: int, at: float, *titles: str, cwd: str = "/work/proj-a",
+          ai: str | None = None) -> ClaudeTranscript:
+    """A Claude session started in a terminal, given each of `titles` in turn as a name
+    typed in the harness, the last one in its last turn; `ai` adds a title Claude Code
+    made up after them."""
+    t = ClaudeTranscript(roots[CLAUDE], session_id=sid(n), cwd=cwd,
+                         project="-" + cwd.strip("/").replace("/", "-"), entrypoint="cli")
+    for title in titles:
+        t.user("Do the thing.", origin="human")
+        t.title(title)
+        t.assistant("Done.")
+    if ai is not None:
+        t.title(ai, ai=True)
+    changed_at(t.write(), at)
+    return t
+
+
+def test_find_matches_part_of_the_typed_name_without_regard_to_case(roots):
+    named(roots, 1, NOW - 10, "Billing Export fix")
+    named(roots, 2, NOW - 3 * DAY, "kestrel review")
+    claude(roots, 3, NOW - 5 * DAY)
+    cat = catalog(roots)
+
+    def find(text):
+        return list_sessions(cat, recent_s=HOUR, now=NOW, find=text)
+
+    found = group(find("export"), FOUND)
+    assert ids(found["rows"]) == [sid(1)] and found["count"] == 1
+    assert found["rows"][0]["name"] == "Billing Export fix"
+    assert ids(group(find("LING EX"), FOUND)["rows"]) == [sid(1)]
+    assert ids(group(find("kestrel"), FOUND)["rows"]) == [sid(2)]
+    assert find("thing")["total"] == 0          # what was typed at the prompt is not a name
+
+
+def test_find_matches_the_name_a_row_shows_and_no_other_title(roots):
+    named(roots, 1, NOW - 10, "given at launch", "renamed later")
+    named(roots, 2, NOW - 20, ai="made up by the harness")
+    t = CodexRollout(roots[CODEX], thread_id=tid(3), cwd="/work/proj-a")
+    t.turn()
+    t.user("named nowhere")
+    changed_at(t.write(), NOW - 30)
+    db = OpenCodeDb(roots[OPENCODE].parent)
+    db.session(title="an opencode title", work_dir="/work/proj-a",
+               at=NOW - 40).user("hello")
+    db.write()
+    cat = catalog(roots)
+
+    def find(text):
+        return list_sessions(cat, recent_s=HOUR, now=NOW, find=text)
+
+    assert ids(group(find("renamed"), FOUND)["rows"]) == [sid(1)]
+    assert find("given at")["total"] == 0       # the row's name is the later one
+    assert find("made up")["total"] == 0        # a title the harness made up is no name
+    assert find("named nowhere")["total"] == 0
+    assert find("opencode title")["total"] == 0  # whose hand wrote it is not known
+
+
+def test_a_name_is_read_only_where_the_id_and_work_dir_did_not_match_and_once(roots):
+    named(roots, 1, NOW - 10, "atlas work", cwd="/work/atlas")
+    named(roots, 2, NOW - 20, "kestrel work", cwd="/work/kestrel")
+    cat = catalog(roots)
+
+    assert list_sessions(cat, recent_s=HOUR, now=NOW, find="atlas")["total"] == 1
+    assert cat.name_reads == 1                  # kestrel's: atlas matched by its folder
+    assert list_sessions(cat, recent_s=HOUR, now=NOW, find="work")["total"] == 2
+    assert list_sessions(cat, recent_s=HOUR, now=NOW, find="kestrel w")["total"] == 1
+    assert cat.name_reads == 1                  # kept, or read with the row it shows
+
+
+def test_more_and_the_work_dirs_find_by_the_name_too(roots):
+    for n in range(1, 41):
+        named(roots, n, NOW - n * HOUR, f"builder-{n} pass", cwd=f"/work/proj-{n % 2}")
+    cat = catalog(roots)
+
+    found = group(list_sessions(cat, recent_s=HOUR, now=NOW, find="BUILDER"), FOUND)
+
+    assert found["count"] == 40 and len(found["rows"]) == 30
+    seen = page_through(cat, found["rows"], found["before"], group=FOUND, find="BUILDER")
+    assert seen == [sid(n) for n in range(1, 41)]
+    assert list_work_dirs(cat, find="builder-3 pass")["folders"] == [
+        {"folder": "/work/proj-1", "count": 1, "changed": NOW - 3 * HOUR}]
+
+
 def test_find_lists_both_kinds_in_one_group_and_marks_the_recent_rows(roots):
     claude(roots, 1, NOW - 10)
     claude(roots, 2, NOW - 20, program=True)

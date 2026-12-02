@@ -607,10 +607,10 @@ def leg_rig(turns_env, rig):
         w.close()
 
 
-def test_the_hello_carries_claudes_table_and_the_leg_is_5(leg_rig):
+def test_the_hello_carries_claudes_table_and_the_leg_is_6(leg_rig):
     ep, runner, r = leg_rig(judged("a", lambda c: None, match={"command": "rm"}),
                             data_only("b", "no", calls=("Agent",)))
-    assert leg.LEG == 5 and runner.first["leg"] == 5
+    assert leg.LEG == 6 and runner.first["leg"] == 6
     assert leg.PATH_GUARD == "/ask/guard" and leg.PATH_GUARD in leg.PATHS
     assert runner.first["guards"] == [
         {"id": "t.a", "calls": ["Bash"], "who": "any", "match": {"command": "rm"},
@@ -1001,7 +1001,8 @@ def test_a_config_that_doesnt_read_takes_the_record_and_stands_in_for_each_true_
 @pytest.mark.parametrize("harness,shell,spawns", [
     ("claude", "Bash", ("Agent", "Task")),
     ("codex", "Bash", ("spawn_agent", "collaborationspawn_agent")),
-    ("opencode", "bash", ("task",))])
+    ("opencode", "bash", ("task", "subagent")),
+    ("opencode", "shell", ("task", "subagent"))])
 def test_the_stand_ins_refuse_by_the_cover_rules_on_each_harness(harness, shell, spawns):
     entries = seen.stand_ins(ALL_ON, Loaded(), harness, config_ok=False)
     assert [e.id for e in entries] == ["stand-in:removal", "stand-in:no_nested_agents"]
@@ -1214,6 +1215,94 @@ def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
         runner.lines.get(timeout=0.2)
 
 
+def test_a_guards_only_endpoint_counts_each_reported_turn(turns_env, guards_only):
+    from moxi_turns import run_limit
+
+    env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(0, 1)}
+    harness, runner = guards_only(env=env)
+    assert [entry["id"] for entry in runner.first["guards"]
+            if entry["id"] == run_limit.GUARD_ID] == [run_limit.GUARD_ID]
+    runner.session("s-limited")
+    runner.turn_start("t1")
+    body = {"call": {"tool": "Read"}, "guards": [run_limit.GUARD_ID]}
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"].startswith("run limit reached")
+    runner.turn_complete("t1")
+    runner.turn_start("t2")
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+
+
+def test_a_guards_only_endpoint_keeps_time_and_call_budgets_on_a_retried_turn_start(
+        turns_env, guards_only, monkeypatch):
+    from moxi_turns import claude_endpoint, run_limit
+
+    run_limit._reset()
+    now = [1000.0]
+    monkeypatch.setattr(run_limit, "_clock", lambda: now[0])
+    monkeypatch.setattr(claude_endpoint.time, "time", lambda: now[0])
+
+    # Call + seconds limit: retrying the same seq/turn_id preserves both budgets.
+    env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(10, 1)}
+    harness, runner = guards_only(env=env)
+    runner.session("s-retry")
+    runner.report(leg.R_TURN_START, seq=2, turn_id="t1")
+    first_start = harness.turn_started_at
+    assert first_start == 1000.0
+    body = {"call": {"tool": "Read"}, "guards": [run_limit.GUARD_ID]}
+    now[0] = 1005.0
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"] == \
+        "run limit reached (1 calls, 5 s): finish now"
+    now[0] = 1012.0
+    runner.report(leg.R_TURN_START, seq=2, turn_id="t1")
+    assert harness.turn_started_at == first_start
+    assert runner.post(leg.PATH_GUARD, body)["deny"] == \
+        "run limit reached (1 calls, 12 s): finish now"
+    # Even a duplicate turn.start at a higher seq for the same open turn preserves both.
+    runner.report(leg.R_TURN_START, seq=3, turn_id="t1")
+    assert harness.turn_started_at == first_start
+    assert runner.post(leg.PATH_GUARD, body)["deny"] == \
+        "run limit reached (1 calls, 12 s): finish now"
+
+    # Time-only limit: retrying turn.start never resets the elapsed-time origin.
+    now[0] = 2000.0
+    time_env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(10, 0)}
+    time_harness, time_runner = guards_only(env=time_env)
+    time_runner.session("s-time-retry")
+    time_runner.report(leg.R_TURN_START, seq=2, turn_id="t1")
+    now[0] = 2005.0
+    assert time_runner.post(leg.PATH_GUARD, body).get("deny") is None
+    now[0] = 2012.0
+    time_runner.report(leg.R_TURN_START, seq=2, turn_id="t1")
+    assert time_harness.turn_started_at == 2000.0
+    assert time_runner.post(leg.PATH_GUARD, body)["deny"] == \
+        "run limit reached (1 calls, 12 s): finish now"
+
+
+def test_a_guards_only_endpoint_ignores_out_of_order_and_stale_turn_completions(
+        turns_env, guards_only):
+    from moxi_turns import run_limit
+
+    run_limit._reset()
+    env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(0, 5)}
+    harness, runner = guards_only(env=env)
+    runner.report(leg.R_SESSION, seq=1, session_id="s-order")
+    runner.report(leg.R_TURN_START, seq=2, turn_id="t1")
+    runner.report(leg.R_TURN_START, seq=3, turn_id="t2")
+    t2_start = harness.turn_started_at
+    assert harness.turn_id == "t2" and t2_start is not None
+    # Out-of-order seq and stale turn_id completions cannot clear t2.
+    runner.report(leg.R_TURN_COMPLETE, seq=2, turn_id="t1")
+    runner.report(leg.R_TURN_COMPLETE, seq=4, turn_id="t1")
+    assert harness.turn_id == "t2" and harness.turn_started_at == t2_start
+    body = {"call": {"tool": "Read"}, "guards": [run_limit.GUARD_ID]}
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+    # Matching completion closes t2.
+    runner.report(leg.R_TURN_COMPLETE, seq=5, turn_id="t2")
+    assert harness.turn_id is None and harness.turn_started_at is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"] == run_limit.NO_TURN
+
+
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
     write_config(turns_env, SHIPPED_ON)
     rd, w = pipe_pair()
@@ -1245,3 +1334,29 @@ def test_a_guards_only_endpoint_whose_config_doesnt_read_stands_in_by_the_record
     assert runner.first["stand_in"] == ["removal"]
     # Nothing is written over the record a config that reads left.
     assert seen.read_record()["at"] == 5.0
+
+
+def test_closing_a_guards_only_endpoint_uses_the_socket_path_resolved_at_start(
+        tmp_path, monkeypatch):
+    from moxi_turns.claude_endpoint import GuardsOnly
+
+    endpoint_dir = tmp_path / "endpoint"
+    endpoint_dir.mkdir()
+    socket_path = tmp_path / "short.sock"
+    socket_path.write_bytes(b"")
+    closed = []
+    harness = GuardsOnly.__new__(GuardsOnly)
+    harness.guards = SimpleNamespace(close=lambda: closed.append("guards"))
+    harness.server = SimpleNamespace(close=lambda: closed.append("server"),
+                                     path=str(socket_path))
+    harness.endpoint_dir = endpoint_dir
+
+    def resolve_again(_endpoint_dir):
+        raise AssertionError("close resolved internal socket paths again")
+
+    monkeypatch.setattr(protocol, "remove_moved_sockets", resolve_again)
+    harness.close()
+
+    assert closed == ["guards", "server"]
+    assert not socket_path.exists()
+    assert not endpoint_dir.exists()

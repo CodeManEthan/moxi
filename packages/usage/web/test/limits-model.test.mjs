@@ -3,12 +3,10 @@ import test from "node:test";
 
 import { parseLimits } from "../src/feed.ts";
 import { harnessName, limitLabel, limitRoute, limitsModel, percentWords, spanWords } from "../src/limits-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 /** A clock that reads every moment in UTC, on 24 hours. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 const TODAY = "2026-11-08";    // a Sunday
 const NOW = at("2026-11-08T19:10:00Z");
@@ -44,6 +42,12 @@ test("an ordinary moment: Claude then Codex, each row in words, no warning", () 
   assert.equal(found.groups[0].rows[1].resets, "resets Wed 23:58");
   assert.equal(found.groups[0].rows[2].route, "limit/claude/opus/10080");
   assert.equal(found.groups[1].rows[1].meter.title, "41% used, 57% of the window gone");
+});
+
+test("a group's read time follows the last report", () => {
+  const found = model([row({ seen_at: "2026-11-08T19:09:40Z" }),
+                       claudeWeek({ observed_at: "2026-11-08T19:08:05Z" })]);
+  assert.equal(found.groups[0].read, "read 19:09");
 });
 
 test("labels: the two plan windows by length, a scoped limit by name, any other as answered", () => {
@@ -129,6 +133,14 @@ test("a reading whose period has ended is one dim row: no percent, no line, noth
   assert.equal(model([row({ state: "reset", resets_at: null })]).groups[0].rows[0].resets, "reset");
   assert.equal(model([row({ state: "reset", resets_at: "2026-11-07T21:34:00Z" })]).groups[0].rows[0].resets,
                "reset yesterday 21:34");
+});
+
+test("a window no longer reported says when it was last reported", () => {
+  const ended = row({ state: "reset", reason: "not reported since the last reading: newer readings of this limit name no such window",
+                      resets_at: "2026-11-08T16:34:00Z", observed_at: "2026-11-08T15:02:00Z" });
+  const found = model([ended, claudeWeek()]);
+  assert.equal(found.groups[0].rows[0].resets, "not reported since 15:02");
+  assert.equal(found.groups[0].rows[0].read, null);
 });
 
 test("the heading's read time is the newest row's, and a row read at another minute says its own", () => {

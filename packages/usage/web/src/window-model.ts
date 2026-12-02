@@ -4,7 +4,7 @@
 // fact: no label stands over nothing.
 
 import { costWords, countWords } from "./cost-model.ts";
-import { LOCAL, seconds, whenWord } from "./days.ts";
+import { seconds, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { OpenedWindow, SessionRef, Window } from "./feed.ts";
 import { percentWords } from "./limits-model.ts";
@@ -90,7 +90,7 @@ function pair(a: number | null, b: number | null, today: string, clock: Clock): 
  *   sessions and requests since the window opened with their cost. Absent when the
  *   answer carries no such report.
  */
-export function openedLimit(facts: OpenedFacts, clock: Clock = LOCAL): OpenedLimit {
+export function openedLimit(facts: OpenedFacts, clock: Clock ): OpenedLimit {
   const { window, row, now } = facts;
   const notes: string[] = [];
   if (row !== null) {

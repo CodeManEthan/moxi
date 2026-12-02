@@ -25,6 +25,17 @@ from moxi_dev.testing import param_id, served, short_dir, wait_for, write_sqlite
 
 # --- served and wait_for ---------------------------------------------------------------
 
+def test_the_arming_fixture_precedes_every_unrelated_function_fixture(request):
+    item = request.node
+    names = item.fixturenames
+    dependencies = testing._fixture_dependencies(item, testing._ARMING_FIXTURE)
+    armed_at = names.index(testing._ARMING_FIXTURE)
+    definitions = getattr(item, "_fixtureinfo").name2fixturedefs
+    too_early = [name for name in names[:armed_at] if name not in dependencies
+                 and (definitions.get(name) or ())
+                 and definitions[name][-1].scope == "function"]
+    assert too_early == []
+
 class _Echo(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.sendall(self.request.recv(64))
@@ -123,6 +134,38 @@ class _Colour(enum.Enum):
 def test_param_id_is_the_same_every_run(value, expected):
     assert param_id(value) == expected
     assert "0x" not in param_id(value)
+
+
+# --- shown times -----------------------------------------------------------------------
+
+@pytest.mark.parametrize("zone, clock, fell_back, source", [
+    ("Asia/Kolkata", "12-hour", False, "machine"),
+    ("Etc/GMT+6", "24-hour", True, "fallback"),
+])
+def test_pin_machine_time_has_the_core_read_the_pinned_zone_and_clock(zone, clock,
+                                                                       fell_back, source):
+    from moxi import times
+
+    before = times.read()
+    with pytest.MonkeyPatch.context() as patch:
+        testing.pin_machine_time(patch, zone, clock, fell_back=fell_back)
+        shown = times.read()
+        assert (shown.zone_name, shown.clock) == (zone, clock)
+        assert (shown.zone_source, shown.clock_source) == (source, "machine")
+    after = times.read()
+    assert (after.zone_name, after.clock, after.zone_source) == (
+        before.zone_name, before.clock, before.zone_source)
+
+
+def test_pin_machine_time_gives_back_the_cores_once_a_process_zone_decision():
+    from moxi import times
+
+    kept = list(times._loaded)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(times, "_tzset", None)
+        testing.pin_machine_time(patch, "Asia/Kolkata")
+        times.clock(0)
+    assert times._loaded == kept
 
 
 # --- the fsync seam --------------------------------------------------------------------

@@ -36,8 +36,10 @@ it there, before any step runs. Then, in order:
    Then the release step over every workspace member, whatever the change picks
    (`moxi_dev.release`): the core's catalogue lists exactly the module packages, every
    requirement one member places on another admits that member's version, and each
-   member has the metadata, the CHANGELOG entry and the README links PyPI needs. Each
-   problem's line names the member, the field and the fix.
+   member has the metadata, the CHANGELOG entry and the README links PyPI needs. A
+   package that does not support every CI system may declare an operating-system
+   classifier exception with its reason and the work that ends it; each exception is
+   printed. Each problem's line names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -57,24 +59,26 @@ it there, before any step runs. Then, in order:
    `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`), `docs/` and
    `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root `pyproject.toml` touches
    `moxi` and `moxi-dev`, the license, the git files and the static steps' allow files
-   `moxi-dev`, and the lock and `SECURITY.md` nothing (`ROOT_READERS`). Any other root
-   path, the web toolchain's files and a root file added later among them, picks every
-   package. No dependent is added.
+   `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`, and the lock and
+   `SECURITY.md` nothing (`ROOT_READERS`). A page's generated `build-stamp.txt` picks
+   nothing. Any other root path, the web toolchain's other files and a root file added
+   later among them, picks every package. No dependent is added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but its rename table, which the renames
    step above reads whatever the pick, picks only `moxi-dev`; a path under `packages/`
    outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
-   name, the lock and the root `pyproject.toml` among them, picks every package. Then
-   every package that depends on a picked one, by its declared dependencies, optional
+   name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
+   every package. A page's generated `build-stamp.txt` picks its package. Then every
+   package that depends on a picked one, by its declared dependencies, optional
    dependencies or dependency groups, is picked too, and so on until nothing is added: a
    plain path filter would skip a dependent's tests and its contract check. An edge to
    `moxi-dev` is left out of that, since every package lists it in its dev group.
    `--with-dependents` goes with `--base`, `--finding` and `--pick`; with `--full`,
    `--static` or `--only` it is a usage error. `--full` picks every package.
-4. Check the build stamps of the picked packages that have a web page
-   (`moxi-dev stamp`, on the working tree): built files that lag their sources fail here,
-   with no Node.
+4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
+   working tree), whatever the pick: built files that lag their sources fail here, with
+   no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
    Then, when `node` and `npm` are on PATH and the root's `node_modules` exists,
    `npm run check` compares the built files byte for byte with what the pinned
    toolchain makes from their sources, so a built file edited by hand fails too; without
@@ -223,6 +227,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
 from moxi import proc
+from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, pronouns, refs, release, rename,
                ruff_check, scope, stamp, tags, temp)
@@ -400,6 +405,8 @@ READ_BY = {"README.md": "memory",
 # them, and the lock's reach is the dependents' pick's. Under `--with-dependents` each of
 # these picks every package, as any root path outside `READ_BY` and `PICKS_NOTHING` does.
 ROOT_READERS = {"pyproject.toml": ("moxi", "moxi-dev"),
+                # ui's tests/test_web.py and moxi-dev's tests/test_stamp.py read this.
+                "tools/web/client.d.ts": ("ui", "moxi-dev"),
                 "LICENSE": ("moxi-dev",),
                 ".gitignore": ("moxi-dev",),
                 ".gitattributes": ("moxi-dev",),
@@ -421,17 +428,21 @@ class Touch:
 def touch(packages: Sequence[Package], path: str) -> Touch:
     """What `path` touches among the workspace's `packages`, under each rule.
 
-    A path under a member's folder touches that member; with the dependents, one in
-    `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under `packages/` outside
-    every member touches nothing, and with the dependents picks every package. A root path
-    touches the package `READ_BY` names, nothing when its first part is in
-    `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick, and every
-    package otherwise; with the dependents only `READ_BY` and `PICKS_NOTHING` narrow it."""
+    A path under a member's folder touches that member, except a page's generated
+    `build-stamp.txt`, which touches nothing in the touched pick and its member with the
+    dependents. One in `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under
+    `packages/` outside every member touches nothing, and with the dependents picks every
+    package. A root path touches the package `READ_BY` names, nothing when its first part
+    is in `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick (the
+    `tools/web/client.d.ts` readers are `ui` and `moxi-dev`), and every package otherwise;
+    with the dependents only `READ_BY` and `PICKS_NOTHING` narrow it."""
     by_dir = {package.dir: package for package in packages}
     parts = path.split("/")
     if parts[0] == "packages" and len(parts) >= 2:
         if len(parts) >= 3 and parts[1] in by_dir:
             member = frozenset({parts[1]})
+            if path == stamp.stamp_path(parts[1]):
+                return Touch(frozenset(), member)
             if by_dir[parts[1]].dist == CHECK_DIST and path != CHECK_TABLE:
                 return Touch(member, None)
             return Touch(member, member)
@@ -869,14 +880,19 @@ class _Steps:
         if not ok:
             return False
         ok = self.static()
-        if not chosen:
-            result.stamps = result.web = result.sync = "skipped"
-            return ok
         if not ok and not full:
+            if not chosen:
+                result.stamps = result.web = result.sync = "skipped"
+                return False
             print("moxi-dev check: a static step failed, so the check stops before the "
                   "packages' steps", flush=True)
             return False
-        if not (_stamps(root, chosen, result) and _web(root, env, run, result)):
+        if not _stamps(root, chosen, result):
+            return False
+        if not chosen:
+            result.web = result.sync = "skipped"
+            return ok
+        if not _web(root, env, run, result):
             return False
         venv = root / ENV_DIR
         synced = run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
@@ -935,6 +951,11 @@ class _Steps:
         work = self.root / RUN_DIR
         work.mkdir(parents=True, exist_ok=True)
         env = {**suite_env, **self.selection_env(work)}
+        # This process launches every suite: publish the run's real places before
+        # the first suite starts, so its pytest process and every worker and child
+        # inherit them. The suite's own arm keeps a set already published.
+        if (published := publish_real_places()) is not None:
+            env[REAL_PLACES_ENV] = published
         python = str(venv_program(venv, "python"))
         ok, ran = True, False
         # Each package's (passed, tests); passed None: it ran nothing.
@@ -1080,7 +1101,10 @@ class _Steps:
         return not hits
 
     def release(self) -> bool:
-        problems = release.scan(self.root)
+        problems, exceptions = release.audit(self.root)
+        for exception in exceptions:
+            print(f"moxi-dev check: {exception.member}: operating-system classifier "
+                  f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)
         for problem in problems:
             print(f"moxi-dev check: {problem}", flush=True)
         self.result.release = "fail" if problems else "pass"
@@ -1210,7 +1234,7 @@ def _renames_scan(root: Path) -> list[rename.Unsettled]:
 
 def _stamps(root: Path, chosen: Sequence[Package], result: Result) -> bool:
     try:
-        checked, problems = stamp.check_stamps(root, only=[package.dir for package in chosen])
+        checked, problems = stamp.check_stamps(root, only=None)
     except stamp.StampError as exc:
         raise CheckError(f"the build stamps could not be checked ({exc})") from exc
     for problem in problems:
@@ -1248,7 +1272,10 @@ def _parser() -> argparse.ArgumentParser:
                     "the release step, the pronoun step and the machine-text step, "
                     "then the import rules and the tests "
                     "of every package the change touches, in an environment of the "
-                    "check's own. Run it from the repository's root.")
+                    "check's own. In the touched pick, a page's build stamp picks "
+                    "nothing and tools/web/client.d.ts picks ui and moxi-dev; with "
+                    "--with-dependents, each keeps its wider pick. Run it from the "
+                    "repository's root.")
     parser.add_argument("--full", action="store_true",
                         help="check every package, whatever changed, and run every "
                              "test tier but live")

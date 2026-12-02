@@ -160,7 +160,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text,
                              posture=None if host else posture,
-                             relaunched=ctx.relaunched)
+                             relaunched=ctx.relaunched,
+                             handoff_to=values.get("handoff_to") or None)
     prompt, first = (None, text) if host and not headless else (text, None)
     if (mode_ == "exec" or headless) and prompt is None:
         raise NoBrief("brief", "a headless launch needs a brief or a handoff to run",

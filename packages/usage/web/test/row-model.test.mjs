@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseSummary, rowWhen, RUNS_OUT, usageLine } from "../src/row-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
 /** A clock that reads every moment in UTC, on 24 hours. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const secs = (iso) => Date.parse(iso) / 1000;
 /** Thursday 12 November 2026, 19:10 UTC. */
 const NOW = secs("2026-11-12T19:10:00Z");
@@ -32,6 +30,11 @@ test("limits with no early fill: both windows, the 5-hour reset, today's cost an
   assert.equal(found.time, "read 19:08");
   assert.equal(found.needs, undefined);
   assert.ok(found.parts.every((part) => !part.heavy));
+});
+
+test("the read time follows the last report when the summary names one", () => {
+  const found = line({ limits: { ...limits([FIVE, WEEK]), seen_at: "2026-11-12T19:09:30Z" } });
+  assert.equal(found.time, "read 19:09");
 });
 
 test("a window that is not there is left out with its separator, and so is a missing cost", () => {
@@ -86,17 +89,13 @@ test("a time today is the time alone, tomorrow's says tomorrow, a later one its 
   assert.equal(rowWhen(secs("2026-11-12T23:59:00Z"), "2026-11-12", UTC), "23:59");
   assert.equal(rowWhen(secs("2026-11-13T00:01:00Z"), "2026-11-12", UTC), "tomorrow 00:01");
   assert.equal(rowWhen(secs("2026-11-14T08:00:00Z"), "2026-11-12", UTC), "Sat 08:00");
-  assert.equal(rowWhen(secs("2026-11-19T18:00:00Z"), "2026-11-12", UTC), "Thu 18:00",
-               "a weekly reset seven days on still reads as its weekday");
+  assert.equal(rowWhen(secs("2026-11-19T18:00:00Z"), "2026-11-12", UTC), "Nov 19 18:00");
 });
 
 test("the day is the one the clock reads at the server's now, not at UTC", () => {
   // At 23:30 in a zone two hours ahead of UTC it is already the 13th: 00:30 UTC on the
   // 13th is that zone's 02:30 on the same day.
-  const ahead = {
-    time: (at) => new Date((at + 7200) * 1000).toISOString().slice(11, 16),
-    day: (at) => new Date((at + 7200) * 1000).toISOString().slice(0, 10),
-  };
+  const ahead = timesFor({ zone: "Etc/GMT-2", clock: "24-hour" });
   const now = secs("2026-11-12T22:30:00Z");
   const found = usageLine(parseSummary({
     now, cost: null,

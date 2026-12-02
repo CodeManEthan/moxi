@@ -21,8 +21,8 @@ from moxi_dev.testing import wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, catalog, first, presets, store, targets
-from moxi_launcher.api import LaunchRequest
+from moxi_launcher import api, catalog, children, first, presets, slots, store, targets
+from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, codex, common
 
 TESTS = Path(__file__).resolve().parent
@@ -69,6 +69,47 @@ def request(work: Path, *, rid: str = "r1", sid: str | None = SID,
                          actor="ann")
 
 
+CHILD_PRESETS = """
+[child.probe]
+target = ["slot"]
+trigger = "prompt-submit"
+lifetime = "until-report"
+brief = "look"
+
+[seat.nested]
+harness = "claude"
+
+[seat.nested.child.probe]
+
+[child.reporter]
+target = ["slot"]
+trigger = "prompt-submit"
+hold = "until-report"
+delivery = "with-prompt"
+lifetime = "until-report"
+
+[child.reporter.report]
+to = "parent"
+
+[seat.reporting]
+harness = "claude"
+identity = "planner"
+
+[seat.reporting.child.reporter]
+"""
+
+
+@pytest.fixture
+def child_presets(monkeypatch):
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(CHILD_PRESETS, encoding="utf-8")
+    monkeypatch.setattr(slots, "links", lambda name: name in {"comms", "slots", "turns"})
+    monkeypatch.setattr(catalog, "CONDITIONS",
+                        {**catalog.CONDITIONS, "slots-here": lambda harness: None})
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+
+
 def row(rid: str = "r1") -> store.LaunchRow | None:
     if not store.path().exists():
         return None
@@ -81,6 +122,15 @@ def row(rid: str = "r1") -> store.LaunchRow | None:
 
 def nothing_written(rid: str = "r1") -> bool:
     return row(rid) is None and not targets.runs_dir().exists()
+
+
+def test_a_fresh_launch_records_its_resolved_children():
+    child = SimpleNamespace(as_json=lambda: {"preset": "reviewer", "trigger": "prompt-submit"})
+    resolved = SimpleNamespace(children=(child,), sources={}, model_pin=None)
+
+    got = api._recorded(LaunchRequest(), resolved, {"harness": "claude"})
+
+    assert got["children"] == [{"preset": "reviewer", "trigger": "prompt-submit"}]
 
 
 # -- this terminal, end to end, in a process of its own ------------------------------------
@@ -189,14 +239,29 @@ def test_a_terminal_launch_whose_harness_is_missing_writes_nothing(tmp_path, wor
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed, and the row as it was then."""
+    """Record the process invocation and launch row without starting the harness."""
     seen = []
 
     def execve(command, argv, env):
         seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd(),
                      "row": row(env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
 
+    class Child:
+        pid = os.getpid()
+
+        def __init__(self, argv, env, cwd):
+            self.argv = argv
+            self.env = env
+            self.cwd = cwd
+
+        def wait(self):
+            seen.append({"command": self.argv[0], "argv": self.argv, "env": self.env,
+                         "cwd": self.cwd,
+                         "row": row(self.env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
+            return 0
+
     monkeypatch.setattr(targets, "_execve", execve)
+    monkeypatch.setattr(targets, "_popen", Child)
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -229,6 +294,51 @@ def test_the_terminal_writes_its_pid_and_started_before_it_execs(work, harness, 
     assert handed["env"][terminal.STARTED_BY_ENV] == terminal.marked({})[terminal.STARTED_BY_ENV]
 
 
+def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harness,
+                                                                     no_exec, tmp_path):
+    main_profile = str(tmp_path / "profiles" / "main")
+    second_profile = str(tmp_path / "profiles" / "second")
+    main_usage = str(tmp_path / "usage" / "main")
+    second_usage = str(tmp_path / "usage" / "second")
+    caller = {**os.environ, "CLAUDE_CONFIG_DIR": main_profile,
+              "MOXI_USAGE_STATE_HOME": main_usage}
+    api.launch(request(work, brief=BRIEF, profile_dir=second_profile,
+                       usage_state_home=second_usage), env=caller)
+    [handed] = no_exec
+    assert handed["env"]["CLAUDE_CONFIG_DIR"] == second_profile
+    assert handed["env"]["MOXI_USAGE_STATE_HOME"] == second_usage
+    got = row()
+    assert got.values["profile_dir"] == second_profile
+    assert got.values["usage_state_home"] == second_usage
+    assert got.base_env["CLAUDE_CONFIG_DIR"] == second_profile
+    assert got.base_env["MOXI_USAGE_STATE_HOME"] == second_usage
+    assert caller["CLAUDE_CONFIG_DIR"] == main_profile
+    assert caller["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
+def test_a_launch_refuses_usage_state_home_without_usage_interface_7_and_keeps_inheritance(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from moxi_launcher.catalog import NeedsModule
+
+    main_usage = str(tmp_path / "usage" / "main")
+    backup_usage = str(tmp_path / "usage" / "backup")
+    caller = {**os.environ, "MOXI_USAGE_STATE_HOME": main_usage}
+    real_load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real_load(name, **kw)))
+    with pytest.raises(NeedsModule) as caught:
+        api.launch(request(work, rid="r-refused", brief=BRIEF,
+                           usage_state_home=backup_usage), env=caller)
+    assert caught.value.row == "usage_state_home"
+    assert no_exec == []
+    # Without an override, the launch still runs and inherits the caller's usage root.
+    api.launch(request(work, rid="r-inherit", brief=BRIEF), env=caller)
+    assert no_exec[-1]["env"]["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
 def test_the_warnings_are_given_before_the_session_starts(work, harness, no_exec,
                                                           monkeypatch):
     real = modules.available
@@ -249,14 +359,17 @@ def test_the_deliverer_starts_after_started_and_before_exec(work, harness, no_ex
     assert handed["row"].state == "started"
 
 
-def test_a_deliverer_that_fails_to_start_fails_the_launch_and_execs_nothing(
+def test_a_deliverer_that_fails_to_start_fails_the_terminal_launch(
         work, harness, no_exec, turns, monkeypatch):
     def broken(rid, *, pid=None, env=None):
         raise OSError("no such file")
 
     monkeypatch.setattr(first, "start_deliverer", broken)
     result = api.launch(request(work, brief=BRIEF))
-    assert no_exec == []
+    if targets.WINDOWS:
+        assert len(no_exec) == 1
+    else:
+        assert no_exec == []
     assert (result.state, result.reason, result.exit_code) == (
         "failed", targets.NO_DELIVERER, exits.ERROR)
     assert row().state == "failed" and row().reason == targets.NO_DELIVERER
@@ -302,6 +415,40 @@ def test_on_windows_the_terminal_waits_for_its_child(work, harness, monkeypatch,
     assert result.exit_code == 5 and row().pid == Child.pid
     marked = terminal.marked({})[terminal.STARTED_BY_ENV]
     assert Child.seen["env"][terminal.STARTED_BY_ENV] == marked
+
+
+@pytest.mark.parametrize("argv", [
+    (r"C:\env\Scripts\moxi-turns-codex-host.exe", "--model", "o3"),
+    (r"C:\env\Scripts\moxi.exe", "comms", "codex", "--name", "worker",
+     "--model", "o3"),
+])
+def test_on_windows_the_codex_host_runs_the_composed_command(work, monkeypatch, argv):
+    seen = {}
+
+    class Child:
+        pid = os.getpid() + 7919
+
+        def __init__(self, argv, env, cwd):
+            seen.update(argv=argv, env=env, cwd=cwd)
+
+        def wait(self):
+            return 0
+
+    composition = common.Composition(
+        harness="codex", mode="host", target="terminal",
+        argv=argv,
+        env={}, values={}, first=BRIEF)
+    launch = targets.Launch(
+        conn=None, request_id="r1", composition=composition, argv=composition.argv,
+        command=composition.argv[0], env={}, cwd=str(work))
+    monkeypatch.setattr(targets, "_popen", Child)
+    monkeypatch.setattr(targets, "_on_started", lambda conn, rid, pid: None)
+    monkeypatch.setattr(targets, "_start_deliverer", lambda launch, pid: None)
+
+    result = targets.Terminal()._start_child(launch)
+
+    assert seen["argv"] == list(argv)
+    assert result.pid == Child.pid
 
 
 def test_on_windows_a_deliverer_that_fails_to_start_fails_the_launch_as_its_row(
@@ -417,7 +564,8 @@ def test_a_headless_spawn_that_fails_ends_the_row_failed(work, harness, monkeypa
 
 def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monkeypatch):
     """The insert is written with `synchronous = FULL`, and every later write is back at
-    NORMAL; nothing starts before the insert."""
+    NORMAL; nothing starts before the insert, though the start may run inside a later
+    NORMAL write."""
     real = store._writing
     writes = []
 
@@ -435,8 +583,10 @@ def test_the_row_is_inserted_with_full_sync_before_the_start(work, harness, monk
     api.launch(request(work, target="headless", brief=BRIEF))
     full, normal = 2, 1
     assert writes[0] == ("write", full)
-    assert writes[1] == ("spawn", None)
-    assert writes[2:] and all(w == ("write", normal) for w in writes[2:])
+    spawned = writes.index(("spawn", None))
+    assert spawned > 0
+    rest = [w for i, w in enumerate(writes) if i and w[0] == "write"]
+    assert rest and all(w == ("write", normal) for w in rest)
 
 
 def test_a_duplicate_request_starts_nothing_and_gives_the_stored_outcome(work, harness,
@@ -461,6 +611,92 @@ def test_a_duplicate_of_a_failed_launch_exits_as_it_failed(work, harness, monkey
     again = api.launch(request(work, target="headless", brief=BRIEF))
     assert again.duplicate and again.exit_code == exits.ERROR
     assert again.reason == targets.SPAWN_FAILED
+
+
+def test_a_typed_child_is_in_preview_and_the_launch_row(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("probe",))
+    previewed = api.preview(asked)
+    (shown,) = previewed.values["children"]
+    assert shown["preset"] == "probe" and shown["origin"] == "user"
+    api.launch(asked)
+    (recorded,) = row().values["children"]
+    assert recorded == shown and recorded["trigger"] == "prompt-submit"
+
+
+def test_a_preset_nested_child_is_in_the_launch_row(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(seat="nested", typed={"brief": BRIEF}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann")
+    api.launch(asked)
+    assert [child["preset"] for child in row().values["children"]] == ["probe"]
+
+
+def test_leaving_out_a_preset_nested_child_records_no_children(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(seat="nested", typed={"brief": BRIEF}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann",
+                          left_out=("child.probe",))
+    api.launch(asked)
+    assert "children" not in row().values
+
+
+def test_a_launch_without_children_records_no_children(work, harness, no_exec):
+    api.launch(request(work, brief=BRIEF))
+    assert "children" not in row().values
+
+
+def test_a_reporting_child_without_a_comms_name_is_refused_before_the_row(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("reporter",))
+    with pytest.raises(children.ChildRefused) as caught:
+        api.launch(asked)
+    assert caught.value.code == "child-no-parent-name"
+    assert "--identity NAME" in caught.value.hint
+    assert "--leave-out child.reporter" in caught.value.hint
+    assert nothing_written()
+
+
+def test_a_typed_comms_name_lets_a_reporting_child_launch(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF, "identity": "planner"}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann",
+                          children=("reporter",))
+    api.launch(asked)
+    assert row().identity == "planner"
+    assert [child["preset"] for child in row().values["children"]] == ["reporter"]
+
+
+def test_a_preset_comms_name_lets_a_reporting_child_launch(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(seat="reporting", typed={"brief": BRIEF}, cwd=str(work),
+                          request_id="r1", session_id=SID, actor="ann")
+    api.launch(asked)
+    assert row().identity == "planner"
+    assert [child["preset"] for child in row().values["children"]] == ["reporter"]
+
+
+def test_a_replay_keeps_the_children_its_source_launch_recorded(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("probe",))
+    api.launch(asked)
+    original = row()
+    api.launch(ReplayRequest(original, relaunch_of="r1", request_id="r2", actor="ann"))
+    assert row("r2").values["children"] == original.values["children"]
+
+
+def test_a_fork_drops_the_children_its_source_launch_recorded(
+        work, harness, no_exec, child_presets):
+    asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
+                          session_id=SID, actor="ann", children=("probe",))
+    api.launch(asked)
+    original = row()
+    api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
+                             actor="ann"))
+    assert "children" not in row("r2").values
 
 
 @pytest.mark.parametrize("reason, code", [

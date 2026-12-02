@@ -37,6 +37,8 @@ It is refused, with nothing written, when:
 - the launch has no session id (`no-session-id`): a Codex launch made without turns'
   host never learned its thread id, so `codex resume` resumes it outside the launcher;
 - its harness is no longer one the launcher launches (`not-catalogued`);
+- its harness is a plain one, whose sessions the launcher doesn't know
+  (`plain-harness`): the harness's own command resumes it;
 - it is a Codex launch with a comms name, and comms' Codex wrapper here can't resume a
   thread (`not-yet`): an older comms starts a new thread at every launch; upgrading
   moxi-comms lets it resume. Whether comms can is read once per list, not once per entry;
@@ -223,7 +225,8 @@ def liveness(row: store.LaunchRow, session_id: str | None,
 
 
 def static_refusal(row: store.LaunchRow, session_id: str | None, *,
-                   codex_resume: Callable[[], bool] | None = None) -> Refused | None:
+                   codex_resume: Callable[[], bool] | None = None
+                   ) -> catalog.Refused | None:
     """The refusal a resume of `row` meets whatever its session's state, or None.
 
     `codex_resume` answers whether comms' Codex wrapper resumes a thread, asked only for
@@ -232,6 +235,8 @@ def static_refusal(row: store.LaunchRow, session_id: str | None, *,
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"resume it with {row.harness} itself")
+    if catalog.plain(row.harness):
+        return catalog.PlainHarness(row.harness, "resume")
     if row.target == "headless":
         return Refused("headless", f"launch {row.request_id} ran headless, so there is "
                                    "nothing to resume it into",

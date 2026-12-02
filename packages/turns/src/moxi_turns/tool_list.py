@@ -1,0 +1,460 @@
+"""Tool lists: the acts a session may do, written once in one form, and the one map from
+each entry to each harness's calls.
+
+**The form.** A tool list is a list of entries, each one of:
+
+- `read`: read a file's text;
+- `search`: find files by name, or lines by their text;
+- `edit`: write or change a file inside the session's starting folder;
+- `command:<words>`: run a command that starts with these words, word for word.
+
+Every list also admits the harness's bookkeeping call, which touches nothing outside the
+session. `read-only` is the list `["read", "search"]` (`READ_ONLY`). An entry outside the
+form is refused (`entry_problem`, the refusal `tool-list-entry`).
+
+**The map** (`tool_map(harness)`) is a `Column` per harness: the tools each entry admits by
+name, the bookkeeping tools, and the tool name of the harness's shell call, which every
+shell-part entry admits through the shell part.
+
+| entry | Claude Code | Codex |
+|---|---|---|
+| `read` | `Read`; the shell part | the shell part |
+| `search` | `Grep`, `Glob`; the shell part | the shell part |
+| `edit` | `Write`, `Edit`, `NotebookEdit`, every path inside the folder | `apply_patch`, every path inside the folder |
+| `command:<words>` | the shell part | the shell part |
+| every list | `TodoWrite` | `update_plan` |
+
+Codex's column is written and not live (`Column.live` false): a list on Codex is refused
+`not-yet` (`list_problems`). An entry the map can't express on a harness is refused
+`tool-list-unmapped`: a shell-part entry where the harness has no shell turns can read
+(`Column.shell` None), and `edit` where the column names no edit tool.
+
+**The shell part** (`shell_admits`), the same on every harness. A shell call is admitted
+when its text reads whole as a plain pipeline (`plain_pipeline`: every character prints,
+none of `REFUSED_CHARS`, and turns' shell reader gives no mark but a glob, a tilde and a
+lone `|` between commands, so no redirection, substitution, chaining, comment or
+background), and every command of the pipeline is admitted by an entry: `read` admits
+`READ_COMMANDS`, `search` admits `SEARCH_COMMANDS`, and `command:<words>` a command whose
+leading words are those words. A call that asks to run in the background or with a
+timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
+command is not text. One narrow exception lets the listed `moxi turns report` command
+take exactly one single-quoted argument. That argument may contain any character except
+an apostrophe, including newlines; no other command or argument may follow it.
+
+**Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
+and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
+the session's starting folder.
+
+**The guard.** `turns.tool-list` covers every call of every harness whose column is live
+(Claude Code), main loop and agents alike. It runs in a session whose launch stamped `TOOLS_ENV`
+(`MOXI_TURNS_TOOLS`) with a JSON object, `{"list": [entries], "dir": "<starting
+folder>"}` (`stamp`), and refuses every call the list does not admit with
+`not in this session's tool list: <tool>`. A refused shell call also names the shell
+forms the list admits. A stamp that does not read refuses every call. It fails closed:
+`on_error = "deny"`, and a stamped session whose table lacks the guard refuses every
+call by its stand-in (`guards.run.GuardRunner`, and the Claude runner's own copy).
+
+Standard library at import; turns' shell reader is imported at use.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+#: The variable a launch stamps a session's tool list in.
+TOOLS_ENV = "MOXI_TURNS_TOOLS"
+#: The tool-list guard's table id.
+GUARD_ID = "turns.tool-list"
+#: The stand-in's name on the leg (`stand_in`) for a stamped session whose table lacks the
+#: guard.
+STAND_IN = "tool_list"
+#: The entry kinds of the form, beside `command:<words>`.
+KINDS = ("read", "search", "edit")
+#: The prefix of a command entry.
+COMMAND_PREFIX = "command:"
+#: `read-only`, as a list.
+READ_ONLY = ("read", "search")
+#: The shell commands `read` and `search` admit, each as a command's first word.
+READ_COMMANDS = ("cat", "head", "tail", "wc", "cut")
+SEARCH_COMMANDS = ("grep", "ls")
+#: Characters a plain pipeline never holds, quoted or not.
+REFUSED_CHARS = frozenset(";&<>(){}`$\\!")
+#: The refusals.
+REFUSAL = "not in this session's tool list: {tool}"
+REPORT_REFUSAL = ("a report's text goes in one single-quoted argument and cannot contain "
+                  "an apostrophe")
+BAD_STAMP = "this session's tool list does not read, so every call is refused"
+NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
+            "checked; nothing ran")
+#: The refusal codes `list_problems` gives.
+ENTRY = "tool-list-entry"
+UNMAPPED = "tool-list-unmapped"
+NOT_YET = "not-yet"
+
+#: The marks of turns' shell reader a plain pipeline may hold: a glob and a tilde, which the
+#: shell expands to names only. A lone `|` is the one operator.
+_PLAIN_MARKS = frozenset({"glob", "tilde"})
+
+
+@dataclass(frozen=True)
+class Column:
+    """One harness's column of the map.
+
+    `tools` maps `read`, `search` and `edit` to the tools each admits by name, and
+    `always` to the bookkeeping tools every list admits. `shell` is the tool name of the
+    shell call the shell part reads, None where the harness has no shell turns can read.
+    `live` is false for a column written and not yet proven, whose lists are refused
+    `not-yet`."""
+
+    harness: str
+    tools: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    shell: str | None = "Bash"
+    live: bool = True
+
+    def named(self, kind: str) -> tuple[str, ...]:
+        """The tools entry kind `kind` (or `always`) admits by name here."""
+        return tuple(self.tools.get(kind, ()))
+
+    #: `read-only`, as a list.
+    read_only = READ_ONLY
+
+    def problems(self, entries: Iterable[object]) -> list[tuple[str, str]]:
+        """What refuses the list `entries` here, as `list_problems` gives it."""
+        entries = list(entries)
+        out = [(ENTRY, why) for why in map(entry_problem, entries) if why]
+        if out:
+            return out
+        if not self.live:
+            return [(NOT_YET, f"tool lists on {self.harness} are not built yet")]
+        for entry in entries:
+            kind = entry_kind(entry)
+            if kind in ("read", "search") and self.shell is None and not self.named(kind):
+                out.append((UNMAPPED, f"{entry} needs a shell turns can read, and "
+                                      f"{self.harness} has none here"))
+            elif kind == "command" and self.shell is None:
+                out.append((UNMAPPED, f"{entry} needs a shell turns can read, and "
+                                      f"{self.harness} has none here"))
+            elif kind == "edit" and not self.named("edit"):
+                out.append((UNMAPPED, f"{self.harness} has no edit call turns maps"))
+        return out
+
+    def stamp(self, entries: Iterable[str], start_dir: str | os.PathLike | None) -> str:
+        """The value of `TOOLS_ENV` for the list `entries` and the starting folder
+        `start_dir` (`stamp`)."""
+        return stamp(entries, start_dir)
+
+    def allowed_tools(self, entries: Iterable[str]) -> tuple[str, ...]:
+        """Every tool name the list `entries` admits a call of here, the shell's when an
+        entry has a shell part: what a harness's flags allow by name. In first-seen
+        order."""
+        out: list[str] = list(self.named("always"))
+        for entry in entries:
+            kind = entry_kind(entry)
+            if kind in KINDS:
+                out.extend(self.named(kind))
+            if kind in ("read", "search", "command") and self.shell is not None:
+                out.append(self.shell)
+        return tuple(dict.fromkeys(out))
+
+
+def _claude_shell(env: Mapping[str, str] | None) -> str | None:
+    """Claude Code's shell call: `Bash`, except on Windows where no bash is found (Claude
+    Code's `CLAUDE_CODE_GIT_BASH_PATH`, else `bash` on the path)."""
+    if sys.platform != "win32":
+        return "Bash"
+    env = os.environ if env is None else env
+    if env.get("CLAUDE_CODE_GIT_BASH_PATH") or shutil.which("bash"):
+        return "Bash"
+    return None
+
+
+def tool_map(harness: str, *, env: Mapping[str, str] | None = None) -> Column | None:
+    """The map's column for `harness`, None for a harness turns has no column for. `env`
+    is the environment a launch runs in (this process's when None)."""
+    if harness == "claude":
+        return Column("claude", {"read": ("Read",), "search": ("Grep", "Glob"),
+                                 "edit": ("Write", "Edit", "NotebookEdit"),
+                                 "always": ("TodoWrite",)}, shell=_claude_shell(env))
+    if harness == "codex":
+        return Column("codex", {"read": (), "search": (), "edit": ("apply_patch",),
+                                "always": ("update_plan",)}, shell="Bash", live=False)
+    return None
+
+
+# -- the form ----------------------------------------------------------------------------
+
+def entry_kind(entry: object) -> str | None:
+    """`read`, `search`, `edit` or `command` for an entry of the form, else None."""
+    if not isinstance(entry, str):
+        return None
+    if entry in KINDS:
+        return entry
+    if entry.startswith(COMMAND_PREFIX) and command_words(entry):
+        return "command"
+    return None
+
+
+def command_words(entry: str) -> list[str]:
+    """A `command:<words>` entry's words, split at blanks; empty when it holds none."""
+    return entry[len(COMMAND_PREFIX):].split() if entry.startswith(COMMAND_PREFIX) else []
+
+
+def entry_problem(entry: object) -> str | None:
+    """Why `entry` is outside the form, or None when it is an entry of it."""
+    if entry_kind(entry) is not None:
+        return None
+    if isinstance(entry, str) and entry.startswith(COMMAND_PREFIX):
+        return f"{entry!r} names no command words"
+    return (f"{entry!r} is not an entry of the form: use read, search, edit or "
+            "command:<words>")
+
+
+def list_problems(entries: Iterable[object], harness: str, *,
+                  env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """What refuses the list `entries` on `harness`, as `(code, text)` pairs: `ENTRY` for
+    an entry outside the form, `UNMAPPED` for one the map can't express there, `NOT_YET`
+    for a column not yet live. Empty when the list runs there."""
+    entries = list(entries)
+    out = [(ENTRY, why) for why in map(entry_problem, entries) if why]
+    if out:
+        return out
+    column = tool_map(harness, env=env)
+    if column is None:
+        return [(UNMAPPED, f"turns maps no tool list on {harness}")]
+    return column.problems(entries)
+
+
+# -- the stamp ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Stamp:
+    """A session's tool list as its launch stamped it: the entries and the starting
+    folder (None when the stamp names none)."""
+
+    entries: tuple[str, ...]
+    dir: str | None = None
+
+
+def stamp(entries: Iterable[str], start_dir: str | os.PathLike | None) -> str:
+    """The value of `TOOLS_ENV` for the list `entries` and the starting folder
+    `start_dir`."""
+    data: dict[str, object] = {"list": list(entries)}
+    if start_dir is not None:
+        data["dir"] = os.fspath(start_dir)
+    return json.dumps(data, separators=(",", ":"))
+
+
+def read_stamp(value: object) -> Stamp | None:
+    """The stamp `value` holds, or None when it does not read: not a JSON object with a
+    `list` of entries of the form, and a `dir` that is text when given."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    entries = data.get("list")
+    start_dir = data.get("dir")
+    if not isinstance(entries, list) or any(entry_problem(e) for e in entries):
+        return None
+    if start_dir is not None and not isinstance(start_dir, str):
+        return None
+    return Stamp(tuple(entries), start_dir)
+
+
+def stamped(env: Mapping[str, str]) -> bool:
+    """Whether a session runs the tool-list guard: its launch stamped `TOOLS_ENV`. `env` is
+    the session's environment, read once at its start."""
+    return bool((env or {}).get(TOOLS_ENV, "").strip())
+
+
+# -- the shell part ----------------------------------------------------------------------
+
+def plain_pipeline(command: object) -> list[list[str]] | None:
+    """The commands of shell text `command` as word lists when it reads whole as a plain
+    pipeline, else None. See the module's docstring."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    if not command.isprintable() or any(c in REFUSED_CHARS for c in command):
+        return None
+    from .guards.shell import read_shell
+
+    read = read_shell(command)
+    for mark in read.marks:
+        if mark.kind in _PLAIN_MARKS:
+            continue
+        if mark.kind == "operator" and command[mark.position] == "|" \
+                and command[mark.position + 1:mark.position + 2] != "|":
+            continue
+        return None
+    out: list[list[str]] = []
+    for one in read.commands:
+        argv = [w.text for w in one.words]
+        if not argv or "=" in argv[0]:
+            return None
+        out.append(argv)
+    return out or None
+
+
+def _command_admitted(argv: list[str], entries: Iterable[str]) -> bool:
+    for entry in entries:
+        kind = entry_kind(entry)
+        if kind == "read" and argv[0] in READ_COMMANDS:
+            return True
+        if kind == "search" and argv[0] in SEARCH_COMMANDS:
+            return True
+        if kind == "command":
+            words = command_words(entry)
+            if argv[:len(words)] == words:
+                return True
+    return False
+
+
+def _report_admitted(command: object, entries: Iterable[str]) -> bool:
+    """Whether `command` is the report command with its one safe text argument."""
+    if not isinstance(command, str):
+        return False
+    report = ("moxi", "turns", "report")
+    if not any(tuple(command_words(entry)) == report for entry in entries):
+        return False
+    from .guards.shell import read_shell
+
+    read = read_shell(command)
+    if read.marks or len(read.commands) != 1:
+        return False
+    one = read.commands[0]
+    return (not one.redirects and not one.ended_by and len(one.words) == 4
+            and tuple(word.text for word in one.words[:3]) == report
+            and one.words[3].quote == "single")
+
+
+def report_attempt(command: object, entries: Iterable[str]) -> bool:
+    """Whether text appears to invoke the listed report command."""
+    if not isinstance(command, str):
+        return False
+    report = ("moxi", "turns", "report")
+    if not any(tuple(command_words(entry)) == report for entry in entries):
+        return False
+    return command.lstrip().startswith("moxi turns report")
+
+
+def report_admitted(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
+    """Whether a shell call with `tool_input` is the listed report command in its one safe
+    single-quoted form, with no backgrounding or custom timeout."""
+    if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
+        return False
+    return _report_admitted(tool_input.get("command"), entries)
+
+
+def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
+    """Whether a shell call with input `tool_input` is admitted by the shell part of the
+    list `entries`."""
+    if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
+        return False
+    entries = list(entries)
+    if report_attempt(tool_input.get("command"), entries):
+        return _report_admitted(tool_input.get("command"), entries)
+    commands = plain_pipeline(tool_input.get("command"))
+    if commands is None:
+        return False
+    return all(_command_admitted(argv, entries) for argv in commands)
+
+
+def _shell_refusal(tool: str, entries: Iterable[str]) -> str:
+    """A shell refusal that names its plain-pipeline rule and admitted forms."""
+    forms = []
+    for entry in entries:
+        kind = entry_kind(entry)
+        if kind == "read":
+            forms.append("read (" + ", ".join(READ_COMMANDS) + ")")
+        elif kind == "search":
+            forms.append("search (" + ", ".join(SEARCH_COMMANDS) + ")")
+        elif kind == "command":
+            forms.append(entry)
+    rule = ("plain pipelines only: start each command with the bare words shown, not "
+            "an executable path; use only '|' between commands, never ';', with no "
+            "redirection, substitution, comment, or background operator")
+    return (f"{REFUSAL.format(tool=tool)}; admitted shell forms ({rule}): "
+            + ("; ".join(forms) if forms else "none"))
+
+
+# -- the judge ---------------------------------------------------------------------------
+
+def _inside(path: str, base: str, start_dir: str) -> bool:
+    full = os.path.realpath(os.path.join(base, os.path.expanduser(path)))
+    root = os.path.realpath(start_dir)
+    try:
+        common = os.path.commonpath([os.path.normcase(full), os.path.normcase(root)])
+    except ValueError:
+        return False
+    return common == os.path.normcase(root)
+
+
+def _edit_paths(call) -> list[str] | None:
+    """The paths a write call touches, or None when it names none it can read."""
+    from .guards import touched_files
+
+    if getattr(call, "tool", None) == "NotebookEdit":
+        path = (call.input or {}).get("notebook_path")
+        return [path] if isinstance(path, str) and path else None
+    paths = [t.path for t in touched_files(call)]
+    return paths or None
+
+
+def admits(call, the_stamp: Stamp, column: Column) -> bool:
+    """Whether the list `the_stamp` holds admits `call` (a `ToolCall`) on `column`."""
+    tool = call.tool
+    entries = the_stamp.entries
+    if tool in column.named("always"):
+        return True
+    kinds = {entry_kind(e) for e in entries}
+    for kind in ("read", "search"):
+        if kind in kinds and tool in column.named(kind):
+            return True
+    if "edit" in kinds and tool in column.named("edit"):
+        start_dir = the_stamp.dir or call.cwd
+        paths = _edit_paths(call)
+        if not start_dir or not paths:
+            return False
+        base = call.cwd or start_dir
+        return all(_inside(p, base, start_dir) for p in paths)
+    if column.shell is not None and tool == column.shell \
+            and kinds & {"read", "search", "command"}:
+        return shell_admits(call.input or {}, entries)
+    return False
+
+
+def judge(call):
+    """The judge of `turns.tool-list`: refuse every call the session's list does not
+    admit."""
+    from .guards import Deny
+
+    the_stamp = read_stamp((call.env or {}).get(TOOLS_ENV))
+    if the_stamp is None:
+        return Deny(BAD_STAMP)
+    column = tool_map(call.harness, env=call.env)
+    if column is None or not admits(call, the_stamp, column):
+        if column is not None and call.tool == column.shell \
+                and report_attempt((call.input or {}).get("command"), the_stamp.entries):
+            return Deny(REPORT_REFUSAL)
+        if column is not None and call.tool == column.shell:
+            return Deny(_shell_refusal(call.tool, the_stamp.entries))
+        return Deny(REFUSAL.format(tool=call.tool))
+    return None
+
+
+__all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ_ONLY",
+           "READ_COMMANDS", "SEARCH_COMMANDS", "REFUSED_CHARS", "REFUSAL",
+           "REPORT_REFUSAL", "BAD_STAMP",
+           "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
+           "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
+           "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
+           "shell_admits", "admits", "judge"]

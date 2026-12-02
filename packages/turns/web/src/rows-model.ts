@@ -2,77 +2,22 @@
 // can read it: the group it goes in, the order inside a group, its name, its since-time,
 // its problems and its news, and where each goes on the row's lines. Every word here is
 // true in each case the wire value it reads can mean. Every string goes into the page as
-// text, never as markup. The clock is passed in, so the tests read the same words in any
-// zone and locale.
+// text, never as markup. A time is worded by ui's shared formatter in the shown zone and
+// clock, against `now`: the time alone today, else `yesterday`, `tomorrow`, a weekday
+// within six days either side, or the date. The formatter is passed in, so the tests read
+// the same words in any zone and locale.
+
+import type { Times } from "/m/ui/client.js";
 
 import type { Agent, Session } from "./feed.ts";
-
-/** How the page reads a moment (epoch seconds): its time of day as shown, and its day. */
-export interface Clock {
-  /** The hour and minute, as ui shows a time. */
-  time(at: number): string;
-  /** The hour, minute and second. */
-  seconds(at: number): string;
-  /** The day, `YYYY-MM-DD`. */
-  day(at: number): string;
-}
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-
-/** This browser's zone and its own way of writing a time. */
-export const LOCAL: Clock = {
-  time: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-  seconds: (at) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit",
-                                                                second: "2-digit" }),
-  day: (at) => {
-    const d = new Date(at * 1000);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  },
-};
-
-// --- days and times -------------------------------------------------------------------------
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
-
-/** A day (`YYYY-MM-DD`) as milliseconds at its UTC midnight; NaN when it is not one. */
-function stamp(day: string): number {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
-}
-
-/** A day against `today`, as the Usage and Comms pages word one: `today`, `yesterday`,
- * `tomorrow`, the weekday within six days either side (`Wed`), else the date (`Nov 3`). */
-export function dayWord(day: string, today: string): string {
-  const at = stamp(day);
-  const off = Math.round((at - stamp(today)) / DAY_MS);
-  if (Number.isNaN(off)) return day;
-  if (off === 0) return "today";
-  if (off === -1) return "yesterday";
-  if (off === 1) return "tomorrow";
-  const d = new Date(at);
-  if (Math.abs(off) <= 6) return WEEKDAYS[d.getUTCDay()];
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
-}
-
-/** A moment with its day always said: `today 08:20`, `yesterday 21:10`, `Wed 09:02`,
- * `Nov 3 08:52`. */
-export function dayTime(at: number, today: string, clock: Clock = LOCAL): string {
-  return `${dayWord(clock.day(at), today)} ${clock.time(at)}`;
-}
-
-/** A moment: the time alone on `today`'s date, else its day and the time. */
-export function timeWord(at: number, today: string, clock: Clock = LOCAL): string {
-  return clock.day(at) === today ? clock.time(at) : dayTime(at, today, clock);
-}
+import { displayName } from "./harness-names.ts";
 
 // --- what a session is ----------------------------------------------------------------------
 
 /** The harness as a person names it: `Claude Code`, `Codex`, `OpenCode`, else as turns
  * names it, and `unknown harness` when turns gives none. */
 export function harnessName(harness: string): string {
-  const named: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
-  return named[harness] ?? (harness || "unknown harness");
+  return harness ? displayName(harness) : "unknown harness";
 }
 
 /** Whether only the session's watch is down: its reads answer, so what shows is read on
@@ -218,20 +163,20 @@ export function lastSegment(cwd: string): string {
 /** The row's name by its folder: `kestrel-web · started today 08:20`, the segment alone
  * with no `started`; with no `cwd`, `Claude Code session`, or `A session` when the harness
  * is not named. */
-export function folderName(session: Session, today: string, clock: Clock = LOCAL): string {
+export function folderName(session: Session, now: number, times: Times): string {
   if (session.cwd === null || session.cwd === "") {
     return session.harness ? `${harnessName(session.harness)} session` : "A session";
   }
   const segment = lastSegment(session.cwd);
-  return session.started === null ? segment : `${segment} · started ${dayTime(session.started, today, clock)}`;
+  return session.started === null ? segment : `${segment} · started ${times.near(session.started, { now, sayToday: true, words: true })}`;
 }
 
 /** Line one's fact. On a problem row its state: `idle since 17:35`, `working since 18:52`,
  * `idle` without a since-time, nothing without facts. On another row `since 18:52`, or
  * nothing, since the group label says the state. */
-export function factOf(session: Session, group: Group, today: string, clock: Clock = LOCAL): string | null {
+export function factOf(session: Session, group: Group, now: number, times: Times): string | null {
   const since = sinceOf(session);
-  const when = since === null ? null : `since ${timeWord(since, today, clock)}`;
+  const when = since === null ? null : `since ${times.near(since, { now, words: true })}`;
   if (group !== "problem") return when;
   const state = stateOf(session);
   if (state === null) return null;
@@ -308,9 +253,8 @@ export interface Launch {
 
 /** The row's name: the name typed in the harness, else the launch's, else the folder and
  * start time. */
-export function nameOf(session: Session, today: string, launch: Launch | null = null,
-                       clock: Clock = LOCAL): string {
-  return session.typed_name || launch?.name || folderName(session, today, clock);
+export function nameOf(session: Session, now: number, times: Times, launch: Launch | null = null): string {
+  return session.typed_name || launch?.name || folderName(session, now, times);
 }
 
 /**
@@ -320,12 +264,12 @@ export function nameOf(session: Session, today: string, launch: Launch | null = 
  * rest, the other phrases as the tail; a row with no news is one line. While only the
  * session's watch is down, line three ends with `read every 30 s`.
  */
-export function rowLines(session: Session, group: Group, today: string, launch: Launch | null = null,
-                         clock: Clock = LOCAL): RowLines {
+export function rowLines(session: Session, group: Group, now: number, times: Times,
+                         launch: Launch | null = null): RowLines {
   const lines: RowLines = {
-    name: nameOf(session, today, launch, clock),
+    name: nameOf(session, now, times, launch),
     where: launch?.where || null,
-    fact: factOf(session, group, today, clock),
+    fact: factOf(session, group, now, times),
     lead: null, leadHeavy: false, rest: null, restStrong: false, tail: null, note: null,
   };
   const news = newsOf(session);

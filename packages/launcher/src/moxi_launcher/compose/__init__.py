@@ -1,9 +1,10 @@
 """The composers: one launch's resolved values in, its argv and environment out.
 
 `compose(values, ctx)` is pure. It picks the harness's composer (`compose.claude`,
-`compose.codex`), which works out the launch's mode, applies the modes rule, spells every
-row the mode takes in its fixed order, places the opening prompt before every flag,
-stamps the environment and refuses what is past a size limit. `values` are the launch's
+`compose.codex`, or `compose.plain` for every plain harness, `catalog.plain`), which
+works out the launch's mode, applies the modes rule, spells every row the mode takes in
+its fixed order, places the opening prompt before every flag, stamps the environment and
+refuses what is past a size limit. `values` are the launch's
 resolved values by row name, launcher rows and harness rows together; `ctx` (a `Context`)
 holds everything else a composer reads.
 
@@ -34,7 +35,7 @@ from moxi import paths
 from moxi.paths import Layout
 
 from .. import catalog, codex_trust, first, handoffs, presets, slots
-from . import claude, codex, common
+from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
                      identity_block, scrub, stamps, write_prompt)
@@ -51,8 +52,11 @@ COMPOSERS = {"claude": claude, "codex": codex}
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
-    """Compose one launch with its harness's composer."""
+    """Compose one launch with its harness's composer: the general one for a plain
+    harness."""
     harness = values.get("harness") or "claude"
+    if catalog.plain(harness):
+        return plain.compose(values, ctx)
     if harness not in COMPOSERS:
         raise ValueError(f"no composer for harness {harness!r}")
     return COMPOSERS[harness].compose(values, ctx)
@@ -98,12 +102,17 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`)."""
+    `fork_of`, `relaunched`, `extra_stamps`). A harness whose catalog names its `links`
+    sees only those of the installed modules."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
+    launch_env = common.launch_env(values, child)
     links = installed() if modules is None else frozenset(modules)
     harness = values.get("harness") or "claude"
-    who = by if by is not None else first.actor(env)
+    own = catalog.linked(harness)
+    if own is not None:
+        links = links & frozenset(own)
+    who = by if by is not None else first.actor(launch_env)
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
     handoff_text = _read("handoff", values.get("handoff"))
@@ -119,7 +128,7 @@ def context(values: Mapping[str, object], *, request_id: str,
     trust = None
     if harness == "codex" and values.get("cwd"):
         trust = codex_trust.settle(
-            str(values["cwd"]), child,
+            str(values["cwd"]), launch_env,
             trust_cwd=bool(common.with_defaults(harness, values).get("trust_cwd")))
 
     comms = bool(values.get("identity")) and "comms" in links
@@ -133,17 +142,18 @@ def context(values: Mapping[str, object], *, request_id: str,
         with contextlib.suppress(handoffs.NoNotesDir):
             handoff_dir = str(handoffs.handoff_dir(str(values["cwd"]),
                                                    notes_dir=values.get("notes_dir") or None,
-                                                   env=env, create=create, create_own=False))
+                                                   env=launch_env, create=create,
+                                                   create_own=False))
 
     role_found = None
     if values.get("agent"):
         role_found = str(values["agent"]) in presets.roles(
-            harness, cwd=values.get("cwd") or None, env=env)
+            harness, cwd=values.get("cwd") or None, env=launch_env)
     host = host_script() if harness == "codex" else None
     additions = None
     if harness == "claude" and "turns" in links and not comms:
         granted = common.commands(values)
-        base = {**scrub(child, moxi_modules.session_env()),
+        base = {**scrub(launch_env, moxi_modules.session_env()),
                 **stamps(request_id, turns=True, granted=granted)}
         additions = launch_additions(cwd=str(values.get("cwd") or ""), env=base,
                                      session_id=session_id, granted=granted)
@@ -155,7 +165,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
-                   user_settings=user_settings, codex_trust=trust, runs_dir=str(Layout(MODULE).state_dir(env) / "runs"),
+                   user_settings=user_settings, codex_trust=trust,
+                   runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
@@ -209,12 +220,16 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
 
     A replay (`request.replay` true) keeps the stored launch's directory, a scratch one
     too, where a resumed session's transcript is found; its session id is the one it
-    resumes when `request.resume_of` is set. It gives the identity block its `posture`,
+    resumes when `request.resume_of` is set. It gives the launch lines their `posture`,
     and a relaunch with a handoff (`relaunch_of` and `handoff` set) the relaunch's header
     and, with `run`, the `RELAUNCH_ENV` stamp. A fork (`fork_of` set) names the session
-    it forks to its composer, and carries its `stamps` with the launch's own.
+    it forks to its composer, and carries its `stamps` with the launch's own; a child
+    fork carries its mark's stamps too (`api.ChildMark`).
     """
     values = dict(resolved.values)
+    children = tuple(getattr(resolved, "children", ()) or ())
+    if children:
+        values["children"] = [child.as_json() for child in children]
     request_id = getattr(request, "request_id", None) or str(uuid.uuid4())
     session_id = getattr(request, "session_id", None)
     replay = _replay(request)
@@ -254,18 +269,35 @@ def _replay(request) -> dict[str, object] | None:
     run = getattr(request, "run", None)
     stamped = {common.RELAUNCH_ENV: str(run)} if relaunched and run else {}
     stamped.update({str(k): str(v) for k, v in (getattr(request, "stamps", None) or {}).items()})
+    child = getattr(request, "child", None)
+    if child is not None:
+        stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
     return {"posture": getattr(request, "posture", None),
             "resume": bool(getattr(request, "resume_of", None)),
             "fork_of": getattr(request, "fork_of", None) or None,
-            "relaunched": relaunched, "extra_stamps": stamped}
+            "relaunched": relaunched, "extra_stamps": stamped,
+            "stable_prefix": request.row.values.get("stable_prefix") is True}
 
 
 def _stamped(request) -> dict[str, object] | None:
-    """The `Context` field a fresh request's `stamps` set, or None when it gives none."""
-    stamps = getattr(request, "stamps", None)
-    if not stamps:
+    """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
+    mark's stamps (`api.ChildMark`), and its reuse and prompt-layout fields, or None
+    when it gives none of them."""
+    stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
+    child = getattr(request, "child", None)
+    if child is not None:
+        stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
+    reuse = getattr(request, "reuse", None)
+    if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
+            and not getattr(request, "context_handoff", None)):
         return None
-    return {"extra_stamps": {str(k): str(v) for k, v in dict(stamps).items()}}
+    out: dict[str, object] = {"extra_stamps": stamped}
+    if reuse is not None:
+        out["resume"] = reuse.kind == "resume"
+        out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
+    out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
+    out["context_handoff"] = getattr(request, "context_handoff", None)
+    return out
 
 
 def _read(row: str, name: object) -> str | None:

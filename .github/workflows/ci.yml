@@ -4,10 +4,13 @@
 # A merge queue's candidate, pushed to a ci/queue- branch, is checked by queue.yml
 # instead, and this workflow ignores those branches; it runs on every other one.
 # Linux runs on every push to any of them; Windows and macOS run on pushes to main,
-# after the merge, and to a ci-full/ branch, and gate nothing while the packages are
-# Linux-only. secrets' tests also run in a Windows job of their own, on the same terms:
+# after the merge, and to a ci-full/ branch, and gate nothing while any package declares
+# an operating-system classifier exception. secrets' tests also run in a Windows job
+# of their own, on the same terms:
 # on pushes to main and to a ci-full/ branch, gating nothing, with only secrets and what
 # it needs installed and line-ending conversion on.
+# The every-os job runs each named package's tests on Windows and macOS, on those
+# same non-gating terms, with only that package and what it needs installed.
 # The web job runs on all three systems on every push but one to a ci/ branch: the web
 # pages' built files must be what the pinned Node toolchain makes from their sources,
 # byte for byte.
@@ -66,7 +69,8 @@ jobs:
 
   other:
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
-    # Linux-only packages today: these runs report and gate nothing.
+    # These Windows and macOS runs report and gate nothing while any package declares
+    # an operating-system classifier exception.
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -94,6 +98,36 @@ jobs:
         run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
       - run: uv sync --locked
       - run: uv run --locked moxi-dev check --full
+
+  every-os:
+    if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        part: [moxi]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      # macOS's own TMPDIR is long, under /var/folders: a socket under the tests' temp
+      # root exceeds Unix sockets' path limit, and the short path the code falls back
+      # to, in /private/tmp, is outside the test fence. With TMPDIR=/tmp the temp root
+      # and its sockets stay short and inside it.
+      - name: keep the temp root short
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+      - run: uv sync --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }}
+      - name: the package tests
+        working-directory: packages/${{ matrix.part }}
+        run: uv run --locked --package ${{ matrix.part == 'moxi' && 'moxi' || format('moxi-{0}', matrix.part) }} pytest -n auto
 
   web:
     if: ${{ !github.event.deleted }}
@@ -151,7 +185,29 @@ jobs:
       - run: uv sync --locked --all-packages --all-extras
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            log="$(mktemp)"
+            set +e
+            uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }} 2>&1 | tee "$log"
+            status="${PIPESTATUS[0]}"
+            set -e
+            if [ "$status" -eq 0 ]; then
+              rm -f "$log"
+              exit 0
+            fi
+            if ! grep -q "Installation process exited with code: 100" "$log"; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            if [ "$attempt" -eq 3 ]; then
+              exit "$status"
+            fi
+            echo "apt fetch failed; retrying browser install ($((attempt + 1))/3)"
+            sleep "$((attempt * 10))"
+          done
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.

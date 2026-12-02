@@ -36,13 +36,15 @@ where that table declares none.
 and to append:
 
 1. Under the lock: the build of the stage is open; its repo declares a check, or the
-   round's flow has the command step named; its worktree was made on this machine and is there, has the build's branch checked out
+   round's flow has the command step named; the build has no open finding; its
+   worktree was made on this machine and is there, has the build's branch checked out
    and holds nothing uncommitted; its scratch folder is there; the build has work (it
    reads `building` or `merged`); no commit from the tip not on the target's head holds
    a private file of the repo (finish's gate 11, `private_files.held`). The tip `T` is
    read then, with the merge-base of `T`
    and the target's head. Any of these that does not hold refuses the verb, having run
-   nothing.
+   nothing. With repo's optional interface 2 available, a repo that registers commit
+   proof must also prove every commit from the target's head through `T`.
 2. With the round's lock released, the machine's check lock is taken (below), and the
    argv runs in the worktree, stdin closed, with the caller's environment less every
    `GIT_` variable, its stdout and stderr written straight to `check-<n>.log` in the
@@ -50,13 +52,16 @@ and to append:
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
-   at once). The limit counts the run only, never the wait for the lock.
+   at once). A check-lock wait refuses after `check_line.STALL_S` seconds without line
+   progress and names what it waited for. Each removed ticket and each holder or run
+   change restarts that clock, so a moving line has no total wait limit.
 3. Under the lock again: the tip must still be `T` and the worktree still clean, so the
    commit recorded is what ran. If either changed, nothing is recorded and the verb says
    so. Otherwise `check.ran` is appended with the stage, the step, `T`, the merge-base,
    the argv as it ran, the exit code (None for a run ended at its time limit), the
    duration in seconds and the output file, each path under the home folder written
-   as `places.contract_home` gives it.
+   as `places.contract_home` gives it, and `first_commit_at`, when the build's first
+   commit past its base was committed (`first_commit_at`), where git gives it.
 
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
@@ -90,10 +95,11 @@ moved during is caught by step 3.
 `[projects.<key>.lanes.<name>]` tables name (`sending`). Only a run of the repo's check
 as this machine would run it may go: the scoped check and `--full` in a queue project,
 `--full` in a project with CI, the declared check in any other; a check by CI and a
-command step of the user's own run here. Such a run chooses where it runs before it
-takes any place here (`_choose`): here when a place is free now, else the first lane, in
-the project's order, that takes it now, else here, waiting in line. `urgent` asks no
-lane; `lane` sends it to that lane, waiting in that machine's line. A run on a lane runs
+command step of the user's own run here. Such a run tries here first. When it must wait,
+one coordinated ticket keeps its local place and owns the head of each eligible lane;
+those lanes are polled until one or this machine takes it (`_choose`). `urgent` asks no
+lane; `lane` sends it by the ordinary protocol to that lane, waiting in that machine's
+line. A run on a lane runs
 the lane's words (`lane_words`), holds no place here, and is recorded with `lane`,
 `lane_host` and `lane_check_lock` in place of `check_lock`, its argv filled with this
 machine's root. The gate compares it with the words that lane's table gives now, picked
@@ -109,15 +115,15 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, open_builds,
-               paths, places, write)
+from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
+               paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -127,7 +133,9 @@ from .gitreads import Git, GitError
 CHECK = "check"
 #: The record of a run.
 RAN = "check.ran"
-#: What a command line's words may hold, each filled in for the build.
+#: What a command line's words may hold, each filled in for the build. `{base}` is not
+#: one: the lander fills it separately for `ci.local`; a build's own `ci.local` run
+#: through `fill` leaves it as written.
 PLACEHOLDERS = ("round", "stage", "repo", "root", "branch", "tip", "into")
 #: The states of a build that has work: what a check runs on.
 WITH_WORK = (builds.BUILDING, builds.MERGED)
@@ -323,6 +331,24 @@ def passes(state: states.State, stage: str, step: str, *, tip: str,
     return why_not(state, stage, step, tip=tip, argv=argv) is None
 
 
+def finding_waits(state: states.State, build: builds.Build, *, name: str
+                  ) -> tuple[Unmet, ...]:
+    """What an open finding of `build` makes its check wait for."""
+    found = []
+    for finding in findings.of_build(state, build):
+        if not finding.open:
+            continue
+        if finding.severity in (report_block.MINOR, report_block.NOTE):
+            fix = (f"if a commit fixed it: moxi rounds mark {name} {finding.key} "
+                   "--fixed --commit SHA --no-behaviour-change")
+        else:
+            fix = ("have a checker re-check it and record the report: "
+                   f"moxi rounds verdict {name} <your report>")
+        found.append(Unmet(
+            f"finding {finding.key}: {finding.severity}, open: {finding.text}", fix))
+    return tuple(found)
+
+
 # -- what is read of a build -------------------------------------------------------------
 
 def step_entry(state: states.State, step: str) -> Mapping | None:
@@ -347,6 +373,46 @@ def report_steps(state: states.State) -> tuple[str, ...]:
     in the flow's order."""
     return tuple(str(entry.get("step")) for entry in state.steps
                  if flows.is_user_step(entry) and entry.get("does") == flows.REPORT)
+
+
+def first_commit_at(git: Git, base: str | None, head: str | None) -> str | None:
+    """When the first commit of a build cut at `base` was committed, as the log writes
+    a time: the committer date of the oldest commit on the first-parent line from
+    `head` past `base` (`Git.oldest_past`). None with no such commit, or where git can't
+    read it."""
+    if not base or not head:
+        return None
+    try:
+        first = git.oldest_past(base, head)
+        return None if first is None else log.stamp(git.committed_at(first))
+    except GitError:
+        return None
+
+
+def committed_stamp(git: Git, commit: str | None) -> str | None:
+    """When `commit` was committed, as the log writes a time; None where git can't
+    read it."""
+    if not gitreads.is_id(commit):
+        return None
+    try:
+        return log.stamp(git.committed_at(commit))
+    except GitError:
+        return None
+
+
+def check_from_at(state: states.State, build: builds.Build, git: Git,
+                  head: str | None) -> str | None:
+    """When the first commit after the newest check run at an older tip was made.
+    None with no such run or where git cannot name that commit."""
+    from . import ci
+
+    recorded = [event for step in (CHECK, ci.LOCAL)
+                for event in runs(state, build.stage, step)
+                if event.get("commit") != head]
+    if not recorded:
+        return None
+    recorded.sort(key=lambda event: event.get("n", 0))
+    return first_commit_at(git, recorded[-1].get("commit"), head)
 
 
 def commission_of(state: states.State, build: builds.Build) -> dict:
@@ -435,6 +501,9 @@ def seen_of(state: states.State, name: str, *, settings,
                                              head=head, settings=settings, step=step)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
+            first_at = first_commit_at(Git(root), build.base, head)
+            head_at = committed_stamp(Git(root), head)
+            check_at = check_from_at(state, build, Git(root), head)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -457,8 +526,10 @@ def seen_of(state: states.State, name: str, *, settings,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
+            has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
-            shares=tuple(now.shares), ratify=ratify, private=private)
+            shares=tuple(now.shares), ratify=ratify, private=private,
+            first_commit_at=first_at, head_at=head_at, check_from_at=check_at)
     return found
 
 
@@ -575,6 +646,7 @@ class _Look:
     ci: object = None
     local_argv: list[str] | None = None
     local_due: bool = False
+    first_commit_at: str | None = None
     memory_mib: int | None = None
     full: bool = False
     given_timeout_s: float | None = None
@@ -729,7 +801,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "merge_base": before.merge_base, "argv": recorded_argv(argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
-            **(taken.fields() if on_lane else lock_fields(taken))})
+            **(taken.fields() if on_lane else lock_fields(taken)),
+            **_first_at(before)})
 
     def gate_and_keep(view):
         found = look(view)
@@ -800,8 +873,10 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
-        raise Refused([Unmet(exc.words, f"run it again once those are done: {held.again}, "
-                             "or leave --no-wait out to wait in line")]) from None
+        fix = (f"run the check again: {held.again}" if exc.timed_out else
+               f"run it again once those are done: {held.again}, or leave --no-wait out "
+               "to wait in line")
+        raise Refused([Unmet(exc.words, fix)]) from None
 
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
@@ -847,20 +922,315 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
                                     timeout_s=found.timeout_s, fix=fix)
         return code, duration_s, output, taken
-    for one in found.lanes:
+    return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
+                               initial_why=why, one_cycle=not held.wait)
+
+
+LANE_POLL_S = 5.0
+LANE_RECONNECT_S = 30.0
+
+
+def _coordinated_fields(found: _Look, held: _Held) -> dict:
+    build = found.build
+    return {**check_line.me(), write.ROUND: held.name,
+            "stage": None if build is None else build.stage, "step": held.step,
+            "repo": None if build is None else build.repo,
+            "lanes": list(found.lanes)}
+
+
+def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
+                       ticket: Path, output: Path | None,
+                       close: Callable[[], None],
+                       on_wait: Callable[[str, str], None],
+                       on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
+    """Run locally when the coordinated ticket is first and a place is free now."""
+    try:
+        taken = keep.enter_context(check_line.coordinated_place(
+            lock_file(held.env), ticket, _coordinated_fields(found, held),
+            memory_mib=found.memory_mib, at_once=held.at_once,
+            need_mib=held.need_mib,
+            available=held.available or check_line.available_mib))
+    except check_line.NotFree as exc:
+        on_wait(exc.reason or exc.words, exc.words)
+        return None
+    close()
+    on_taken(taken)
+    output = output or _output_file(found.scratch)
+    code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
+                                timeout_s=found.timeout_s, fix=fix)
+    return code, duration_s, output, taken
+
+
+def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
+    """Retry a refused restore for one stale-ticket interval."""
+    deadline = time.monotonic() + check_line.TICKET_STALE_S
+    while True:
+        restored = check_line.restore(lock_path, away, lane)
+        if restored is not None:
+            return restored
+        if time.monotonic() >= deadline:
+            check_line.leave(lock_path, away)
+            raise Refused([Unmet(
+                f"the check ticket {away} could not be restored after "
+                f"{check_line.TICKET_STALE_S:g} s, so nothing ran",
+                again)])
+        time.sleep(check_line.LINE_POLL_S)
+
+
+def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
+                        settings, initial_why: list[str], one_cycle: bool) -> tuple:
+    """Keep trying local admission and automatic lanes. A plain wait owns and polls
+    all of its lane heads; a no-wait cycle asks headed lanes one at a time."""
+    from . import sending
+
+    lock_path = lock_file(held.env)
+    say = held.say or (lambda _line: None)
+    ticket = check_line.take(lock_path, _coordinated_fields(found, held))
+    output: Path | None = None
+    why = list(initial_why)
+    wait_started = time.monotonic()
+    local_reason: list[str | None] = [None]
+
+    def on_local_wait(reason: str, words: str) -> None:
+        if one_cycle:
+            return
+        if local_reason[0] != reason:
+            say(words)
+            local_reason[0] = reason
+
+    def on_local_taken(taken: check_line.Taken) -> None:
+        if not one_cycle and local_reason[0] is not None:
+            say(check_line._got_words(taken, time.monotonic() - wait_started))
+
+    if one_cycle:
         try:
-            return _on_lane(found, one, settings=settings, wait=False, say=say,
-                            name=held.name)
-        except sending.Lost as exc:
-            raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+            return _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
+                                     ticket=ticket, output=output, why=why, say=say,
+                                     on_wait=on_local_wait, on_taken=on_local_taken)
+        finally:
+            current = check_line.ticket_at(ticket)
+            if current is not None:
+                check_line.release_lanes(lock_path, current)
+                check_line.leave(lock_path, ticket)
+
+    polls: dict[str, sending.PollSession] = {}
+    next_try = {lane: 0.0 for lane in found.lanes}
+    reconnect = {lane: 0.0 for lane in found.lanes}
+    last_reason: dict[str, str] = {}
+    last_progress = time.monotonic()
+    previous_state: tuple | None = None
+
+    def close_all(except_lane: str | None = None) -> None:
+        for lane, poll in tuple(polls.items()):
+            if lane == except_lane:
+                continue
+            poll.close()
+            polls.pop(lane, None)
+
+    try:
+        while True:
+            local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
+                                        output=output, close=close_all,
+                                        on_wait=on_local_wait, on_taken=on_local_taken)
+            if local is not None:
+                return local
+            owned = set(check_line.own_lanes(lock_path, ticket))
+            for lane in tuple(polls):
+                if lane not in owned:
+                    polls.pop(lane).close()
+            now = time.monotonic()
+            for lane in found.lanes:
+                if lane not in owned:
+                    continue
+                if lane not in polls and now >= reconnect[lane]:
+                    request, _here, machine = _lane_request(
+                        found, lane, settings=settings, wait=False, poll=True,
+                        name=held.name)
+                    try:
+                        polls[lane] = sending.PollSession(lane, machine, request, say=say)
+                    except sending.LaneError as exc:
+                        reconnect[lane] = now + LANE_RECONNECT_S
+                        if last_reason.get(lane) != exc.reason:
+                            say(f"{exc.reason}; still trying this machine")
+                            last_reason[lane] = exc.reason
+                        continue
+                poll = polls.get(lane)
+                if poll is not None and now >= next_try[lane] and poll.answer_by is None:
+                    try:
+                        poll.ask(now)
+                        next_try[lane] = now + LANE_POLL_S
+                    except sending.LaneError as exc:
+                        polls.pop(lane, None)
+                        reconnect[lane] = now + LANE_RECONNECT_S
+                        if last_reason.get(lane) != exc.reason:
+                            say(f"{exc.reason}; still trying this machine")
+                            last_reason[lane] = exc.reason
+            tick = time.monotonic() + check_line.LINE_POLL_S
+            placed: tuple[str, sending.PollSession] | None = None
+            for lane, poll in tuple(polls.items()):
+                try:
+                    answer = poll.read(tick)
+                except sending.LaneError as exc:
+                    polls.pop(lane, None)
+                    poll.close()
+                    reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
+                    if last_reason.get(lane) != exc.reason:
+                        say(f"{exc.reason}; still trying this machine")
+                        last_reason[lane] = exc.reason
+                    continue
+                if answer is None:
+                    continue
+                kind, value = answer
+                if kind == "busy":
+                    reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
+                    if last_reason.get(lane) != reason:
+                        say(f"{reason}; still trying this machine")
+                        last_reason[lane] = reason
+                elif kind == "placed":
+                    placed = lane, poll
+                    break
+            if placed is None:
+                active = frozenset(one.n for one in check_line.tickets(lock_path)
+                                   if not one.dead)
+                state = (check_line._shared_state(lock_path, active, held.at_once),
+                         tuple(sorted((lane, owner["wait"], owner["turn"])
+                                      for lane, owner in
+                                      check_line.lane_owners(lock_path).items())),
+                         tuple(sorted(last_reason.items())))
+                now = time.monotonic()
+                if previous_state is not None and state != previous_state:
+                    last_progress = now
+                previous_state = state
+                if now - last_progress >= check_line.STALL_S:
+                    raise Refused([Unmet(
+                        f"check line stalled for {check_line.STALL_S:g} s while waiting "
+                        "for this machine or an eligible lane",
+                        f"run the check again: {held.again}")])
+                remaining = tick - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+                continue
+            lane, poll = placed
+            local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
+                                        output=output, close=close_all,
+                                        on_wait=on_local_wait, on_taken=on_local_taken)
+            if local is not None:
+                return local
+            away = check_line.place_away(lock_path, ticket, lane)
+            if away is None:
+                polls.pop(lane, None).close()
+                continue
+            polls.pop(lane, None)
+            close_all()
+            try:
+                output = output or _output_file(found.scratch)
+                _request, here, _machine = _lane_request(
+                    found, lane, settings=settings, wait=False, poll=True, name=held.name)
+                try:
+                    ran = poll.finish(worktree=found.worktree, output=output,
+                                      brought=found.brought)
+                except sending.NotReady as exc:
+                    say(f"{exc.reason}; so another place is tried")
+                    ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                    continue
+                except sending.Lost as exc:
+                    raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+            finally:
+                poll.close()
+                check_line.leave(lock_path, away)
+            return (ran.exit_code, ran.duration_s, output,
+                    _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+    finally:
+        close_all()
+        current = check_line.ticket_at(ticket)
+        if current is not None:
+            check_line.release_lanes(lock_path, current)
+            check_line.leave(lock_path, ticket)
+
+
+def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
+                      settings, ticket: Path, output: Path | None, why: list[str],
+                      say, on_wait: Callable[[str, str], None],
+                      on_taken: Callable[[check_line.Taken], None]) -> tuple:
+    """One local-first, sequential no-wait cycle."""
+    from . import sending
+
+    lock_path = lock_file(held.env)
+    for lane in found.lanes:
+        local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
+                                    output=output, close=lambda: None, on_wait=on_wait,
+                                    on_taken=on_taken)
+        if local is not None:
+            return local
+        if lane not in check_line.own_lanes(lock_path, ticket, lanes=[lane]):
+            why.append(f"lane {lane} has an earlier eligible check")
+            continue
+        request, here, machine = _lane_request(found, lane, settings=settings,
+                                               wait=False, poll=True, name=held.name)
+        try:
+            poll = sending.PollSession(lane, machine, request, say=say)
+            poll.ask()
         except sending.LaneError as exc:
-            say(f"{exc.reason}; so it is not used for this check")
             why.append(exc.reason)
-    if not held.wait:
-        raise Refused([Unmet("; ".join(why), f"run it again once those are done: "
-                             f"{held.again}, or leave --no-wait out to wait in line")])
-    return _run(found, found.argv, found.timeout_s, fix, held=held,
-                memory_mib=found.memory_mib, keep=keep)
+            check_line.release_lanes(lock_path, check_line.ticket_at(ticket) or {})
+            continue
+        try:
+            while True:
+                tick = time.monotonic() + check_line.LINE_POLL_S
+                try:
+                    answer = poll.read(tick)
+                except sending.LaneError as exc:
+                    why.append(exc.reason)
+                    break
+                if answer is None:
+                    local = _local_coordinated(found, fix, held=held, keep=keep,
+                                                ticket=ticket, output=output,
+                                                close=poll.close, on_wait=on_wait,
+                                                on_taken=on_taken)
+                    if local is not None:
+                        return local
+                    continue
+                kind, value = answer
+                if kind == "busy":
+                    why.append(f"lane {lane} ({machine['host']}) is busy: {value}")
+                    break
+                local = _local_coordinated(found, fix, held=held, keep=keep,
+                                            ticket=ticket, output=output,
+                                            close=poll.close, on_wait=on_wait,
+                                            on_taken=on_taken)
+                if local is not None:
+                    return local
+                away = check_line.place_away(lock_path, ticket, lane)
+                if away is None:
+                    why.append(f"lane {lane} lost its place before the bundle")
+                    break
+                try:
+                    output = output or _output_file(found.scratch)
+                    try:
+                        ran = poll.finish(worktree=found.worktree, output=output,
+                                          brought=found.brought)
+                    except sending.NotReady as exc:
+                        why.append(exc.reason)
+                        ticket = _restore_ticket(lock_path, away, lane, again=held.again)
+                        break
+                    except sending.Lost as exc:
+                        raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
+                finally:
+                    poll.close()
+                    check_line.leave(lock_path, away)
+                return (ran.exit_code, ran.duration_s, output,
+                        _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+        finally:
+            poll.close()
+            current = check_line.ticket_at(ticket)
+            if current is not None:
+                check_line.release_lanes(lock_path, current)
+    current = check_line.ticket_at(ticket)
+    if current is not None:
+        check_line.release_lanes(lock_path, current)
+        check_line.leave(lock_path, ticket)
+    raise Refused([Unmet("; ".join(why), f"run it again once those are done: "
+                         f"{held.again}, or leave --no-wait out to wait in line")])
 
 
 def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -> tuple:
@@ -869,6 +1239,20 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
     lane table's, else the check's, else `DEFAULT_TIMEOUT_S`); its `memory_mib`
     (`lane_memory_mib`), its preflight and its machine's shared lock. Gives what `_run`
     gives, with an `_OnLane`. Raises what `sending.send` raises."""
+    from . import sending
+
+    request, here, machine = _lane_request(found, lane, settings=settings, wait=wait,
+                                           poll=False, name=name)
+    output = _output_file(found.scratch)
+    ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
+                       brought=found.brought, say=say)
+    return (ran.exit_code, ran.duration_s, output,
+            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+
+
+def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
+                  name: str) -> tuple[dict, list[str], Mapping]:
+    """The request, locally filled argv and machine table for one lane."""
     from . import sending
 
     build = found.build
@@ -888,12 +1272,8 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
         tip=found.tip, into=build.target, into_head=found.into_head, argv=far,
         timeout_s=limit, memory_mib=lane_memory_mib(settings, build.repo, lane),
         preflight=used.get("preflight") or (), wait=wait,
-        shared_lock=machine["shared_lock"])
-    output = _output_file(found.scratch)
-    ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
-                       brought=found.brought, say=say)
-    return (ran.exit_code, ran.duration_s, output,
-            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+        shared_lock=machine["shared_lock"], poll=poll)
+    return request, here, machine
 
 
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
@@ -1091,7 +1471,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output), **lock_fields(taken),
-            **pushed}))
+            **pushed, **_first_at(before)}))
     if result.reading is not None:
         found = result.reading
         jobs = {} if not found.jobs_argvs else {
@@ -1105,6 +1485,12 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
     if not entries and result.failed is not None:
         raise Refused([_read_failed(name, stage, result.failed)])
     return entries
+
+
+def _first_at(before: _Look) -> dict:
+    """A run's `first_commit_at` field, where git gave it."""
+    return ({} if before.first_commit_at is None
+            else {"first_commit_at": before.first_commit_at})
 
 
 def _ci_checked(before: _Look, written, *, name: str, stage: str) -> CiChecked:
@@ -1214,6 +1600,9 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
                                  show))
         return found
     found.build = build
+    found.unmet.extend(finding_waits(state, build, name=name))
+    if found.unmet:
+        return found
     words, own_timeout_s, missing = _command(state, build, step, name=name,
                                              settings=settings, full=full)
     if missing is not None:
@@ -1361,6 +1750,8 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
     found.tip = tip
     found.into_head = target_head
     found.merge_base = bases[0] if len(bases) == 1 else None
+    found.first_commit_at = first_commit_at(git, build.base, tip)
+    unmet.extend(proof_gate.unmet(worktree, target_head, tip))
     return unmet
 
 
@@ -1396,8 +1787,12 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill", "declared",
+           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill",
+           "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
-           "argv_now", "run_lane", "runs", "newest", "why_not", "passes", "recorded_argv",
-           "step_entry", "report_steps", "commission_of", "run_held",
+           "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
+           "finding_waits", "recorded_argv",
+           "step_entry", "report_steps", "first_commit_at", "committed_stamp",
+           "check_from_at",
+           "commission_of", "run_held",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

@@ -35,7 +35,7 @@ import type { FieldDescriptor, FormValue } from "/m/ui/client.js";
 
 import type { Refusal } from "./feed.ts";
 import { isListField, refusalOf, same, shownValue } from "./panel.ts";
-import type { Form } from "./panel.ts";
+import type { Choice, Form, Presets } from "./panel.ts";
 import { dangerNames, panelFields, rowLabel } from "./options-model.ts";
 import type { Mode, PanelField } from "./options-model.ts";
 import { DAY, HOUR, tilde } from "./prompt-model.ts";
@@ -127,6 +127,13 @@ export function identityFor(last: Last, harness: string): LastIdentity | null {
   return last.identities.find((row) => row.harness === harness) ?? null;
 }
 
+/** `last` as a launch with a preset of `presetKind` fills from it: while a project preset
+ * is applied, Home fills no earlier or default comms identity, so the preset's sequence
+ * supplies it. */
+export function lastFor<T extends Last>(last: T, presetKind: string): T {
+  return presetKind === "project" ? { ...last, identities: [] } : last;
+}
+
 /** Which key a query of `/api/last` names: the first given of `seat`, `project`, `cwd`. */
 export function lastKey(query: string): LastKey | null {
   const said = new URLSearchParams(query);
@@ -213,12 +220,16 @@ export function keptForPick<T extends Last>(last: T | null): T | null {
 }
 
 /** The filled values the form still leaves at their shipped default, as after it is read
- * again for another preset: a row it fills now with another value is no longer filled. */
+ * again for another preset: a row it fills now with another value is no longer filled, and
+ * while a project preset is applied any filled comms identity is dropped so the preset's
+ * name sequence runs. */
 export function keptFill(filled: Readonly<Record<string, FormValue>>, fields: readonly PanelField[],
-                         form: Form): Record<string, FormValue> {
+                         form: Form, presetKind = ""): Record<string, FormValue> {
   const names = new Set(fields.map((field) => field.name));
-  return Object.fromEntries(Object.entries(filled).filter(([name]) => name === HARNESS_ROW
-    ? filled[name] === form.harness : names.has(name) && leftShipped(form, name)));
+  return Object.fromEntries(Object.entries(filled).filter(([name]) => {
+    if (presetKind === "project" && IDENTITY_ROWS.includes(name)) return false;
+    return name === HARNESS_ROW ? filled[name] === form.harness : names.has(name) && leftShipped(form, name);
+  }));
 }
 
 /** The filled values a launch in `mode` takes: those of the chip's rows, and of the rows the
@@ -296,7 +307,7 @@ export function filledNote(last: Last, filled: Readonly<Record<string, FormValue
 }
 
 /** A refusal in a sentence: what is wrong, then what to do. */
-export function refusalNote(found: Refusal): string {
+export function refusalNote(found: Pick<Refusal, "problem" | "hint">): string {
   return found.hint ? `${found.problem}. ${found.hint}.` : `${found.problem}.`;
 }
 
@@ -327,4 +338,54 @@ export function fillNote(key: LastKey, when: string, count: number): string {
 /** The note under a filled value in the panel; with no launch (`when` empty), the default's. */
 export function fromLast(when: string): string {
   return when === "" ? "the default, as no launch here set one" : `from the last launch, ${when}`;
+}
+
+// --- the children a launch starts ----------------------------------------------------------
+//
+// The applied preset carries its children through the fill: the ones `[defaults]` attaches,
+// then the preset's own, each name once. One can be left out of this launch alone; the
+// request then names it in `leave_out` as `child.NAME`, the spelling `--leave-out` takes, so
+// the preview shows the children the launch will record and the launch records the same.
+
+/** The prefix a child takes in `leave_out`, as `--leave-out child.NAME` spells it. */
+export const CHILD_LEAVE_OUT = "child.";
+
+/** A child's name in `leave_out`. */
+export function childLeaveOut(name: string): string {
+  return `${CHILD_LEAVE_OUT}${name}`;
+}
+
+/** The one-shot escape hatch for child `name`, as the command line spells it. */
+export function childLeaveOutFlag(name: string): string {
+  return `--leave-out ${childLeaveOut(name)}`;
+}
+
+/** The children a launch from `choice` starts by its saved tables: `[defaults]`'s, then the
+ * applied preset's own, each name once. */
+export function presetChildren(presets: Presets | null, choice: Choice): string[] {
+  const names = (presets?.defaultChildren ?? []).map((row) => row.name);
+  const preset = (presets?.presets ?? []).find((item) => item.kind === choice.kind && item.name === choice.name);
+  for (const row of preset?.children ?? []) names.push(row.name);
+  return [...new Set(names)];
+}
+
+/** `left` with child `name` left out of this launch, or put back when it already was. */
+export function toggleLeftOut(left: readonly string[], name: string): string[] {
+  return left.includes(name) ? left.filter((item) => item !== name) : [...left, name];
+}
+
+/** The children left out of this launch that it would start, kept in `attached`'s order. */
+export function leftChildren(left: readonly string[], attached: readonly string[]): string[] {
+  return attached.filter((name) => left.includes(name));
+}
+
+/** `leaveOut` with each child of `left` that `attached` holds named as `child.NAME`. */
+export function withChildLeaveOuts(leaveOut: readonly string[], left: readonly string[],
+                                   attached: readonly string[]): string[] {
+  const out = [...leaveOut];
+  for (const name of leftChildren(left, attached)) {
+    const entry = childLeaveOut(name);
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out;
 }

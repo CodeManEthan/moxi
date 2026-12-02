@@ -1755,6 +1755,7 @@ def sk(w, monkeypatch):
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.setenv("USERPROFILE", str(user))  # what `~` reads on Windows
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     w.user = user
     w.place = place
@@ -1775,7 +1776,7 @@ def sk(w, monkeypatch):
         return user / ".claude" / "skills" / name
 
     def codex(name):
-        return user / ".agents" / "skills" / name
+        return user / ".codex" / "skills" / name
 
     w.skills, w.claude, w.codex = skills, claude, codex
     return w
@@ -2032,7 +2033,7 @@ def test_a_broken_harness_row_keeps_its_placements_and_says_why(sk, capsys, monk
     assert "removed skill" not in out
     assert is_link(claude) and owned(sk)["placed"] == before
     assert [(r.name, r.state) for r in _run._harness_rows()] == [
-        ("harnesses", "warn"), ("skills.harnesses claude", "warn")]
+        ("harnesses", "warn"), ("skills.harnesses claude", "warn"), ("harness table", "ok")]
 
     config.unset("moxi", "harnesses", by="test")
     config.set_value("moxi", "skills.harnesses", ["claude", "codex", "cluade"], by="test")
@@ -2041,7 +2042,8 @@ def test_a_broken_harness_row_keeps_its_placements_and_says_why(sk, capsys, monk
     assert ("demo: moxi-demo-send for cluade not placed: harness cluade has no row in "
             "harnesses") in out
     assert "removed skill" not in out and owned(sk)["placed"] == before
-    assert [r.name for r in _run._harness_rows()] == ["skills.harnesses cluade"]
+    assert [r.name for r in _run._harness_rows()] == ["skills.harnesses cluade",
+                                                       "harness table"]
 
 
 def test_the_skills_question_names_only_harnesses_with_a_working_row(sk, capsys,
@@ -2094,7 +2096,7 @@ def test_a_reinstall_keeps_placements_the_module_did_not_make_from_its_package(
     held = project / ".claude" / "skills" / "proj-skill"
     held.mkdir(parents=True)
     (held / "SKILL.md").write_text("# project\n")
-    dest = project / ".agents" / "skills" / "proj-skill"
+    dest = project / ".codex" / "skills" / "proj-skill"
     item = place.Item(held, "codex", "proj-skill", dest=dest, held=True, root=project)
     place.apply(place.plan("demo", [place.Item(other, "claude", "comms-send"), item]),
                 say=lambda line: None)

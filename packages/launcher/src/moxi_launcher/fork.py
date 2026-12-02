@@ -1,7 +1,7 @@
 """`moxi launcher fork`: a new session that starts from a copy of another session's
 conversation.
 
-    fork(session_id)               # fork SESSION_ID [--target slot|terminal] [--slot N]
+    fork(session_id)       # fork SESSION_ID [--target headless|slot|terminal] [--slot N]
 
 **A fork is a replay of the launch row of the session it forks** (`api.ReplayRequest`
 with `fork_of`), which may be live: that is the point, and the session forked goes on as
@@ -12,9 +12,9 @@ where `--resume` resumes it. What the fork copies is each catalog row's `fork` c
 parent ran them, since a fork that sends another prefix misses the parent's prompt cache;
 the rows about who the session is, what its first turn says and how it lives and ends are
 dropped, since a fork is a short, nameless reader; the rows the launcher composes for each
-launch are composed again. So a fork has no comms name, no start posture, no brief and no
-preset, and its row records `fork_of`, the session id it copies, which makes its launch
-kind `fork`.
+launch are composed again. So a fork has no comms name, no start posture and no preset;
+a headless fork may carry its own brief. Its row records `fork_of`, the session id it
+copies, which makes its launch kind `fork`.
 
 **Its model** is the one the session forked runs, so the fork shares its prompt cache: the
 row's model when the row names one, else the model pin a relaunch takes (`pin.choose`),
@@ -31,9 +31,10 @@ lists in its `SESSION_ENV`; its own prefix (`MOXI_<MODULE>_`) says which module 
 The launcher's and turns' are refused, since the launch stamps those itself
 (`stamp_refusal`).
 
-**Where it runs** is the verb's own choice, `target`: this terminal (the default) or a
-slot, `slot` naming one (the lowest free one when unset). On Linux and macOS a fork into
-this terminal does not return: the process becomes the harness.
+**Where it runs** is the verb's own choice, `target`: this terminal (the default), a
+slot, `slot` naming one (the lowest free one when unset), or a headless Claude launch.
+On Linux and macOS a fork into this terminal does not return: the process becomes the
+harness.
 
 It is refused, with nothing written, when:
 
@@ -41,6 +42,8 @@ It is refused, with nothing written, when:
 - the launch has no session id (`no-session-id`): a Codex launch made without turns'
   host never learned its thread id;
 - its harness is no longer one the launcher launches (`not-catalogued`);
+- its harness is a plain one, whose sessions the launcher doesn't know
+  (`plain-harness`);
 - it is a Codex session and turns' Codex host can't start here (`not-yet`), or the host
   found has no `--fork` (`not-yet`, naming the turns version it needs);
 - a stamp is not one a module owns and lists, or is the launcher's or turns'
@@ -48,6 +51,11 @@ It is refused, with nothing written, when:
 
 The new session's id is printed once the launch knows it: at once for Claude Code, whose
 id is minted, and for a Codex fork into a slot once its host is ready.
+
+**A child session** is a fork a child preset fired (`firing.launch_child`): `start`
+with `child`, an `api.ChildMark`, gives it the child preset's rows, its session name,
+turns' report duty among its stamps, and a brief as its first turn, and its row records
+`child_of`, `child` and `lifetime` (`child_launch`).
 
 **A recall's slot fork** (`recall_fork`) is a launch whose recorded environment carries
 memory's fork stamp (`SUBCONSCIOUS_FORK_ENV`, read from memory's API): memory forked it
@@ -76,7 +84,7 @@ from .target import NotLaunched
 Refused = relaunch.Refused
 Result = relaunch.Result
 #: The targets a fork runs in.
-TARGETS = ("terminal", "slot")
+TARGETS = ("terminal", "slot", "headless")
 #: The first turns whose Codex host takes `--fork`.
 CODEX_FORK_TURNS = "0.2.6"
 #: The modules whose variables a fork's caller may not stamp: the launch stamps them
@@ -100,8 +108,17 @@ def recall_fork(row: store.LaunchRow | None) -> bool:
     return isinstance(env, Mapping) and bool(env.get(name))
 
 
+def child_launch(row: store.LaunchRow | None) -> bool:
+    """Whether `row` launched a child session (`child_of` set), which ends with its parent
+    and is never brought back."""
+    return row is not None and bool(row.child_of)
+
+
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
          stamps: Mapping[str, str] | None = None, request_id: str | None = None,
+         brief: str | None = None, brief_file: str | None = None,
+         handoff_to: str | None = None, warn_at: str | None = None,
+         wall_clock_s: int | None = None,
          caller_env: Mapping[str, str] | None = None,
          launch: Callable[..., Any] | None = None,
          warn: Callable[[str], None] | None = None,
@@ -111,7 +128,9 @@ def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = 
     launch's own fields). Raises a refusal with nothing written."""
     result, parent = start(session_id, target=target, slot=slot, stamps=stamps,
                            request_id=request_id, caller_env=caller_env, launch=launch,
-                           warn=warn, conn=conn, sessions=sessions)
+                           warn=warn, conn=conn, sessions=sessions, brief=brief,
+                           brief_file=brief_file, handoff_to=handoff_to,
+                           warn_at=warn_at, wall_clock_s=wall_clock_s)
     lines = (result.line,)
     if result.outcome is not None and result.outcome.line() != result.line:
         lines += (result.outcome.line(),)
@@ -131,18 +150,22 @@ def start(session_id: str, *, target: str = "terminal",
           launch: Callable[..., Any] | None = None,
           warn: Callable[[str], None] | None = None,
           conn: sqlite3.Connection | None = None,
-          sessions: Any = pin.LOOK) -> tuple[Any, str]:
+          sessions: Any = pin.LOOK, child: Any = None,
+          brief: str | None = None, brief_file: str | None = None,
+          handoff_to: str | None = None, warn_at: str | None = None,
+          wall_clock_s: int | None = None) -> tuple[Any, str]:
     """Launch the fork of `session_id`; return the launch's `api.LaunchResult`, with the
     new session's id once the launch log knows it, and the id of the session forked (the
     one its launch was last known by). Raises a refusal with nothing written. `launch`
     stands in for `api.launch`, `sessions` for sessions' API, which the model pin reads
-    through (None: not installed)."""
+    through (None: not installed). `child` (`api.ChildMark`) makes the fork a child
+    session, whose first turn is `brief`."""
     from . import api
 
     if target not in TARGETS:
-        raise catalog.BadValue("target", f"a fork runs in this terminal or a slot, not "
-                                         f"{target}",
-                               "fork it with --target terminal or --target slot")
+        raise catalog.BadValue("target", f"a fork runs in this terminal, a slot or "
+                                         f"headless, not {target}",
+                               "fork it with --target terminal, slot or headless")
     if slot is not None and target != "slot":
         raise catalog.BadValue("slot", f"slot {slot} is named, but the fork's target is "
                                        f"{target} and only a slot launch takes a slot",
@@ -156,23 +179,32 @@ def start(session_id: str, *, target: str = "terminal",
         refused = refusal(row, parent)
         if refused is not None:
             raise refused
+        if target == "headless" and row.harness != "claude":
+            raise api.ReuseRefused(
+                "target", "a headless fork is available only for Claude Code",
+                "fork it into a terminal or slot, or start fresh")
     chosen = pin.choose(row, parent, sessions=sessions, env=env)
     request = api.ReplayRequest(row, fork_of=parent, target=target, slot=slot,
                                 model_pin=chosen.model if chosen.pinned else None,
                                 stamps=dict(stamps or {}),
                                 request_id=request_id or str(uuid.uuid4()),
-                                actor=first.actor(env))
+                                actor=first.actor(env), child=child,
+                                brief=brief, brief_file=brief_file,
+                                handoff_to=handoff_to, warn_at=warn_at,
+                                wall_clock_s=wall_clock_s)
     result = (launch or api.launch)(request, env=caller_env, warn=warn)
     if result.session_id is None and not result.duplicate:
         result = _learned(result, conn)
     return result, str(parent)
 
 
-def refusal(row: store.LaunchRow, session_id: str | None) -> Refused | None:
+def refusal(row: store.LaunchRow, session_id: str | None) -> catalog.Refused | None:
     """The refusal a fork of `row`'s session meets, or None."""
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"fork it with {row.harness} itself")
+    if catalog.plain(row.harness):
+        return catalog.PlainHarness(row.harness, "fork")
     if not session_id:
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "fork",
@@ -259,4 +291,4 @@ def _learned(result: Any, conn: sqlite3.Connection | None) -> Any:
 
 
 __all__ = ["CODEX_FORK_TURNS", "Refused", "Result", "TARGETS", "UNSTAMPED", "fork",
-           "host_refusal", "recall_fork", "refusal", "stamp_refusal", "start"]
+           "child_launch", "host_refusal", "recall_fork", "refusal", "stamp_refusal", "start"]
