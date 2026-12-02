@@ -128,19 +128,44 @@ def _main(argv: list[str]) -> int:
     return dispatch(first, rest)
 
 
+#: The error handler a stdout that held surrogateescape gets: `_surrogates_then_escape`.
+_SURROGATES_THEN_ESCAPE = "moxi.surrogateescape.backslashreplace"
+
+
 def _escape_unprintable() -> None:
     """Have stdout write a character its encoding can't hold as a backslash escape
     (写 as \\u5199) instead of raising, so one such character in a line (a folder named
     写真 on a Windows stdout that is piped, so cp1252) costs that character, not the line
-    and every line after it. A stdout whose error handler isn't strict (surrogateescape
-    under a C locale or UTF-8 mode) keeps its own; stderr escapes already."""
+    and every line after it. A strict stdout escapes. A surrogateescape stdout (a Windows
+    pipe, a C locale) still writes a surrogate back as the byte it stands for and escapes
+    the rest. A stdout given another handler (through PYTHONIOENCODING) keeps it; stderr
+    escapes already."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if reconfigure is None or getattr(sys.stdout, "errors", None) != "strict":
+    errors = getattr(sys.stdout, "errors", None)
+    if reconfigure is None or errors not in ("strict", "surrogateescape"):
         return
+    if errors == "surrogateescape":
+        import codecs
+
+        codecs.register_error(_SURROGATES_THEN_ESCAPE, _surrogates_then_escape)
+        errors = _SURROGATES_THEN_ESCAPE
+    else:
+        errors = "backslashreplace"
     try:
-        reconfigure(errors="backslashreplace")
+        reconfigure(errors=errors)
     except (OSError, ValueError):
         pass  # a stream that can't change keeps printing as it did
+
+
+def _surrogates_then_escape(exc: UnicodeError) -> tuple[str | bytes, int]:
+    """surrogateescape where it applies (a surrogate standing for a byte), else
+    backslashreplace."""
+    import codecs
+
+    try:
+        return codecs.lookup_error("surrogateescape")(exc)
+    except UnicodeError:
+        return codecs.backslashreplace_errors(exc)
 
 
 def _use_run_zone() -> None:

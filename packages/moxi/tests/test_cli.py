@@ -698,9 +698,9 @@ def test_importing_the_cli_loads_no_verb_module():
     assert done.stdout.strip() == "[]"
 
 
-LINES_SOURCE = """\
+LINES_SOURCE = r"""
 def main(argv=None, prog=None):
-    print("photos at C:\\\\Users\\\\王\\\\写真")
+    print("photos at C:\\Users\\\u738b\\\u5199\u771f")
     print("the row after")
 """
 
@@ -753,6 +753,23 @@ def test_the_doctor_prints_a_row_stdout_cannot_encode_and_every_row_after_it(mon
     lines = out.buffer.getvalue().decode("cp1252").splitlines()
     assert lines == [doctor_run.line(Row("lines", "root", "ok", "C:\\Users\\\\u738b")),
                      doctor_run.line(rows[1])]
+
+
+def test_a_surrogateescape_stdout_keeps_writing_bytes_back_and_escapes_the_rest(
+        site, monkeypatch):
+    """A Windows pipe's stdout is cp1252 with surrogateescape: a surrogate still writes
+    the byte it stands for, and a character the code page lacks is escaped."""
+    site.write("moxi_lines/cli.py", """\
+def main(argv=None, prog=None):
+    print("raw \\udcff and \\u5199")
+    print("the row after")
+""")
+    site.module("lines", CLI="'moxi_lines.cli:main'")
+    out = _stdout(monkeypatch, "surrogateescape")
+    assert _console(monkeypatch, "lines") == 0
+    out.flush()
+    assert out.buffer.getvalue().splitlines() == [b"raw \xff and \\u5199",
+                                                  b"the row after"]
 
 
 def test_a_stdout_with_its_own_error_handler_keeps_it(lines_module, monkeypatch):
