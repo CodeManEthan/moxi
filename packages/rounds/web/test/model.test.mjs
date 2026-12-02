@@ -557,10 +557,10 @@ test("the phone sheet: one vertical rail, here only at the round's step, and its
   const one = round("kestrel/a", "yours");
   one.lines.push(line("build", "B2", stageCells(["done", "owed", null, "todo", "todo"])));
   const marks = sheetMarks(one, COLUMNS);
-  assert.deepEqual(marks.map((m) => m.attributes.label), [
+  assert.deepEqual(marks.map((m) => m.attributes.label.split(":")[0]), [
     "design", "verify", "docket", "commission of B1", "build of B1", "check of B1", "verify of B1", "finish of B1",
     "ratify", "retro", "close", "commission of B2", "build of B2", "verify of B2", "finish of B2"]);
-  assert.deepEqual(marks.filter((m) => m.attributes.here !== null).map((m) => m.attributes.label), ["docket"]);
+  assert.deepEqual(marks.filter((m) => m.attributes.here !== null).map((m) => m.attributes.label.split(":")[0]), ["docket"]);
   assert.ok(marks.every((m) => m.attributes.quiet === ""));
   assert.deepEqual(sheetQuestions(waitingBoard(), "kestrel/a"), ["Q1 Which?", "Q2 Why?"]);
 });
@@ -765,8 +765,17 @@ test("the phone's sheet names each mark with its times", () => {
   const one = round("kestrel/a", "moving");
   one.lines[0].cells[0] = cell("done", { word: "v2", from_at: before(5 * 3600), done_at: before(4 * 3600) });
   const [design] = sheetMarks(one, COLUMNS, LENGTHS);
-  assert.equal(design.attributes.label, "design 4h ago, took 1h");
-  assert.equal(sheetMarks(one, COLUMNS)[0].attributes.label, "design");
+  assert.equal(design.attributes.label, "design: done 4h ago, took 1h");
+  assert.equal(sheetMarks(one, COLUMNS)[0].attributes.label, "design: done");
+});
+
+test("the phone's sheet names each mark's state, so waiting, failed and owed steps read apart", () => {
+  const one = round("kestrel/a", "moving");
+  one.lines[0].cells[0] = cell("waiting", { from_at: before(3 * 3600) });
+  one.lines[0].cells[1] = cell("failed", { word: "red", from_at: before(3600) });
+  one.lines[0].cells[2] = cell("owed", { by: "builder", from_at: before(14 * 60) });
+  const labels = sheetMarks(one, COLUMNS, LENGTHS).slice(0, 3).map((m) => m.attributes.label);
+  assert.deepEqual(labels, ["design: waiting for 3h", "verify: failed for 1h", "docket: owed by builder for 14m"]);
 });
 
 test("the key says what the here mark's time and the age column mean", () => {

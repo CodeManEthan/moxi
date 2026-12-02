@@ -932,5 +932,6 @@ def test_each_step_shows_how_long_it_took_and_how_long_ago(ui_shells, install_op
     expect(small.locator(f'.round[data-name="{FRESH_TIMED}"] .top .dim')).to_have_text("13h")
     row.click()
     sheet = small.locator(".sheet")
-    expect(sheet.locator('moxi-ui-mark[label="design 2d 1h ago, took 4h"]')).to_have_count(1)
+    expect(sheet.locator('moxi-ui-mark[label="design: done 2d 1h ago, took 4h"]')).to_have_count(1)
+    expect(sheet.locator('moxi-ui-mark[label="build of B1: waiting for 3h 05m"]')).to_have_count(1)
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390

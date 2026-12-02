@@ -1466,8 +1466,9 @@ export const AT_DESK = "Answer these at your desk.";
 export const SHEET_BUILDS = 3;
 
 /** The phone sheet's vertical rail: the round line's steps, then up to three builds in
- * flight, each step a row named `check of B1`, with `here` only on the step the round is
- * at. */
+ * flight, each step a row named for the step and its state, with its times when `lengths`
+ * is given (`check of B1: owed by builder for 14m`), with `here` only on the step the
+ * round is at. */
 export function sheetMarks(round: Round, columns: readonly Column[], lengths?: Lengths)
   : { attributes: Record<string, string | null> }[] {
   const lines = [round.lines[0], ...round.lines.filter((line) => line.kind === "build").slice(0, SHEET_BUILDS)];
@@ -1483,7 +1484,7 @@ export function sheetMarks(round: Round, columns: readonly Column[], lengths?: L
         && (column.part !== "stage" || at.stage === stage);
       const here = { ...cell, here: isHere };
       made.push({ attributes: { ...markAttributes(column, stage, round.slug, here, { quiet: true, lengths }),
-                                label: `${stepName(column, stage)}${cellTimes(here, lengths)}` } });
+                                label: `${stepName(column, stage)}: ${stateTimes(here, lengths)}` } });
     }
   }
   return made;
