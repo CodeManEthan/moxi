@@ -6,13 +6,14 @@ absent let it through, and so do the launches the launcher makes itself."""
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import _harness_rows, _mark
 from moxi import exit as exits
+from moxi import harnesses
 from moxi.paths import Layout
 
 import launcher_fake_turns as fake_turns
@@ -27,7 +28,7 @@ SID2 = "0b1c2d3e-4f50-4617-8899-aabbccddeeff"
 ASKS = SimpleNamespace(identity_state=lambda name, scope=None: SimpleNamespace(
     state="free", qualified=name, holder=None))
 #: Every tool mark a shipped harness row names.
-TOOL_MARKS = frozenset(mark for row in _harness_rows.ROWS for mark in row["tool_marks"])
+TOOL_MARKS = frozenset(mark for row in harnesses.built_in().values() for mark in row.tool_marks)
 
 
 @pytest.fixture(autouse=True)
@@ -37,12 +38,11 @@ def no_turns(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def started_with(monkeypatch):
-    """Set the tool marks this process's start environment holds: none at first, as in
-    your own terminal; the test run's own marks are cleared."""
+    """Set the tool marks the check reads this process's start environment as holding:
+    none at first, as in your own terminal, whatever the test run's own marks."""
 
     def put(*marks: str) -> None:
-        monkeypatch.setattr(_mark, "start_names",
-                            frozenset(_mark.start_names - TOOL_MARKS) | set(marks))
+        monkeypatch.setattr(declare_guard, "agent_marks", lambda: tuple(marks))
 
     put()
     return put
@@ -151,11 +151,22 @@ def test_your_own_terminal_reads_neither_the_setting_nor_comms(monkeypatch):
     declare_guard.refuse_undeclared(None, marks=())
 
 
+def _marks_read_by_a_process_started_with(*marks: str) -> str:
+    env = {name: value for name, value in os.environ.items()
+           if name.upper() not in {mark.upper() for mark in TOOL_MARKS}}
+    env.update(dict.fromkeys(marks, "1"))
+    done = subprocess.run(
+        [sys.executable, "-c",
+         "from moxi_launcher import declare_guard; print(declare_guard.agent_marks())"],
+        env=env, capture_output=True, text=True, timeout=120, check=True)
+    return done.stdout.strip()
+
+
 @pytest.mark.parametrize("mark", ["CLAUDECODE", "CODEX_THREAD_ID", "OPENCODE"])
-def test_an_agent_is_told_by_the_harness_table_s_tool_marks(started_with, mark):
-    assert declare_guard.agent_marks() == ()
-    started_with(mark)
-    assert declare_guard.agent_marks() == (mark,)
+def test_an_agent_is_told_by_the_harness_table_s_tool_marks(mark):
+    assert mark in TOOL_MARKS
+    assert _marks_read_by_a_process_started_with() == "()"
+    assert _marks_read_by_a_process_started_with(mark) == repr((mark,))
 
 
 def test_the_setting_is_read_where_the_caller_is_an_agent(check_on, comms, started_with):
