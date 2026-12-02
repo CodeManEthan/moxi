@@ -19,6 +19,8 @@ from moxi_launcher import brief as brief_result
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 FLAG = "--exclude-dynamic-system-prompt-sections"
+#: The real cache reading, before the `world` fixture stands one in.
+CACHE_KIND = forkbase.cache_kind
 
 
 # -- the world ----------------------------------------------------------------------------
@@ -605,6 +607,44 @@ def test_cache_readings_decide_warmth(world, monkeypatch, kind, ok):
     assert (why is None) == ok
     if not ok:
         assert kind in why
+
+
+class RootedCache:
+    """Cache's interface as far as the base reading uses it: it records each read and
+    says where Claude writes transcripts."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple] = []
+
+    @staticmethod
+    def projects_root(env):
+        return env["CLAUDE_CONFIG_DIR"] + "/projects"
+
+    def read(self, harness, session_id, **kw):
+        self.reads.append((harness, session_id, kw))
+        return type("Clock", (), {"kind": "warm"})()
+
+
+def test_cache_reads_the_base_session_under_its_launch_roots(world, monkeypatch):
+    from moxi import modules
+
+    seat = world.root / "seat"
+    seat.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(seat))
+    build = built(world)
+    cache = RootedCache()
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
+        "Found", (), {"ok": True, "api": cache})() if name == "cache"
+        else load(name, interface=interface))
+    monkeypatch.setattr(forkbase, "cache_kind", CACHE_KIND)
+    assert eligible(world, build, T0 + timedelta(seconds=120)) is None
+    [(harness, session_id, kw)] = cache.reads
+    assert (harness, session_id) == ("claude", build.session_id)
+    assert launch_row(build.request_id).session_id == build.session_id
+    assert Path(kw["projects_root"]) == seat / "projects"
 
 
 def test_without_cache_the_configured_age_decides(world):
