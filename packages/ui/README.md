@@ -607,7 +607,8 @@ docstring lists every fixture. The contract check holds every request made while
 component is placed to the component's own module (and the modules it is allowed to
 place), except a fetch started by another module's script already in the page, such as
 a Home row reading its own module on a timer: the check tells those apart by the call
-stack that started each fetch.
+stack that started each fetch. A fetch from an element of another module that the
+component placed itself still counts.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a

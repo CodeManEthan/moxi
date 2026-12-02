@@ -756,3 +756,17 @@ def test_the_contract_check_leaves_out_only_fetches_another_modules_script_start
                [kit_only, stack()], [both, stack("comms")], [both, stack("cache")],
                [f"{origin}/m/x/api", stack("comms").replace("127.0.0.1:9", "elsewhere:9")]]
     assert _others(origin, fetches, ("cache",)) == {mail}
+
+
+def test_the_contract_check_counts_a_fetch_from_another_modules_element_the_component_placed():
+    # The page already holds comms' script, so a comms element the component places
+    # without `allow` reads with only comms' script on its stack, as Home's row does.
+    from moxi_ui.testing.browser import _others
+
+    origin = "http://127.0.0.1:9"
+    stack = f"    at #read ({origin}/m/comms/web/mail.js:1:2)"
+    row, nested, named_like = (f"{origin}/m/comms/api/{one}" for one in ("row", "nested", "like"))
+    fetches = [[row, stack, ["moxi-cache-page"]],
+               [nested, stack, ["moxi-cache-page", "moxi-comms-mail"]],
+               [named_like, stack, ["moxi-cache-page", "moxi-commsx-mail"]]]
+    assert _others(origin, fetches, ("cache",)) == {row, named_like}
