@@ -6,13 +6,15 @@
 
 - `WAITER` and `TICKS` name the waiter by pid and kernel start time (`start_ticks`), or
   are both `-` for a scope with no waiter. With a waiter, the binder opens a pidfd on it
-  and checks its start time; a waiter that is gone, or has another start time, makes the
-  binder exit 3 without running anything. It then forks twice: the grandchild, the
+  (`os.pidfd_open`, or the system call where a Python build lacks it) and checks its
+  start time; a waiter that is gone, or has another start time, makes the binder exit 3
+  without running anything. It then forks twice: the grandchild, the
   guard, stays in the scope in a session of its own, holding no descriptor of the run's,
   so it is no child of the command and a shell's `wait` never waits on it. The binder
   itself goes on to exec the command, so the command keeps the pid the caller saw.
-- The guard waits on two pidfds, the waiter's and the command's. When the waiter's
-  fires it writes `1` to its own scope's `cgroup.kill`, which ends every process in the
+- The guard waits on two pidfds, the waiter's and the command's (where one can't be
+  opened, it reads that process's start ticks five times a second instead). When the
+  waiter's fires it writes `1` to its own scope's `cgroup.kill`, which ends every process in the
   scope, and exits; where the kernel has no `cgroup.kill` it SIGKILLs the scope's
   processes until none is left. When the command's fires first it exits, and leaves what
   the command left to its starter. A guard that finds itself in a cgroup other than
@@ -39,7 +41,19 @@ def ticks(pid):
         return None
     return fields[19].decode()
 
-def end(unit, run_fd, run_pid):
+def pidfd(pid):
+    try:
+        opener = getattr(os, "pidfd_open", None)
+        if opener is not None:
+            return opener(pid)
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        fd = libc.syscall(434, ctypes.c_int(pid), ctypes.c_uint(0))
+        return fd if fd >= 0 else None
+    except (OSError, AttributeError):
+        return None
+
+def end(unit, run_pid, run_ticks):
     try:
         with open("/proc/self/cgroup") as fh:
             path = [line[3:].strip() for line in fh if line.startswith("0::")][0]
@@ -69,26 +83,33 @@ def end(unit, run_fd, run_pid):
                     pass
             time.sleep(0.05)
         return
-    if not select.select([run_fd], [], [], 0)[0]:
+    if ticks(run_pid) == run_ticks:
         try:
             os.killpg(run_pid, signal.SIGKILL)
         except OSError:
-            signal.pidfd_send_signal(run_fd, signal.SIGKILL)
+            try:
+                os.kill(run_pid, signal.SIGKILL)
+            except OSError:
+                pass
 
-def guard(watch, run_fd, run_pid, unit):
+def guard(waiter, waiter_ticks, run_pid, run_ticks, unit, fds):
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):
         os.dup2(null, fd)
-    low, high = sorted((watch, run_fd))
-    os.closerange(3, low)
-    os.closerange(low + 1, high)
-    os.closerange(high + 1, 1 << 20)
+    keep = sorted(fd for fd in fds if fd is not None)
+    low = 3
+    for fd in keep:
+        os.closerange(low, fd)
+        low = fd + 1
+    os.closerange(low, 1 << 20)
+    watch, run_fd = fds
     while True:
-        ready = select.select([watch, run_fd], [], [])[0]
-        if watch in ready:
-            end(unit, run_fd, run_pid)
+        ready = select.select(keep, [], [], 0.2 if None in fds else None)[0]
+        gone = watch in ready if watch is not None else ticks(waiter) != waiter_ticks
+        if gone:
+            end(unit, run_pid, run_ticks)
             os._exit(0)
-        if run_fd in ready:
+        if run_fd in ready if run_fd is not None else ticks(run_pid) != run_ticks:
             os._exit(0)
 
 started, waiter, start, unit = sys.argv[1:5]
@@ -97,25 +118,24 @@ if sys.argv[5:6] != ["--"] or len(sys.argv) < 7:
     sys.exit(2)
 argv = sys.argv[6:]
 if waiter != "-":
-    try:
-        watch = os.pidfd_open(int(waiter))
-    except OSError:
-        sys.exit(3)
+    watch = pidfd(int(waiter))
     if ticks(int(waiter)) != start:
         sys.exit(3)
     me = os.getpid()
-    run_fd = os.pidfd_open(me)
+    my_ticks = ticks(me)
+    run_fd = pidfd(me)
     middle = os.fork()
     if middle == 0:
         try:
             os.setsid()
             if os.fork() == 0:
-                guard(watch, run_fd, me, unit)
+                guard(int(waiter), start, me, my_ticks, unit, (watch, run_fd))
         finally:
             os._exit(0)
     os.waitpid(middle, 0)
-    os.close(watch)
-    os.close(run_fd)
+    for fd in (watch, run_fd):
+        if fd is not None:
+            os.close(fd)
 if started != "-":
     os.write(int(started), b"x")
     os.close(int(started))
