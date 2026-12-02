@@ -958,6 +958,133 @@ def test_a_conftest_that_places_moxi_before_its_first_import_is_refused_there(ro
     assert not (placed / "config" / "launcher" / "config.toml").exists()
 
 
+# --- the run's own checkout -----------------------------------------------------------------
+
+def test_a_checkout_is_the_nearest_parent_with_a_git_entry(tmp_path):
+    outer, inner = tmp_path / "outer", tmp_path / "outer" / "a" / "inner"
+    (outer / ".git").mkdir(parents=True)
+    (inner / "pkg").mkdir(parents=True)
+    (inner / ".git").write_text("gitdir: elsewhere\n")
+    assert _guard.checkout_of(str(inner / "pkg")) == real(inner)
+    assert _guard.checkout_of(str(outer / "a")) == real(outer)
+    assert _guard.checkout_of(str(tmp_path)) is None
+    assert _guard.checkout_of("relative") is None
+    assert _guard.checkout_of(None) is None
+
+
+def test_the_run_s_prefix_is_its_own_only_inside_the_checkout(tmp_path):
+    checkout = tmp_path / "tree"
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / ".venv").mkdir()
+    own = _guard.own_places(str(checkout), str(checkout / ".venv"))
+    assert [(place.path, place.group) for place in own] == [
+        (real(checkout), _guard.OWN), (real(checkout / ".venv"), _guard.OWN)]
+    outside = _guard.own_places(str(checkout), str(tmp_path / "elsewhere"))
+    assert [place.path for place in outside] == [real(checkout)]
+    assert _guard.own_places(str(tmp_path), str(checkout / ".venv")) == []
+
+
+def test_a_real_place_holding_the_checkout_guards_only_what_is_outside_it(tmp_path):
+    cache = real(tmp_path / "cache")
+    checkout = os.path.join(cache, "rounds", "trees", "abc")
+    inner = os.path.join(checkout, "held")
+    places = [_guard.Place(cache, "Moxi's cache folder", "test"),
+              _guard.Place(inner, "Moxi's state folder", "test"),
+              _guard.Place(checkout, "the run's checkout", "test", _guard.OWN)]
+    assert _guard.guarding(os.path.join(checkout, "x.pyc"), places) == ()
+    assert [p.path for p in _guard.guarding(os.path.join(cache, "rounds", "scratch"),
+                                            places)] == [cache]
+    assert [p.path for p in _guard.guarding(os.path.join(inner, "f"), places)] == [inner]
+    # A real place at the checkout's own path still guards it.
+    same = [_guard.Place(checkout, "Moxi's cache folder", "test"),
+            _guard.Place(checkout, "the run's checkout", "test", _guard.OWN)]
+    assert [p.path for p in _guard.guarding(os.path.join(checkout, "f"), same)] \
+        == [checkout]
+
+
+def test_own_places_are_handed_down_and_read_back(tmp_path):
+    checkout = tmp_path / "tree"
+    (checkout / ".git").mkdir(parents=True)
+    value = json.dumps([place.as_dict() for place in _guard.own_places(str(checkout), None)])
+    places = _guard.read_handed(value)
+    assert places is not None
+    assert [(place.path, place.group) for place in places] == [(real(checkout), _guard.OWN)]
+
+
+INNER_OWN_CONFTEST = """\
+import moxi.paths
+"""
+
+INNER_OWN_TEST = """\
+import json, os, sys
+from pathlib import Path
+from moxi import paths
+
+def test_writes_its_own_checkout_and_env_and_not_a_sibling():
+    checkout, sibling = Path(os.environ["ROW_CHECKOUT"]), Path(os.environ["ROW_SIBLING"])
+    found = {"prefix": sys.prefix}
+    (checkout / "build").mkdir(exist_ok=True)
+    (checkout / "build" / "out.txt").write_text("tree\\n")
+    Path(sys.prefix, "written-by-test").write_text("env\\n")
+    try:
+        (sibling / "x").write_text("sibling\\n")
+    except paths.UnfencedTest as exc:
+        found["refused"] = [exc.path, str(exc)]
+    with open(os.environ["ROW_RESULT"], "w") as fh:
+        json.dump(found, fh)
+"""
+
+
+def _env_in(checkout: Path) -> Path:
+    """A virtual environment inside `checkout` whose Python sees this run's packages:
+    its site-packages adds this environment's."""
+    import sysconfig
+
+    venv = checkout / ".moxi-dev" / "env"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)],
+                   check=True, capture_output=True, timeout=120)
+    site_dir = Path(sysconfig.get_path("purelib", vars={"base": str(venv),
+                                                         "platbase": str(venv)}))
+    (site_dir / "outer.pth").write_text(
+        f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n")
+    return venv / ("Scripts" if WINDOWS else "bin") / ("python.exe" if WINDOWS else "python")
+
+
+@POSIX
+def test_a_run_from_a_checkout_under_a_module_s_cache_writes_its_own_tree_and_env(
+        root, tmp_path):
+    moxi_home = tmp_path / "moxi-home"
+    cache = paths.Layout("rounds").cache_dir({"MOXI_HOME": str(moxi_home)})
+    checkout = cache / "lanes" / "trees" / "abc"
+    sibling = cache / "scratch" / "def"
+    (checkout / ".git").mkdir(parents=True)
+    sibling.mkdir(parents=True)
+    package = checkout / "packages" / "pkg"
+    package.mkdir(parents=True)
+    (package / "conftest.py").write_text(INNER_OWN_CONFTEST)
+    (package / "test_own.py").write_text(INNER_OWN_TEST)
+    python = _env_in(checkout)
+    result = tmp_path / "result.json"
+    env = built(**stand_in(root), MOXI_HOME=str(moxi_home), ROW_RESULT=str(result),
+                ROW_CHECKOUT=str(checkout), ROW_SIBLING=str(sibling))
+    done = subprocess.run([str(python), "-m", "pytest", "-q", "-p", "no:moxi_dev.testing",
+                           "-p", "no:moxi_ui", "-p", "no:xdist", str(package)],
+                          cwd=package, env=env, capture_output=True, text=True,
+                          timeout=300, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    found = json.loads(result.read_text())
+    assert _guard.checkout_of(found["prefix"]) == real(checkout)
+    # pytest's own writes: the test module's rewritten bytecode and the run's cache.
+    assert any(name.startswith("test_own.") for name in os.listdir(package / "__pycache__"))
+    assert (package / ".pytest_cache").is_dir()
+    assert (checkout / "build" / "out.txt").read_text() == "tree\n"
+    assert Path(found["prefix"], "written-by-test").read_text() == "env\n"
+    path, message = found["refused"]
+    assert path == str(sibling / "x")
+    assert f"rounds's cache ({real(moxi_home / 'cache')})" in message
+    assert os.listdir(sibling) == []
+
+
 # --- the guard's own edges ------------------------------------------------------------------
 
 REENTRY = """\

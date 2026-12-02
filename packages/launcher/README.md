@@ -465,6 +465,16 @@ row it composes (`--permission-mode` or `--allowed-tools` on Claude Code). A chi
 owes a report always has `command:moxi turns report` added to its list, so a limit never
 stops it reporting.
 
+### Run limits
+
+A child preset may set `run_limit_s`, the most seconds one turn may run, and
+`run_limit_calls`, the most tool calls one turn may make. Each defaults to 0, which means
+no limit of that kind. The launcher stamps either nonzero limit for turns' run-limit
+guard; after the bound, the guard refuses further calls and tells the child to finish.
+Each new turn starts both counts again. A reporting child may still run its listed
+`moxi turns report` command after the bound. Run limits need turns and currently run on
+Claude Code; a nonzero limit on another harness is refused `not-yet`.
+
 ### Child presets
 
 A child preset is a saved setup for a session another session launches: what it starts
