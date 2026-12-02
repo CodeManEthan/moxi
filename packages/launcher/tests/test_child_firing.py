@@ -230,6 +230,24 @@ def test_a_changed_trigger_reason_is_told_once_and_a_cleared_reason_fires(
     assert len(fired) == 1 and fired[0].child == "sub" and len(started["jobs"]) == 1
 
 
+@pytest.mark.parametrize("slots_installed, slots_run", [(True, False), (False, True)])
+def test_a_slot_or_headless_child_fires_headless_where_no_slot_can_be_made(
+        conn, started, monkeypatch, slots_installed, slots_run):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {
+        **catalog.CONDITIONS,
+        "slots-here": lambda harness: None if slots_run else "no tmux here"})
+    monkeypatch.setattr(slots, "links", lambda name: name != "slots" or slots_installed)
+    parent(conn, kids=[child("both", target=["slot", "headless"]),
+                       child("only", target=["slot"])])
+    out = listen_children.prompt(prompt())
+    [fired] = [f for f in out if isinstance(f, turns.Fired)]
+    [line] = [f for f in out if isinstance(f, str)]
+    assert fired.child == "both" and [j.name for j in started["jobs"]] == ["both"]
+    assert line.startswith("[child only not started: no slot can be made here: ")
+
+
 def test_a_prompt_of_no_launch_fires_nothing(conn, started):
     assert listen_children.prompt(prompt(request_id="nope")) is None
     assert started["jobs"] == []

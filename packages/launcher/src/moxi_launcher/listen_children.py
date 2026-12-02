@@ -159,15 +159,14 @@ def trigger_problem(child: Mapping[str, Any], row) -> str | None:
     if report.get("to") == "parent" and child.get("route") == "session" \
             and not getattr(row, "identity", None):
         return "the session has no comms name for its report to reach"
-    if child.get("route") == "subagent":
+    if child.get("route") == "subagent" or not child.get("target"):
         return None
-    target = child.get("target") or []
-    if target and target[0] == "slot":
-        from . import catalog
+    from . import catalog, firing, slots
 
-        why = catalog.CONDITIONS["slots-here"](row.harness)
-        if why is not None:
-            return f"no slot can be made here: {why}"
+    if firing.place(child, row.harness) is None:
+        why = (catalog.CONDITIONS["slots-here"](row.harness) if slots.links("slots")
+               else "slots isn't installed")
+        return f"no slot can be made here: {why or 'its target names no place that runs here'}"
     return None
 
 
