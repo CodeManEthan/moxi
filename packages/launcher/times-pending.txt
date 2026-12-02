@@ -29,6 +29,7 @@ packages/launcher/src/moxi_launcher/tick.py: reasons.append(f"backoff {item.name
 packages/launcher/src/moxi_launcher/tick.py: key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
 packages/launcher/src/moxi_launcher/tick.py: tell = f"was cut off by {harness}'s limit; it continues when room returns{when}."
 packages/launcher/src/moxi_launcher/tick.py: f"since {j.updated_at[:19]}Z"
+packages/launcher/src/moxi_launcher/tick.py: + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
 packages/launcher/web/src/fill-model.ts: const today = then.getFullYear() === now.getFullYear() && then.getMonth() === now.getMonth()
 packages/launcher/web/src/fill-model.ts: && then.getDate() === now.getDate();
 packages/launcher/web/src/launches-model.ts: return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();

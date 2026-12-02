@@ -250,6 +250,18 @@ f'{store.stamp()}'
         (1, "local zone"), (4, "stamp in text"), (5, "stamp in text")]
 
 
+def test_a_stamp_behind_an_or_fallback_is_a_hit():
+    source = """\
+f'last pushed {seen.made or "never"}'
+f'last pushed {label or seen.made}'
+f'{name or "none"}'
+f'last pushed {moxi.times.moment(seen.made) if seen.made else "never"}'
+"""
+    found = times.source_hits("packages/a/src/moxi_a/x.py", source)[0]
+    assert [(hit.line, hit.shape) for hit in found] == [
+        (1, "stamp in text"), (2, "stamp in text")]
+
+
 def test_every_named_directive_and_a_format_template_spec_are_hits():
     source = """\
 value.strftime('%T')

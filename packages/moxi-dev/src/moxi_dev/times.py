@@ -122,6 +122,9 @@ def _last_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.IfExp):
         left, right = _last_name(node.body), _last_name(node.orelse)
         return left if left == right else left or right
+    if isinstance(node, ast.BoolOp):
+        names = [name for name in map(_last_name, node.values) if name]
+        return next((name for name in names if _time_name(name)), names[0] if names else None)
     return None
 
 

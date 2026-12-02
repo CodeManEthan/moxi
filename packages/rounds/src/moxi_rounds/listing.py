@@ -336,7 +336,7 @@ def _question_lines(entries: Sequence, now: str) -> list[str]:
                 f"state: {entry.state}",
                 f"by: {questions.asker(entry.by, entry.builder)}", f"at: {times.moment(entry.at)}"]
         if entry.state == questions.PARKED:
-            said.append(f"until: {entry.until or 'nothing named'}")
+            said.append(f"until: {entry.until or 'nothing named'}")  # noqa: MX7 -- a named condition, not a time
         else:
             keys = ", ".join(option.key for option in entry.options)
             said += [f"age: {age(entry.at, now)}", f"options: {keys or 'none'}",
