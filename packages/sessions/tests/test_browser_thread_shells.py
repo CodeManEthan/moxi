@@ -432,6 +432,24 @@ def test_a_failed_shells_read_drops_only_the_shells(full_shell, ui_contexts, ui_
     expect(thread.locator('li.msg[data-role="user"]').first).to_be_visible()
 
 
+def through_the_gateway(page: Any) -> None:
+    """Serves the page's document with `data-gateway="on"` on its root, as the gateway's
+    shell document carries it, so the page reads it before any of its scripts run. The
+    fetch carries the navigation's `Sec-Fetch-*` headers, which Playwright's own client
+    leaves off in Chromium and the shell serves a document only to."""
+    def serve(route: Any) -> None:
+        if route.request.resource_type != "document":
+            route.fallback()
+            return
+        response = route.fetch(headers={**route.request.all_headers(), "sec-fetch-mode": "navigate",
+                                        "sec-fetch-dest": "document"})
+        text = response.text()
+        assert response.status == 200 and "<html " in text
+        route.fulfill(response=response, body=text.replace("<html ", '<html data-gateway="on" ', 1))
+
+    page.route(re.compile(r"/m/sessions/(claude|codex)/"), serve)
+
+
 def test_on_the_phone_a_redacted_shell_reads_hidden_for_command_description_and_tail(
     full_shell, ui_contexts, ui_width_check,
 ):
@@ -440,11 +458,8 @@ def test_on_the_phone_a_redacted_shell_reads_hidden_for_command_description_and_
     shown_levels(page)
 
     page.add_init_script(
-        "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();"
-        "new MutationObserver(() => {"
-        " if (document.documentElement) document.documentElement.dataset.gateway = 'on';"
-        "}).observe(document, { childList: true });"
-    )
+        "if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.resolve();")
+    through_the_gateway(page)
     page.route(
         "**/m/sessions/api/shells?*",
         lambda route: route.fulfill(
