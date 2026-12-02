@@ -68,9 +68,10 @@ LAUNCHES = [{"request_id": "r-slot", "session": SLOT, "target": "slot", "slot": 
              "folder": "kestrel-web", "values": {"name": "planner", "model": "sonnet"}}]
 
 #: Writes one Claude Code session per item of the JSON list in argv[1], `[id, folder]`,
-#: under `~/code/<folder>`, its requests by model argv[2].
+#: under `~/code/<folder>`, its requests by model argv[2], in a project folder named as
+#: Claude Code names it: every character of the cwd but a letter or digit made `-`.
 SEED = """
-import json, os, sys, time
+import json, os, re, sys, time
 from pathlib import Path
 from moxi_sessions import api as sessions
 T = sessions.testing
@@ -78,7 +79,7 @@ now = time.time()
 for session, folder in json.loads(sys.argv[1]):
     cwd = os.path.join(os.environ["HOME"], "code", folder)
     t = T.ClaudeTranscript(Path(sessions.root("claude")), session_id=session,
-                           project=cwd.replace("/", "-"), cwd=cwd, start=now - 7200)
+                           project=re.sub("[^A-Za-z0-9]", "-", cwd), cwd=cwd, start=now - 7200)
     for n in range(2):
         t.user("Fix the failing test.")
         t.assistant("Done.", usage=T.usage(input_tokens=2, cache_read=150_000, cache_write=2_000,
