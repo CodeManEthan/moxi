@@ -1467,6 +1467,80 @@ def test_only_renames_reads_the_whole_tree_and_filters_printing(repo, monkeypatc
     assert check.main(["--only", "renames", "packages/cache"]) == 0
 
 
+# --- --only lint: the packages' import rules alone ----------------------------------------
+
+def _deptry_plan(package, work, members):
+    return [check.lint.Command("undeclared dependencies", ["deptry", "."])]
+
+
+def _lint_calls(runs):
+    return [(Path(cmd[0]).stem, cwd.name) for cmd, cwd, _ in runs.calls if cmd[0] != "uv"]
+
+
+def test_only_lint_with_no_path_syncs_then_lints_every_package(repo, capsys):
+    runs = Runs()
+    code = check.lint_only(repo, env={"PATH": "/usr/bin"}, run=runs, plan=_deptry_plan)
+    assert code == 0
+    assert runs.calls[0][0][:2] == ["uv", "sync"]
+    assert runs.calls[0][2]["UV_PROJECT_ENVIRONMENT"] == str(repo / ".moxi-dev" / "env-3.12")
+    assert _lint_calls(runs) == [("deptry", d) for d in LAYOUT]
+    assert runs.suites() == []
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last == (f"moxi-dev check: packages: {', '.join(LAYOUT)} | sync pass | "
+                    "lint pass | exit 0")
+
+
+def test_only_lint_with_paths_lints_the_packages_they_are_in(repo, monkeypatch, capsys):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.setattr(check.lint, "plan", _deptry_plan)
+    monkeypatch.chdir(repo)
+    assert check.main(["--only", "lint", "packages/turns/src/x.py", "./packages/cache/",
+                       str(repo / "packages" / "turns")]) == 0
+    assert _lint_calls(runs) == [("deptry", "turns"), ("deptry", "cache")]
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1].endswith("packages: turns, cache | sync pass | "
+                                         "lint pass | exit 0")
+
+
+def test_only_lint_exits_1_on_a_finding_after_linting_every_package(repo, capsys):
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "deptry" and cwd.name == "comms": 1})
+    code = check.lint_only(repo, ["packages/cache", "packages/comms", "packages/turns"],
+                           env={"PATH": "/usr/bin"}, run=runs, plan=_failing_lint)
+    assert code == 1
+    assert _lint_calls(runs) == [("deptry", "turns"), ("deptry", "comms")]
+    out = capsys.readouterr().out
+    assert "moxi-dev check: lint cache: no announcement" in out
+    assert out.splitlines()[-1].endswith("| sync pass | lint fail (cache, comms) | exit 1")
+
+
+def test_only_lint_of_a_package_with_no_commands_is_none_and_exits_0(repo, capsys):
+    assert check.lint_only(repo, ["packages/sessions"], env={"PATH": "/usr/bin"},
+                           run=Runs(), plan=lambda *a: []) == 0
+    assert capsys.readouterr().out.splitlines()[-1].endswith("| lint none | exit 0")
+
+
+def test_only_lint_runs_no_lint_when_the_sync_fails(repo, capsys):
+    runs = Runs({lambda cmd, cwd: cmd[:2] == ["uv", "sync"]: 1})
+    calls = []
+    assert check.lint_only(repo, env={"PATH": "/usr/bin"}, run=runs,
+                           plan=lambda *a: calls.append(a) or []) == 1
+    assert calls == []
+    assert capsys.readouterr().out.splitlines()[-1].endswith(
+        "| sync fail | lint not run | exit 1")
+
+
+@pytest.mark.parametrize("path", ["README.md", "packages/gone/x.py"])
+def test_only_lint_of_a_path_in_no_package_exits_2_and_syncs_nothing(repo, capsys, path):
+    runs = Runs()
+    assert check.lint_only(repo, [path], env={"PATH": "/usr/bin"}, run=runs,
+                           plan=_deptry_plan) == 2
+    assert runs.calls == []
+    out, err = capsys.readouterr()
+    assert f"{path} is in no package" in err
+    assert out.splitlines()[-1].endswith("| sync not run | lint not run | exit 2")
+
+
 # --- --static: the whole-tree static steps alone ------------------------------------------
 
 STATIC_NOT_RUN = ("| stamps not run | web not run | sync not run | lint not run | "
