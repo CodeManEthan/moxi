@@ -324,11 +324,14 @@ Stacks. With `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<time>` (seconds 
 the epoch) in the environment pytest starts with, each process of the run (under xdist
 the controller and every worker) that is still running at that time writes every
 thread's stack (`faulthandler`) to `<dir>/<worker or main>-<pid>.txt`, whatever ran
-before in it. pytest's own faulthandler plugin cancels the one timer a process has on
-each failed or errored test and on entering pdb, so the kit arms it again after those
-and after each test; while a test runs under pytest's per-test faulthandler timeout that
-setting holds the timer. Each process opens its file at the start, so one that ended in
-time leaves it empty. `moxi-dev check` sets both for each package's run, shortly before
+before in it. A thread of the kit's own waits for the time and writes the stacks holding
+the GIL. faulthandler's own timer, dump_traceback_later, is not used: its thread reads
+the other threads' frames without the GIL, and on CPython 3.12 that read crashes the
+process (SIGSEGV) when a thread is running Python at that moment. pytest's faulthandler
+plugin cancels only its own timer, so a failed or errored test earlier in the process
+doesn't stop the dump. A process stuck in C code that never lets go of the GIL writes
+nothing. Each process opens its file at the start, so one that ended in time leaves it
+empty. `moxi-dev check` sets both for each package's run, shortly before
 its bound (`arm_stacks`). It also sets `MOXI_TEST_PARENT_PID` to its own pid: the run's
 first process watches that process (`watch_parent`) and, once it has ended by any death
 (a SIGKILL, a TerminateProcess), ends every process under it, SIGTERM and then SIGKILL,
@@ -1016,8 +1019,8 @@ def pytest_configure(config: pytest.Config) -> None:
     _install()
 
 
-# This process's armed dump (`arm_stacks`): its open file and the time it is due.
-_STACKS: dict[str, Any] = {}
+# This process's armed dump (`arm_stacks`): the thread that writes it.
+_STACKS: list[threading.Thread] = []
 
 
 def arm_stacks(env: Mapping[str, str]) -> Path | None:
@@ -1035,48 +1038,28 @@ def arm_stacks(env: Mapping[str, str]) -> Path | None:
     path = Path(where) / f"{name}-{os.getpid()}.txt"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        # Held open, not closed by a `with`: faulthandler writes to it at the time.
+        # Held open, not closed by a `with`: the thread writes to it at the time.
         fh = open(path, "w", encoding="utf-8")
     except OSError:
         return None
-    _STACKS.update(fh=fh, at=at)
-    _rearm_stacks()
+    thread = threading.Thread(target=_write_stacks, args=(fh, at), daemon=True,
+                              name="moxi-dev-stacks")
+    _STACKS.append(thread)
+    thread.start()
     return path
 
 
-def _rearm_stacks() -> None:
-    """Arm this process's dump again for the time left, since faulthandler keeps one
-    timer a process and pytest's own faulthandler plugin cancels it on a failed or
-    errored test, on entering pdb and around each test under its per-test timeout.
-    Past the time, a file still empty gets the stacks now: the process is still running."""
-    if not _STACKS:
-        return
-    fh, left_s = _STACKS["fh"], _STACKS["at"] - time.time()
+def _write_stacks(fh: Any, at: float) -> None:
+    """Wait for `at`, then write every thread's stack to `fh`. Called from a Python
+    thread, `faulthandler.dump_traceback` holds the GIL while it reads the frames, so no
+    other thread changes them under it (module doc, Stacks)."""
+    while (left_s := at - time.time()) > 0:
+        time.sleep(min(left_s, 1.0))
     try:
-        if left_s > 0:
-            faulthandler.dump_traceback_later(left_s, file=fh)
-        elif os.fstat(fh.fileno()).st_size == 0:
-            faulthandler.dump_traceback(file=fh)
+        faulthandler.dump_traceback(file=fh, all_threads=True)
+        fh.flush()
     except (OSError, ValueError):                   # the file was closed under us
         pass
-
-
-@pytest.hookimpl(trylast=True)
-def pytest_exception_interact() -> None:
-    _rearm_stacks()
-
-
-@pytest.hookimpl(trylast=True)
-def pytest_enter_pdb() -> None:
-    _rearm_stacks()
-
-
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_protocol() -> Generator[None, object, object]:
-    try:
-        return (yield)
-    finally:
-        _rearm_stacks()
 
 
 # The thread watching this run's parent, once one is (`watch_parent`).
