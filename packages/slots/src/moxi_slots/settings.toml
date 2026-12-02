@@ -24,3 +24,19 @@ doc = "The most slots there may be; a launch or `moxi slots create` that would m
 read = "use"
 label = "Most slots"
 line = "A launch or moxi slots create that would make one more is refused. Lowering it removes no slot."
+
+[wezterm]
+type = "string"
+default = "wezterm"
+doc = "The WezTerm binary on native Windows. `moxi install slots` looks a bare name up on your PATH and writes the absolute path back here; an absolute path you set is kept. Ignored on Linux, macOS and WSL2."
+read = "use"
+label = "WezTerm"
+line = "The WezTerm binary on native Windows. moxi install slots writes a bare name's full path here; a full path you set is kept."
+
+[windows_shell]
+type = "path"
+default = ""
+doc = "The home shell for slots on native Windows: an absolute executable path. Empty uses COMSPEC, then cmd.exe. Ignored on Linux, macOS and WSL2."
+read = "start"
+label = "Windows home shell"
+line = "Optional absolute executable path for the home shell on native Windows. Not set: COMSPEC, then cmd.exe."

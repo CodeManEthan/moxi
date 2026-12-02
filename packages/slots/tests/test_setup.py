@@ -83,8 +83,8 @@ def test_a_path_setup_wrote_is_looked_up_again(fake_tmux, fence, monkeypatch):
     assert current()["tmux"] == str(moved)
 
 
-def test_native_windows_sets_nothing_up_and_succeeds(monkeypatch, capsys):
-    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+def test_an_unsupported_os_sets_nothing_up_and_succeeds(monkeypatch, capsys):
+    monkeypatch.setattr(support, "system", lambda *a: "freebsd14")
     assert slots_setup.setup() == 0
     assert "nothing to set up" in capsys.readouterr().out
     assert config_text() is None

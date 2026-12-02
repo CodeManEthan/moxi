@@ -25,11 +25,12 @@ def test_the_system_is_named(name, release, kind):
     assert support.system(name, release) == kind
 
 
-def test_native_windows_is_unsupported_and_says_where_slots_runs(monkeypatch):
-    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+def test_an_unsupported_os_says_where_slots_runs(monkeypatch):
+    monkeypatch.setattr(support, "system", lambda *a: "freebsd14")
     got = api.supported()
     assert not got.ok
-    assert "Linux, macOS and WSL2" in got.why and "in-terminal and headless" in got.why
+    assert "Linux, macOS, WSL2 and native Windows" in got.why
+    assert "in-terminal and headless" in got.why
 
 
 def test_no_recorded_tmux_is_unsupported_naming_the_install(monkeypatch):
@@ -44,10 +45,26 @@ def test_a_recorded_tmux_is_supported(monkeypatch, fake_tmux):
     assert api.supported() == api.Support(ok=True, why="")
 
 
-def test_every_verb_exits_3_on_windows(monkeypatch, capsys):
+def test_native_windows_needs_setup_then_is_supported(monkeypatch, fence):
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+    got = api.supported()
+    assert not got.ok and "moxi install slots" in got.why
+    bin_dir = fence.short / "wbin"
+    bin_dir.mkdir()
+    wez = bin_dir / "wezterm.exe"
+    mux = bin_dir / "wezterm-mux-server.exe"
+    wez.write_text("#!/bin/sh\n")
+    wez.chmod(0o755)
+    mux.write_text("#!/bin/sh\n")
+    mux.chmod(0o755)
+    record("wezterm", str(wez))
+    assert api.supported() == api.Support(ok=True, why="")
+
+
+def test_every_verb_exits_3_on_an_unsupported_os(monkeypatch, capsys):
+    monkeypatch.setattr(support, "system", lambda *a: "freebsd14")
     assert cli.main(["list"]) == 3
-    assert "slots runs on Linux, macOS and WSL2" in capsys.readouterr().err
+    assert "slots runs on Linux, macOS, WSL2 and native Windows" in capsys.readouterr().err
 
 
 def test_no_verb_is_a_usage_error(monkeypatch):

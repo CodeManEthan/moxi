@@ -28,8 +28,8 @@ def by_name(rows) -> dict[str, Row]:
     return {row.name: row for row in rows}
 
 
-def test_native_windows_shows_one_off_row(monkeypatch):
-    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+def test_an_unsupported_os_shows_one_off_row(monkeypatch):
+    monkeypatch.setattr(support, "system", lambda *a: "freebsd14")
     rows = list(doctor.rows())
     assert len(rows) == 1
     assert rows[0].name == "system" and rows[0].state == "off"
@@ -208,8 +208,8 @@ def test_health_without_a_supervisor_compares_the_recorded_pid(monkeypatch):
     assert health.check().state == "warn"
 
 
-def test_health_is_off_on_windows(monkeypatch):
-    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+def test_health_is_off_on_an_unsupported_os(monkeypatch):
+    monkeypatch.setattr(support, "system", lambda *a: "freebsd14")
     assert health.check().state == "off"
 
 

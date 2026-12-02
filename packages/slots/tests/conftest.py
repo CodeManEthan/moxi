@@ -1,10 +1,10 @@
 """Shared fixtures: a fake tmux, a recorded tmux path, the socket fence and a private
-server. Every test is skipped on native Windows: slots runs on Linux, macOS and WSL2.
+server.
 
-The socket fence is on for every test: any tmux call slots makes must name, with `-S`,
-the exact socket `moxi.paths.socket_path` gives under the test's own `MOXI_HOME`, or the
-test fails. A `-V` call, which reaches no server, is the one call without `-S`. So no test
-reaches a live server.
+The socket fence is on for every POSIX test: any tmux call slots makes must name, with
+`-S`, the exact socket `moxi.paths.socket_path` gives under the test's own `MOXI_HOME`,
+or the test fails. A `-V` call, which reaches no server, is the one call without `-S`.
+So no test reaches a live server.
 
 `server` starts a private server the way the supervisor would: tmux's path recorded,
 `tmux_conf` set to /dev/null, `moxi-slots-server` run as a child. It needs tmux 3.2 or
@@ -27,17 +27,6 @@ from moxi_slots.settings import SETUP_BY
 from slots_kit import Server, kill, real_tmux, record, start_server, wait_answer, write_tool
 
 
-def pytest_collection_modifyitems(items):
-    # The hook sees every item of the session, so it marks only slots' own tests.
-    if sys.platform != "win32":
-        return
-    here = Path(__file__).parent
-    skip = pytest.mark.skip(reason="slots runs on Linux, macOS and WSL2, not native Windows")
-    for item in items:
-        if here in item.path.parents:
-            item.add_marker(skip)
-
-
 @pytest.fixture(autouse=True)
 def home(fence, monkeypatch) -> Path:
     """`MOXI_HOME` in the test's short directory, and no tmux variables."""
@@ -53,6 +42,8 @@ def home(fence, monkeypatch) -> Path:
 @pytest.fixture(autouse=True)
 def socket_fence(home, monkeypatch) -> list[list[str]]:
     """Every tmux argv slots runs, in order; a call naming another socket fails."""
+    if sys.platform == "win32":
+        return []
     expected = paths.socket_path(places.MODULE, places.SOCKET_NAME)
     real = tmux._run
     seen: list[list[str]] = []

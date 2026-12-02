@@ -1,17 +1,25 @@
 """slots' config, read through `moxi.config` at each use.
 
-Keys: `tmux`, the tmux binary, which `SETUP` turns into the absolute path every slots
-process uses; `tmux_conf`, a config file for the server (None: the user's own);
-`max_slots`, the most slots the registry may hold (`max_slots()`).
+Keys:
+- `tmux`: the tmux binary on Linux, macOS and WSL2, which `SETUP` turns into the absolute
+  path every slots process uses;
+- `tmux_conf`: a config file for the tmux server (None: the user's own);
+- `max_slots`: the most slots the registry may hold (`max_slots()`);
+- `wezterm`: the WezTerm binary on native Windows, recorded by `SETUP`;
+- `windows_shell`: an optional absolute executable path for the Windows home shell
+  (empty delegates to `COMSPEC`, then `cmd.exe`).
 
-No slots process looks tmux up on a PATH at run time. `tmux_path()` returns the recorded
-path only when it is absolute; anything else is a setup that has not run (or ran before
-the binary moved), and the error names `moxi install slots`.
+No slots process looks tmux or WezTerm up on PATH at run time. `tmux_path()` and
+`wezterm_path()` return the recorded path only when it is absolute and names an
+executable file; anything else raises `NotSetUp` naming `moxi install slots`.
 """
 
 from __future__ import annotations
 
 import os
+import re
+import sys
+from collections.abc import Mapping
 
 from moxi.config import ConfigError, Schema, Settings, load
 
@@ -20,9 +28,9 @@ from .model import HIGHEST, LOWEST
 from .places import MODULE
 
 SCHEMA_RESOURCE = "settings.toml"
-#: The `by` that `SETUP` writes the tmux path under, in the core's settings history.
+#: The `by` that `SETUP` writes recorded binary paths under, in the core's settings history.
 SETUP_BY = "slots setup"
-#: The command that records tmux's path again.
+#: The command that records the backend binary path again.
 REINSTALL = f"moxi install {MODULE}"
 
 _schema: Schema | None = None
@@ -42,7 +50,22 @@ def current() -> Settings:
 
 
 class NotSetUp(TmuxError):
-    """tmux's path is not recorded, or no longer names a program."""
+    """The backend executable's path is not recorded, or no longer names a program."""
+
+
+_WIN_DRIVE_ABS = re.compile(r"^[A-Za-z]:[/\\]")
+
+
+def _is_abs_path(value: str) -> bool:
+    return os.path.isabs(value) or bool(_WIN_DRIVE_ABS.match(value))
+
+
+def _is_runnable(path: str) -> bool:
+    if not os.path.isfile(path):
+        return False
+    if sys.platform == "win32":
+        return True
+    return os.access(path, os.X_OK)
 
 
 def tmux_path() -> str:
@@ -59,6 +82,47 @@ def tmux_path() -> str:
         raise NotSetUp(f"the recorded tmux, {value}, is not an executable file; run "
                        f"`{REINSTALL}` to look it up again")
     return value
+
+
+def wezterm_path() -> str:
+    """The recorded absolute path of WezTerm. Raises `NotSetUp` when the setting is not
+    an absolute path to an executable file, or the config file cannot be read."""
+    try:
+        value = current()["wezterm"]
+    except ConfigError as exc:
+        raise NotSetUp(f"slots' config cannot be read: {exc}") from None
+    if not _is_abs_path(value):
+        raise NotSetUp(f"wezterm's path is not recorded (the setting reads {value!r}); "
+                       f"run `{REINSTALL}` to record it")
+    if not _is_runnable(value):
+        raise NotSetUp(f"the recorded wezterm, {value}, is not an executable file; run "
+                       f"`{REINSTALL}` to look it up again")
+    return value
+
+
+def sibling_mux_server(wezterm_exe: str) -> str | None:
+    """The sibling `wezterm-mux-server.exe` (or `wezterm-mux-server`) beside
+    `wezterm_exe`, or None when absent."""
+    parent_dir = os.path.dirname(wezterm_exe)
+    candidates = ["wezterm-mux-server.exe"]
+    if sys.platform != "win32":
+        candidates.append("wezterm-mux-server")
+    for name in candidates:
+        candidate = os.path.join(parent_dir, name)
+        if _is_runnable(candidate):
+            return candidate
+    return None
+
+
+def mux_server_path() -> str:
+    """The sibling WezTerm mux server beside the recorded `wezterm` binary. Raises
+    `NotSetUp` when missing."""
+    exe = wezterm_path()
+    found = sibling_mux_server(exe)
+    if found is None:
+        raise NotSetUp(f"wezterm-mux-server.exe was not found beside {exe}; install a "
+                       f"full WezTerm release and run `{REINSTALL}`")
+    return found
 
 
 #: The setting that caps how many slots there may be.
@@ -79,10 +143,31 @@ def max_slots() -> tuple[int, int | None]:
 
 
 def tmux_conf() -> str | None:
-    """The server's config file, or None for the user's own usual config."""
+    """The tmux server's config file, or None for the user's own usual config."""
     value = current()["tmux_conf"]
     return str(value) if value else None
 
 
+def windows_shell() -> str | None:
+    """The configured Windows home shell path, or None when unset."""
+    value = current()["windows_shell"]
+    return str(value) if value else None
+
+
+def resolved_windows_shell(env: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """The resolved Windows home shell executable and where it came from:
+    `windows_shell` when set, else `COMSPEC`, else `cmd.exe`."""
+    configured = windows_shell()
+    if configured:
+        return configured, "windows_shell setting"
+    source = os.environ if env is None else env
+    for key, val in source.items():
+        if key.upper() == "COMSPEC" and val.strip():
+            return val.strip(), "COMSPEC"
+    return "cmd.exe", "default"
+
+
 __all__ = ["SCHEMA_RESOURCE", "SETUP_BY", "REINSTALL", "MAX_SLOTS_KEY", "NotSetUp",
-           "schema", "current", "tmux_path", "max_slots", "tmux_conf"]
+           "schema", "current", "tmux_path", "wezterm_path", "sibling_mux_server",
+           "mux_server_path", "max_slots", "tmux_conf", "windows_shell",
+           "resolved_windows_shell"]

@@ -98,6 +98,7 @@ class Backend(Protocol):
 
 _override: Backend | None = None
 _tmux_instance: Backend | None = None
+_wezterm_instance: Backend | None = None
 
 
 @contextmanager
@@ -116,6 +117,15 @@ def current() -> Backend:
     """The active backend for this system (or the test override from `use`)."""
     if _override is not None:
         return _override
+    from . import support
+
+    if support.system() == support.WINDOWS:
+        global _wezterm_instance
+        if _wezterm_instance is None:
+            from .wezterm import WezTermBackend
+
+            _wezterm_instance = WezTermBackend()
+        return _wezterm_instance
     global _tmux_instance
     if _tmux_instance is None:
         from .tmux_backend import TmuxBackend

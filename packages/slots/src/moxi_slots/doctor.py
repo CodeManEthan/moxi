@@ -59,6 +59,10 @@ def system_row() -> Row:
     kind = support.system()
     if not support.system_ok(kind):
         return _row("system", "off", support.unsupported_words(kind))
+    if kind == support.WINDOWS:
+        from .wezterm import windows_system_row
+
+        return windows_system_row()
     return _row("system", "ok", support.label(kind))
 
 
