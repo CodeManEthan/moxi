@@ -11,7 +11,7 @@
 // only when what it would say changed, and always once after its first reads since it was
 // connected.
 
-import { api } from "/m/ui/client.js";
+import { api, times } from "/m/ui/client.js";
 
 import { FACTS_EVENT } from "./facts-model.ts";
 import { FactsReads } from "./facts-reads.ts";
@@ -39,7 +39,7 @@ export class UsageProjectFacts extends HTMLElement {
       if (this.#reads === reads) {
         this.dispatchEvent(new CustomEvent(FACTS_EVENT, { detail, bubbles: true, composed: true }));
       }
-    });
+    }, { today: () => times.day(Date.now() / 1000) });
     reads.setGiven(this.getAttribute("projects"), this.getAttribute("open"));
     this.#reads = reads;
     document.addEventListener("visibilitychange", this.#onVisibility);

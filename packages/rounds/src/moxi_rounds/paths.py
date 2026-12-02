@@ -29,12 +29,11 @@ the same rule before it takes a project's folders from the registry.
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 from moxi.paths import HOME_ENV as MOXI_HOME_ENV
-from moxi.paths import Layout
+from moxi.paths import Layout, running_under_pytest
 
 from .errors import UnfencedTest
 
@@ -60,21 +59,6 @@ LOCATOR_ENVS = (HOME_ENV, DATA_HOME_ENV, STATE_HOME_ENV, CACHE_HOME_ENV, CONFIG_
 #: The variable suffix of each root kind's own variable.
 _OWN_SUFFIX = {"data": "DATA_HOME", "state": "STATE_HOME", "cache": "CACHE_HOME",
                "config": "CONFIG_HOME", "runtime": "RUNTIME_DIR"}
-
-
-def running_under_pytest(env: Mapping[str, str],
-                         modules: Mapping[str, object]) -> str | None:
-    """The sign that a test is running in the process whose environment is `env` and
-    whose loaded modules are `modules`, in words ("PYTEST_VERSION is set"), or None when
-    there is none: `PYTEST_CURRENT_TEST` or `PYTEST_VERSION` set, or pytest imported.
-    pytest sets the first for each test's setup, call and teardown, and the second for
-    the whole session (pytest 8.2 and later); a child process inherits both."""
-    for variable in ("PYTEST_CURRENT_TEST", "PYTEST_VERSION"):
-        if variable in env:
-            return f"{variable} is set"
-    if "pytest" in modules:
-        return "pytest is imported"
-    return None
 
 
 def _placers(layout: Layout, kind: str) -> tuple[str, ...]:
@@ -116,7 +100,7 @@ class _GuardedLayout(Layout):
 
     def _guarded(self, kind: str, env: Mapping[str, str] | None, root: Path) -> Path:
         refused = refused_root(self, kind, os.environ if env is None else env,
-                               running_under_pytest(os.environ, sys.modules))
+                               running_under_pytest(os.environ))
         if refused is not None:
             raise UnfencedTest(refused)
         return root

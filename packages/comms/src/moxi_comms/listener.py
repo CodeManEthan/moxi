@@ -187,11 +187,13 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
 def respawn_line(who: str, word, *, stopped_at: float | None = None) -> str:
     """The line for a session whose adapter had stopped and a new one was started, by
     the new one's word (None when it gave none in time). `stopped_at`, when the old one's
-    stop is known (the daemon's), is said as the local `HH:MM`."""
+    stop is known (the daemon's), is said in the shown zone and clock."""
+    from moxi import times
+
     from .adapters.word import BOUND, OFFLINE, STARTING
 
     stopped = "had stopped" if stopped_at is None else \
-        f"had stopped at {time.strftime('%H:%M', time.localtime(stopped_at))}"
+        f"had stopped at {times.near(stopped_at)}"
     if word is None or word[0] == STARTING:
         return (f"comms: this session's comms adapter {stopped}. A new one is binding "
                 f"{who} again; its mail resumes once it has.")

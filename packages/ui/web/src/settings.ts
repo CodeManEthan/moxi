@@ -43,7 +43,7 @@ import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
-import { api, components, holdLeave, installed, setAddress, setTheme } from "/m/ui/client.js";
+import { api, components, holdLeave, installed, setAddress, setTheme, times } from "/m/ui/client.js";
 import type { SwitchChange, ThemeMode } from "/m/ui/client.js";
 
 import { accessLine, PHONE_HEAD, REREAD_MS, stateFailed, stateOf } from "./phone-model.ts";
@@ -605,11 +605,12 @@ export class UiSettings extends LitElement {
     const answer = await api("ui", "api/settings/save", this.#held.pending.body(module, keys));
     const data = answer.data;
     let results: SaveResult[] | null = null;
+    let at = Date.now() / 1000;
     if (answer.status === 200 && Array.isArray(data?.results)) {
       results = data.results as SaveResult[];
       this.#held.pending.answer(module, keys, results);
-      const at = typeof data.saved_at === "number" ? data.saved_at : Date.now() / 1000;
-      this.#held.said.set(module, answerWords(keys, results, clockOf(at)));
+      if (typeof data.saved_at === "number") at = data.saved_at;
+      this.#held.said.set(module, answerWords(keys, results, clockOf(at, times)));
     } else {
       this.#held.said.set(module, transportWords(answer.status));
     }
@@ -621,7 +622,8 @@ export class UiSettings extends LitElement {
       this.#applyTheme();
     }
     if (module === CORE && results?.some((result) => saved(result) && TIME_KEYS.includes(result.key))) {
-      await this.#applyTimes();
+      // The save line was worded before the root took the new zone and clock: word it again.
+      if (await this.#applyTimes()) this.#held.said.set(module, answerWords(keys, results, clockOf(at, times)));
     }
     this.#syncHold();
     this.requestUpdate();
@@ -647,14 +649,15 @@ export class UiSettings extends LitElement {
 
   /** The shell document's zone and clock as the shell resolves them now, so this tab's
    * times follow a saved `time.*` at its next redraw. Another tab follows when it next
-   * loads. An answer that isn't one leaves the root as it is. */
-  async #applyTimes(): Promise<void> {
+   * loads. An answer that isn't one leaves the root as it is; true when the root took it. */
+  async #applyTimes(): Promise<boolean> {
     const answer = await api("ui", "api/times");
     const zone = checkedZone(answer.data?.zone);
     const clock = checkedClock(answer.data?.clock);
-    if (answer.status !== 200 || zone === null || clock === null) return;
+    if (answer.status !== 200 || zone === null || clock === null) return false;
     document.documentElement.dataset.timeZone = zone;
     document.documentElement.dataset.clock = clock;
+    return true;
   }
 
   /** The confirm's button: saves what it confirmed, then leaves when `Save and leave` asked. */

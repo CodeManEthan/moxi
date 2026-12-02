@@ -30,7 +30,7 @@ import type { TemplateResult } from "lit";
 import { Directive, directive, PartType } from "lit/directive.js";
 import type { ElementPart, PartInfo } from "lit/directive.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, setAddress, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, setAddress, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { Feed, parseList } from "./feed.ts";
 import type { Session, SessionList } from "./feed.ts";
@@ -43,7 +43,7 @@ import { launchesOf, parseRunning } from "./launch-model.ts";
 import type { Running } from "./launch-model.ts";
 import { COPY_ID, LABELS, openedOf } from "./opened-model.ts";
 import type { AgentsLines } from "./opened-model.ts";
-import { LOCAL, rowLines } from "./rows-model.ts";
+import { rowLines } from "./rows-model.ts";
 import type { Group, Launch, RowLines } from "./rows-model.ts";
 
 const TAG = "moxi-turns-page";
@@ -299,14 +299,14 @@ export class TurnsPage extends LitElement {
   protected frame(): Frame | null {
     const feed = this.#feed;
     if (feed === null) return null;
-    return frameOf(feed, this.#address, installed("launcher"), LOCAL.day(Date.now() / 1000));
+    return frameOf(feed, this.#address, installed("launcher"), Date.now() / 1000, times);
   }
 
   render() {
     const frame = this.frame();
     if (frame === null || frame.state === "gone") return nothing;
     const reading = readingLine(frame, this.#waited.waitedMs());
-    const today = LOCAL.day(Date.now() / 1000);
+    const now = Date.now() / 1000;
     const failed = frame.state === "failed";
     const home = this.#feed?.value?.home ?? null;
     const launches = launchesOf(this.#readsLauncher() ? this.#running : null, this.#feed?.value?.sessions ?? []);
@@ -317,7 +317,7 @@ export class TurnsPage extends LitElement {
         repeat(frame.groups, (group) => group.group, (group) => html`<section class="grp" data-group=${group.group}>
           <div class="gk" data-line="label">${group.label}</div>
           <div class="gl">${repeat(group.sessions, (session) => session.key,
-                                   (session) => this.#row(session, group.group, frame.open, !failed, today,
+                                   (session) => this.#row(session, group.group, frame.open, !failed, now,
                                                           home, launches.get(session.key) ?? null))}</div>
         </section>`)}</div>` : nothing}
       ${frame.empty !== null ? html`<div class="quietline" data-line="empty">${frame.empty}</div>
@@ -344,23 +344,23 @@ export class TurnsPage extends LitElement {
       this.#copyButton("command", line.command)}` : nothing}${line.after ?? nothing}`;
   }
 
-  #row(session: Session, group: Group, openKey: string | null, acts: boolean, today: string, home: string | null,
+  #row(session: Session, group: Group, openKey: string | null, acts: boolean, now: number, home: string | null,
        launch: Launch | null) {
     const open = acts && session.key === openKey;
-    const lines = rowLines(session, group, today, launch);
+    const lines = rowLines(session, group, now, times, launch);
     const toggle = (): void => this.#open(open ? null : session.key);
     return html`<moxi-ui-row data-key=${session.key} ${attributes(rowAttributes(lines, open, acts))}
         @moxi-row-toggle=${toggle}>
       ${acts ? html`<button type="button" slot="acts-one" class="do" data-action="open"
         aria-expanded=${open ? "true" : "false"} @click=${toggle}>${open ? CLOSE : OPEN}</button>` : nothing}
-      ${open ? this.#opened(session, home, today) : nothing}
+      ${open ? this.#opened(session, home, now) : nothing}
     </moxi-ui-row>`;
   }
 
   /** The opened row's lines, each under its label and only when its fact is there, then
    * `Copy id` while the session has an id. */
-  #opened(session: Session, home: string | null, today: string) {
-    const opened = openedOf(session, home, today);
+  #opened(session: Session, home: string | null, now: number) {
+    const opened = openedOf(session, home, now, times);
     const line = (key: keyof typeof LABELS, body: unknown) => html`<div class="r" data-line=${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}>
       <span class="k">${LABELS[key]}</span><div class="f">${body}</div></div>`;
     return html`<div class="det" data-part="opened">

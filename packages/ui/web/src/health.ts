@@ -13,7 +13,7 @@
 // started at the desk.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, gateway, navigate, subscribe } from "/m/ui/client.js";
+import { api, gateway, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { clock, healthEntries, healthLine, healthRest, runFailed } from "./health-model.ts";
 import type { Checks, HealthEntry } from "./health-model.ts";
@@ -94,7 +94,7 @@ export class HealthRow extends LitElement {
   /** Tells Home the row's line. */
   #report(): void {
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
-      detail: healthLine(this.value, !gateway()), bubbles: true, composed: true,
+      detail: healthLine(this.value, !gateway(), times), bubbles: true, composed: true,
     }));
   }
 
@@ -139,7 +139,7 @@ export class HealthRow extends LitElement {
     if (!this.open || this.value === null || this.value.at === null) return nothing;
     const value = this.value;
     const desk = !gateway();
-    const stamp = clock(value.at);
+    const stamp = clock(value.at, times);
     const foot = [healthRest(value), stamp ? `checked ${stamp}` : ""].filter(Boolean);
     const busy = value.running || this.asking;
     return html`
