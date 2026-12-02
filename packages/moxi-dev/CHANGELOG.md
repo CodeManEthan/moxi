@@ -2,6 +2,7 @@
 
 ## 0.1.2 (unreleased)
 
+- The contract check counts `archives` among the core modules another module may import.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
