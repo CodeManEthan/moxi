@@ -1690,18 +1690,11 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
     return _up(count=len(entries), sessions=entries)
 
 
-def _file_stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        info = path.stat()
-    except OSError:
-        return None
-    return info.st_mtime_ns, info.st_size
-
-
 class _Version:
     """The store's data version, read on one connection kept open: SQLite moves it each
-    time another connection commits, plus the stamps of `queue-room.json` and
-    `presets.toml`. Read from the poller's worker thread, one read at a time."""
+    time another connection commits, plus `tick.queue_stamps()` for the queue's room
+    answers and rotation presets. Read from the poller's worker thread, one read at a
+    time."""
 
     def __init__(self) -> None:
         self.conn: sqlite3.Connection | None = None
@@ -1724,8 +1717,7 @@ class _Version:
                     exc, core_store.StoreTooNew):
                 _log_once(exc, "reading the launch log's data version failed")
             self.close()
-        room_part = _file_stamp(tick.state_dir() / tick.ROOM_NAME)
-        presets_part = _file_stamp(presets.path())
+        room_part, presets_part = tick.queue_stamps()
         return db_part, room_part, presets_part
 
     def close(self) -> None:

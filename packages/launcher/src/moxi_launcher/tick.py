@@ -2000,6 +2000,20 @@ def _write_slot_end(conn, request_id: str) -> dict[str, Any]:
 # -- queue list ----------------------------------------------------------------------------
 
 
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
+def queue_stamps(env: Mapping[str, str] | None = None) -> tuple[tuple[int, int] | None,
+                                                                 tuple[int, int] | None]:
+    """`(queue-room stamp, presets stamp)`, each `(mtime_ns, size)` or None when absent."""
+    return _file_stamp(state_dir(env) / ROOM_NAME), _file_stamp(presets.path(env))
+
+
 def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     try:
         held = json.loads((state_dir(env) / ROOM_NAME).read_text(encoding="utf-8"))
@@ -2209,6 +2223,6 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
-           "off_branch", "on_run_end", "pre_merge", "read_room", "row_refused", "settle",
+           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "row_refused", "settle",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]
