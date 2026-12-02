@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import exit as exits
@@ -715,3 +716,78 @@ def test_the_detached_deliverer_takes_the_launcher_s_own_pid(monkeypatch):
     assert first.start_deliverer("r-1") == 99
     assert seen["argv"][-2:] == ["--pid", str(os.getpid())]
     assert seen["detached"] is True and seen["output"] == first.run_log("r-1")
+
+
+# -- a headless session that ends with its first turn -------------------------------------
+
+
+def headless_host(conn, request_id="r-h"):
+    """A headless Codex launch under turns' host with no window, its pid a live child."""
+    import subprocess
+
+    from moxi import proc
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    store.insert(conn, request_id=request_id, by="ada", harness="codex",
+                 target="headless", cwd="/work", values={"mode": "host"},
+                 argv=["moxi-turns-codex-host", "--cwd", "/work", "--no-window"], env={},
+                 posture="go", session_id=None, brief=BRIEF)
+    ident = proc.identity(child.pid)
+    store.set_facts(conn, request_id, pid=child.pid, pid_started=ident.started)
+    return request_id, child
+
+
+class EndingTurns:
+    """turns' `wait_ref`, answering the first turn's end at once."""
+
+    def __init__(self, value):
+        self.value, self.asked = value, []
+
+    def wait_ref(self, ref, *, session_id, until="ended", timeout_s=None):
+        self.asked.append((ref, session_id, until))
+        return self.value
+
+
+def test_only_a_windowless_host_launch_ends_with_its_first_turn(conn):
+    rid, child = headless_host(conn)
+    try:
+        assert first.ends_with_its_turn(row(conn, rid))
+        launch(conn, "r-t", harness="codex")
+        assert not first.ends_with_its_turn(row(conn, "r-t"))
+        store.insert(conn, request_id="r-w", by="ada", harness="codex", target="headless",
+                     cwd="/work", values={"mode": "host"},
+                     argv=["moxi", "comms", "codex", "--name", "n", "--headless",
+                           "--brief", "b"], env={}, posture="go", brief=BRIEF)
+        assert not first.ends_with_its_turn(row(conn, "r-w"))
+    finally:
+        child.kill()
+        child.wait()
+
+
+@pytest.mark.parametrize("ended, completed", [("answer", True), ("error", False)])
+def test_the_first_turns_end_is_recorded_and_the_session_ended(conn, ended, completed):
+    from moxi_launcher import brief
+
+    rid, child = headless_host(conn)
+    turns = EndingTurns(SimpleNamespace(KIND="ended", outcome=ended,
+                                        error=None if completed else "boom"))
+    sent = first.Outcome(rid, "sent", "first-sent", session_id=THREAD_ID)
+    said = first.finish_turn(conn, row(conn, rid), sent, turns=turns)
+    assert child.wait(timeout=30) is not None
+    assert turns.asked == [(first.ref(rid), THREAD_ID, "ended")]
+    assert f"ended ({ended})" in said
+    result = brief.read(rid)
+    assert result is not None and result.completed is completed
+    assert result.brief_completed is completed
+
+
+def test_a_first_turn_not_sent_ends_the_session_with_nothing_recorded(conn):
+    from moxi_launcher import brief
+
+    rid, child = headless_host(conn)
+    turns = EndingTurns(None)
+    failed = first.Outcome(rid, "no-ready", "failed", first.NO_READY)
+    said = first.finish_turn(conn, row(conn, rid), failed, turns=turns)
+    assert child.wait(timeout=30) is not None
+    assert turns.asked == [] and "not sent" in said
+    assert brief.read(rid) is None

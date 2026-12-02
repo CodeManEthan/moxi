@@ -259,3 +259,22 @@ def test_at_limit_asks_a_full_rule_over_usages_windows():
                                       "when_unknown": "wait"})]
     assert not room.at_limit("codex", api=Usage(answer={"reason": "under"}))
     assert not room.at_limit("codex", api=None)
+
+
+def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
+    rule = ("\n[rotation.{name}.limit]\nwrap_marks = [{{ window = \"5h\", percent = 92 }}]\n")
+    write("\n[rotation.codex]\n" + rule.format(name="codex")
+          + "\n[rotation.grok]\n" + rule.format(name="grok"))
+    found = presets.read()
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+
+    def codes_of(name, links):
+        item = next(e for e in rotation.entries(found) if e.name == name)
+        return [p.code for p in rotation.check_entry(item, found,
+                                                     available=lambda m: m in links)]
+
+    assert "wrap-unreachable" in codes_of("codex", {"turns"})
+    assert "wrap-unreachable" in codes_of("grok", {"turns"})
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    assert "wrap-unreachable" not in codes_of("codex", {"turns"})
+    assert "wrap-unreachable" in codes_of("codex", set())

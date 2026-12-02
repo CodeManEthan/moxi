@@ -544,10 +544,26 @@ def test_a_headless_codex_launch_with_an_identity_needs_turns_host():
                       ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
 
 
-def test_a_headless_codex_launch_without_an_identity_is_still_exec():
+def test_a_headless_codex_launch_without_an_identity_runs_the_host_with_no_window():
     got = codex.compose(codex_values(target="headless"),
                         ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "host" and got.argv[0] == HOST and got.argv[-1] == "--no-window"
+    assert got.prompt is None and got.first is not None and got.first.endswith("b")
+
+
+def test_a_headless_codex_launch_where_the_host_cant_start_is_exec_and_says_so():
+    got = codex.compose(codex_values(target="headless"),
+                        ctx(**{**HEADLESS_CODEX, "host": None}, brief="b"))
     assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (codex.HOST_MISSING,)
+    plain = codex.compose(codex_values(target="headless"),
+                          ctx(session_id=None, brief="b"))
+    assert plain.mode == "exec" and plain.warnings == ()
+
+
+def test_a_headless_codex_launch_under_the_host_needs_a_first_turn():
+    with pytest.raises(common.NoBrief):
+        codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX))
 
 
 def test_the_headless_brief_on_the_argv_counts_toward_its_size_limits():

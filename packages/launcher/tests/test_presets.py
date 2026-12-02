@@ -701,7 +701,8 @@ def test_a_go_posture_from_a_seat_needs_the_brief_too():
     ("claude", "headless", (), "print", False),
     ("claude", "headless", ("turns",), "print", True),
     ("codex", "terminal", (), "interactive", False),
-    ("codex", "headless", ("turns",), "exec", False),
+    ("codex", "headless", (), "exec", False),
+    ("codex", "headless", ("turns",), "host", True),
     ("codex", "terminal", ("turns",), "host", True),
 ])
 def test_the_mode(monkeypatch, harness, target, links, mode, turns):
@@ -805,10 +806,16 @@ def test_the_headless_refusal_lifts_only_for_a_harness_comms_names(monkeypatch):
                 available=only("comms", "turns"))
 
 
-def test_a_headless_launch_without_an_identity_keeps_its_mode(monkeypatch):
+def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_it_can(
+        monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
     assert resolve(typed={"harness": "codex", "target": "headless"},
-                   available=only("comms", "turns")).mode == "exec"
+                   available=only("comms", "turns")).mode == "host"
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
+    assert (mode, turns) == ("exec", False)
+    assert "no steer reaches its turn" in warned[0]
 
 
 def test_the_defaults_refuse_the_policy_opt_out_by_name_with_comms_installed():

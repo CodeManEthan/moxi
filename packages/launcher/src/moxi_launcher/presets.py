@@ -2913,10 +2913,10 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             available: Callable[[str], bool] | None = None) -> tuple[str, bool, list[str]]:
     """The command a launch composes, whether it goes with turns, and any warning line.
 
-    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `exec`
-    headless; in a terminal or slot `host` with turns, `interactive` without. A Codex
-    launch with turns but without turns' host installed runs as one without turns, with
-    a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
+    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `host` with
+    turns, in a terminal, a slot or headless (with no window); without turns
+    `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
+    installed runs as one without turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
@@ -2947,14 +2947,13 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
                          "install moxi-turns with its codex extra, or launch without an "
                          "identity")
         return "host", True, []
-    if headless:
-        return "exec", False, []
     if not turns:
-        return "interactive", False, []
+        return ("exec" if headless else "interactive"), False, []
     if not _host_installed():
-        return "interactive", False, [f"turns' Codex host ({CODEX_HOST}) can't start "
-                                      "here, as it is not installed or turns lacks its "
-                                      "codex extra: launching codex without turns"]
+        return ("exec" if headless else "interactive"), False, [
+            f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
+            "or turns lacks its codex extra: launching codex without turns"
+            + (", so no steer reaches its turn" if headless else "")]
     return "host", True, []
 
 

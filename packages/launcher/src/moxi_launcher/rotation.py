@@ -191,7 +191,10 @@ def check_entry(item: Entry, found: presets.Presets, *,
     or of another harness, a preset whose posture rows differ from `[defaults]` without
     `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
-    (usage missing) gives the warning `usage-missing`, any other raise `usage-error`."""
+    (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
+    `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
+    warning `wrap-unreachable`; a preset run limit the entry's bound would cut short, the
+    warning `wall-clock-under-run-limit`. `available` says which modules are here."""
     where, values = item.where, item.values
     out: list[Problem] = []
 
@@ -248,6 +251,13 @@ def check_entry(item: Entry, found: presets.Presets, *,
             "write a wall_clock_s above the run limit; until then a job that sets no "
             "--wall-clock-s, --run-limit-s or --preset of its own is passed over on it",
             "wall-clock-under-run-limit", WARNING)
+    if harness is not None and isinstance(values.get("limit"), Mapping) \
+            and values["limit"].get("wrap_marks"):
+        why = steer_unreachable(harness, item.target, available=available)
+        if why:
+            bad("limit.wrap_marks", f"limit.wrap_marks can't reach this entry's runs: {why}",
+                "its runs get no wrap-up steer, and run until they end or reach "
+                "wall_clock_s", "wrap-unreachable", WARNING)
     if "limit" in values:
         limit = values["limit"]
         if not isinstance(limit, Mapping):
@@ -275,6 +285,23 @@ def check_entry(item: Entry, found: presets.Presets, *,
                     bad("limit", problem, "correct the rule; usage reads each harness's "
                         "windows", "bad-rule")
     return out
+
+
+def steer_unreachable(harness: str, target: str, *,
+                      available: Callable[[str], bool] | None = None) -> str | None:
+    """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
+    when turns can reach it: turns reaches no plain harness's session; without turns
+    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
+    which needs turns' codex extra."""
+    if catalog.plain(harness):
+        return f"turns reaches no {harness} session"
+    if not presets._avail(available)("turns"):
+        return "turns is not installed"
+    if harness == "codex" and not presets._host_installed():
+        return ("turns' Codex host can't start here (turns lacks its codex extra), so a "
+                + ("headless Codex run is codex exec" if target == "headless"
+                   else "Codex run is not under turns"))
+    return None
 
 
 def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
@@ -545,4 +572,4 @@ __all__ = ["KEYS", "LIMIT_KEYS", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGET
            "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
            "line", "off_posture_rows", "parse_value", "person_only", "remove",
            "pair_holds", "preset_run_limit", "run_limit_of", "run_limit_value", "run_pair",
-           "save", "wall_clock_ok"]
+           "save", "steer_unreachable", "wall_clock_ok"]
