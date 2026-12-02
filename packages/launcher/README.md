@@ -1398,8 +1398,8 @@ names its preset takes that preset's name, and the mark must be for it. A job wi
 preset of its own takes no name at add; its run takes its rotation entry's preset, if the
 entry names one. The job's first run uses the mark: a run that takes a name must take the
 declared one, and a run that takes none uses it, the declared name staying on the job. A
-mark another job not yet ended holds is refused at add (`declaration-queued`); `--again`
-copies neither.
+mark another job not yet ended holds is refused at add, and by `run --declaration`
+(`declaration-queued`); `--again` copies neither.
 
 **The declare check** refuses an agent's launch that carries no `--declaration`, writing
 nothing, with words that name the step and the flag, so the agent can declare and run the

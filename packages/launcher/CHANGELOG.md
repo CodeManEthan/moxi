@@ -13,7 +13,8 @@
   it. A job with no preset of its own no longer fails its first run on
   `declaration-other-name` when its run takes no name: the run uses the declaration, and
   a run that takes a name still takes only the declared one. A mark another job not yet
-  ended holds is refused at add (`declaration-queued`). Library:
+  ended holds is refused at add and by `run --declaration` (`declaration-queued`).
+  Library: `queue.refuse_queued_declaration`,
   `api.LaunchRequest.declaration_nameless_ok`.
 
 - While `declare_guard.enabled` is on, `moxi launcher run` and `moxi launcher queue add`

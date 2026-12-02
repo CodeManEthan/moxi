@@ -615,14 +615,36 @@ def _declaration_ok(conn, declaration: str, preset: str | None, here: str,
         name = api.launch_name(presets.resolve(request, env=env))
     check_one = api._declaration_check(declaration, name, nameless_ok=preset is None)
     declared = api._check_declaration(declaration, check_one, env).name
+    _refuse_held(conn, declaration, "job")
+    return declared
+
+
+def _refuse_held(conn, declaration: str, what: str) -> None:
+    """Refuse `declaration-queued` when a job not yet ended holds `declaration`: a mark
+    is used once, and a queued job uses its mark on its first run."""
     for other in queue_store.jobs(conn, tuple(s for s in queue_store.STATES
                                               if s not in queue_store.ENDED)):
         if other.settings.get("declaration") == declaration:
             raise QueueRefused("declaration-queued", f"declaration {declaration} is held "
                                f"by job {other.job_id}, which has not ended",
-                               "run moxi launcher declare again for this job",
+                               f"run moxi launcher declare again for this {what}",
                                row="declaration")
-    return declared
+
+
+def refuse_queued_declaration(declaration: str, *,
+                              env: Mapping[str, str] | None = None) -> None:
+    """The `run` verb's check that no job not yet ended holds `declaration`, refused as
+    `declaration-queued` like `add`; a launch log not made yet holds no job."""
+    from moxi import store as core_store
+
+    try:
+        conn = store.connect(env=env, create=False)
+    except core_store.StoreError:
+        return
+    try:
+        _refuse_held(conn, declaration, "launch")
+    finally:
+        conn.close()
 
 
 def _default_id(conn, brief_file: str | None, base: queue_store.Job | None, *,
@@ -970,5 +992,5 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
            "add", "bound_words", "check_row", "command_line", "end_run", "harness_column", "harness_list",
-           "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
-           "show"]
+           "handoff_shown", "hold", "move_first", "off_posture", "refuse_queued_declaration",
+           "release", "remove", "run_still_runs", "show"]

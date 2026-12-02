@@ -14,7 +14,7 @@ from moxi import modules
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import api, cli, presets, store, targets
+from moxi_launcher import api, cli, presets, queue, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -234,6 +234,27 @@ def test_run_uses_a_declaration_once(work, seat, no_exec, capsys, monkeypatch):
     assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
     assert "[declaration-used]" in capsys.readouterr().err
     assert len(launch_rows()) == 1
+
+
+def test_run_refuses_a_declaration_a_job_not_ended_holds(work, seat, no_exec, capsys,
+                                                         monkeypatch):
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    brief = work / "brief.md"
+    brief.write_text("Fix the typo.\n")
+    mark = declare("ops-lead")
+    assert cli.main(["queue", "add", "--brief-file", str(brief), "--id", "one",
+                     "--harness", "claude", "--preset", "seat.ops-lead",
+                     "--declaration", mark]) == exits.OK
+    capsys.readouterr()
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert "[declaration-queued]" in err and "job one" in err
+    assert launch_rows() == [] and no_exec == []
+    assert read(declaration=mark).request_id is None
+    assert cli.main(["queue", "remove", "one"]) == exits.OK
+    assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.OK
+    assert read(declaration=mark).request_id is not None
 
 
 def nameless_launch(work, declaration, *, nameless_ok, seat=None):

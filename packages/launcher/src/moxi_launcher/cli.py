@@ -239,9 +239,12 @@ def _request(args: argparse.Namespace):
 
 
 def _run(args: argparse.Namespace, prog: str) -> int:
-    from . import api, declare_guard
+    from . import api, declare_guard, queue
 
-    declare_guard.refuse_undeclared(getattr(args, "declaration", None))
+    declaration = getattr(args, "declaration", None)
+    declare_guard.refuse_undeclared(declaration)
+    if declaration is not None:
+        queue.refuse_queued_declaration(declaration)
     result = api.launch(_request(args), warn=_warn)
     out = sys.stdout if result.exit_code == codes.OK else sys.stderr
     print(result.line, file=out)
