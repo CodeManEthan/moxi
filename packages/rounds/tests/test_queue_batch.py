@@ -476,7 +476,8 @@ def test_an_urgent_build_ejected_stays_urgent_and_a_plain_finish_joins_it_urgent
     assert main(["next", OTHER]) == 0
     assert "it stays urgent" in capsys.readouterr().out
     assert main(["show", OTHER]) == 0
-    assert "it stays urgent" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "it stays urgent" in out and "(marked urgent by fixer)" in out
     fake.refusal = None
     again = joining.join(OTHER, "B1", by="coder")
     assert again.urgent and queue().member(OTHER, "B1").urgent
@@ -803,6 +804,7 @@ def test_a_read_that_fails_with_a_server_error_is_waited_out_and_the_batch_lands
         lander_pass(now)
     failed = [one for one in queue().running().runs if one.get("kind") == "read failed"]
     assert len(failed) == batching.READ_FAILS_MAX and now < 15 * 60.0
+    assert all(one.get("is_server_error") is True for one in failed)
     assert queue().paused is None and queue().running().id == batch.id
     fake.read = reads
     lander_pass(now + batching.server_wait_s(batching.READ_FAILS_MAX))

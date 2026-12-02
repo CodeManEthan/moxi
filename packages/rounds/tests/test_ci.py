@@ -1270,7 +1270,7 @@ def test_the_doctor_asks_gh_with_no_git_variable_of_the_caller(repo, write_confi
     assert row.state == "ok"
 
 
-@pytest.mark.parametrize(("said", "server"), [
+@pytest.mark.parametrize(("said", "is_server"), [
     ("HTTP 502: Server Error (https://ci.example/runs/7/jobs)", True),
     ("gh: HTTP 503 Service Unavailable", True),
     ("error: 504 Gateway Timeout", True),
@@ -1279,7 +1279,7 @@ def test_the_doctor_asks_gh_with_no_git_variable_of_the_caller(repo, write_confi
     ("check your internet connection or the host's status page", False),
     ("exit code 502 from a script", False),
 ])
-def test_a_failed_read_is_a_server_error_where_its_command_said_one(said, server):
+def test_a_failed_read_is_a_server_error_where_its_command_said_one(said, is_server):
     argv = [PY, "-c", f"import sys; sys.stderr.write({said!r} + '\\nmore after it\\n'); "
             "sys.exit(1)"]
     with pytest.raises(ci.ReadFailed) as caught:
@@ -1287,5 +1287,5 @@ def test_a_failed_read_is_a_server_error_where_its_command_said_one(said, server
                                  local_timeout_s=None, remote=None, status=tuple(argv),
                                  ids=tuple(argv), jobs=tuple(argv), status_timeout_s=30),
                      values={"tip": TIP}, cwd=None, is_candidate=False)
-    assert caught.value.server_error is server
+    assert caught.value.is_server_error is is_server
     assert caught.value.why == "exited 1: more after it"
