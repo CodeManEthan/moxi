@@ -2,6 +2,18 @@
 
 ## 0.1.5 (unreleased)
 
+- The watch: a second timer, `watch` (`moxi-launcher-watch`, every 5 minutes), declared
+  at run time with no switch so a launcher config the gate can't read doesn't stop it.
+  With `watch.enabled` on it tells the queue owner and each name in
+  `watch.queue_stop_to` once when the queue stops (no tick finished for
+  `watch.queue_stop_minutes`, the last `watch.queue_failed_runs` ticks failed or
+  couldn't read the config, ticks never take the lock, or the queue was switched off
+  after running) and once more when it runs again; and, with rounds installed (the new
+  `rounds` extra), tells a round's lead once per cold spell when its launched session
+  has been cold for `watch.cold_notice_minutes` with work out. `moxi launcher watch
+  [--dry-run] [--json]` runs one pass. A tick that takes the queue's lock writes
+  `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
+  `watch.enabled`.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
   its next turn, carrying the firing's invocation when the child reports to its parent,

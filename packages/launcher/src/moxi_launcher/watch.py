@@ -1,0 +1,967 @@
+"""The launcher's watch: a pass every five minutes, apart from the queue's tick, that tells
+when the queue stops and when a round's lead goes cold with work out.
+
+    declared()          the watch's timer, as the run-time declaration `UNITS_FROM` names
+    run(dry_run=...)    one pass (`moxi-launcher-watch`, `moxi launcher watch`)
+    stop_reading(...)   whether the queue has stopped, from run lines and the tick stamp
+
+**The timer has no switch.** `watch`, `moxi-launcher-watch` every 5 minutes, is declared
+at run time with no switch, so the core's gate runs it with no `--if`: a launcher config
+the gate can't read stops the queue's timer (its run lines read `unreadable`) and not
+this one. Each pass reads its settings itself:
+
+- with the config readable, it copies `watch.enabled`, the thresholds and
+  `watch.queue_stop_to` into its record; with `watch.enabled` off it writes that and does
+  nothing else;
+- with the config unreadable (it won't parse, can't be read, or holds a value of the
+  wrong type), it acts on the settings it copied at its last good read, and does nothing
+  when it has none or they had the watch off.
+
+**The queue stop.** The watch never takes the queue's lock. It reads the gate's run lines
+of `launcher/queue` (`moxi.units.last_runs`) and the stamp a tick that took the lock
+writes (`tick.read_stamp`), and the first of these readings that holds is a stop:
+
+1. `no-tick`: the newest run line ended more than `watch.queue_stop_minutes` ago (a tick
+   hung, or none ran);
+2. `failing`: the newest `watch.queue_failed_runs` lines each have result `unreadable` or
+   `not-started`, or a non-zero exit;
+3. `lock-held`: the newest line ran, but the stamp is older than
+   `watch.queue_stop_minutes` (a tick or a waiter holds the lock);
+4. `switched-off`: the newest line is `off`, after the watch has seen the queue run
+   (`queue_seen_on`, set by a pass whose newest line is `ran`).
+
+With no run line at all nothing reads as a stop, and reading 3 needs a stamp. A stop is
+told once under `("queue-stop", <code>, <anchor>)`, the anchor being the newest good run
+line before it (the stamp's time for `lock-held`), in one tell to the queue owner and each
+name in `watch.queue_stop_to`; comms tells a name that is both once. The stop stays open,
+whichever reading holds, until none does: then one clear line goes to the same names,
+under `("queue-runs", <code>, <anchor>)`.
+
+**The cold lead.** With rounds installed, each launch running now whose comms name leads
+an open round (rounds' `rounds()`, each round's lead as rounds resolves it) is read: cache's
+read of its session (`recycle.cache_read`) must be `cold`, past its expiry by
+`watch.cold_notice_minutes`, and keep-warm's signal on values read now
+(`keepwarm.signal_now`, with the directed join made when no subagent is at work) must find
+work out: subagents at work, agents it directs at work, or open holds. Both hold: the lead
+is told once per cold spell, under `("cold-lead", <request id>, <session id>, <its last
+request>)`, with comms' heads-up where comms offers it (interface 6). A plain harness's
+session (cache reads none) and a lead started by hand (no launch) are never read.
+
+**The record.** `watch.json` beside the launch log: the settings copied, `queue_seen_on`,
+the open stop and the open cold spells, each with its key and whether it was told. It is
+rebuildable: a lost or unreadable record only starts the watch over. A pass holds
+`watch.lock`, so a pass by hand never runs beside the timer's. Every tell goes through
+comms' teller under the launcher's send-only name `console`, keyed, so a pass that stops
+after a send and before its record sends nothing twice. Without comms each tell is printed
+as what would be told, and kept as told.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from moxi import exit as codes
+from moxi import files, times
+
+MODULE = "launcher"
+#: The launcher's send-only comms name, which every tell goes under.
+SENDER = "console"
+TIMER = "watch"
+FILE = "watch.json"
+LOCK = "watch.lock"
+VERSION = 1
+#: Stands for "look the API up" where a caller may also pass one, or None for none.
+LOOK = object()
+
+#: The watch's timer, as `declared` gives it.
+EVERY = "5m"
+COMMAND = "moxi-launcher-watch"
+
+#: comms' interfaces: the teller, the queue owner route, and the heads-up.
+TELLER_INTERFACE = 4
+OWNER_INTERFACE = 5
+HEADS_UP_INTERFACE = 6
+#: rounds' interface with `rounds()`.
+ROUNDS_INTERFACE = 1
+
+#: Each setting the watch reads, with its bounds and default; `enabled` and
+#: `queue_stop_to` besides.
+STOP_MINUTES = (3, 1440)
+STOP_MINUTES_DEFAULT = 10
+FAILED_RUNS = (1, 60)
+FAILED_RUNS_DEFAULT = 3
+COLD_MINUTES = (0, 1440)
+COLD_MINUTES_DEFAULT = 10
+#: How many of the queue's newest run lines a pass reads.
+RUN_LINES = 240
+
+#: The teller keys' first segments.
+STOP_KEY = "queue-stop"
+RUNS_KEY = "queue-runs"
+COLD_KEY = "cold-lead"
+#: The readings, in the order they are read.
+NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF = "no-tick", "failing", "lock-held", "switched-off"
+READINGS = (NO_TICK, FAILING, LOCK_HELD, SWITCHED_OFF)
+#: Run line results that are a failed tick whatever their exit.
+FAILED_RESULTS = ("unreadable", "not-started")
+#: The subject comms' heads-up carries for a cold lead.
+COLD_SUBJECT = "session went cold with work out"
+
+
+class WatchBusy(Exception):
+    """Another watch pass holds the lock."""
+
+    exit_code = codes.TEMPFAIL
+
+    def __init__(self, holder: int | None):
+        who = f"pid {holder}" if holder else "another process"
+        super().__init__(f"another watch pass is running ({who})")
+        self.holder = holder
+
+
+# -- the timer ---------------------------------------------------------------------------
+
+
+def declared() -> dict[str, dict[str, dict[str, object]]]:
+    """The watch's timer as a run-time declaration: no switch, so its gate runs with no
+    `--if` and a launcher config it can't read doesn't stop it."""
+    return {"timers": {TIMER: {"command": COMMAND, "every": EVERY,
+                               "doc": "tell when the queue stops or a round's lead goes "
+                                      "cold with work out"}}}
+
+
+# -- settings ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What the watch acts on, read from the config or copied at its last good read."""
+
+    enabled: bool = False
+    queue_stop_minutes: int = STOP_MINUTES_DEFAULT
+    queue_failed_runs: int = FAILED_RUNS_DEFAULT
+    cold_notice_minutes: int = COLD_MINUTES_DEFAULT
+    queue_stop_to: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "queue_stop_minutes": self.queue_stop_minutes,
+                "queue_failed_runs": self.queue_failed_runs,
+                "cold_notice_minutes": self.cold_notice_minutes,
+                "queue_stop_to": list(self.queue_stop_to)}
+
+
+def _clamp(value: object, bounds: tuple[int, int], default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return max(bounds[0], min(bounds[1], number))
+
+
+def settings_of(found: Mapping[str, Any]) -> Settings:
+    """The watch's settings from the launcher's (`watch.*` keys), or from a record's copy
+    (bare names); a number outside its bounds is read as the nearer end."""
+    def get(key: str) -> Any:
+        for name in (f"watch.{key}", key):
+            try:
+                value = found[name]
+            except (KeyError, TypeError):
+                continue
+            if value is not None:
+                return value
+        return None
+
+    names = get("queue_stop_to")
+    return Settings(
+        enabled=get("enabled") is True,
+        queue_stop_minutes=_clamp(get("queue_stop_minutes"), STOP_MINUTES,
+                                  STOP_MINUTES_DEFAULT),
+        queue_failed_runs=_clamp(get("queue_failed_runs"), FAILED_RUNS,
+                                 FAILED_RUNS_DEFAULT),
+        cold_notice_minutes=_clamp(get("cold_notice_minutes"), COLD_MINUTES,
+                                   COLD_MINUTES_DEFAULT),
+        queue_stop_to=tuple(dict.fromkeys(str(n) for n in names if str(n).strip()))
+        if isinstance(names, (list, tuple)) else ())
+
+
+def read_settings(env: Mapping[str, str] | None = None) -> Settings:
+    """The watch's settings from the launcher's config. Raises `moxi.config.ConfigError`
+    when the file can't be read or holds a value of the wrong type."""
+    from moxi.config import load
+
+    from . import settings
+
+    return settings_of(load(settings.MODULE, settings.schema(), env=env))
+
+
+# -- the record --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Stop:
+    """The open stop: its reading, its anchor and when it stopped (`at`), its key, and
+    whether it was told."""
+
+    code: str
+    anchor: str
+    at: str
+    words: str
+    told: bool = False
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (STOP_KEY, self.code, self.anchor)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "anchor": self.anchor, "at": self.at,
+                "words": self.words, "key": list(self.key), "told": self.told}
+
+
+@dataclass(frozen=True)
+class Spell:
+    """One open cold spell of a lead's launched session: its lead, launch and session,
+    its last request and when the cache went cold (ISO 8601 UTC), and whether it was
+    told."""
+
+    lead: str
+    request_id: str
+    session_id: str
+    last_request: str
+    since: str
+    told: bool = False
+
+    @property
+    def key(self) -> tuple[str, str, str, str]:
+        return (COLD_KEY, self.request_id, self.session_id, self.last_request)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"lead": self.lead, "request_id": self.request_id,
+                "session_id": self.session_id, "last_request": self.last_request,
+                "since": self.since, "key": list(self.key), "told": self.told}
+
+
+@dataclass(frozen=True)
+class Record:
+    """`watch.json`: the settings copied (None before a good read), `queue_seen_on`, the
+    open stop and the open cold spells."""
+
+    settings: Settings | None = None
+    queue_seen_on: bool = False
+    stop: Stop | None = None
+    cold: tuple[Spell, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"v": VERSION,
+                "settings": None if self.settings is None else self.settings.as_dict(),
+                "queue_seen_on": self.queue_seen_on,
+                "stop": None if self.stop is None else self.stop.as_dict(),
+                "cold": [spell.as_dict() for spell in self.cold]}
+
+
+def path(env: Mapping[str, str] | None = None) -> Path:
+    """`watch.json` beside the launch log."""
+    from . import tick
+
+    return tick.state_dir(env) / FILE
+
+
+def lock_path(env: Mapping[str, str] | None = None) -> Path:
+    """The lock a pass holds, beside the record."""
+    from . import tick
+
+    return tick.state_dir(env) / LOCK
+
+
+def read_record(env: Mapping[str, str] | None = None) -> Record:
+    """The record; an empty one when the file is absent. Raises `ValueError` (or
+    `KeyError`, `TypeError`) for a file that doesn't read as this version's record."""
+    try:
+        raw = path(env).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return Record()
+    value = json.loads(raw)
+    if not isinstance(value, dict) or value.get("v") != VERSION:
+        raise ValueError("watch.json has a shape this launcher can't read")
+    copied = value.get("settings")
+    stop = value.get("stop")
+    return Record(
+        settings=settings_of(copied) if isinstance(copied, dict) else None,
+        queue_seen_on=value.get("queue_seen_on") is True,
+        stop=None if stop is None else Stop(
+            code=str(stop["code"]), anchor=str(stop["anchor"]), at=str(stop["at"]),
+            words=str(stop.get("words") or ""), told=stop.get("told") is True),
+        cold=tuple(Spell(lead=str(s["lead"]), request_id=str(s["request_id"]),
+                         session_id=str(s["session_id"]),
+                         last_request=str(s["last_request"]), since=str(s["since"]),
+                         told=s.get("told") is True)
+                   for s in value.get("cold") or ()))
+
+
+def _write_record(record: Record, env: Mapping[str, str] | None) -> None:
+    files.atomic_write(path(env), json.dumps(record.as_dict(), indent=2) + "\n")
+
+
+# -- times -------------------------------------------------------------------------------
+
+
+def iso(epoch: float) -> str:
+    """Epoch seconds as ISO 8601 UTC, to the millisecond, with `Z`."""
+    moment = datetime.fromtimestamp(epoch, timezone.utc)
+    return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def epoch(text: object) -> float | None:
+    """ISO 8601 text as epoch seconds; None for anything else."""
+    if not isinstance(text, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+# -- the queue stop ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Reading:
+    """A stop the run lines and the stamp read: its code (`READINGS`), its words, when it
+    stopped (`at`, ISO 8601 UTC) and its anchor, the newest good line before it."""
+
+    code: str
+    words: str
+    at: str
+    anchor: str
+
+
+def _ended(line: Mapping[str, Any]) -> float | None:
+    start = epoch(line.get("at"))
+    if start is None:
+        return None
+    seconds = line.get("seconds")
+    return start + (float(seconds) if isinstance(seconds, (int, float))
+                    and not isinstance(seconds, bool) else 0.0)
+
+
+def _good(line: Mapping[str, Any]) -> bool:
+    return line.get("result") == "ran" and line.get("exit") == 0
+
+
+def _failed(line: Mapping[str, Any]) -> bool:
+    return (line.get("result") in FAILED_RESULTS
+            or (isinstance(line.get("exit"), int) and line.get("exit") != 0))
+
+
+def _newest_good(lines: Sequence[Mapping[str, Any]], before: int) -> str | None:
+    """The `at` of the newest good line among `lines[:before]`."""
+    for line in reversed(lines[:before]):
+        if _good(line):
+            return str(line.get("at"))
+    return None
+
+
+def stop_reading(lines: Sequence[Mapping[str, Any]], stamp: Mapping[str, Any] | None, *,
+                 now: float, stop_minutes: int, failed_runs: int,
+                 seen_on: bool) -> Reading | None:
+    """The first reading of the module docstring's four that holds, or None. `lines` are
+    the queue's run lines, oldest first; `stamp` the tick's stamp (None when there is
+    none); `now` epoch seconds; `seen_on` whether the watch has seen the queue run."""
+    lines = [line for line in lines if _ended(line) is not None]
+    if not lines:
+        return None
+    bound_s = stop_minutes * 60
+    newest = lines[-1]
+    ended = _ended(newest)
+    assert ended is not None
+    if now - ended > bound_s:
+        at = iso(ended)
+        return Reading(NO_TICK, f"no tick has finished since {times.near(ended)} (one may "
+                       "be hung, or none ran)", at,
+                       _newest_good(lines, len(lines)) or at)
+    tail = lines[-failed_runs:]
+    if len(tail) == failed_runs and all(_failed(line) for line in tail):
+        first = len(lines) - failed_runs
+        at = str(tail[0].get("at"))
+        anchor = _newest_good(lines, first) or at
+        n = failed_runs
+        if all(line.get("result") == "unreadable" for line in tail):
+            words = (f"the queue's last {n} ticks couldn't read the launcher's config; fix "
+                     "the file (moxi doctor launcher names the error)")
+        else:
+            words = (f"the queue's last {n} ticks failed ({newest.get('result')}, exit "
+                     f"{newest.get('exit')})")
+        return Reading(FAILING, words, at, anchor)
+    if newest.get("result") == "ran" and stamp is not None:
+        stamped = epoch(stamp.get("at"))
+        if stamped is not None and now - stamped > bound_s:
+            at = iso(stamped)
+            return Reading(LOCK_HELD, "the queue's ticks run but none has taken its lock "
+                           f"since {times.near(stamped)}: a tick or waiter holds it",
+                           at, at)
+    if newest.get("result") == "off" and seen_on:
+        first = len(lines) - 1
+        while first > 0 and lines[first - 1].get("result") == "off":
+            first -= 1
+        at = str(lines[first].get("at"))
+        anchor = next((str(line.get("at")) for line in reversed(lines[:first])
+                       if line.get("result") == "ran"), at)
+        return Reading(SWITCHED_OFF, f"the queue was switched off (queue.enabled) at "
+                       f"{times.near(epoch(at))}; nothing new launches", at, anchor)
+    return None
+
+
+def stop_text(reading: Reading, waiting: int | None) -> str:
+    """The stop's alert."""
+    jobs = "can't be read" if waiting is None else str(waiting)
+    return (f"launcher: the queue has stopped: {reading.words}. Jobs waiting: {jobs}. "
+            "Check: moxi launcher queue list")
+
+
+def runs_text(stop: Stop, now: float) -> str:
+    """The clear line once the queue runs again."""
+    began = epoch(stop.at)
+    length = times.duration(max(0.0, now - began) if began is not None else 0.0)
+    return f"launcher: the queue runs again (stopped {length})."
+
+
+def waiting_jobs(env: Mapping[str, str] | None = None) -> int | None:
+    """How many queued jobs wait, read from the launch log without the queue's lock; None
+    when it can't be read."""
+    from . import queue_store, store
+
+    try:
+        with store.reading(env=env) as conn:
+            if conn is None:
+                return 0
+            return len(queue_store.jobs(conn, ("waiting",)))
+    except Exception:  # noqa: BLE001 -- the alert goes without the count
+        return None
+
+
+# -- the cold lead -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ColdLead:
+    """A lead's launched session cold with work out: its lead, launch, session, its last
+    request and when its cache went cold (epoch seconds), and what it has out."""
+
+    lead: str
+    request_id: str
+    session_id: str
+    last_request: float
+    cold_at: float
+    subagents: tuple[str, ...] = ()
+    directs: tuple[str, ...] = ()
+    holds: tuple[str, ...] = ()
+
+
+def cold_text(found: ColdLead) -> str:
+    """The alert to a cold lead."""
+    parts = []
+    if found.subagents:
+        parts.append(f"subagents {', '.join(found.subagents)}")
+    if found.directs:
+        parts.append(f"directs {', '.join(found.directs)}")
+    if found.holds:
+        parts.append(f"holds {', '.join(found.holds)}")
+    return (f"launcher: your session went cold at {times.clock(found.cold_at)} with work "
+            f"out: {'; '.join(parts)}. Their results wait for you; read them now.")
+
+
+def lead_names(rounds_api: Any) -> set[str]:
+    """The leads of the open rounds, as rounds resolves each (the round's own, else its
+    project's). Raises what rounds raises."""
+    found = rounds_api.rounds()
+    names = set()
+    for item in found.get("rounds") or ():
+        lead = item.get("lead") if isinstance(item, Mapping) else None
+        name = lead.get("name") if isinstance(lead, Mapping) else None
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
+def is_lead(identity: str | None, scope: str | None, leads: set[str]) -> str | None:
+    """The lead name a launch's comms name answers to, or None."""
+    if not identity:
+        return None
+    for name in (f"{identity}@{scope}" if scope else None, identity):
+        if name and name in leads:
+            return name
+    return None
+
+
+def read_cold(conn: Any, row: Any, session_id: str, lead: str, *, cache: Any,
+              turns: Any, comms: Any, env: Mapping[str, str], now: float,
+              cold_s: float) -> ColdLead | None:
+    """The launch `row`'s session `session_id` as a cold lead with work out, or None:
+    cache must read it `cold` at least `cold_s` past its expiry, and keep-warm's signal
+    find work out. Writes nothing."""
+    from . import catalog, keepwarm, recycle, target, waits
+
+    clock = recycle.cache_read(cache, row, session_id, env, now=now)
+    if clock is None or getattr(clock, "kind", None) != "cold":
+        return None
+    age = getattr(clock, "age_s", None)
+    if not isinstance(age, (int, float)) or isinstance(age, bool):
+        return None
+    ttl = getattr(clock, "ttl_s", None)
+    lifetime = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) \
+        else 0.0
+    last_request = now - float(age)
+    cold_at = last_request + lifetime
+    if now - cold_at < cold_s:
+        return None
+    try:
+        found = target.find(session_id, conn=conn, turns=turns, slot=False)
+    except catalog.Refused:
+        return None
+    try:
+        if not found.live or found.session is None:
+            return None
+        session = found.session
+        sid = found.session_id or session_id
+        try:
+            facts = session.facts()
+        except Exception:  # noqa: BLE001 -- unread facts: no run of nudges to drop by
+            facts = None
+        number = getattr(facts, "turn_number", None)
+        sid = getattr(facts, "session_id", None) or sid
+        try:
+            listed = session.agents()
+        except Exception:  # noqa: BLE001 -- an unread list counts no subagent
+            listed = None
+        nudges = keepwarm.run_of_nudges(conn, found.row.request_id, sid, number)
+        signal = keepwarm.signal_now(conn, found.row, listed, nudges, sid=sid)
+        if not signal.agents and comms is not None:
+            reads = waits.Reads(deadline=time.monotonic() + keepwarm.ASK_JOIN_BUDGET_S,
+                                comms=comms, turns=turns)
+            signal = keepwarm.signal_now(conn, found.row, listed, nudges,
+                                         directed=waits.directed(reads, sid), sid=sid)
+        if not (signal.agents or signal.directed or signal.holds):
+            return None
+        return ColdLead(lead=lead, request_id=found.row.request_id, session_id=sid,
+                        last_request=last_request, cold_at=cold_at,
+                        subagents=tuple(a.description or a.id for a in signal.agents),
+                        directs=tuple(signal.directed), holds=tuple(signal.holds))
+    finally:
+        found.close()
+
+
+def cold_leads(leads: set[str], *, cache: Any, turns: Any, comms: Any,
+               env: Mapping[str, str], now: float, cold_s: float,
+               running: Callable[[], Sequence[Any]],
+               say: Callable[[str], None]) -> list[ColdLead]:
+    """Every launch running now whose comms name leads an open round, read as a cold lead
+    with work out (`read_cold`)."""
+    from . import catalog, store
+
+    out: list[ColdLead] = []
+    try:
+        launches = [r for r in running() if r.identity]
+    except Exception as exc:  # noqa: BLE001 -- the launches unread: no lead read this pass
+        say(f"launcher watch: the running launches can't be read ({_words(exc)})")
+        return out
+    if not launches:
+        return out
+    try:
+        with store.reading(env=env) as conn:
+            if conn is None:
+                return out
+            for item in launches:
+                row = store.get(conn, item.request_id)
+                if row is None or not item.session_id or catalog.plain(row.harness):
+                    continue
+                lead = is_lead(row.identity, row.scope, leads)
+                if lead is None:
+                    continue
+                try:
+                    found = read_cold(conn, row, item.session_id, lead, cache=cache,
+                                      turns=turns, comms=comms, env=env, now=now,
+                                      cold_s=cold_s)
+                except Exception as exc:  # noqa: BLE001 -- one launch unread: the rest go on
+                    say(f"launcher watch: launch {item.request_id} can't be read "
+                        f"({_words(exc)})")
+                    continue
+                if found is not None:
+                    out.append(found)
+    except Exception as exc:  # noqa: BLE001 -- the launch log unread: no lead read
+        say(f"launcher watch: the launch log can't be read ({_words(exc)})")
+    return out
+
+
+# -- telling -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Comms:
+    """comms' teller and the newest interface it offers of the three the watch uses."""
+
+    api: Any
+    level: int
+
+
+def comms_of() -> Comms | None:
+    """comms' teller at the newest of interfaces 6, 5 and 4 it offers; None without."""
+    from moxi import modules
+
+    if not modules.available("comms"):
+        return None
+    for level in (HEADS_UP_INTERFACE, OWNER_INTERFACE, TELLER_INTERFACE):
+        found = modules.load("comms", interface=level)
+        if found.ok and found.api is not None:
+            return Comms(found.api, level)
+    return None
+
+
+def _optional(module: str, interface: int) -> Any | None:
+    from moxi import modules
+
+    if not modules.available(module):
+        return None
+    found = modules.load(module, interface=interface)
+    return found.api if found.ok else None
+
+
+@dataclass(frozen=True)
+class Told:
+    """One tell a pass made, or in a dry run would make: its key, names, whether the
+    queue owner was asked, its text and how it ended (`sent`, `trying`, `nobody`,
+    `refused`, `not-sent`, `would-tell`, or the teller's own word)."""
+
+    key: tuple[str, ...]
+    to: tuple[str, ...]
+    owner: bool
+    text: str
+    state: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"key": list(self.key), "to": list(self.to), "owner": self.owner,
+                "text": self.text, "state": self.state}
+
+
+def tell(comms: Comms | None, key: tuple[str, ...], text: str, *, to: Sequence[str],
+         owner: bool, heads_up: str | None = None, dry_run: bool,
+         say: Callable[[str], None]) -> Told | None:
+    """Tell `text` under `key` to the names `to`, and to the queue owner with `owner`
+    where comms offers its route, with `heads_up` where comms offers it. None when the
+    tell raised before its key was kept, so the next pass tells it again."""
+    names = tuple(dict.fromkeys(to))
+    to_owner = owner and comms is not None and comms.level >= OWNER_INTERFACE
+    who = ", ".join([*names, *(["the queue owner"] if owner and (
+        comms is None or to_owner) else [])]) or "nobody"
+    if comms is None:
+        say(f"would tell {who}, but comms is not available: {text}")
+        return Told(key, names, owner, text, "not-sent")
+    if not names and not to_owner:
+        say(f"nobody to tell (no name, and comms has no queue owner route): {text}")
+        return Told(key, names, owner, text, "nobody")
+    if dry_run and comms.level < OWNER_INTERFACE:
+        say(f"would tell {who}: {text}")
+        return Told(key, names, owner, text, "would-tell")
+    options: dict[str, Any] = {"split": True, "retry_reserved": True}
+    if to_owner:
+        options["to_queue_owner"] = True
+    if heads_up and comms.level >= HEADS_UP_INTERFACE:
+        options["heads_up"] = heads_up
+    if dry_run:
+        options["dry_run"] = True
+    try:
+        told = comms.api.tell(MODULE, SENDER, key, list(names), text, **options)
+    except ValueError as exc:
+        say(f"comms refused the tell to {who}: {exc}")
+        return Told(key, names, owner, text, "refused")
+    except Exception as exc:  # noqa: BLE001 -- nothing kept: the next pass tells it
+        say(f"comms could not take the tell to {who}: {_words(exc)}")
+        return None
+    for line in told.lines():
+        say(line)
+    state = "would-tell" if dry_run else str(getattr(told, "state", "") or "sent")
+    return Told(key, names, owner, text, state)
+
+
+# -- a pass ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Watched:
+    """What a pass found: whether it acted (`enabled`), where its settings came from
+    (`config`, `copied`, or None when it had none), the stop reading now (None for
+    none), the open stop and cold spells after the pass, and what it told."""
+
+    enabled: bool
+    source: str | None
+    reading: Reading | None = None
+    stop: Stop | None = None
+    cold: tuple[Spell, ...] = ()
+    told: tuple[Told, ...] = ()
+
+    def data(self) -> dict[str, Any]:
+        """The pass as `--json` prints it."""
+        queue = {"reading": None if self.reading is None else self.reading.code,
+                 "at": None if self.reading is None else self.reading.at,
+                 "told": self.stop is not None and self.stop.told}
+        return {"enabled": self.enabled, "settings": self.source, "queue": queue,
+                "cold": [{"lead": s.lead, "session": s.session_id, "since": s.since,
+                          "told": s.told} for s in self.cold],
+                "tells": [t.as_dict() for t in self.told]}
+
+
+def run(*, dry_run: bool = False, now: float | None = None,
+        env: Mapping[str, str] | None = None, comms: Any = LOOK, rounds_api: Any = LOOK,
+        cache: Any = LOOK, turns: Any = LOOK, directing: Any = LOOK,
+        running: Callable[[], Sequence[Any]] | None = None,
+        say: Callable[[str], None] = print) -> Watched:
+    """One pass. A dry run reads what a pass reads and says what it would tell; it
+    writes, sends and locks nothing. Raises `WatchBusy` when another pass holds the
+    lock. `comms` is a `Comms` (None: none); `rounds_api`, `cache` and `turns` are those
+    modules' APIs (None: none); `directing` is comms' API for the directed join, as
+    keep-warm reads it; `running` lists the launches running now. Each is found as
+    installed when left out."""
+    options = {"now": now, "env": env, "comms": comms, "rounds_api": rounds_api,
+               "cache": cache, "turns": turns, "directing": directing,
+               "running": running, "say": say}
+    if dry_run:
+        return _pass(dry_run=True, **options)
+    try:
+        with files.lock(lock_path(env), timeout_s=0):
+            return _pass(dry_run=False, **options)
+    except files.LockTimeout as exc:
+        raise WatchBusy(exc.holder) from None
+
+
+def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, comms: Any,
+          rounds_api: Any, cache: Any, turns: Any, directing: Any,
+          running: Callable[[], Sequence[Any]] | None,
+          say: Callable[[str], None]) -> Watched:
+    from moxi.config import ConfigError
+
+    now = time.time() if now is None else float(now)
+    try:
+        record = read_record(env)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        say(f"launcher watch: {path(env)} doesn't read ({exc}); the watch starts over")
+        record = Record()
+    try:
+        current, source = read_settings(env), "config"
+    except (ConfigError, OSError) as exc:
+        if record.settings is None or not record.settings.enabled:
+            say(f"launcher watch: the launcher's config can't be read ({exc}), and the "
+                "watch was not on at its last good read: nothing done")
+            return Watched(enabled=False, source=None)
+        say(f"launcher watch: the launcher's config can't be read ({exc}); acting on "
+            "the settings read last")
+        current, source = record.settings, "copied"
+    if source == "config":
+        record = replace(record, settings=current)
+    if not current.enabled:
+        if not dry_run:
+            _write_record(record, env)
+        return Watched(enabled=False, source=source, stop=record.stop, cold=record.cold)
+    found_comms = comms_of() if comms is LOOK else comms
+    if found_comms is not None and not dry_run:
+        for prefix in (STOP_KEY, RUNS_KEY, COLD_KEY):
+            try:
+                found_comms.api.retry_told(MODULE, prefix=(prefix,))
+            except Exception:  # noqa: BLE001 -- the teller's record unread: next pass
+                pass
+    told: list[Told] = []
+    record, reading = _queue(record, current, now=now, env=env, comms=found_comms,
+                             dry_run=dry_run, told=told, say=say)
+    record = _cold(record, current, now=now, env=env, comms=found_comms,
+                   rounds_api=rounds_api, cache=cache, turns=turns, directing=directing,
+                   running=running, dry_run=dry_run, told=told, say=say)
+    if not dry_run:
+        _write_record(record, env)
+    return Watched(enabled=True, source=source, reading=reading, stop=record.stop,
+                   cold=record.cold, told=tuple(told))
+
+
+def _queue(record: Record, current: Settings, *, now: float,
+           env: Mapping[str, str] | None, comms: Comms | None, dry_run: bool,
+           told: list[Told], say: Callable[[str], None]) -> tuple[Record, Reading | None]:
+    """The queue's part of a pass: read the stop, tell it or its end."""
+    from moxi import units
+
+    from . import tick
+
+    try:
+        lines = units.last_runs(MODULE, "queue", RUN_LINES)
+    except Exception as exc:  # noqa: BLE001 -- unread lines read as none
+        say(f"launcher watch: the queue's run lines can't be read ({_words(exc)})")
+        lines = []
+    if lines and lines[-1].get("result") == "ran":
+        record = replace(record, queue_seen_on=True)
+    reading = stop_reading(lines, tick.read_stamp(env), now=now,
+                           stop_minutes=current.queue_stop_minutes,
+                           failed_runs=current.queue_failed_runs,
+                           seen_on=record.queue_seen_on)
+    stop = record.stop
+    names = current.queue_stop_to
+    if reading is not None:
+        if stop is None:
+            stop = Stop(reading.code, reading.anchor, reading.at, reading.words)
+        if not stop.told:
+            done = tell(comms, stop.key, stop_text(reading, waiting_jobs(env)), to=names,
+                        owner=True, dry_run=dry_run, say=say)
+            if done is not None:
+                told.append(done)
+                stop = replace(stop, told=True)
+        return replace(record, stop=stop), reading
+    if stop is not None:
+        if stop.told:
+            done = tell(comms, (RUNS_KEY, stop.code, stop.anchor), runs_text(stop, now),
+                        to=names, owner=True, dry_run=dry_run, say=say)
+            if done is None:
+                return record, None
+            told.append(done)
+        return replace(record, stop=None), None
+    return record, None
+
+
+def _cold(record: Record, current: Settings, *, now: float,
+          env: Mapping[str, str] | None, comms: Comms | None, rounds_api: Any,
+          cache: Any, turns: Any, directing: Any,
+          running: Callable[[], Sequence[Any]] | None, dry_run: bool, told: list[Told],
+          say: Callable[[str], None]) -> Record:
+    """The cold-lead part of a pass: tell each lead cold with work out, once a spell."""
+    from . import api, first, joiner, recycle
+
+    found_rounds = _optional("rounds", ROUNDS_INTERFACE) if rounds_api is LOOK \
+        else rounds_api
+    if found_rounds is None:
+        return replace(record, cold=())
+    try:
+        leads = lead_names(found_rounds)
+    except Exception as exc:  # noqa: BLE001 -- rounds unread: the spells are kept
+        say(f"launcher watch: the open rounds can't be read ({_words(exc)})")
+        return record
+    found_turns = first.turns_api(quiet=True) if turns is LOOK else turns
+    joined = joiner.comms_api() if directing is LOOK else directing
+    found = cold_leads(leads, cache=recycle.LOOK if cache is LOOK else cache,
+                       turns=found_turns, comms=joined,
+                       env=dict(os.environ if env is None else env), now=now, cold_s=current.cold_notice_minutes * 60.0,
+                       running=running or api.running, say=say)
+    before = {(s.request_id, s.session_id, s.last_request): s for s in record.cold}
+    spells: list[Spell] = []
+    for lead in found:
+        stamp = iso(lead.last_request)
+        spell = before.get((lead.request_id, lead.session_id, stamp)) or Spell(
+            lead=lead.lead, request_id=lead.request_id, session_id=lead.session_id,
+            last_request=stamp, since=iso(lead.cold_at))
+        if not spell.told:
+            done = tell(comms, spell.key, cold_text(lead), to=(lead.lead,), owner=False,
+                        heads_up=COLD_SUBJECT, dry_run=dry_run, say=say)
+            if done is not None:
+                told.append(done)
+                spell = replace(spell, told=True)
+        spells.append(spell)
+    return replace(record, cold=tuple(spells))
+
+
+def _words(exc: BaseException) -> str:
+    return str(exc) or type(exc).__name__
+
+
+# -- lines -------------------------------------------------------------------------------
+
+
+def lines(found: Watched) -> list[str]:
+    """A pass in words, one line each for the queue and each cold spell."""
+    if not found.enabled:
+        why = ("the launcher's config can't be read and the watch has no settings to act "
+               "on" if found.source is None else "watch.enabled is off")
+        return [f"the watch did nothing: {why}"]
+    out = []
+    if found.source == "copied":
+        out.append("acting on the settings read last: the launcher's config can't be read")
+    if found.reading is None:
+        out.append("queue: runs")
+    else:
+        told = "; told" if found.stop is not None and found.stop.told else ""
+        out.append(f"queue: stopped ({found.reading.code}): {found.reading.words}{told}")
+    for spell in found.cold:
+        told = "; told" if spell.told else ""
+        out.append(f"{spell.lead}: session {spell.session_id} cold since "
+                   f"{times.near(epoch(spell.since))} with work out{told}")
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`moxi-launcher-watch`: one pass of the watch."""
+    parser = argparse.ArgumentParser(
+        prog=COMMAND,
+        description="Read whether the queue has stopped and whether a round's lead went "
+                    "cold with work out, and tell each once.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="read and print what would be told; write and send nothing")
+    args = parser.parse_args(argv)
+    try:
+        found = run(dry_run=args.dry_run)
+    except WatchBusy as exc:
+        print(f"{COMMAND}: {exc}", flush=True)
+        return exc.exit_code
+    for line in lines(found):
+        print(line)
+    sys.stdout.flush()
+    return codes.OK
+
+
+__all__ = [
+    "COLD_KEY",
+    "COMMAND",
+    "Comms",
+    "ColdLead",
+    "EVERY",
+    "FAILING",
+    "LOCK_HELD",
+    "NO_TICK",
+    "READINGS",
+    "RUNS_KEY",
+    "Reading",
+    "Record",
+    "SENDER",
+    "STOP_KEY",
+    "SWITCHED_OFF",
+    "Settings",
+    "Spell",
+    "Stop",
+    "Told",
+    "WatchBusy",
+    "Watched",
+    "cold_leads",
+    "cold_text",
+    "comms_of",
+    "declared",
+    "is_lead",
+    "lead_names",
+    "lines",
+    "lock_path",
+    "main",
+    "path",
+    "read_cold",
+    "read_record",
+    "read_settings",
+    "run",
+    "runs_text",
+    "settings_of",
+    "stop_reading",
+    "stop_text",
+    "tell",
+    "waiting_jobs",
+]

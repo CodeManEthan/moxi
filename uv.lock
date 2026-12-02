@@ -1067,6 +1067,9 @@ notes = [
 projects = [
     { name = "moxi-projects" },
 ]
+rounds = [
+    { name = "moxi-rounds" },
+]
 secrets = [
     { name = "moxi-secrets", extra = ["personal-data"] },
 ]
@@ -1105,6 +1108,7 @@ requires-dist = [
     { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
+    { name = "moxi-rounds", marker = "extra == 'rounds'", editable = "packages/rounds" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-sessions", marker = "extra == 'sessions'", editable = "packages/sessions" },
     { name = "moxi-slots", marker = "extra == 'slots'", editable = "packages/slots" },
@@ -1114,7 +1118,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout", "rounds"]
 
 [package.metadata.requires-dev]
 dev = [
