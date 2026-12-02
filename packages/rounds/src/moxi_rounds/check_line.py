@@ -44,8 +44,9 @@ held the run takes the first at once and reads no memory. With some held, fewer 
 `reserve_growth` and `need_mib` above 0, the room each held place's run may still grow
 into comes off the available memory first (`growth_mib`): what it is expected to reach
 (its record's `expect_mib`, else `need_mib`) less what it uses now (its `use_mib`, else
-0, and 0 for an orphan's). Then it takes the lowest free place from 1 to `at_once`. Every held place counts, whatever `at_once` says
-now, so lowering it starts nothing beside a running check. A lock file is never removed.
+0, and 0 for an orphan's). Then it takes the lowest free place from 1 to `at_once`.
+Every held place counts, whatever `at_once` says now, so lowering it starts nothing
+beside a running check. A lock file is never removed.
 
 A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
 it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised

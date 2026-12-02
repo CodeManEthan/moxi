@@ -14,7 +14,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
   waiting lines go to `say`. The command runs with the place's tag, its first process
   named in the holder record, its memory sampled into it (`check_line.sampling`), and
-  everything it started is ended before the place is let go. The `Local` it gives names the place it held (`Local.held`).
+  everything it started is ended before the place is let go. The `Local` it gives
+  names the place it held (`Local.held`).
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`

@@ -730,8 +730,8 @@ class LockLimits:
     Built from the settings the verb already read (`first`), it loads them again
     (`load`; when None, the file `first` was read from, through rounds' whole loader)
     only when that file has changed size, modification time or inode since the last
-    load, so a call with no change costs one stat; the first call loads once. A file that has gone away is a
-    change, and its defaults stand. A load that raises `moxi.config.ConfigError` (the
+    load, so a call with no change costs one stat; the first call loads once. A file
+    that has gone away is a change, and its defaults stand. A load that raises `moxi.config.ConfigError` (the
     file doesn't parse, or holds a value rounds refuses) gives the last good figures
     with `problem` set to the error's words, until a load succeeds. Settings read from
     no file (given in memory) keep their first figures."""
@@ -1374,10 +1374,10 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
     only. The place's holder record names the output file, and the command's first
     process once it starts, and holds its memory as sampled (`check_line.sampling`),
-    whose peak is remembered for its repo and step; the command runs with the place's tag, with the caller's
-    environment less every `GIT_` variable, and everything it started is ended before
-    this returns, however it ends: SIGINT first, then SIGKILL `GRACE_S` later (read at
-    the call). Raises `RoundsError` with `fix` when the command can't be started."""
+    whose peak is remembered for its repo and step; the command runs with the place's
+    tag, with the caller's environment less every `GIT_` variable, and everything it
+    started is ended before this returns, however it ends: SIGINT first, then SIGKILL
+    `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
     check_line.update_holder(taken.path, output=str(output))
     started = time.monotonic()
     try:
