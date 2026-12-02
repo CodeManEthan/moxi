@@ -325,7 +325,7 @@ the epoch) in the environment pytest starts with, each process of the run (under
 the controller and every worker) that is still running at that time writes every
 thread's stack (`faulthandler`) to `<dir>/<worker or main>-<pid>.txt`, whatever ran
 before in it. A thread of the kit's own waits for the time and writes the stacks holding
-the GIL. faulthandler's own timer (`dump_traceback_later`) is not used: its thread reads
+the GIL. faulthandler's own timer, dump_traceback_later, is not used: its thread reads
 the other threads' frames without the GIL, and on CPython 3.12 that read crashes the
 process (SIGSEGV) when a thread is running Python at that moment. pytest's faulthandler
 plugin cancels only its own timer, so a failed or errored test earlier in the process
