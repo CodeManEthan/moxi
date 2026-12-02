@@ -842,8 +842,9 @@ MODEL_PIN = "model-pin"
 #: one-off's slug, whose folder the row's directory already is.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "sources", "filled", "stamps",
                  presets.INBOX)
-#: What a fork does not take from the stored values besides: the children the session's
-#: launch turned on, which fire at that session's prompts and never at a fork's.
+#: What a child's fork and a recall's fork do not take from the stored values besides:
+#: the children the session's launch turned on, so a child never fires children. A fork
+#: made by hand keeps them.
 FORK_DROPS = ("children",)
 
 
@@ -965,9 +966,11 @@ def _child_columns(request) -> dict[str, str]:
 def _forked(request: ReplayRequest) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
-    preset, comms name, start posture, brief, handoff or children. A child fork
-    (`request.child`) takes its child preset's rows over those, its session name, and
-    the request's `brief` as its first turn."""
+    preset, comms name, start posture, brief or handoff. A child fork (`request.child`)
+    takes its child preset's rows over those, its session name, and the request's
+    `brief` as its first turn; it and a recall's fork (memory's stamp among
+    `request.stamps`) take none of the row's children, which a fork made by hand
+    keeps."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -986,8 +989,10 @@ def _forked(request: ReplayRequest) -> Replayed:
     bad = fork.host_refusal(row.harness)
     if bad is not None:
         raise bad
+    drops = (*_NOT_REPLAYED, *(FORK_DROPS if request.child is not None
+                               or fork.recall_stamped(request.stamps) else ()))
     values = {**catalog.forked(row.harness, {k: v for k, v in row.values.items()
-                                             if k not in (*_NOT_REPLAYED, *FORK_DROPS)}),
+                                             if k not in drops}),
               "target": target}
     values.update(brief=request.brief or "", brief_file=request.brief_file or "",
                   handoff_to=request.handoff_to or "")
