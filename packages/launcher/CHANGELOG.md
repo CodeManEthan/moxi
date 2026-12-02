@@ -7,7 +7,9 @@
   its next turn, carrying the firing's invocation when the child reports to its parent,
   and the child's report duty moves to it when that turn starts; a child that reports to
   no one takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched
-  anew. `launch_child` refuses one with no parent (`child-no-parent`).
+  anew. `launch_child` refuses one with no parent (`child-no-parent`). A subagent child
+  ends with its round, so one left at `with-parent` is refused `not-yet`: it sets
+  `lifetime = "until-report"`.
 - `fork.recall_fork` is removed: a launch that carries memory's old recall fork stamp is
   an ordinary launch to park, restore, crash discovery and exit. A caller's child
   launched with no parent counts as a child session there (`fork.child_launch` reads its

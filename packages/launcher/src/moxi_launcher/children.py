@@ -585,6 +585,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         if settings[key] in values_not_yet:
             refuse("not-yet", f"{key} = {settings[key]!r} is not built yet",
                    _hint_leave_out(name))
+    if not reads_refused("route", "lifetime") and settings["route"] == "subagent" \
+            and settings["lifetime"] == "with-parent":
+        refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
+               "route, whose child ends with its round",
+               "set lifetime = \"until-report\", or route = \"session\"")
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":
         refuse("child-needs", f"child.{name} runs as a subagent, and {harness} offers "

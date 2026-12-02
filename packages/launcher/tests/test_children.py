@@ -623,6 +623,16 @@ def test_the_built_child_values_are_accepted():
     assert subagent.settings["route"] == "subagent"
 
 
+def test_a_subagent_that_would_live_with_its_parent_is_refused_not_yet():
+    no_lifetime = {k: v for k, v in RUNS.items() if k != "lifetime"}
+    for values in ({**RUNS, "route": "subagent", "lifetime": "with-parent"},
+                   {**no_lifetime, "route": "subagent"}):
+        got = refused(values)
+        assert got.code == "not-yet" and "subagent route" in got.problem, got.problem
+        assert "until-report" in got.hint
+    assert check({**no_lifetime, "route": "session"}).settings["lifetime"] == "with-parent"
+
+
 def test_a_subagent_on_a_harness_with_no_fork_request_is_refused():
     got = refused({**RUNS, "route": "subagent"}, harness="codex")
     assert got.code == "child-needs" and "codex" in got.problem.lower()

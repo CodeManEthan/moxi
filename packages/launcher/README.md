@@ -584,7 +584,8 @@ prompt), which goes ahead of its brief under `Context from the session that star
 you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
 in its parent's session through turns' fork request, named for the child, a fresh
 subagent when it starts fresh; where the harness offers no fork request it is refused
-at check. An agent may fire one of its session's children itself with
+at check. A subagent ends with its round, so it sets `lifetime = "until-report"`: a
+subagent child left at `with-parent`, the default, is refused `not-yet`. An agent may fire one of its session's children itself with
 `moxi launcher child NAME [TEXT]`, TEXT reaching its brief as the prompt.
 
 On the session route, a fork child runs from its parent's session and a fresh child runs
