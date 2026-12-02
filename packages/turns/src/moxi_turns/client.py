@@ -541,7 +541,7 @@ class Session:
     def report(self, text: str) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
-        `reason` `held for check`, or false with `no-report-owed`. Raises `TurnsError`."""
+        `reason` the held answer (`report.HELD`), or false with `no-report-owed`. Raises `TurnsError`."""
         raw = self._read(self._short, "report", READ_S, {"text": text})
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "

@@ -2,6 +2,9 @@
 
 ## 0.2.11 (unreleased)
 
+- A reporting child is told that its report is checked when it stops: the duty line says
+  so, and `moxi turns report` answers `report held: the check runs when you stop. Stop
+  now.` in place of `held for check`, which children read as a failure and resent.
 - A Claude Code run nobody attends runs the full endpoint (`moxi-turns-endpoint
   --headless`) in place of the guards-only one: its listeners, its Stop, a reporting
   child's check and callers all reach it, and only question mode stays out. The runner

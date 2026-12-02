@@ -350,15 +350,16 @@ and sends the report itself:
     moxi turns report --file report.md
 
 The command hands the text to the session's own endpoint, which holds it for the check
-(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
-it must hold (lines starting `<field>:`) and the references that must point to something
-real (`path`: a backticked path, relative to the child's folder; a module can register
-more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
-reason, up to `tries` times; after that the stop goes through and the report fails,
-loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
-through the report route a module registers in `moxi.turns.report_routes` (comms, for a
-session child), all before the stop goes through. A report that is exactly the
-nothing-found text is accepted and only logged.
+and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
+and the references that must point to something real (`path`: a backticked path, relative
+to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
+A failing report refuses the stop with the reason, up to `tries` times; after that the
+stop goes through and the report fails, loudly. A passing one is announced to the
+parent's endpoint and, once it answers, posted through the report route a module
+registers in `moxi.turns.report_routes` (comms, for a session child), all before the stop
+goes through. A report that is exactly the nothing-found text is accepted and only
+logged.
 
 A child may report to its caller instead (the stamp's target `caller`, with no parent
 needed): a module that launched it with no session of its own. Then nothing travels: the

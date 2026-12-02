@@ -112,6 +112,14 @@ def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
     assert "single-quoted argument" in line and "cannot contain an apostrophe" in line
 
 
+def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
+    line = rp.duty_line(duty())
+    assert "the check runs when you stop" in line
+    assert "stop without sending it again" in line
+    assert "refused until a report passes" not in line
+    assert rp.HELD == "report held: the check runs when you stop. Stop now."
+
+
 # -- the check --------------------------------------------------------------------------
 
 

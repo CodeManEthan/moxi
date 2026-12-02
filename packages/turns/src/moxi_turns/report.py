@@ -10,8 +10,8 @@ place it is accepted:
 
 - The agent sends it with `moxi turns report`, which hands the text to its own session's
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
-  one, and answers `held for check`; nothing goes anywhere yet. With no invocation open
-  the command is refused `no-report-owed`.
+  one, and answers that it is held and checked when the agent stops (`HELD`); nothing
+  goes anywhere yet. With no invocation open the command is refused `no-report-owed`.
 - At each Stop of the main loop, before the session's stop handler, the endpoint checks
   the candidate (`check`). While refusals are left (`tries`) a failing candidate refuses
   the stop with the reason. One that passes is announced to the parent's endpoint
@@ -84,7 +84,7 @@ SESSION_ROUTE = "session"
 #: The targets this turns serves.
 TARGETS = ("parent", "caller")
 #: The answer to a candidate, and the refusal with no invocation open.
-HELD = "held for check"
+HELD = "report held: the check runs when you stop. Stop now."
 NO_REPORT_OWED = "no-report-owed"
 #: The refusal of a stop with no candidate.
 NOT_SENT = "no report sent: run moxi turns report"
@@ -180,8 +180,9 @@ def duty_line(duty: Duty) -> str:
     parts = [f"[turns: you are the child {duty.child!r}. Before you stop, run exactly "
              "`moxi turns report '<text>'`; this command is admitted even if another "
              "shell call was refused. Put the report in one single-quoted argument; it "
-             "cannot contain an apostrophe. Your stop is "
-             "refused until a report passes its check."]
+             "cannot contain an apostrophe. It answers that the report is held: the check "
+             "runs when you stop, so stop without sending it again. A report that fails "
+             "refuses your stop with the reason; fix it and send it again."]
     if duty.fields:
         parts.append("It must hold a line starting with each of: "
                      + ", ".join(f"`{f}:`" for f in duty.fields) + ".")
