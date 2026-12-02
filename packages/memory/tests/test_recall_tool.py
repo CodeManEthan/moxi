@@ -12,16 +12,15 @@ import types
 
 import pytest
 from connector_kit import call as call_tool
+from memory_fake_launcher import FakeLauncher, install, needs_interface
 from moxi import modules
 
-from moxi_memory import (connector, doctor, links, recall_chat, recall_fence, recalls,
-                         records)
+from moxi_memory import connector, doctor, recall_chat, recalls, records
 from moxi_memory.connector import recall as recall_tool
 from moxi_memory.connector.redaction import Gate
 
 HOST = modules.load("connector", interface=1).api
-#: The real launcher, reached as memory reaches it, for the refusals it gives.
-LAUNCHER = modules.load("launcher", interface=4).api
+pytestmark = needs_interface
 #: The schema checker the host validates a call's arguments with.
 jsonschema = pytest.importorskip("jsonschema")
 CONV = "kiosk-approver-1530"
@@ -40,29 +39,6 @@ class Secrets:
         return out if between is None else between(out)
 
 
-def refusal(problem):
-    """A refusal of the launcher's `check`, as the real launcher gives one."""
-    return LAUNCHER.Refusal(None, problem, "change the launch")
-
-
-class Launcher:
-    """The launcher at interface 4, as far as the start checks ask it."""
-
-    Refusal = LAUNCHER.Refusal
-
-    def __init__(self, refusals=()):
-        self.refusals = list(refusals)
-
-    def settable_rows(self, harness):
-        return ()
-
-    def LaunchRequest(self, **fields):  # noqa: N802 -- stands in for the class
-        return types.SimpleNamespace(**fields)
-
-    def check(self, req, env=None):
-        return self.refusals
-
-
 @pytest.fixture(autouse=True)
 def nothing_held():
     recall_chat._held.clear()
@@ -71,17 +47,23 @@ def nothing_held():
 
 
 @pytest.fixture
-def spawned():
-    return []
+def fake(monkeypatch):
+    """The launcher at interface 5, faked, as memory reaches it: through moxi.modules."""
+    found = FakeLauncher()
+    install(monkeypatch, found)
+    return found
 
 
 @pytest.fixture
-def can_start(monkeypatch):
-    """Every start check passes: the launcher finds claude, and the fence holds."""
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher()))
-    monkeypatch.setattr(recall_fence, "verdict",
-                        lambda launcher, spec, env=None: recall_fence.Verdict(None))
+def spawned(fake):
+    """The chat recalls the fake launcher launched."""
+    return fake.launched
+
+
+@pytest.fixture
+def can_start(fake):
+    """Every start check passes: the launcher offers interface 5."""
+    return fake
 
 
 def write_config(text):
@@ -93,12 +75,8 @@ def write_config(text):
 
 
 def build(spawned, *, secrets=None, budget_s=recall_tool.CALL_BUDGET_S, start=True):
-    def spawn(session_id, recall_id):
-        spawned.append(recall_id)
-        return 4242
-
     memory, prov = connector.build(gate=Gate(load=lambda: secrets or Secrets()),
-                                   recaller={"budget_s": budget_s, "spawn": spawn})
+                                   recaller={"budget_s": budget_s})
     if start:
         asyncio.run(memory.start(dict(os.environ)))
     return memory, prov
@@ -123,13 +101,17 @@ def call(prov, args, *, written=None):
     return result, ctx._fields
 
 
-def a_piece(recall_id, *texts, call=1, head="the kiosk approver"):
+def a_piece(launch, *texts, call=1, head="the kiosk approver"):
+    """Reports back from a launch's chat recalls, one per text, `<launch>:<n>`."""
+    now = time.time()
     with recalls.session_lock(KEY):
-        recalls.put_line(KEY, {
-            "recall": recall_id, "state": recalls.BACK, "harness": "claude",
-            "start": recalls.CHAT, "route": recalls.HEADLESS, "call": call, "head": head,
-            "rounds": [{"round": i + 1, "text": t, "at": time.time()}
-                       for i, t in enumerate(texts)]})
+        state = recall_chat.read_state(CONV)
+        for i, text in enumerate(texts):
+            piece_id = f"{launch}:{i + 1}"
+            state["reports"][piece_id] = {"at": now, "call": call, "head": head,
+                                          "text": text}
+            state["started"][piece_id] = now
+        recall_chat.write_state(CONV, state, now=now)
 
 
 def piece_ids(result):
@@ -208,11 +190,15 @@ def test_a_call_with_words_starts_one_recall_and_returns_at_once(spawned, can_st
     assert time.monotonic() - began < 2
     assert not result.is_error
     started = result.structured["started"]
-    assert started and spawned == [started] and result.structured["skipped"] is None
-    (record,) = records.session_records(KEY)
-    assert record["recall"] == started and record["start"] == recalls.CHAT
-    assert record["route"] == recalls.HEADLESS and record["text"] == "the kiosk approver"
-    assert record["context"] == "talking about the kiosk" and record["call"] == 1
+    assert started and [s.request_id for s in spawned] == [started]
+    assert result.structured["skipped"] is None
+    (launched,) = spawned
+    assert launched.name == "chat-recall" and launched.parent is None
+    assert launched.text.startswith("the kiosk approver\n")
+    assert launched.text.endswith("talking about the kiosk")
+    entry = recall_chat.read_state(CONV)["launches"][started]
+    assert entry["call"] == 1 and entry["head"] == "the kiosk approver"
+    assert records.session_records(KEY) == []
     assert result.structured["running"] == 1 and result.structured["pieces"] == []
     assert result.structured["source"] == recall_tool.SOURCE_LINE
     assert result.structured["unscanned"] == 0
@@ -232,7 +218,7 @@ def test_no_words_or_common_words_only_start_none_and_say_why(spawned, can_start
                                                          "words": words}
     result, _ = call(prov, args)
     assert result.structured["started"] is None and result.structured["skipped"] == reason
-    assert spawned == [] and records.session_records(KEY) == []
+    assert spawned == [] and recall_chat.read_state(CONV)["launches"] == {}
 
 
 # -- test 3: each check, failing, gives its reason and the call still collects ----------------
@@ -250,27 +236,18 @@ def test_off_the_tool_is_still_listed_still_collects_and_answers_skipped_off(spa
 
 
 def _no_launcher(monkeypatch):
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.NONE, None, "launcher not installed"))
+    install(monkeypatch, None)
 
 
-def _refused(monkeypatch):
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY,
-                                           Launcher([refusal("a launcher row is refused")])))
-
-
-def _fence(monkeypatch):
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher()))
-    monkeypatch.setattr(recall_fence, "verdict", lambda launcher, spec, env=None:
-                        recall_fence.Verdict(recall_fence.FENCE, "tools: extra Bash"))
+def _refused(monkeypatch, problem="a launcher row is refused"):
+    refusing = FakeLauncher()
+    refusing.refuse = problem
+    install(monkeypatch, refusing)
 
 
 @pytest.mark.parametrize("fail, reason, noted", [
-    (_no_launcher, "no-launcher", "launcher not installed"),
-    (_refused, "refused", "the launcher refused this launch: a launcher row is refused"),
-    (_fence, "fence", "tools: extra Bash"),
+    (_no_launcher, "no-launcher", "launcher is not installed"),
+    (_refused, "refused", "the launcher refused the chat recall: a launcher row is refused"),
 ])
 def test_each_start_check_failing_gives_its_reason_and_the_call_still_collects(
         monkeypatch, spawned, fail, reason, noted):
@@ -407,9 +384,7 @@ def test_a_piece_its_words_and_notes_go_out_with_local_paths_cut(spawned, can_st
     a_piece("a", f"the plan is in {home}/notes/kiosk/plan.md, served on "
                  "http://127.0.0.1:8765/approve, and ~/work/approver.txt",
             head="what ~/kiosk/plan.md says")
-    problem = f"{home}/bin/claude isn't there"
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher([refusal(problem)])))
+    _refused(monkeypatch, f"{home}/bin/claude isn't there")
     _memory, prov = build(spawned)
     result, _ = call(prov, {"conversation": CONV, "words": "the kiosk approver"},
                      written=True)
@@ -430,16 +405,14 @@ def test_without_the_sessions_cut_pieces_wait_with_a_note(spawned, can_start,
     write_config(ON)
     home = os.environ["HOME"].rstrip("/")
     a_piece("a", f"the plan is in {home}/notes/plan.md")
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY,
-                                           Launcher([refusal(f"{home}/bin/claude")])))
+    _refused(monkeypatch, f"{home}/bin/claude")
 
     def no_sessions():
         raise RuntimeError("sessions offers no interface 7")
 
     memory, prov = connector.build(
         gate=Gate(load=Secrets),
-        recaller={"spawn": lambda session_id, recall_id: 4242, "sessions": no_sessions})
+        recaller={"sessions": no_sessions})
     asyncio.run(memory.start(dict(os.environ)))
     result, logged = call(prov, {"conversation": CONV, "words": "the kiosk approver"},
                           written=True)
@@ -463,15 +436,12 @@ def test_the_recall_row_says_off_on_and_why_not_with_recalls_today(spawned, monk
     row = rows(memory)["recall"]
     assert row.level == "ok" and row.text.startswith("off:") and "0 recalls today" in row.text
     write_config(ON)
-    _refused(monkeypatch)
-    row = rows(memory)["recall"]
-    assert row.level == "warn" and "refused" in row.text
-    _fence(monkeypatch)
-    monkeypatch.setattr(recall_fence, "verdict",
-                        lambda launcher, spec, env=None: recall_fence.Verdict(None))
     a_piece("a", "a point")
     row = rows(memory)["recall"]
     assert row.level == "ok" and row.text == "on; 1 recall today"
+    _no_launcher(monkeypatch)
+    row = rows(memory)["recall"]
+    assert row.level == "warn" and "no-launcher" in row.text
     write_config("this is = = not toml\n")
     assert rows(memory)["recall"].level == "fail"
 
@@ -482,29 +452,15 @@ def _chat_part():
     return doctor._chat(settings.read())
 
 
-def test_the_doctor_says_off_on_and_the_fence_outcome(monkeypatch):
+def test_the_doctor_says_off_on_and_why_none_can_start(monkeypatch, fake):
     monkeypatch.setattr(doctor, "live_subconscious", lambda: [])
     text, warn = _chat_part()
     assert text.startswith("the chat recall is off") and not warn
     write_config(ON)
+    text, warn = _chat_part()
+    assert not warn and "the launcher's chat-recall child preset" in text
     _no_launcher(monkeypatch)
     text, warn = _chat_part()
     assert warn and "no-launcher" in text
-    binary = recall_fence.Binary("/opt/claude", 1, 1)
-    passed = recall_fence.Outcome(binary, "2.1.332", passed=True)
-    failed = recall_fence.Outcome(binary, "2.1.332", passed=False, part="tools",
-                                  detail="extra Bash")
-    monkeypatch.setattr(links, "launcher_headless",
-                        lambda: links.Link(links.READY, Launcher()))
-    for verdict, said, warns in (
-            (recall_fence.Verdict(None, "", binary, None), "isn't probed yet", False),
-            (recall_fence.Verdict(None, "", binary, passed), "passed for claude 2.1.332",
-             False),
-            (recall_fence.Verdict(recall_fence.FENCE, "tools: extra Bash", binary, failed),
-             "part tools: extra Bash", True)):
-        monkeypatch.setattr(recall_fence, "verdict",
-                            lambda launcher, spec, env=None, v=verdict: v)
-        text, warn = _chat_part()
-        assert said in text and warn is warns
     row = {r.name: r for r in doctor.rows()}["subconscious"]
-    assert row.state == "warn" and "part tools: extra Bash" in row.detail
+    assert row.state == "warn" and "no-launcher" in row.detail

@@ -20,7 +20,8 @@ OPTIONAL = {
     "launcher": "Each session's launch kind, so scratch and fork launches stay out of "
                 "default search and out of the start lists; the launcher's "
                 "subconscious rows, which turn the subconscious on for a launch and "
-                "pick its route; and the headless launches used by chat recalls.",
+                "pick its route; and the chat-recall child preset the recall tool "
+                "launches.",
     "connector": "search_memory in the Claude apps, through the connector's MCP host, "
                  "each hit redacted for a chat.",
     "notes": "The notes a recall of the subconscious reads beside past sessions: the "
@@ -54,10 +55,13 @@ SETUP = "moxi_memory.setup:setup"
 TEARDOWN = "moxi_memory.setup:teardown"
 DOCTOR = "moxi_memory.doctor:rows"
 #: The timer the core writes once its switch is on: a catch-up walk outside agent
-#: sessions, for a machine where sessions end rarely or Codex runs outside turns.
+#: sessions, for a machine where sessions end rarely or Codex runs outside turns. The
+#: install asks about its switch with its `doc`.
 TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
                      "switch": "ingest.timer.enabled",
-                     "doc": "read the transcripts that changed since the last walk"}}
+                     "doc": "read the transcripts that changed since the last walk "
+                            "(sessions that run no hooks, such as Claude Desktop's Cowork "
+                            "sessions, are searched only after a walk)"}}
 #: The session table, which holds each session's identity and launch kind and can't be
 #: rebuilt from the transcripts; the index folder, which holds the index generations,
 #: their locks and the pointer, and is rebuilt with `moxi memory reindex`; and the

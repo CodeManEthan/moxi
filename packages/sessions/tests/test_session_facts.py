@@ -66,9 +66,10 @@ def codex(roots, n: int, **kw) -> CodexRollout:
     return r
 
 
-def item(harness: str, session: str, name=None, work_dir=None, started=None) -> dict:
-    return {"harness": harness, "session": session, "name": name, "folder": work_dir,
-            "started": started}
+def item(harness: str, session: str, name=None, work_dir=None, started=None,
+         held_in: str = "live") -> dict:
+    return {"harness": harness, "session": session, "held_in": held_in, "name": name,
+            "folder": work_dir, "started": started}
 
 
 @pytest.fixture
@@ -155,7 +156,7 @@ def test_the_name_is_the_one_a_list_row_carries(roots):
 
     assert len(rows) == 3
     assert answer["sessions"] == [
-        {key: row[key] for key in ("harness", "session", "name", "folder", "started")}
+        {key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}
         for row in rows]
 
 
@@ -358,10 +359,10 @@ def test_a_session_a_list_read_first_is_named_with_no_further_read(roots, turns_
 # --- the name other modules call -----------------------------------------------------------------
 
 def test_interface_5_adds_session_facts_and_nothing_it_is_built_from():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7})
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
     modules.reset()
     assert modules.load("sessions", interface=5).ok
-    assert not modules.load("sessions", interface=8).ok
+    assert not modules.load("sessions", interface=9).ok
     assert "session_facts" in api.__all__
     assert api.session_facts is lists.session_facts
     assert list(inspect.signature(api.session_facts).parameters) == ["keys"]

@@ -37,9 +37,6 @@ line and the other leaves it. A line a taker left is free again once that taker 
   turns: a first round ends the recall `lost` (`gone`), a later one ends the stream with
   the line `back` and the round's loss noted. A taker gives no further round, and ends
   the record as the stream's end does.
-- On a chat recall's headless route, the round's end is read from the run log its
-  line's `request` names (`recall_route.Headless.read_end`), never through turns, and
-  the line is left while that launch still runs; the ack does nothing.
 Standard library at import; the core and turns are imported at use.
 """
 
