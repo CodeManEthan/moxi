@@ -15,7 +15,7 @@ import stat
 import time
 
 import pytest
-from conftest import deny_reading
+from conftest import SPELLINGS, deny_reading, spelled
 
 from moxi_cache import api, opencode, table
 from moxi_sessions.api import opencode as reader
@@ -484,3 +484,11 @@ def test_every_unknown_and_no_cache_carries_a_code(tmp_path):
     assert oc_read(s, sid=SID_B, turned=False).code == "no-record"
     free = oc_db(tmp_path / "free")
     assert oc_read(free, agent_model=FREE_AGENT).code == "free"
+
+
+@pytest.mark.parametrize("form", SPELLINGS)
+def test_a_database_reads_the_same_in_each_spelling_of_its_path(tmp_path, form):
+    s = oc_db(tmp_path, request(NOW - 299, "anthropic", "claude-sonnet-4"),
+              model=("anthropic", "claude-sonnet-4"))
+    clock = oc_read(s, source=spelled(s.db.write(), form))
+    assert (clock.kind, clock.ttl_s, clock.code) == ("warm", 300, None)

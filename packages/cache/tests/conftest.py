@@ -219,3 +219,28 @@ def deny_reading(monkeypatch, path) -> None:
     monkeypatch.setattr(io, "open", fake_open)
     monkeypatch.setattr(os, "scandir", fake_scandir)
     monkeypatch.setattr(os, "access", fake_access)
+
+
+#: The spellings of one path a reader must take as the same place: as given everywhere,
+#: and on Windows with forward slashes, with both separators, in the extended-length
+#: form and through the drive's UNC administrative share.
+SPELLINGS = ["as given"] + (["forward", "mixed", "extended", "unc"] if os.name == "nt" else [])
+
+
+def spelled(path, form: str) -> str:
+    """`path` (absolute) in the spelling `form` from SPELLINGS."""
+    plain = str(path)
+    if form == "as given":
+        return plain
+    drive, rest = os.path.splitdrive(plain)
+    parts = rest.strip("\\").split("\\")
+    if form == "forward":
+        return plain.replace("\\", "/")
+    if form == "mixed":
+        return drive + "\\" + "/".join(parts[:-1]) + "\\" + parts[-1]
+    if form == "extended":
+        return "\\\\?\\" + plain
+    unc = f"\\\\localhost\\{drive[0]}$" + rest
+    if not os.path.exists(unc):
+        pytest.skip("this machine does not open its drive's administrative share")
+    return unc

@@ -8,7 +8,7 @@ is the reader beneath it.
 from __future__ import annotations
 
 import pytest
-from conftest import (HOUR, deny_reading, assistant_line, claude_config, stamp, transcript, user_line,
+from conftest import (HOUR, SPELLINGS, deny_reading, spelled, assistant_line, claude_config, stamp, transcript, user_line,
                       write_cache_config, write_sessions_config, write_transcript)
 
 from moxi_cache import api, claude, clock
@@ -468,3 +468,11 @@ def test_the_read_never_raises(monkeypatch):
     got = api.read("claude", SESS_A, projects_root="/tmp", turned=False)
     assert (got.kind, got.code) == ("unknown", "read-failed")
     assert "ZeroDivisionError" in got.reason
+
+
+@pytest.mark.parametrize("form", SPELLINGS)
+def test_a_root_reads_the_same_in_each_spelling_of_its_path(tmp_path, form):
+    write_transcript(SESS_A, 60, root=tmp_path)
+    write_transcript(SESS_B, 2 * HOUR, root=tmp_path)
+    root = spelled(tmp_path, form)
+    assert (read(SESS_A, root).kind, read(SESS_B, root).kind) == ("warm", "cold")

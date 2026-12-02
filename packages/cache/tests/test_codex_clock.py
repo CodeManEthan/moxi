@@ -19,7 +19,7 @@ from moxi_cache import api, codex, drift, opencode, table
 from moxi_cache import clock as _clock
 from moxi_sessions.api import codex as rollouts
 from moxi_sessions.api import opencode as oc_reader
-from conftest import CodexRollout, deny_reading, token_usage
+from conftest import SPELLINGS, CodexRollout, deny_reading, spelled, token_usage
 
 NOW = 1_791_300_000.0                    # a fixed "now" for the pure reads
 TID = "0190c000-0000-7000-8000-00000000000a"
@@ -887,3 +887,11 @@ def test_a_read_writes_nothing(tmp_path):
     clock = drift_read(tmp_path, drifting(measured_seconds() - 1200))
     assert clock.lowering is not None
     assert not drift.record_path().exists(), "a read writes no record"
+
+
+@pytest.mark.parametrize("form", SPELLINGS)
+def test_a_sessions_root_reads_the_same_in_each_spelling_of_its_path(tmp_path, form):
+    root = sessions_root(tmp_path)
+    one_turn(60).write(root)
+    clock = codex_read(spelled(root, form))
+    assert (clock.kind, clock.code) == ("warm", None)
