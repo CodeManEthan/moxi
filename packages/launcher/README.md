@@ -1886,8 +1886,10 @@ where it runs and its cache, with no time, no message and no `Open`. The row rea
 `GET /api/running` and follows the stream's topic `running`; that route is the one the
 phone's gateway reaches, and it sends no path: a launch's folder goes by its name alone.
 Each entry also carries `model` and `effort`, the values the launch was made with as the
-command line spells them, each null where the launch set none; neither is marked, so the
-phone gets them as the desk does. `seat` names the seat preset the launch was made from,
+command line spells them, each null where the launch set none, and `harness_name`, the name
+a person knows its harness by (`moxi.harnesses.display_name`, which follows a
+`display_name` set in the `harnesses` setting); none is marked, so the phone gets them as
+the desk does. `seat` names the seat preset the launch was made from,
 null for any other launch; it is a name, as `identity` is, and not marked either. Home's
 Seat palette reads it, with `identity`, to say which seats run; `/api/agent-names` adds the
 seats comms says a session the launcher did not start holds. `next_keep_alive_at` says when keep-warm's next nudge
@@ -1955,7 +1957,7 @@ an addressed launch, joined on `request_id`, and read again when a launch turns 
 to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
 follows the stream's topics `launches` and `sessions`, as the page does; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
-`model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
+`harness_name`, `model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
 those routes, so the phone's Home shows no Launches row.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's

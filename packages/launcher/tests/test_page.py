@@ -643,7 +643,33 @@ def test_a_launch_carries_its_name_model_and_effort_as_the_running_launches_do(c
     # One launch asked by its id carries the same.
     _, said, _ = get("/api/launches", "request=r4")
     assert said["launches"][0]["name"] == "kestrel-helper"
+    # Each row names its harness as a person knows it.
+    assert (rows["r4"]["harness_name"], rows["r5"]["harness_name"]) == ("Codex", "Claude Code")
+    assert said["launches"][0]["harness_name"] == "Codex"
     assert not hasattr(pagehandlers, "_recorded")
+
+
+def test_each_queue_job_names_its_harness_as_a_person_knows_it(conn, monkeypatch):
+    from moxi import harnesses
+
+    from moxi_launcher import queue_store
+
+    monkeypatch.setattr(harnesses, "display_name",
+                        lambda name, env=None: {"codex": "My Codex"}.get(name, name))
+    common = {"by": "ann", "notify": None, "cwd": "/work", "brief": ""}
+    queue_store.add(conn, job_id="agent", work="fix", harness="codex", chain="agent",
+                    settings={}, **common)
+    queue_store.add(conn, job_id="either", work="fix", harness="any", chain="either",
+                    settings={}, **common)
+    queue_store.add(conn, job_id="cmd", work="command", harness="command", chain="cmd",
+                    settings={"command": True, "argv": ["make", "check"], "cwd": "/work"},
+                    **common)
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "up"
+    jobs = {job["job_id"]: job for job in said["jobs"]}
+    assert set(jobs["agent"]) == set(page.QUEUE_JOB.items)
+    assert {name: (job["harness"], job["harness_name"]) for name, job in jobs.items()} == {
+        "agent": ("codex", "My Codex"), "either": ("any", "any"), "cmd": ("command", "command")}
 
 
 def test_launches_page_on_by_limit_and_before(conn):

@@ -2,6 +2,11 @@
 
 ## 0.1.5 (unreleased)
 
+- `/api/running` entries, `/api/queue` jobs and `/api/launches` rows (and the stream's
+  `running`, `queue` and `launches` topics) carry `harness_name` beside `harness`: the
+  name a person knows the harness by, from `moxi.harnesses.display_name`, and the
+  harness itself for a name no harness has (`command`, `any`). Each route's declared
+  shape names the field, so the phone's gateway passes it on `/api/running`.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

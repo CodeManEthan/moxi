@@ -878,10 +878,29 @@ def _alone(query: Mapping[str, Any], key: str) -> None:
         raise lb.Refused(f"{key} is asked alone, without {', '.join(sorted(set(query) - {key}))}")
 
 
-def launch_row(row: store.LaunchRow, stale_after: float, now: datetime) -> dict[str, Any]:
-    """One launch log row as the page shows it."""
+def harness_name(harness: str, known: dict[str, str] | None = None) -> str:
+    """The name a person knows `harness` by (`moxi.harnesses.display_name`), else
+    `harness` itself. `known` keeps each name worked out, so one read of a list asks for
+    each harness once. Never raises."""
+    if known is not None and harness in known:
+        return known[harness]
+    try:
+        from moxi.harnesses import display_name
+
+        shown = display_name(harness)
+    except Exception:
+        shown = harness
+    if known is not None:
+        known[harness] = shown
+    return shown
+
+
+def launch_row(row: store.LaunchRow, stale_after: float, now: datetime,
+               known: dict[str, str] | None = None) -> dict[str, Any]:
+    """One launch log row as the page shows it; `known` as `harness_name` takes it."""
     data = {key: getattr(row, key, None) for key in LAUNCH.items}
-    return {**data, "stale": row.stale(stale_after, now), "name": names.shown(row),
+    return {**data, "harness_name": harness_name(row.harness, known),
+            "stale": row.stale(stale_after, now), "name": names.shown(row),
             "model": api._spelled(row.values.get("model")),
             "effort": api._spelled(row.values.get("effort"))}
 
@@ -927,7 +946,8 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
         elif conn is not None:
             rows = store.log(conn, limit=limit, before=before)
     after, now = store.stale_after_s(), datetime.now(timezone.utc)
-    return _up(launches=[launch_row(row, after, now) for row in rows], refused=refused,
+    known: dict[str, str] = {}
+    return _up(launches=[launch_row(row, after, now, known) for row in rows], refused=refused,
                why=why, slot_made=made)
 
 
@@ -1380,11 +1400,13 @@ def gather_launches() -> dict[str, Any]:
     return {key: found[key] for key in ("state", "detail", "launches")}
 
 
-def queue_entry(found: queue_store.Job) -> dict[str, Any]:
+def queue_entry(found: queue_store.Job, known: dict[str, str] | None = None) -> dict[str, Any]:
     """One queued job as the page and Home send it, with command argv limited to the
-    same first three displayed words as `queue list`."""
+    same first three displayed words as `queue list`; `known` as `harness_name` takes
+    it."""
+    harness = "command" if found.is_command else found.harness
     return {"job_id": found.job_id, "state": found.state, "reason": found.reason,
-            "work": found.work, "harness": "command" if found.is_command else found.harness,
+            "work": found.work, "harness": harness, "harness_name": harness_name(harness, known),
             "summary": queue.command_line(found.command[:3]) if found.is_command else None,
             "cwd": found.cwd, "entry": found.entry, "created_at": found.created_at,
             "updated_at": found.updated_at, "ended_at": found.ended_at}
@@ -1398,7 +1420,8 @@ def gather_queue() -> dict[str, Any]:
         unfinished = [found for found in jobs if not found.ended]
         ended = sorted((found for found in jobs if found.ended),
                        key=lambda found: found.ended_at or "", reverse=True)[:10]
-        return _up(jobs=[queue_entry(found) for found in (*unfinished, *ended)])
+        known: dict[str, str] = {}
+        return _up(jobs=[queue_entry(found, known) for found in (*unfinished, *ended)])
     except Exception as exc:
         return _failed(exc, "reading the run queue failed", jobs=[])
 
@@ -1409,10 +1432,12 @@ def read_queue(call: Any) -> dict[str, Any]:
         return gather_queue()
 
 
-def running_entry(found: api.Running) -> dict[str, Any]:
+def running_entry(found: api.Running, known: dict[str, str] | None = None) -> dict[str, Any]:
     """A launch running now as `/api/running` sends it, with nothing joined: its folder
-    is the last segment of its directory, and the directory itself is not sent."""
+    is the last segment of its directory, and the directory itself is not sent; `known`
+    as `harness_name` takes it."""
     return {"request_id": found.request_id, "harness": found.harness,
+            "harness_name": harness_name(found.harness, known),
             "session_id": found.session_id, "name": found.name, "identity": found.identity,
             "seat": found.seat, "where": {"target": found.target, "slot": found.slot,
                       "project_key": found.project_key,
@@ -1430,12 +1455,13 @@ def gather_running(joined: Mapping[str, Mapping[str, Any]] | None = None) -> dic
     except Exception as exc:
         return _failed(exc, "gathering the running launches failed", count=0, sessions=[])
     kept = joined or {}
+    known: dict[str, str] = {}
     entries = []
     for launch in found:
         facts = kept.get(launch.request_id) or {}
         if facts.get("session_id", launch.session_id) != launch.session_id:
             facts = {}
-        entries.append({**running_entry(launch),
+        entries.append({**running_entry(launch, known),
                         **{key: facts[key] for key in UNJOINED if key in facts}})
     return _up(count=len(entries), sessions=entries)
 
@@ -2679,7 +2705,7 @@ __all__ = ["EVENT_CUT", "FIRST_JOIN_WAIT_S", "GIVEN", "KEY_BYTES", "KEY_FILE", "
            "NO_SLOTS", "PROJECTS", "RECENTS_MAX", "REFUSALS", "REGATHER",
            "RESUME_USED", "STATUS", "TICK", "TOPICS", "UNEXPECTED", "UNJOINED", "UNREADABLE", "USED", "WHOSE",
            "WITHHELD", "alive", "body_of", "canonical", "danger", "events", "field", "fields", "form", "form_rows",
-           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "head", "last", "launch", "launch_request", "launch_row",
+           "gather_launches", "gather_queue", "gather_running", "gather_sessions", "handed_rows", "harness_name", "head", "last", "launch", "launch_request", "launch_row",
            "launched", "launches", "launches_of", "live", "live_states", "made_again", "modes", "name_now", "on_path", "page_key",
            "places", "preview", "previewed", "read_catalog", "remove_preset", "removed_preset",
            "remove_child_preset", "removed_child_preset", "save_child_attachment",
