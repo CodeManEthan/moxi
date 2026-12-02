@@ -2,6 +2,14 @@
 
 ## 0.2.11 (unreleased)
 
+- The archive folders' answer test and the walk over them are the core's
+  (`moxi.archives`), so sessions requires moxi 0.1.14. On Linux and macOS nothing
+  changes. On Windows a drive or UNC archive folder (`E:\old`, `\\nas\old`), which
+  read as offline ("is not an absolute path"), is now tested and read by `find`, `corpus`,
+  `read` and the listings, and through them by memory and cache; a share that hangs adds
+  up to `archives.answer_wait_s` to a call. A folder with no drive (`/old`) or a
+  drive-relative one (`E:old`) stays offline untested. `archive_tests`' stand-in now
+  reaches setup, doctor and the CLI too.
 - The page server's new `/api/shells` read gives a Claude Code or Codex session's
   background shells, including those started by its subagents or spawned threads: the
   command, start and end, status, exit code and last 4 KiB of output. It reads each

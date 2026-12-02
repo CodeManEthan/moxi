@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.14 (unreleased)
+
+- New public module `moxi.archives`: archive folders a module reads after its live
+  folders, each tested before anything touches it. `archive_answers(paths, fresh=False,
+  wait_s=5.0)` tests every folder it holds no kept answer for at once, one child process
+  each, and waits once; a folder that is absent, isn't a directory, fails or doesn't
+  answer in time is offline with its reason, and an answer is kept 60 seconds per
+  process. `first_holding(live_dirs, archive_dirs, probe, ...)` asks the live folders in
+  order, then tests the archive folders together and asks each that answered, stopping at
+  the first that holds the item; its `Holding` names every folder reached, the offline
+  ones, and whether the item may be in one of them (`unknown`). `absolute(path)` is the
+  one text rule for an absolute path, the same on Python 3.12 and 3.13: `/...` on Linux
+  and macOS; on Windows a drive path (`E:\old`) or a UNC path (`\\nas\old`), never a
+  rooted path with no drive, a drive-relative path or a device path. `archive_below` and
+  `archive_related` compare a path with an archive by text alone, folding case on Windows
+  and macOS. `held_tests()` holds the test for a test's block. sessions' archive folders
+  use it.
+
 ## 0.1.13 (unreleased)
 
 - The write guard lets a run write into its own checkout and that checkout's environment
