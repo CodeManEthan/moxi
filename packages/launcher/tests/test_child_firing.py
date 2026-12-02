@@ -248,6 +248,26 @@ def test_a_slot_or_headless_child_fires_headless_where_no_slot_can_be_made(
     assert line.startswith("[child only not started: no slot can be made here: ")
 
 
+def test_the_start_names_each_child_that_starts_only_when_asked(conn):
+    parent(conn, kids=[child("sub"), child("helper", trigger="none", hold="none"),
+                       child("notes", trigger="none", hold="none", report={"to": "none"})])
+    said = listen_children.start(Event("start", "claude", PARENT_SID,
+                                       {listeners.REQUEST_ENV: "p1"}))
+    assert said == (
+        'child helper: `moxi launcher child helper "<text>"` starts it, the text as its '
+        "prompt, and it sends you its report. It starts only when asked; each start "
+        "spends tokens.\n"
+        'child notes: `moxi launcher child notes "<text>"` starts it, the text as its '
+        "prompt. It starts only when asked; each start spends tokens.")
+
+
+def test_the_start_says_nothing_with_no_child_that_waits_to_be_asked(conn):
+    parent(conn, kids=[child("sub")])
+    assert listen_children.start(Event("start", "claude", PARENT_SID,
+                                       {listeners.REQUEST_ENV: "p1"})) is None
+    assert listen_children.start(Event("start", "claude", PARENT_SID, {})) is None
+
+
 def test_a_prompt_of_no_launch_fires_nothing(conn, started):
     assert listen_children.prompt(prompt(request_id="nope")) is None
     assert started["jobs"] == []

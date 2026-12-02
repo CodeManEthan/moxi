@@ -586,7 +586,9 @@ in its parent's session through turns' fork request, named for the child, a fres
 subagent when it starts fresh; where the harness offers no fork request it is refused
 at check. A subagent ends with its round, so it sets `lifetime = "until-report"`: a
 subagent child left at `with-parent`, the default, is refused `not-yet`. An agent may fire one of its session's children itself with
-`moxi launcher child NAME [TEXT]`, TEXT reaching its brief as the prompt.
+`moxi launcher child NAME [TEXT]`, TEXT reaching its brief as the prompt. A child with
+`trigger = "none"` starts only that way, so the session's start context names each one,
+a line apiece, with the command that starts it.
 
 On the session route, a fork child runs from its parent's session and a fresh child runs
 as a separate child launch. Neither takes the parent's children. A child that reports to its parent is first granted
@@ -2137,7 +2139,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, on Home's Sessions row | the brief is the opening prompt; no readiness, no pointer; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, on Home's Sessions row; a keep-warm launch kept warm while its agents work | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache on Home's Sessions row; the doctor row `keep-warm.timer` | neither row is offered; no session reads as kept warm |

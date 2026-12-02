@@ -28,7 +28,7 @@ RETIRED = {
     "subconscious.limit_s": "run_limit_s",
     "subconscious.max_tools": "run_limit_calls",
     "subconscious.max_rounds": "one checked report",
-    "subconscious.on_demand_per_prompt": "moxi launcher child subconscious",
+    "subconscious.on_demand_per_prompt": "TOPIC, and no cap counts its asks",
     "subconscious.fork_commands": "tool_limit_list",
 }
 

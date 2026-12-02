@@ -10,6 +10,8 @@
   anew. `launch_child` refuses one with no parent (`child-no-parent`). A subagent child
   ends with its round, so one left at `with-parent` is refused `not-yet`: it sets
   `lifetime = "until-report"`.
+- A session's start context names each child on for its launch with `trigger = "none"`,
+  a line apiece, with `moxi launcher child NAME "<text>"`, the command that starts it.
 - `fork.recall_fork` is removed: a launch that carries memory's old recall fork stamp is
   an ordinary launch to park, restore, crash discovery and exit. A caller's child
   launched with no parent counts as a child session there (`fork.child_launch` reads its

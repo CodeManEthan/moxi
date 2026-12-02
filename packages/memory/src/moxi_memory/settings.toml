@@ -114,7 +114,7 @@ retired = "removed: set run_limit_calls on the subconscious's child preset inste
 retired = "removed: a recall sends one checked report, so it runs no rounds"
 
 [subconscious.on_demand_per_prompt]
-retired = "removed: with the subconscious's child preset on, an agent asks a recall on a topic with moxi launcher child subconscious TOPIC"
+retired = "removed: with the subconscious's child preset on, an agent asks a recall on a topic with moxi launcher child subconscious TOPIC, and no cap counts its asks between prompts"
 
 [subconscious.fork_commands]
 retired = "removed: set tool_limit_list on the subconscious's child preset instead"

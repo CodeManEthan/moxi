@@ -679,7 +679,7 @@ A config that still sets a retired key is refused, with what to set instead:
 | `subconscious.trigger` | the `subconscious` child preset, turned on with `--child subconscious` or a `[seat.NAME.child.subconscious]` table |
 | `subconscious.limit_s`, `subconscious.max_tools` | the preset's `run_limit_s` and `run_limit_calls` |
 | `subconscious.max_rounds` | none: a recall sends one checked report |
-| `subconscious.on_demand_per_prompt` | `moxi launcher child subconscious TOPIC` ("The shipped child preset") |
+| `subconscious.on_demand_per_prompt` | `moxi launcher child subconscious TOPIC` ("The shipped child preset"), with no cap on asks between prompts |
 | `subconscious.fork_commands` | the preset's `tool_limit_list` |
 
 A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` applies to what is read
@@ -710,7 +710,8 @@ a backticked path, which turns checks.
 
 **A recall on a topic.** With the child on, an agent asks a recall on a topic of its
 own with `moxi launcher child subconscious "TOPIC"`; the brief takes TOPIC as its text.
-For recalls only when the agent asks, turn the child on with no trigger:
+No cap counts its asks between prompts. For recalls only when the agent asks, turn the
+child on with no trigger, and the session's start context names the command:
 
 ```toml
 [seat.NAME.child.subconscious]
