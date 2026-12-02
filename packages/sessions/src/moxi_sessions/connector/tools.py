@@ -22,6 +22,7 @@ from typing import Any
 from moxi import times
 
 from ..shape import HARNESSES
+from ..source import LIVE
 from .paths import cut_local, cut_paths, cut_to_last_segment
 from .redaction import OFF_TEXT, UNSCANNED, Gate, Off, Redactor
 
@@ -130,12 +131,13 @@ LIST_OUTPUT = {
             "properties": {
                 "session": {"type": "string"},
                 "harness": {"type": "string"},
+                "held_in": {"type": "string"},
                 "kind": {"type": "string", "enum": ["main", "program"]},
                 "started": _NULLABLE_STR, "changed": _NULLABLE_STR,
                 "changed_shown": _NULLABLE_STR,
                 "name": _NULLABLE_STR, "folder": _NULLABLE_STR,
             },
-            "required": ["session", "harness", "kind", "started", "changed",
+            "required": ["session", "harness", "held_in", "kind", "started", "changed",
                          "changed_shown", "name", "folder"],
         }},
         "unlisted": {"type": "array", "items": {
@@ -156,6 +158,9 @@ def render_list_sessions(value: Mapping[str, Any]) -> str:
     lines = [value["source"]]
     for n, row in enumerate(rows, 1):
         label = row["name"] or row["folder"] or "-"
+        held_in = row.get("held_in")
+        if held_in in ("cowork", "uploaded"):
+            label = f"{label} · {held_in}"
         changed = row["changed_shown"] or "(no time)"
         lines.append(f"{n}. {changed} {row['harness']} {row['kind']} {label} "
                      f"({row['session']})")
@@ -213,6 +218,7 @@ class Lister:
                       if isinstance(name, str) else None)
         return {
             "session": row["session"], "harness": row["harness"],
+            "held_in": row.get("held_in") or LIVE,
             "kind": "program" if row.get("by_program") is True else "main",
             "started": iso_time(row.get("started")),
             "changed": iso_time(row.get("changed")),

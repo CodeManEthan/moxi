@@ -104,3 +104,21 @@ read = "use"
 label = "A session counts as recent for"
 line = "After its last change; the list shows it in its first group."
 unit = "seconds"
+
+[cowork.enabled]
+type = "bool"
+default = false
+doc = "Read Claude Desktop's local Cowork sessions where Desktop keeps them."
+read = "use"
+label = "Claude Desktop Cowork sessions"
+line = "Read Claude Desktop's local Cowork sessions; off by default."
+common = true
+
+[cowork.desktop_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "Claude Desktop's data folders to look in; empty looks in the system's usual ones."
+read = "use"
+label = "Claude Desktop folders"
+line = "Folders holding Claude Desktop's local-agent-mode-sessions; empty looks in the system's usual ones."

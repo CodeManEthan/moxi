@@ -42,7 +42,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import antigravity, claude, codex, grok, muse
+from . import antigravity, claude, codex, cowork, grok, muse
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, UNKNOWN, Marker,
@@ -349,6 +349,10 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
             state: codex.State | None = None, loads: claude.SkillLoads | None = None):
     mapper = MAPPERS[source.harness]
     if mapper is claude.Mapper:
+        if cowork.is_audit_source(source):
+            return cowork.AuditMapper(session_id=source.session_id, agent_id=source.agent_id,
+                                      keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
+                                      kinds=wanted)
         return claude.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                              keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
                              kinds=wanted, loads=loads)
@@ -652,6 +656,65 @@ class _ClaudeBack:
             yield from self.run(segment, len(segment) if newest is None else newest)
 
 
+class _AuditBack:
+    """Cowork `audit.jsonl` lines, newest first, to records, newest first."""
+
+    def __init__(self, source: Source, wanted: frozenset[str] | None, *, keep_raw: bool,
+                 numbers: _LineNumbers):
+        self.source = source
+        self.wanted = wanted
+        self.keep_raw = keep_raw
+        self.numbers = numbers
+        self.seen: set[str] = set()
+        self.ended_newer = False
+
+    def _map(self, raw: bytes, at_line: int | None, offset: int, prompt: str | None,
+             *, unterminated: bool):
+        return cowork.audit_line_records(raw, position={"line": at_line, "offset": offset},
+                                         session_id=self.source.session_id,
+                                         agent_id=self.source.agent_id, prompt_id=prompt,
+                                         keep_raw=self.keep_raw, unterminated=unterminated)
+
+    def run(self, segment: list[tuple[bytes, bool, int]]) -> list[Record]:
+        lines = []
+        prompt = None
+        for raw, unterminated, offset in reversed(segment):
+            before = prompt
+            pending, recs, prompt = self._map(raw, None, offset, prompt,
+                                              unterminated=unterminated)
+            if pending is not None and _unnumbered(pending[4]):
+                pending, recs, prompt = self._map(raw, self.numbers.number(offset), offset,
+                                                  before, unterminated=unterminated)
+            lines.append((pending, recs))
+        out: list[Record] = []
+        for pending, recs in reversed(lines):
+            if pending is not None:
+                req_id = pending[4]
+                if req_id not in self.seen:
+                    self.seen.add(req_id)
+                    out.append(cowork.audit_build_request(pending, final=self.ended_newer))
+                self.ended_newer = True
+            out.extend(reversed(recs))
+        return out
+
+    def first(self, raw: bytes, *, unterminated: bool) -> tuple[Record, ...]:
+        pending, recs, _ = self._map(raw, 1, 0, None, unterminated=unterminated)
+        out = list(recs)
+        if pending is not None:
+            out.insert(0, cowork.audit_build_request(pending, final=True))
+        return tuple(out)
+
+    def records(self, lines: Iterator) -> Iterator[Record]:
+        segment: list = []
+        for item in lines:
+            segment.append(item)
+            if cowork.is_audit_turn_start(item[0], agent_id=self.source.agent_id) is not None:
+                yield from self.run(segment)
+                segment = []
+        if segment:
+            yield from self.run(segment)
+
+
 class _CodexBack:
     """Codex lines, newest first, to records, newest first, each run mapped forward from
     the state after line 1.
@@ -819,6 +882,13 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
             first = tuple(_filtered(line_one, wanted)) if reader.first is not None else None
         else:
             tail = tuple(_filtered(reversed(line_one), wanted))
+    elif cowork.is_audit_source(src):
+        audit_mapper = _AuditBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        mapper = audit_mapper
+        if read_head and reader.first is not None:
+            first = tuple(_filtered(audit_mapper.first(
+                reader.first, unterminated=first_open), wanted)) \
+                if reader.first.strip() else ()
     else:
         claude_mapper = _ClaudeBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
         mapper = claude_mapper
@@ -1059,7 +1129,8 @@ def records_since(source: Any, cursor: str | None = None, *,
     reads that line. The cursor carries what a load needs from the lines before it, so
     a read resumed from a cursor gives the loads a whole read gives. A Claude or Codex
     cursor written by a read that did not ask for loads holds none of that, so a read
-    asking for them from it starts over, with `reset` true.
+    asking for them from it starts over, with `reset` true. A Cowork `audit.jsonl` log
+    gives no loads, so its cursor is kept.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -1077,9 +1148,11 @@ def records_since(source: Any, cursor: str | None = None, *,
     if obj is not None and fields is None:
         reset = True
     if (fields is not None and src.harness == CLAUDE and wanted is not None
-            and "skill_load" in wanted and fields["loads"] is None):
+            and "skill_load" in wanted and fields["loads"] is None
+            and not cowork.is_audit_source(src)):
         # The cursor was read without loads, so it holds none of the state a load needs
-        # from the lines before it: the read starts over.
+        # from the lines before it: the read starts over. An audit log gives no loads, so
+        # its cursor never holds any and is kept.
         fields, reset = None, True
     if (fields is not None and src.harness == CODEX and wanted is not None
             and "skill_load" in wanted and not fields["state"].loads_tracked):
@@ -1312,6 +1385,13 @@ def last_turn_title(source: Any, *, limit: int = WINDOW_LIMIT) -> str | None:
     src, bound = unpack(source)
     if src.harness != CLAUDE:
         return typed_title(window(source, turns=1, limit=limit).records)
+    if cowork.is_audit_source(src):
+        try:
+            with open(src.path, "rb"):
+                pass
+        except OSError as exc:
+            raise _cannot(src, exc) from exc
+        return None
     try:
         reader = read_back(src.path, block=BLOCK, limit=limit, end=bound, offsets=True)
     except OSError as exc:

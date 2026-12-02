@@ -20,9 +20,11 @@ It reads from four roots, one per harness:
   follow Grok Build's own documentation. Grok's per-profile daemon stores under
   `<grok home>/daemon/run/<profile>` are not read.
 
-For Claude Code and Codex it can also read archive folders, older transcripts kept
-outside the harness's root (see [Archive folders](#archive-folders)), only for a caller
-that asks for them.
+For Claude Code and Codex it reads an ordered list of roots per harness (`roots()`), each
+with its kind (`held_in`): the live root, Claude Desktop's local Cowork folders when
+`cowork.enabled` is on (see [Cowork](#cowork)), and archive folders, older transcripts
+kept outside the harness's root (see [Archive folders](#archive-folders)), only for a
+caller that asks for them. A session held by an earlier root is read from that root only.
 
 It finds a session's records, asking each root in turn and saying for each whether it held
 the session, held none, could not be read, or was not asked because the id is not one; only
@@ -401,6 +403,43 @@ Four settings name a root when it is not the usual one: `claude.projects`,
 `codex.sessions`, `opencode.database` and `grok.sessions`. `moxi config sessions` shows
 them.
 
+## Cowork
+
+When `cowork.enabled` is true (default `false`; `moxi install sessions` asks), sessions
+also reads Claude Desktop's local Cowork sessions under each existing Desktop data
+folder's `local-agent-mode-sessions` directory:
+
+| system | Desktop data folders |
+|---|---|
+| Linux | `${XDG_CONFIG_HOME:-~/.config}/Claude`, `${XDG_CONFIG_HOME:-~/.config}/Claude-3p` |
+| macOS | `~/Library/Application Support/Claude`, `~/Library/Application Support/Claude-3p` |
+| Windows | `%APPDATA%\Claude`, `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, `%LOCALAPPDATA%\Claude-3p` |
+
+Only Linux was checked on a real machine; the macOS and Windows folders follow Claude
+Desktop's documented and reported paths. Set `cowork.desktop_dirs` to replace the table
+when Desktop lives elsewhere.
+
+Inside each `local_*` session folder (up to five levels below the Cowork root), sessions
+reads from the best source present: the Claude Code transcript under
+`local_*/.claude/projects/<project>/<id>.jsonl` where one exists (with its subagent and
+workflow files), else `local_*/audit.jsonl` (Claude Code's stream-json log, with its
+session id taken from its first `system/init` line within 1 MiB and inline subagents
+grouped by `parent_tool_use_id`). Where both exist for the same session id, the transcript
+shadows the audit log. Next to a transcript, an audit log lacks `parentUuid` chains (lines
+read in file order), per-line `cwd`, `gitBranch` and version (taken from `system/init`),
+Claude Code's own timestamps on assistant answers (using Desktop's `_audit_timestamp`),
+`custom-title` lines, attachment/queue lines, and separate subagent files under their own
+agent ids.
+
+**sessions never writes, locks or changes modes in a Desktop folder, and never opens
+`local_<id>.json` metadata, `.audit-key`, `uploads`, or `outputs`.** Cowork rows carry
+`held_in` `"cowork"`, carry no resume command, and omit VM folders that do not exist on
+this machine from folder lists. `moxi doctor sessions` reports each Cowork root in its
+`cowork` row (session counts from transcripts, from audit logs, and any unreadable parts),
+and `moxi sessions root` prints the same counts. Because Cowork runs no turns hooks,
+searching Cowork sessions in memory uses memory's catch-up timer
+(`moxi config set memory ingest.timer.enabled true`).
+
 ## Archive folders
 
 A harness deletes or moves old transcripts, so you may keep copies elsewhere: copied out
@@ -480,11 +519,17 @@ default or alternate into words (`cat ${x:- <transcript> }`), each of them is ju
 word. A script a command hands a shell is read the
 same way, in that shell's language: a `-c` argument (`bash -lc`, `bash --login -c`,
 `bash -co pipefail`), a heredoc or here-string fed to a shell, literal text `echo` or
-`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. The refusal points the
-agent to `moxi sessions read <session>`. The roots are each harness's root, the configured one included,
-and each archive folder. An archive folder is compared by its path as written, with a
-trailing `/`, `//`, `.` and `x/..` folded by the text alone, and is never resolved, so
-judging a call touches no archive folder.
+`cat` pipes into one, and `pwsh -Command` and `cmd /c` scripts. The refusal points the agent to `moxi sessions read <session>` (adding `--harness <harness>`
+for every harness other than `claude`). The roots are each harness's live root (the
+configured one included), any enabled Cowork roots, and each archive folder. An archive
+folder is compared by its path as written, with a trailing `/`, `//`, `.` and `x/..` folded
+by the text alone, and is never resolved, so judging a call touches no archive folder. In a
+Cowork root, judging is also text-only and opens no Desktop folder: `Read` refuses only a
+session folder's `.claude/projects` and `audit.jsonl` (letting metadata files, `outputs`,
+`uploads`, and `skills-plugin` pass), while `Grep`, `Glob`, and shell words also refuse
+folders that may hold one (the root, folders above a session folder within five segments, a
+session folder, and its `.claude`) while letting `outputs`, `uploads`, and `.claude`'s other
+folders pass.
 
 A simple command that runs this environment's own `moxi sessions` passes whatever paths it
 names. The command after it on the same line is judged on its own, so `moxi sessions root;
@@ -1093,11 +1138,14 @@ is interface 5 plus the archive folders: `corpus`, `find`'s `include_archives`,
 module that calls them loads sessions with `interface=6`. Interface 7 is interface 6
 plus who wrote a message and what it opens with: `writer`, `WRITERS`, `OPENING`,
 `opening`, `OUTPUT_WRAPPERS`, `opens_with_output` and `opens_with_tag`, and the local-path
-cut `cut_local`; a module that calls them loads sessions with `interface=7`. Interface 8
-is interface 7 plus Grok Build's `grok` mapper module and `testing.GrokSession`, and
-`SkillLoad` and `SKILL_LOAD_VERSION`; a module that uses any of them loads sessions with
-`interface=8`, and a module that stores loads uses the version to decide when it must read
-every source again. Every call of interface 7 behaves as it did.
+cut `cut_local`; a module that calls them loads sessions with `interface=7`. Interface 8 is
+interface 7 plus ordered harness roots (`roots()`, `HarnessRoot`, `LIVE`, `COWORK`,
+`CLOUD`, `UPLOADED`, `ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root,
+path)`, `held_in` on listings and rows, `find` and `sources` reading a root handed in
+by its kind, Grok Build's `grok` mapper module and `testing.GrokSession`, and
+`SkillLoad` and `SKILL_LOAD_VERSION`; a module that stores loads uses the version to
+decide when it must read every source again. A module that calls them loads sessions
+with `interface=8`. Every call of interface 7 behaves as it did.
 
 `writer(record)` names who a message or tool call's harness says wrote it, from the
 record's role, `injected`, `origin_kind` and flags, never its text: `person` (typed at

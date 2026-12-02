@@ -37,6 +37,7 @@ DEFAULTS = {
     "name.templates": {},
     "page.launch_wait_s": 600,
     "park.wait_s": 300,
+    "child.end_grace_s": 15,
     "records.keep_days": 90,
     "declare.rules": [],
     "declare.new_name": "note",
@@ -113,7 +114,7 @@ COMMON = ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Waits": ["ready.wait_s", "first.wait_s", "startup.wait_s",
-              "page.launch_wait_s", "park.wait_s"],
+              "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
                  "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
                  "relaunch.notice_retry_s", "wake_guard.enabled"],

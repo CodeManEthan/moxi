@@ -10,7 +10,10 @@ interface 6 is interface 5 plus the archive folders: `corpus`, `find`'s
 `archive_dirs`; interface 7 is interface 6 plus who wrote a message and what it opens
 with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_output`,
 `opens_with_tag`) and the local-path cut (`cut_local`); interface 8 is interface 7 plus
-Grok Build's reader (`grok`) and `testing.GrokSession`, and the `SkillLoad` record and
+the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
+`ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
+a row's `held_in`, `find` and `sources` reading a root handed in by its kind, Grok
+Build's reader (`grok`) and `testing.GrokSession`, and the `SkillLoad` record and
 `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
 source again. Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
@@ -39,7 +42,11 @@ Finding sessions:
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
-  each harness's root and where it came from.
+  each harness's live root and where it came from; `roots(harness, env)` and `HarnessRoot`
+  (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
+  `ARCHIVE`, `HELD_IN`); `cowork_dirs(env)`, each existing Cowork root when
+  `cowork.enabled` is true; `session_of(harness, root, path)`, the session a path under a
+  root belongs to (interface 8).
 
 Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
 
@@ -103,7 +110,7 @@ process has read; a caller in another process pays its own cold reads on its fir
 Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
-  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, and, in interface 8,
+  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`, and, in interface 8,
   `GrokSession`), and `archive_tests` and
   `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
@@ -172,10 +179,13 @@ _HOMES: dict[str, str] = {
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
     **dict.fromkeys(("Unreadable",), "errors"),
-    **dict.fromkeys(("Source", "Header", "root", "root_origin"), "source"),
+    **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
+                     "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
+                    "source"),
+    **dict.fromkeys(("cowork_dirs",), "cowork"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
-    **dict.fromkeys(("find", "sources", "corpus", "subagents", "Found", "Probe", "Hit", "Listing",
-                     "Listed", "SubagentListing", "Subagent"), "find"),
+    **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
+                     "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),

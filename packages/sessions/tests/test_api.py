@@ -150,7 +150,8 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "codex.archives", "opencode.database", "muse.sessions",
                                  "grok.sessions", "antigravity.sessions",
                                  "archives.answer_wait_s", "guard.transcript_read",
-                                 "guard.transcript_read_escapes", "list.recent_s"]
+                                 "guard.transcript_read_escapes", "list.recent_s",
+                                 "cowork.enabled", "cowork.desktop_dirs"]
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")

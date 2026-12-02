@@ -12,6 +12,8 @@ No line a builder writes is cut from a real record.
   `spawn_meta` for a spawned thread's line 1.
 * `OpenCodeDb`: an OpenCode database with the columns OpenCode writes, written in one
   transaction.
+* `CoworkAudit`: a Cowork `audit.jsonl` stream-json log written under a `local_*` session
+  folder.
 * `today_at`: a time for a record a test means to be today that stays on today's local
   date in the first minutes after midnight.
 * `archive_tests` and `forget_archive_answers`: how sessions tests archive folders, held
@@ -21,6 +23,7 @@ No line a builder writes is cut from a real record.
 
 from .claude import ClaudeRequest, ClaudeTranscript, usage
 from .codex import CodexRollout, rate_limits, spawn_meta, token_usage, write_imports
+from .cowork import CoworkAudit
 from .grok import GrokSession, grok_usage
 from .archives import NEVER_ANSWERS, archive_tests, forget_archive_answers
 from .opencode import OpenCodeDb
@@ -29,5 +32,5 @@ from .today import today_at
 __all__ = ["ClaudeTranscript", "ClaudeRequest", "usage"]
 __all__ += ["CodexRollout", "token_usage", "rate_limits", "write_imports", "spawn_meta"]
 __all__ += ["GrokSession", "grok_usage"]
-__all__ += ["OpenCodeDb", "today_at"]
+__all__ += ["CoworkAudit", "OpenCodeDb", "today_at"]
 __all__ += ["archive_tests", "forget_archive_answers", "NEVER_ANSWERS"]

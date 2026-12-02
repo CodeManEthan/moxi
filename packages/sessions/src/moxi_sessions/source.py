@@ -206,7 +206,12 @@ def sidecar_labels(path: str | Path) -> dict[str, Any]:
 def claude_header(source: Source, handle: BinaryIO, end: int) -> Header:
     """A Claude transcript's header from its head: the first `cwd`, `version`,
     `entrypoint` and `sessionId` the first lines write, the first time one of them is
-    stamped with, and a subagent's sidecar."""
+    stamped with, and a subagent's sidecar. For a Cowork `audit.jsonl`, reads its
+    `system/init` header instead."""
+    from . import cowork
+
+    if cowork.is_audit_source(source):
+        return cowork.audit_header(source, handle, end)
     found: dict[str, Any] = {}
     for entry in _head_entries(handle, end):
         for key in ("cwd", "version", "entrypoint", "sessionId"):
@@ -573,9 +578,100 @@ def root_origin(harness: str) -> RootOrigin:
                       "~/.local/share/opencode/opencode.db (XDG_DATA_HOME is unset)")
 
 
+#: Each root kind (`held_in`): where sessions holds a harness's sessions.
+LIVE = "live"
+COWORK = "cowork"
+CLOUD = "cloud"
+UPLOADED = "uploaded"
+ARCHIVE = "archive"
+HELD_IN = (LIVE, COWORK, CLOUD, UPLOADED, ARCHIVE)
+
+
+@dataclass(frozen=True)
+class HarnessRoot:
+    """One root sessions reads a harness's sessions from, and its kind (`held_in`)."""
+
+    path: Path
+    held_in: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"root": str(self.path), "held_in": self.held_in}
+
+
+def _norm_path(path: str | os.PathLike) -> str:
+    return os.path.normpath(os.fspath(path))
+
+
+def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
+              existing_cowork_only: bool = True) -> tuple[HarnessRoot, ...]:
+    from . import archives, cowork
+
+    if harness not in HARNESSES:
+        raise ValueError(f"{harness!r} is not a harness sessions reads")
+    ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
+    seen: set[str] = {_norm_path(ordered[0].path)}
+    if harness == CLAUDE:
+        cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
+                        else cowork.cowork_candidate_dirs(env))
+        for cowork_root in cowork_roots:
+            key = _norm_path(cowork_root)
+            if key not in seen:
+                seen.add(key)
+                ordered.append(HarnessRoot(cowork_root, COWORK))
+    for archive_dir in archives.archive_dirs(harness):
+        key = _norm_path(archive_dir)
+        if key not in seen:
+            seen.add(key)
+            ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
+    return tuple(ordered)
+
+
+def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
+    """Every root sessions reads `harness` from, in shadowing order, testing nothing:
+
+    * `claude`: live root; each existing Cowork root when `cowork.enabled` is true; each
+      archive folder.
+    * `codex`: live root; each archive folder.
+    * `opencode`: live database.
+
+    Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
+    sessions' config cannot be read.
+    """
+    return _roots_of(harness, env, existing_cowork_only=True)
+
+
+def root_kind(harness: str, path: str | os.PathLike,
+              env: Mapping[str, str] | None = None) -> str:
+    """The `held_in` kind of `path` for `harness`: the matching entry's kind when `path`
+    is one of `roots(harness)`, by its text or as the real path of a root that is not an
+    archive folder, else `live` (a plain harness root). `path` itself is compared by its
+    text alone, never resolved, so comparing touches neither it nor an archive folder."""
+    from moxi.config import ConfigError
+
+    try:
+        known = roots(harness, env)
+    except ConfigError:
+        return LIVE
+    wanted = _norm_path(path)
+    for item in known:
+        if _norm_path(item.path) == wanted:
+            return item.held_in
+    for item in known:
+        if item.held_in == ARCHIVE:
+            continue
+        try:
+            if os.path.realpath(item.path) == wanted:
+                return item.held_in
+        except OSError:
+            continue
+    return LIVE
+
+
 __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_labels",
            "file_header", "claude_header", "claude_head_name", "claude_named_head",
            "codex_header", "codex_head", "opencode_header",
            "codex_root", "opencode_root", "muse_root", "grok_root", "antigravity_root",
            "grok_header", "simple_header", "root",
-           "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS"]
+           "root_origin", "RootOrigin", "ROOT_KEYS", "FILE_HEADERS",
+           "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
+           "HarnessRoot", "roots", "root_kind"]

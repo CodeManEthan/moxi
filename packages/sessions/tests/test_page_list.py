@@ -189,7 +189,7 @@ def every_leaf() -> dict[str, str | None]:
 
 #: Within one row: the string leaves that are an id, a word of a fixed set or a model's
 #: name, and so carry no mark; the ones a person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "model", "activity.who", "project"}
+ROW_PLAIN = {"harness", "session", "held_in", "model", "activity.who", "project"}
 ROW_REDACT = {"name", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.

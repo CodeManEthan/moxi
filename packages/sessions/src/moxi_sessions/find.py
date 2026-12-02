@@ -48,17 +48,19 @@ from __future__ import annotations
 
 import os
 import re
+import stat as stat_mod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import archives, claude, codex
+from . import archives, claude, codex, cowork
 from .errors import Unreadable
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, HARNESSES, MUSE, OPENCODE,
                     UNKNOWN)
-from .source import (WORKFLOW_DIR, Header, Source, claude_header, codex_head,
-                     codex_header, grok_header, opencode_header, root as default_root,
+from .source import (ARCHIVE, COWORK, LIVE, WORKFLOW_DIR, HarnessRoot, Header, Source,
+                     claude_header, codex_head, codex_header, grok_header, opencode_header,
+                     root as default_root, root_kind, roots as harness_roots,
                      sessions_root_of, sidecar_labels, simple_header, unpack)
 
 HIT = claude.HIT
@@ -81,14 +83,21 @@ NONE = "none"
 UNSUPPORTED = "unsupported"
 
 
-def _roots(harness: str, root: Any) -> list[Path]:
-    """The roots to ask, in order: `root` as given (one path or several), else the
-    harness's own."""
+def _roots(harness: str, root: Any) -> list[HarnessRoot]:
+    """The non-archive roots to ask, in order: `root` as given (one path or several,
+    each read by its kind in `roots(harness)` when it matches one, else `live`), or every
+    non-archive root of `harness`."""
     if root is None:
-        return [default_root(harness)]
-    if isinstance(root, (str, os.PathLike)):
-        return [Path(root)]
-    return [Path(item) for item in root]
+        return [hr for hr in harness_roots(harness) if hr.held_in != ARCHIVE]
+    items = [root] if isinstance(root, (str, os.PathLike, HarnessRoot)) else list(root)
+    out: list[HarnessRoot] = []
+    for item in items:
+        if isinstance(item, HarnessRoot):
+            out.append(item)
+        else:
+            path = Path(item)
+            out.append(HarnessRoot(path, root_kind(harness, path)))
+    return out
 
 
 def _harness(harness: str) -> str:
@@ -115,18 +124,20 @@ class Hit:
 @dataclass(frozen=True)
 class Probe:
     """One root, asked once for one session, and what asking said. `outcome` is `hit`,
-    `miss`, `unreadable: <why>` or `refused: <why>`; `hits` holds what a hit found."""
+    `miss`, `unreadable: <why>` or `refused: <why>`; `hits` holds what a hit found;
+    `held_in` is the root's kind."""
 
     root: str
     outcome: str
     hits: tuple[Hit, ...] = ()
+    held_in: str = LIVE
 
     @property
     def hit(self) -> bool:
         return self.outcome == HIT
 
     def as_dict(self) -> dict[str, Any]:
-        return {"root": self.root, "outcome": self.outcome,
+        return {"root": self.root, "outcome": self.outcome, "held_in": self.held_in,
                 "hits": [hit.as_dict() for hit in self.hits]}
 
 
@@ -149,6 +160,13 @@ class Found:
         return ()
 
     @property
+    def held_in(self) -> str | None:
+        for probe in self.probes:
+            if probe.hit:
+                return probe.held_in
+        return None
+
+    @property
     def found(self) -> bool:
         return bool(self.hits)
 
@@ -159,7 +177,7 @@ class Found:
 
     def as_dict(self) -> dict[str, Any]:
         return {"harness": self.harness, "session_id": self.session_id,
-                "found": self.found, "unknown": self.unknown,
+                "found": self.found, "unknown": self.unknown, "held_in": self.held_in,
                 "hits": [hit.as_dict() for hit in self.hits],
                 "probes": [probe.as_dict() for probe in self.probes]}
 
@@ -170,106 +188,148 @@ def _refused(session_id: Any) -> str | None:
     return None
 
 
-def _probe_claude(root: Path, session_id: str) -> Probe:
+def _probe_claude(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     probe = claude.probe_root(root, session_id)
     if not probe.hit:
-        return Probe(probe.root, probe.outcome)
-    return Probe(probe.root, HIT, (Hit(Source(CLAUDE, probe.path, session_id)),))
+        return Probe(probe.root, probe.outcome, held_in=held_in)
+    return Probe(probe.root, HIT, (Hit(Source(CLAUDE, probe.path, session_id)),),
+                 held_in=held_in)
 
 
-def _probe_codex(root: Path, thread_id: str) -> Probe:
+def _probe_cowork(root: Path, session_id: str) -> Probe:
+    why = _root_unlistable(root, "Cowork root")
+    if why is not None:
+        return Probe(str(root), f"{UNREADABLE}: {why}", held_in=COWORK)
+
+    def scan(target_dir: Path, *, listed: bool = False) -> list[os.DirEntry]:
+        try:
+            with os.scandir(target_dir) as it:
+                return sorted(it, key=lambda e: e.name)
+        except OSError:
+            return []
+
+    local_dirs = list(cowork.iter_local_dirs(root, scan))
+    # First probe every local_*/.claude/projects: a transcript shadows an audit log.
+    for local_dir in local_dirs:
+        projects_dir = local_dir / ".claude" / "projects"
+        if projects_dir.is_dir():
+            probe = claude.probe_root(projects_dir, session_id)
+            if probe.hit and probe.path is not None:
+                return Probe(str(root), HIT, (Hit(Source(CLAUDE, probe.path, session_id)),),
+                             held_in=COWORK)
+    # Only when no transcript holds the session, check each local_*/audit.jsonl by head.
+    for local_dir in local_dirs:
+        audit_path = local_dir / cowork.AUDIT_NAME
+        if audit_path.is_file():
+            sid, _why = cowork.audit_session_id(audit_path)
+            if sid == session_id:
+                return Probe(str(root), HIT, (Hit(Source(CLAUDE, str(audit_path), session_id)),),
+                             held_in=COWORK)
+    return Probe(str(root), MISS, held_in=COWORK)
+
+
+def _probe_codex(root: Path, thread_id: str, *, held_in: str = LIVE) -> Probe:
     try:
         # Codex writes thread ids in lower case, in names and lines alike.
         paths = codex.find_rollout(root, thread_id.lower())
     except OSError as exc:
-        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}")
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
     if not paths:
-        return Probe(str(root), MISS)
+        return Probe(str(root), MISS, held_in=held_in)
     hits = []
     for path in paths:
         match = codex.NAME_RE.match(path.name)
         hits.append(Hit(Source(CODEX, str(path), match.group("thread")),
                         compressed=match.group("zst") is not None))
-    return Probe(str(root), HIT, tuple(hits))
+    return Probe(str(root), HIT, tuple(hits), held_in=held_in)
 
 
-def _probe_opencode(database: Path, session_id: str) -> Probe:
+def _probe_opencode(database: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     from .opencode import MissingSession, Snapshot
 
     try:
         with Snapshot(database) as snap:
             row = snap.session(session_id)
     except MissingSession:
-        return Probe(str(database), MISS)
+        return Probe(str(database), MISS, held_in=held_in)
     except Unreadable as exc:
-        return Probe(str(database), f"{UNREADABLE}: {exc.reason}")
+        return Probe(str(database), f"{UNREADABLE}: {exc.reason}", held_in=held_in)
     agent_id = row.id if row.parent_id is not None else None
     return Probe(str(database), HIT,
-                 (Hit(Source(OPENCODE, str(database), row.id, agent_id)),))
+                 (Hit(Source(OPENCODE, str(database), row.id, agent_id)),),
+                 held_in=held_in)
 
 
-def _probe_grok(root: Path, session_id: str) -> Probe:
+def _probe_grok(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     try:
         paths = sorted(path for group in root.iterdir() if group.is_dir()
                        if (path := group / session_id / "updates.jsonl").is_file())
     except OSError as exc:
-        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}")
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
     if not paths:
-        return Probe(str(root), MISS)
+        return Probe(str(root), MISS, held_in=held_in)
     return Probe(str(root), HIT, tuple(Hit(Source(GROK, str(path), session_id))
-                                       for path in paths))
+                                       for path in paths), held_in=held_in)
 
 
-def _probe_muse(root: Path, session_id: str) -> Probe:
+def _probe_muse(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     try:
         paths = sorted(path for path in root.glob(f"*/*/*/{session_id}/session.jsonl")
                        if path.is_file())
     except OSError as exc:
-        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}")
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
     hits = tuple(Hit(Source(MUSE, str(path), session_id)) for path in paths)
-    return Probe(str(root), HIT if hits else MISS, hits)
+    return Probe(str(root), HIT if hits else MISS, hits, held_in=held_in)
 
 
-def _probe_antigravity(root: Path, session_id: str) -> Probe:
+def _probe_antigravity(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
     path = root / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl"
     try:
         found = path.is_file()
     except OSError as exc:
-        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}")
+        return Probe(str(root), f"{UNREADABLE}: {exc.strerror or exc}", held_in=held_in)
     hits = (Hit(Source(ANTIGRAVITY, str(path), session_id)),) if found else ()
-    return Probe(str(root), HIT if found else MISS, hits)
+    return Probe(str(root), HIT if found else MISS, hits, held_in=held_in)
 
 
 _PROBES = {CLAUDE: _probe_claude, CODEX: _probe_codex, OPENCODE: _probe_opencode,
            MUSE: _probe_muse, GROK: _probe_grok, ANTIGRAVITY: _probe_antigravity}
 
+
+def _probe_one(harness: str, target: HarnessRoot, session_id: str) -> Probe:
+    if harness == CLAUDE and target.held_in == COWORK:
+        return _probe_cowork(target.path, session_id)
+    return _PROBES[harness](target.path, session_id, held_in=target.held_in)
+
+
 def find(harness: str, session_id: str, *, root: Any = None,
          include_archives: bool = False) -> Found:
     """Where `harness` keeps `session_id`'s records.
 
-    `root` is one root or several, asked in order until one holds the session: Claude
-    Code projects roots, Codex sessions roots, or OpenCode databases. None asks the
-    harness's configured or default root (`source.root`), and raises
-    `moxi.config.ConfigError` when the config file cannot be read. Never raises for what a
-    root holds or whether it can be read: each is a probe's outcome.
+    `root` is one root or several, asked in order until one holds the session; a path
+    that matches one of `roots(harness)` is read by that root's kind, and any other path
+    as a plain harness root. None asks every non-archive root of `harness` (`roots()`),
+    raising `moxi.config.ConfigError` when the config file cannot be read. Never raises
+    for what a root holds or whether it can be read: each is a probe's outcome.
 
-    `include_archives` (with no `root`) asks the harness's archive folders after the live
-    root, in config order, when the live root doesn't hold the session. Those folders are
-    tested together first (`archives.archive_answers`), one wait at most; a folder that doesn't
-    answer is probed as `unreadable: <why>`, and the search goes on to the next. Without
-    it no archive folder is asked and no test starts. Raises ValueError when `root` is
-    given too.
+    `include_archives` (with no `root`) asks the harness's archive folders after the
+    non-archive roots, in config order, when none of them holds the session. Those
+    folders are tested together first (`archives.archive_answers`), one wait at most; a
+    folder that doesn't answer is probed as `unreadable: <why>`, and the search goes on
+    to the next. Without it no archive folder is asked and no test starts. Raises
+    ValueError when `root` is given too.
     """
     _harness(harness)
     if include_archives and root is not None:
         raise ValueError("find takes a root or include_archives, not both")
-    roots = _roots(harness, root)
+    targets = _roots(harness, root)
     why = _refused(session_id)
     if why is not None:
-        return Found(harness, str(session_id), tuple(Probe(str(r), why) for r in roots))
+        return Found(harness, str(session_id),
+                     tuple(Probe(str(hr.path), why, held_in=hr.held_in) for hr in targets))
     probes = []
-    for each in roots:
-        probe = _PROBES[harness](each, session_id)
+    for target in targets:
+        probe = _probe_one(harness, target, session_id)
         probes.append(probe)
         if probe.hit:
             return Found(harness, session_id, tuple(probes))
@@ -279,9 +339,10 @@ def find(harness: str, session_id: str, *, root: Any = None,
         for archive_dir in asked_dirs:
             answer = said[archive_dir]
             if not answer.ok:
-                probes.append(Probe(archive_dir, f"{UNREADABLE}: {answer.reason}"))
+                probes.append(Probe(archive_dir, f"{UNREADABLE}: {answer.reason}",
+                                    held_in=ARCHIVE))
                 continue
-            probe = _PROBES[harness](Path(archive_dir), session_id)
+            probe = _probe_one(harness, HarnessRoot(Path(archive_dir), ARCHIVE), session_id)
             probes.append(probe)
             if probe.hit:
                 break
@@ -345,6 +406,13 @@ class Listing:
     absent: bool = False
     empty: bool = False
     shadowed: int = 0
+    held_in: str = LIVE
+
+    def __post_init__(self) -> None:
+        if self.is_archive and self.held_in == LIVE:
+            object.__setattr__(self, "held_in", ARCHIVE)
+        else:
+            object.__setattr__(self, "is_archive", self.held_in == ARCHIVE)
 
     def __iter__(self) -> Iterator[Listed]:
         return iter(self.entries)
@@ -386,6 +454,7 @@ class _Walk:
         self.gone_is_error = gone_is_error
         self.shadow = shadow
         self.held: set[str] = set()
+        self.shadowed_ids: set[str] = set()
         self.shadowed = 0
 
     def rel(self, path: str | Path) -> str:
@@ -416,6 +485,7 @@ class _Walk:
         if session_id is not None:
             if session_id in self.shadow:
                 self.shadowed += 1
+                self.shadowed_ids.add(session_id)
                 return None
             self.held.add(session_id)
         try:
@@ -665,40 +735,112 @@ SOURCE_READERS = {CLAUDE: _claude_sources, CODEX: _codex_sources,
                   GROK: _grok_sources, ANTIGRAVITY: _antigravity_sources}
 
 
+def _cowork_sources(root: Path, walk: _Walk, *, heads: bool) -> list[Listed]:
+    """Every session source under a Cowork root: first each `local_*/.claude/projects`
+    transcript (with its subagents), then each `local_*/audit.jsonl` whose session has no
+    transcript in this root (with its inline subagents by `parent_tool_use_id`)."""
+    out: list[Listed] = []
+    local_dirs = list(cowork.iter_local_dirs(root, walk.entries))
+    for local_dir in local_dirs:
+        projects_dir = local_dir / ".claude" / "projects"
+        try:
+            with os.scandir(projects_dir):
+                pass
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(projects_dir), exc.strerror or str(exc)))
+            continue
+        out.extend(_claude_sources(projects_dir, walk, heads=heads))
+    transcript_sessions = set(walk.held) | set(walk.shadowed_ids)
+    for local_dir in local_dirs:
+        audit_path = local_dir / cowork.AUDIT_NAME
+        try:
+            st = os.stat(audit_path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(audit_path), exc.strerror or str(exc)))
+            continue
+        if not stat_mod.S_ISREG(st.st_mode):
+            continue
+        sid, why = cowork.audit_session_id(audit_path)
+        if sid is None:
+            walk.unreadable.append((walk.rel(audit_path), why or "unreadable audit log"))
+            continue
+        if sid in transcript_sessions or sid in walk.held:
+            continue
+        if sid in walk.shadow:
+            walk.shadowed += 1
+            walk.shadowed_ids.add(sid)
+            continue
+        walk.held.add(sid)
+        if walk.since_ns is not None and st.st_mtime_ns < walk.since_ns:
+            continue
+        main_src = Source(CLAUDE, str(audit_path), sid)
+        main_hdr = walk.header(main_src, st.st_size, cowork.audit_header) if heads else None
+        out.append(_listed(main_src, "main", walk, st, header=main_hdr))
+        try:
+            agent_ids = cowork.audit_subagent_ids(audit_path, end=st.st_size)
+        except OSError as exc:
+            walk.unreadable.append((walk.rel(audit_path), exc.strerror or str(exc)))
+            continue
+        for aid in agent_ids:
+            sub_src = Source(CLAUDE, str(audit_path), sid, aid)
+            sub_hdr = walk.header(sub_src, st.st_size, cowork.audit_header) if heads else None
+            out.append(_listed(sub_src, "subagent", walk, st, header=sub_hdr))
+    return out
+
+
 def sources(harness: str, *, root: str | Path | None = None,
             modified_since: float | None = None, heads: bool = True) -> Listing:
     """Every source of `harness` under one root.
 
     * Claude Code: each main transcript (`<project>/<session>.jsonl`), each subagent file
       (`<project>/<session>/subagents/agent-<id>.jsonl`) and each workflow agent's file
-      (`.../subagents/workflows/wf_<id>/agent-<id>.jsonl`), by path.
+      (`.../subagents/workflows/wf_<id>/agent-<id>.jsonl`), by path. For a Cowork root,
+      each `local_*/.claude/projects` transcript and each transcript-less session's
+      `local_*/audit.jsonl` with its inline subagents.
     * Codex: each rollout (`<root>/YYYY/MM/DD/rollout-...jsonl`, compressed ones
       included and marked), by path, with the imports file read once for the listing.
     * OpenCode: one source per session row in the database, child sessions included,
       oldest change first.
 
-    `root` is the projects root, sessions root or database; None takes the harness's
-    configured or default one (raising `moxi.config.ConfigError` when the config file
-    cannot be read). `modified_since` (epoch seconds) keeps only sources modified at or
-    after it: a file by its mtime, an OpenCode session by its `time_updated`.
+    `root` is the projects root, Cowork root, sessions root or database; a path matching
+    one of `roots(harness)` is read by that root's kind, and any other path as a plain
+    harness root. None takes the harness's configured or default live root (raising
+    `moxi.config.ConfigError` when the config file cannot be read). `modified_since`
+    (epoch seconds) keeps only sources modified at or after it: a file by its mtime, an
+    OpenCode session by its `time_updated`.
 
     `heads` reads each file's `Header` from its head, up to the size listed: one open per
     file. Without it a file costs one stat and the listing reads no file. An OpenCode
     session's header comes from its row either way.
     """
     _harness(harness)
-    path = Path(root) if root is not None else default_root(harness)
+    if root is not None:
+        path = Path(root)
+        held_in = root_kind(harness, path)
+    else:
+        path = default_root(harness)
+        held_in = LIVE
     reader = SOURCE_READERS[harness]
     if reader is _opencode_sources:
-        return _opencode_sources(path, modified_since)
-    what = "projects root" if harness == CLAUDE else "sessions root"
+        listing = _opencode_sources(path, modified_since)
+        if held_in == LIVE:
+            return listing
+        return Listing(listing.harness, listing.root, listing.ok, reason=listing.reason,
+                       entries=listing.entries, held_in=held_in)
+    what = ("Cowork root" if held_in == COWORK else
+            "projects root" if harness == CLAUDE else "sessions root")
     why = _root_unlistable(path, what)
     if why is not None:
-        return Listing(harness, str(path), ok=False, reason=why)
+        return Listing(harness, str(path), ok=False, reason=why, held_in=held_in)
     walk = _Walk(path, modified_since)
     imports = None
     if reader is _claude_sources:
-        entries = _claude_sources(path, walk, heads=heads)
+        entries = (_cowork_sources(path, walk, heads=heads) if held_in == COWORK
+                   else _claude_sources(path, walk, heads=heads))
     elif reader is _codex_sources:
         imports = codex.read_imports(codex.imports_path(path))
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
@@ -706,18 +848,18 @@ def sources(harness: str, *, root: str | Path | None = None,
         entries = reader(path, walk, heads=heads)
     else:  # held by the table walk test
         raise ValueError(f"{harness!r} is not a harness sessions reads")
-    entries.sort(key=lambda e: e.rel_path)
+    entries.sort(key=lambda e: (e.rel_path, e.source.agent_id or ""))
     return Listing(harness, str(path), ok=True, entries=tuple(entries),
-                   unreadable=tuple(walk.unreadable), imports=imports)
+                   unreadable=tuple(walk.unreadable), imports=imports, held_in=held_in)
 
 
 # --- corpus -------------------------------------------------------------------------------
 
-def _since_of(since: Any, archive_dir: str) -> float | None:
+def _since_of(since: Any, root_dir: str) -> float | None:
     if not since:
         return None
     for key, value in since.items():
-        if str(key) == archive_dir and value is not None:
+        if str(key) == root_dir and value is not None:
             return float(value)
     return None
 
@@ -741,88 +883,98 @@ def _top(path: Path) -> tuple[bool | None, str | None]:
 
 
 def _list_dir(harness: str, path: Path, *, since: float | None, heads: bool,
-                 imports: Any, shadow: frozenset[str], is_archive: bool) -> tuple[Listing, set[str]]:
+              imports: Any, shadow: frozenset[str],
+              held_in: str) -> tuple[Listing, set[str]]:
     """One folder of a corpus, listed in this process, and the sessions it holds."""
-    what = ("archive folder" if is_archive else
+    what = ("archive folder" if held_in == ARCHIVE else
+            "Cowork root" if held_in == COWORK else
             "projects root" if harness == CLAUDE else "sessions root")
     empty, why = _top(path)
     if why is not None:
         return Listing(harness, str(path), ok=False, reason=f"{what} {why}",
-                       is_archive=is_archive), set()
+                       held_in=held_in), set()
     if empty is None:
         return Listing(harness, str(path), ok=False, reason=f"{what} does not exist",
-                       is_archive=is_archive, absent=True), set()
+                       held_in=held_in, absent=True), set()
     walk = _Walk(path, since, gone_is_error=True, shadow=shadow)
     if harness == CLAUDE:
-        entries = _claude_sources(path, walk, heads=heads)
+        entries = (_cowork_sources(path, walk, heads=heads) if held_in == COWORK
+                   else _claude_sources(path, walk, heads=heads))
     elif harness == CODEX:
         entries = _codex_sources(path, walk, heads=heads, imports=imports)
     elif harness in (MUSE, GROK, ANTIGRAVITY):
         entries = SOURCE_READERS[harness](path, walk, heads=heads)
     else:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
-    entries.sort(key=lambda e: e.rel_path)
+    entries.sort(key=lambda e: (e.rel_path, e.source.agent_id or ""))
     return Listing(harness, str(path), ok=True, entries=tuple(entries),
                    unreadable=tuple(walk.unreadable), imports=imports,
-                   is_archive=is_archive, empty=empty, shadowed=walk.shadowed), walk.held
+                   held_in=held_in, empty=empty, shadowed=walk.shadowed), walk.held
 
 
 def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[Listing, ...]:
-    """Every folder of `harness`: its live root, then its archive folders in the order
-    sessions' config names them, one `Listing` each.
+    """Every root of `harness` in `roots(harness)` order, one `Listing` each (each with
+    its `held_in`).
 
-    * A later folder's listing leaves out every source whose session id an earlier folder
+    * A later root's listing leaves out every source whose session id an earlier root
       holds, whatever that source's time, and counts them in its `shadowed`; such a
-      session is read from the earlier folder only.
-    * `since` maps a folder (its path as the listing names it, `Listing.root`) to the epoch
-      seconds of its last walk: that folder lists only sources modified at or after it. A
-      folder it doesn't name is listed whole. `heads` is as `sources` takes it.
-    * The archive folders are tested together first (`archives.archive_answers`), at most one
-      `archives.answer_wait_s` however many don't answer. One that doesn't answer is `ok=False`
-      with the reason, never an empty listing. The live root is not tested.
+      session is read from the earlier root only.
+    * `since` maps a root (its path as the listing names it, `Listing.root`) to the epoch
+      seconds of its last walk: that root lists only sources modified at or after it. A
+      root it doesn't name is listed whole. `heads` is as `sources` takes it.
+    * The archive folders are tested together first (`archives.archive_answers`), at most
+      one `archives.answer_wait_s` however many don't answer. One that doesn't answer is
+      `ok=False` with the reason, never an empty listing. Non-archive roots are local and
+      never tested.
     * A live root that does not exist is `absent` (`ok=False`), holds nothing, and the
-      archive folders are listed. A live root that exists and can't be listed lists none
-      of the archive folders (each `ok=False`), since which of their sessions it holds is
-      not known.
+      later roots are listed. A live root that exists and can't be listed lists none of
+      the later roots (each `ok=False`), since which of their sessions it holds is not
+      known.
     * A listing records in `unreadable`, at any depth, a directory it can't list, a file
-      it can't stat or open, and an entry it listed and then found gone. `empty` marks a
-      folder whose top level holds no entry at all.
+      it can't stat or open, an audit log with no `system/init` in its first 1 MiB, and an
+      entry it listed and then found gone. `empty` marks a folder whose top level holds no
+      entry at all.
     * Every Codex folder is read with the live root's imports file, Codex's own record of
       the threads it imported.
-    * OpenCode has no archive folders: its one listing is `sources("opencode")`'s.
+    * OpenCode has its live database (`sources("opencode")`'s).
 
     Raises `moxi.config.ConfigError` when sessions' config cannot be read. Writes nothing
     in any folder.
     """
     _harness(harness)
-    live = default_root(harness)
+    all_roots = harness_roots(harness)
+    live = all_roots[0].path
     if harness == OPENCODE:
         return (_opencode_sources(live, _since_of(since, str(live))),)
-    asked_dirs = archives.archive_dirs(harness)
+    later = all_roots[1:]
     imports = codex.read_imports(codex.imports_path(live)) if harness == CODEX else None
     first, held = _list_dir(harness, live, since=_since_of(since, str(live)),
-                               heads=heads, imports=imports, shadow=frozenset(),
-                               is_archive=False)
+                            heads=heads, imports=imports, shadow=frozenset(),
+                            held_in=LIVE)
     out = [first]
     if not first.ok and not first.absent:
         why = (f"not asked: the live root {live} could not be listed, so which of this "
                "folder's sessions it holds is not known")
-        out.extend(Listing(harness, archive_dir, ok=False, reason=why, is_archive=True)
-                   for archive_dir in asked_dirs)
+        out.extend(Listing(harness, str(hr.path), ok=False, reason=why,
+                           held_in=hr.held_in)
+                   for hr in later)
         return tuple(out)
-    said = archives.archive_answers(asked_dirs) if asked_dirs else {}
+    archive_paths = [str(hr.path) for hr in later if hr.held_in == ARCHIVE]
+    said = archives.archive_answers(archive_paths) if archive_paths else {}
     shadow = set(held)
-    for archive_dir in asked_dirs:
-        answer = said[archive_dir]
-        if not answer.ok:
-            out.append(Listing(harness, archive_dir, ok=False,
-                               reason=f"archive folder offline: {answer.reason}",
-                               is_archive=True))
-            continue
-        listing, held = _list_dir(harness, Path(archive_dir),
-                                     since=_since_of(since, archive_dir), heads=heads,
-                                     imports=imports, shadow=frozenset(shadow),
-                                     is_archive=True)
+    for hr in later:
+        root_str = str(hr.path)
+        if hr.held_in == ARCHIVE:
+            answer = said[root_str]
+            if not answer.ok:
+                out.append(Listing(harness, root_str, ok=False,
+                                   reason=f"archive folder offline: {answer.reason}",
+                                   held_in=ARCHIVE))
+                continue
+        listing, held = _list_dir(harness, hr.path,
+                                  since=_since_of(since, root_str), heads=heads,
+                                  imports=imports, shadow=frozenset(shadow),
+                                  held_in=hr.held_in)
         out.append(listing)
         shadow |= held
     return tuple(out)
@@ -909,7 +1061,30 @@ class SubagentListing:
         return out
 
 
-def _claude_subagents(source: Source) -> SubagentListing:
+def _audit_subagents(source: Source, bound: int | None) -> SubagentListing:
+    if source.agent_id is not None:
+        return SubagentListing(source, NONE)
+    try:
+        st = os.stat(source.path)
+        agent_ids = cowork.audit_subagent_ids(source.path,
+                                              end=st.st_size if bound is None else min(st.st_size, bound))
+    except OSError as exc:
+        return SubagentListing(source, UNREADABLE,
+                               f"the audit log cannot be read: {exc.strerror or exc}")
+    if not agent_ids:
+        return SubagentListing(source, NONE)
+    size = st.st_size if bound is None else min(st.st_size, bound)
+    entries = tuple(
+        Subagent(agent_id=aid,
+                 source=Source(CLAUDE, source.path, source.session_id, aid),
+                 size=size, tool_use_id=aid)
+        for aid in agent_ids)
+    return SubagentListing(source, LISTED, entries=entries)
+
+
+def _claude_subagents(source: Source, bound: int | None = None) -> SubagentListing:
+    if cowork.is_audit_source(source):
+        return _audit_subagents(source, bound)
     parent = Path(source.path)
     if source.agent_id is not None:
         # A subagent's own file sits in its session's `subagents/` (or a workflow's
@@ -1102,7 +1277,7 @@ def subagents(source: Any) -> SubagentListing:
     """
     source, bound = unpack(source)
     reader = SUBAGENT_READERS[source.harness]
-    if reader is _codex_subagents:
+    if reader in (_codex_subagents, _claude_subagents):
         return reader(source, bound)
     return reader(source)
 
@@ -1113,6 +1288,65 @@ SUBAGENT_READERS = {CLAUDE: _claude_subagents, CODEX: _codex_subagents,
                     GROK: _no_subagents, ANTIGRAVITY: _no_subagents}
 
 
-__all__ = ["find", "sources", "corpus", "subagents", "Found", "Probe", "Hit", "Listing", "Listed",
-           "SubagentListing", "Subagent", "HIT", "MISS", "UNREADABLE", "REFUSED", "LISTED",
-           "NONE", "UNSUPPORTED", "GONE"]
+# --- session_of ----------------------------------------------------------------------------
+
+_CODEX_THREAD_RE = re.compile(
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"\.jsonl(?:\.zst)?$"
+)
+
+
+def _plain_claude_session(parts: tuple[str, ...]) -> str | None:
+    if len(parts) < 2:
+        return None
+    name = parts[1]
+    if name.endswith(".jsonl"):
+        name = name[:-len(".jsonl")]
+    if name and "." not in name and claude.SAFE_ID_RE.match(name):
+        return name
+    return None
+
+
+def session_of(harness: str, root: str | os.PathLike,
+               path: str | os.PathLike) -> str | None:
+    """The session id that `path` under `root` belongs to, read by `root`'s kind in
+    `roots(harness)` (or as a plain harness root when `root` isn't one), or None when
+    `path` names no single session (a folder above the sessions, an OpenCode database, or
+    an unreadable audit log).
+
+    Reads only the path's text for every path except a Cowork `audit.jsonl`, whose head it
+    reads up to its first `system/init` line (at most 1 MiB) to learn the session id.
+    """
+    _harness(harness)
+    if harness == OPENCODE:
+        return None
+    root_path = Path(os.path.normpath(os.fspath(root)))
+    target_path = Path(os.path.normpath(os.fspath(path)))
+    try:
+        rel = target_path.relative_to(root_path)
+    except ValueError:
+        return None
+    parts = rel.parts
+    if not parts:
+        return None
+    if harness == CODEX:
+        match = _CODEX_THREAD_RE.search(parts[-1])
+        return match.group(1).lower() if match else None
+    held_in = root_kind(harness, root_path)
+    if held_in == COWORK:
+        for idx, segment in enumerate(parts[:cowork.MAX_DEPTH]):
+            if cowork.LOCAL_SESSION_DIR.match(segment):
+                rest = parts[idx + 1:]
+                if len(rest) >= 4 and rest[0] == ".claude" and rest[1] == "projects":
+                    return _plain_claude_session(rest[2:])
+                if rest == (cowork.AUDIT_NAME,):
+                    sid, _why = cowork.audit_session_id(target_path)
+                    return sid
+                return None
+        return None
+    return _plain_claude_session(parts)
+
+
+__all__ = ["find", "sources", "corpus", "subagents", "session_of", "Found", "Probe", "Hit",
+           "Listing", "Listed", "SubagentListing", "Subagent", "HIT", "MISS", "UNREADABLE",
+           "REFUSED", "LISTED", "NONE", "UNSUPPORTED", "GONE"]

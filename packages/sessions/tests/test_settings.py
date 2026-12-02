@@ -10,7 +10,8 @@ from moxi.config import COMMON_MAX, Schema
 
 #: The keys the settings page shows before More, in schema order.
 COMMON = ["claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
-          "grok.sessions", "antigravity.sessions", "guard.transcript_read"]
+          "grok.sessions", "antigravity.sessions", "guard.transcript_read",
+          "cowork.enabled"]
 
 
 def show_json(capsys) -> dict:

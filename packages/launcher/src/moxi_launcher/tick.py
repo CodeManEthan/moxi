@@ -26,7 +26,11 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    `harness-not-in-rotation <h>`; an entry out of rotation, refused by its checks, or not
    accepting the job's work is not walked; one whose harness can't carry a row the job
    sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
-   `no-room <entry>: <why>`. The job goes to the first entry with a place and room;
+   `no-room <entry>: <why>`. The job goes to the first entry with a place and room. Where
+   that entry has a fork-base table for the job's work (`forkbase.Bases.decide`, which
+   first reads the builds whose base jobs ended), the job forks an eligible base, holds
+   `base-building <job>`, or starts fresh naming why on its run (`fresh_because`); a base
+   job made there is walked at once, at the job's place, and walks only its own entry;
 6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
@@ -38,7 +42,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
    (`person-only`, `harness-not-in-rotation`, `no-entry-accepts`). A job held by hand,
-   behind its `after` chain or by a busy folder is not told a stall.
+   behind its `after` chain, by a busy folder or by a fork base's build is not told a
+   stall.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -67,8 +72,10 @@ HTTP 429 or 529, `server_overloaded`, at capacity, overloaded, or the harness's 
 rate-limit error, `waiting` for another launch under the same job id and a fresh brief,
 through five retries after the first attempt; non-zero
 while usage reads a window of its harness at its limit, `continuing` as a cut-off; other
-non-zero, `failed` `exit <n>` (or `signal <n>`). A continuation starts fresh with the
-brief and the last run's hand-off when it wrote one. A run is ended only by its one
+non-zero, `failed` `exit <n>` (or `signal <n>`). A base job never continues: an
+outcome that would continue it fails it `base-not-done`. A continuation starts fresh
+with the brief and the last run's hand-off when it wrote one (forking its fork base
+again where one serves it). A run is ended only by its one
 `ended` event, written by a live process that saw it end; one gone with no such event and
 no live waiter is `lost`, headless or slot. A cut-off writes a `cut-off` event naming its
 reason, `limit` or `wall-clock` (with the bound, where it came from, `job` or `entry`, and
@@ -105,6 +112,7 @@ nothing is sent and each notice's `told` reads `not-sent`.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -228,13 +236,15 @@ CONTEXT_HANDOFF = (
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"
 ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
 
-#: The reasons that hold a job before the walk, by their code.
+#: The reasons that hold a job, by their code: before the walk, and `base-building` after
+#: it, for a job waiting on its fork base's build.
 HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "person-only",
-         "harness-not-in-rotation", "no-entry-accepts")
-#: The holds that are no stall: a job held by hand, behind its chain or by a busy folder
-#: waits on a person or a job, not on room or an entry, so it is never stall-told.
+         "harness-not-in-rotation", "no-entry-accepts", "base-building")
+#: The holds that are no stall: a job held by hand, behind its chain, by a busy folder or
+#: by its fork base's build waits on a person or a job, not on room or an entry, so it is
+#: never stall-told.
 NOT_STALLS = ("held", "after", "after-failed", "after-unknown", "folder-busy",
-              "backoff")
+              "backoff", "base-building")
 
 
 @dataclass(frozen=True)
@@ -479,6 +489,10 @@ class _Tick:
             if job.place:
                 held_places[job.place] = job.job_id
         self.held_places = held_places
+        from . import forkbase
+
+        bases = forkbase.Bases(self)
+        bases.reconcile()
         order = queue_store.walk_order(queue_store.jobs(self.conn, queue_store.PICKABLE))
         stalled: list[tuple[queue_store.Job, list[str]]] = []
         for job in order:
@@ -507,13 +521,39 @@ class _Tick:
                 job = self._waits(job, reasons)
                 stalled.append((job, reasons))
                 continue
-            started = self._start(job, item)
-            if started is not None and started.state in ("launching", "running"):
-                running[item.name] = running.get(item.name, 0) + 1
-                if started.place:
-                    held_places[started.place] = started.job_id
-                self.answers.pop(item.name, None)
+            decided = bases.decide(job, item)
+            if decided is not None and decided.kind == "made" and decided.job is not None:
+                # The base job is walked at this job's place, like any job.
+                self.lines.append(f"{job.job_id}: made base job {decided.job.job_id} "
+                                  f"({decided.base.cause if decided.base else '-'})")
+                base_reasons, base_item = self._walk(decided.job, running)
+                if base_item is None:
+                    self._waits(decided.job, base_reasons)
+                else:
+                    self._started(self._start(decided.job, base_item), base_item,
+                                  running, held_places)
+            if decided is not None and decided.kind in ("hold", "made"):
+                held_for = decided.job.job_id if decided.job is not None else (
+                    decided.base.job_id if decided.base is not None else "-")
+                reasons = [f"{forkbase.HOLD} {held_for}"]
+                job = self._waits(job, reasons)
+                stalled.append((job, reasons))
+                continue
+            started = self._start(
+                job, item,
+                fork=decided.base if decided is not None and decided.kind == "fork" else None,
+                fresh_because=decided.why if decided is not None else ())
+            self._started(started, item, running, held_places)
         self._stalls(stalled)
+
+    def _started(self, started: queue_store.Job | None, item: rotation.Entry,
+                 running: dict[str, int], held_places: dict[str, str]) -> None:
+        """Count a job `_start` launched against its entry and its place."""
+        if started is not None and started.state in ("launching", "running"):
+            running[item.name] = running.get(item.name, 0) + 1
+            if started.place:
+                held_places[started.place] = started.job_id
+            self.answers.pop(item.name, None)
 
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         out: list[str] = []
@@ -572,6 +612,10 @@ class _Tick:
               ) -> tuple[list[str], rotation.Entry | None]:
         reasons: list[str] = []
         usable = self._usable()
+        own = (job.settings.get("base") or {}).get("entry")
+        if own:
+            # A base job walks only the entry whose table made it.
+            usable = [e for e in usable if e.name == own]
         for name in job.harnesses or [None]:
             mine = [e for e in usable if name is None or e.harness == name]
             if name is not None and not mine:
@@ -750,12 +794,14 @@ class _Tick:
             return
         from moxi import proc
 
-        from . import headless
-
-        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
+        proc.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
 
     def _start(self, job: queue_store.Job, item: rotation.Entry, *,
-               request_id: str | None = None) -> queue_store.Job | None:
+               request_id: str | None = None, fork: queue_store.Base | None = None,
+               fresh_because: Sequence[str] = ()) -> queue_store.Job | None:
+        """Launch `job`'s next run on `item` (with `request_id`, its stored run made
+        again). With `fork`, the run forks that base build when the launcher's row
+        comparison allows, else starts fresh naming why (`fresh_because`)."""
         from . import api
 
         again = request_id is not None
@@ -773,6 +819,24 @@ class _Tick:
         request = launch_request(job, item, request_id, first=first,
                                  run_n=len(runs) if again else len(runs) + 1,
                                  selected=selected)
+        planned = ({"session_id": fork.session_id, "request_id": fork.request_id,
+                    "base": fork.id} if fork is not None and fork.session_id
+                   and fork.request_id else None)
+        if again and runs and runs[-1].get("fork_base"):
+            planned = dict(runs[-1]["fork_base"])
+        fresh_why = [str(w) for w in fresh_because]
+        if planned is not None:
+            forked = dataclasses.replace(
+                request, reuse=api.Reuse(str(planned["session_id"]), "fork"))
+            try:
+                mismatch = api.reuse_mismatch(forked, str(planned["request_id"]),
+                                              env=self.env)
+            except catalog.Refused as exc:
+                mismatch = (getattr(exc, "code", None) or "refused",)
+            if mismatch:
+                fresh_why, planned = list(mismatch), None
+            else:
+                request, fresh_why = forked, []
         try:
             resolved = presets.resolve(request, env=self.env)
             cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -799,7 +863,7 @@ class _Tick:
                          "bound_from": bound_from,
                          **({"usage_account": selected.id,
                              "usage_started_at": time.time()} if selected else {}),
-                         **git_at(cwd)})
+                         **git_at(cwd), **_reuse_marks(planned, fresh_why)})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -811,6 +875,11 @@ class _Tick:
             if stored is None:
                 return None
             job = stored
+        elif runs and (bool(runs[-1].get("fork_base")) != (planned is not None)
+                       or (fresh_why and runs[-1].get("fresh_because") != fresh_why)):
+            job = queue_store.mark_last_run(
+                self.conn, job.seq, expect=("launching",),
+                **_reuse_marks(planned, fresh_why, clear=True)) or job
         existing_handle = (job.last_run or {}).get("usage_job")
         if (selected is not None and existing_handle is not None
                 and existing_handle.get("source_root") != selected.source_root):
@@ -854,7 +923,20 @@ class _Tick:
                        expect=("launching",))
             return None
         try:
-            result = launch_call(request, env=usage_client.launch_env(selected, self.env))
+            try:
+                result = launch_call(
+                    request, env=usage_client.launch_env(selected, self.env))
+            except catalog.Refused as exc:
+                code = getattr(exc, "code", None)
+                if request.reuse is None or code not in REUSE_REFUSALS:
+                    raise
+                # The same run, with the same request id no row holds yet, fresh.
+                request = dataclasses.replace(request, reuse=None)
+                job = queue_store.mark_last_run(
+                    self.conn, job.seq, expect=("launching",),
+                    **_reuse_marks(None, [str(code)], clear=True)) or job
+                result = launch_call(
+                    request, env=usage_client.launch_env(selected, self.env))
         except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
             self._finish_usage(job, "launch-failed")
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
@@ -867,10 +949,16 @@ class _Tick:
                        f"{result.reason or 'failed'}", expect=("launching",),
                        request_id=request_id)
             return None
+        session_id = getattr(result, "session_id", None)
+        if session_id:
+            job = queue_store.mark_last_run(self.conn, job.seq, expect=("launching",),
+                                            session_id=session_id) or job
         new = queue_store.update(self.conn, job.seq, expect=("launching",),
                                  state="running", **_ends_by(self.conn, job, request_id))
+        forked = (f", forked from base {request.reuse.session_id}"
+                  if request.reuse is not None else "")
         self.lines.append(f"{job.job_id}: launched on {item.name} ({result.target}), "
-                          f"request {request_id}")
+                          f"request {request_id}{forked}")
         self.data["launched"].append({"job": job.job_id, "entry": item.name,
                                       "request_id": request_id})
         if result.target == "slot":
@@ -958,6 +1046,27 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         stable_prefix=stable_prefix,
         context_handoff=CONTEXT_HANDOFF if warned else None,
         stamps=({selected.stamp: selected.id} if selected is not None else {}))
+
+
+#: The launcher's refusals of a fork that send the same run fresh.
+REUSE_REFUSALS = ("reuse-mismatch", "headless-fork-claude-only")
+
+
+def _reuse_marks(planned: Mapping[str, Any] | None, fresh_because: Sequence[str], *,
+                 clear: bool = False) -> dict[str, Any]:
+    """A run's reuse marks: `fork_of` and `fork_base` for a planned fork, else
+    `fresh_because` when a fork base's table served its work and it starts fresh. With
+    `clear`, the marks it does not set are written empty."""
+    out: dict[str, Any] = {}
+    if planned is not None:
+        out.update(fork_of=planned["session_id"], fork_base=dict(planned))
+    elif clear:
+        out.update(fork_of=None, fork_base=None)
+    if fresh_because and planned is None:
+        out["fresh_because"] = list(fresh_because)
+    elif clear:
+        out["fresh_because"] = None
+    return out
 
 
 def _ends_by(conn, job: queue_store.Job, request_id: str) -> dict[str, Any]:
@@ -1392,6 +1501,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                 f"exit {status}" if status is not None else "exit unknown")
         state, reason, outcome = "failed", word, word
         tell, behind = f"failed ({word}).", True
+    if job.settings.get("base") and state == "continuing":
+        # A base job never continues: its build failed.
+        tell, behind = (f"failed (base-not-done: a base never continues, and its run "
+                        f"ended {reason}).", True)
+        state, reason = "failed", "base-not-done"
     if state in ("done", "removed"):
         tell = f"ended {state}."
     if run:
@@ -1670,6 +1784,13 @@ def notices(conn, job: queue_store.Job, text: str, key: str, *,
         for other in _held_behind(conn, job):
             if other.notify and other.notify not in names:
                 names.append(other.notify)
+    if job.settings.get("base"):
+        # A base job tells the chains of the jobs holding for it.
+        from . import forkbase
+
+        for other in forkbase.held_for(conn, job):
+            if other.notify and other.notify not in names:
+                names.append(other.notify)
     return [queue_store.NewEvent("notice", {"to": names, "text": text}, once_key=key)]
 
 
@@ -1894,9 +2015,7 @@ def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: s
 
 
 def _run_log(request_id: str | None, env: Mapping[str, str] | None) -> str:
-    from . import api
-
-    return str(api.run_log(request_id or "", env))
+    return str(targets.run_log(request_id or "", env))
 
 
 def _words(exc: BaseException) -> str:
@@ -2131,12 +2250,13 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
         lines.append("  none: agent jobs need a rotation entry; command jobs need none")
     running = [j for j in jobs if j.state in ("launching", "running")]
     waiting = []
+    walked = queue_store.walked_by_seq(jobs)
     for group in ("continuing", "waiting"):
         waiting += sorted(
             (j for j in jobs if j.state == group or (
                 j.state == "held"
                 and (j.settings.get("held_from") or "waiting") == group)),
-            key=queue_store.walk_key)
+            key=lambda j: queue_store.walk_key(j, walked))
     pos = queue_store.positions(jobs)
     ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
                    reverse=True)[:LIST_ENDED]
@@ -2187,7 +2307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME",
-           "NOT_STALLS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
+           "NOT_STALLS", "REUSE_REFUSALS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
            "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE",
            "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
