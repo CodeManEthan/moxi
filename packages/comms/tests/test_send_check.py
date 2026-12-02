@@ -19,6 +19,7 @@ Every rig test runs on the mock and on the local backend (`BOTH_BACKENDS`).
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 import hashlib
 import inspect
@@ -26,6 +27,7 @@ import os
 import stat
 import sys
 import textwrap
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,6 +40,7 @@ from moxi_comms import cli, provision, reserved, secrets, sending
 from moxi_comms.client import DaemonClient, DaemonOffline
 from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.record import RecordError
+from moxi_comms.store import open as store_open
 
 # The cold-cache fixtures (the autouse tmp-path guard among them), so a held send can be
 # shown.
@@ -195,14 +198,21 @@ def _home_files() -> dict:
 
 def snapshot(rig) -> dict:
     """Everything a send writes or moves: the record, every room; the daemon's queued
-    and delivered ids; each shim's queue; every file under the homes."""
+    and delivered ids; each shim's queue; every file under the homes.
+
+    A thread's first connection to the store holds `migrate.lock`, its pid written in
+    the file, while it opens; the daemon's and the record's threads open theirs when
+    they first need one, at any time. So the files are read under the gate every open
+    takes first, between opens."""
     rooms = {name: [(m.id, m.content) for m in rig.record.history(cid)]
              for name, cid in rig.prov.rooms.items()}
     with rig.daemon._lock:
         daemon = dict(queue={k: sorted(v) for k, v in rig.daemon.queue.items() if v},
             delivered={q: sorted(b.delivered) for q, b in rig.daemon.bindings.items()})
     queues = [list(s.queue) for s in rig.shims]
-    return dict(rooms=rooms, daemon=daemon, queues=queues, files=_home_files())
+    with store_open._gate:
+        files = _home_files()
+    return dict(rooms=rooms, daemon=daemon, queues=queues, files=files)
 
 
 @pytest.fixture
@@ -835,6 +845,37 @@ def test_settle_waits_for_a_delayed_delivery(rig, monkeypatch, delay):
     mid = ok(rig, PLANNER, ["send", "reviewer", "held a moment", "--posture", "none"])
     settle(rig)
     assert [p["message_id"] for p in reviewer.queue] == [mid]
+
+
+def test_a_snapshot_waits_out_a_store_open_under_way(rig, monkeypatch):
+    """The store-open control: another thread opens its first connection to the store,
+    and its open holds `migrate.lock` a while. A snapshot taken meanwhile must read the
+    files as the snapshot after the open does, not the holder's pid in the lock."""
+    if rig.backend != "local":
+        pytest.skip("only the local record opens the store in this process")
+    pair(rig)
+    settle(rig)
+    real_lock = store_open._files.lock
+    holding = []
+
+    @contextlib.contextmanager
+    def slow_lock(path, **kwargs):
+        with real_lock(path, **kwargs):
+            if Path(path).name == store_open.MIGRATE_LOCK:
+                holding.append(path)
+                time.sleep(0.5)
+            yield
+
+    monkeypatch.setattr(store_open._files, "lock", slow_lock)
+    opener = threading.Thread(target=rig.record.max_message_id)
+    opener.start()
+    try:
+        wait_until(lambda: holding, timeout=PROC_WAIT_S)
+        during = snapshot(rig)
+    finally:
+        opener.join(PROC_WAIT_S)
+    assert not opener.is_alive()
+    assert snapshot(rig) == during
 
 
 def test_a_passing_check_says_would_send_and_posts_nudges_and_records_nothing(rig, doors):
