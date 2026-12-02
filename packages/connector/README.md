@@ -155,9 +155,9 @@ directory. A nonempty value must resolve to an absolute path. The active files a
 <directory>/identifiers/id-<identifier>.md
 ```
 
-Each file must be a nonempty, regular UTF-8 file with LF line endings, no byte order
-mark, and at most 64,000 Unicode characters. The two bodies together may contain at
-most 128,000 characters. Reads are stable snapshots and never truncate: a file changed
+Either file may be missing. Each file that exists must be a nonempty, regular UTF-8
+file with LF line endings, no byte order mark, and at most 64,000 Unicode characters.
+The two bodies together may contain at most 128,000 characters. Reads are stable snapshots and never truncate: a file changed
 during its read is refused. Each active file has its own full SHA-256 version.
 
 Before delivery, both instruction bodies must pass the credentials, broad-secret and
@@ -185,10 +185,13 @@ file directly. Status and logs make such changes visible through versions, times
 counts, but never show instruction bodies or absolute paths.
 
 A missing identifier returns only `identifier-required`, with no instructions, handoff
-or ordinary context. With a valid identifier and no specific active file, `startup`
-returns the global instructions, an explicit missing-specific warning, that identifier's
-handoff or fresh-start sentence, and ordinary context. An existing specific file that
-fails validation or scanning refuses the whole call instead. Store and switch changes
+or ordinary context. With a valid identifier, a missing active file is a layer left out,
+never a refusal: with no specific file, `startup` returns the global instructions and an
+explicit missing-specific warning; with no global file, a missing-global warning and the
+identifier's own instructions; with neither, one line saying no instructions are
+configured. Each is followed by that identifier's handoff or fresh-start sentence and
+ordinary context. An existing global or specific file that fails validation or scanning
+(an empty file included) refuses the whole call instead. Store and switch changes
 take effect on the next call; no connector restart is needed.
 
 **The session id.** Alongside the required identifier, `startup` accepts optional
