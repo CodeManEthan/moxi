@@ -2,6 +2,10 @@
 
 ## 0.1.13 (unreleased)
 
+- `moxi.units` starts a one-off job in the user's desktop session on launchd
+  (`start_in_session`) and says whether that session exists (`has_session`), through its
+  fence: a process started from ssh on macOS that needs the login keychain runs there.
+
 - The write guard lets a run write into its own checkout and that checkout's environment
   wherever the checkout sits: a run started from a checkout under a module's cache, state
   or data folder writes its bytecode, caches and build files there, as it would anywhere
