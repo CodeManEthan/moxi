@@ -962,13 +962,34 @@ def _child_columns(request) -> dict[str, str]:
     return {"child_of": mark.of or None, "child": mark.name, "lifetime": mark.lifetime}
 
 
+#: The word between a session's comms name and the tag of a fork made by hand of it.
+FORK_WORD = "fork"
+
+
+def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
+    """The comms name and scope a fork made by hand takes: its session's name with
+    `-fork-` and a tag from the fork's request id (`builder@acme` forked as request
+    `3f2a1b9c-...` is `builder-fork-3f2a1b9c@acme`), so each fork of one session has a
+    name of its own; (None, None) for a child fork, a session with no comms name, or
+    where comms is not installed."""
+    row = request.row
+    if request.child is not None or not row.identity or not slots.links("comms"):
+        return None, None
+    local, at, domain = str(row.identity).partition("@")
+    tag = "".join(c for c in str(request.request_id or "").lower()
+                  if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+
+
 def _forked(request: ReplayRequest) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
-    preset, comms name, start posture, brief or handoff. A child fork (`request.child`)
-    takes its child preset's rows over those, its session name, and the request's
-    `brief` as its first turn, and takes none of the row's children, which a fork made by
-    hand keeps."""
+    preset, start posture, brief or handoff. A fork made by hand takes a comms name of
+    its own (`_fork_name`), checked as any launch's is, so the children it keeps start as
+    in any session; a fork comms' wrapper can't run here takes none, with a warning.
+    A child fork (`request.child`) takes no comms name, its child preset's rows over
+    those, its session name, and the request's `brief` as its first turn, and takes none
+    of the row's children, which a fork made by hand keeps."""
     row = request.row
     if request.relaunch_of or request.resume_of:
         raise ValueError("a fork is not a relaunch or a resume")
@@ -1003,15 +1024,25 @@ def _forked(request: ReplayRequest) -> Replayed:
     model_pin = request.model_pin if request.model_pin and not values.get("model") else None
     if model_pin is not None:
         values["model"] = model_pin
-    mode, turns, warnings = presets.mode_of(row.harness, target, identity=None)
+    identity_, scope = _fork_name(request)
+    warnings: list[str] = []
+    try:
+        mode, turns, more = presets.mode_of(row.harness, target, identity=identity_)
+    except presets.NotYet as exc:
+        warnings.append(f"comms name {identity_} is not taken: {exc.problem}")
+        identity_ = scope = None
+        mode, turns, more = presets.mode_of(row.harness, target, identity=None)
+    warnings += more
+    if identity_ is not None:
+        values.update(identity=identity_, scope=scope or "")
     links = {name for name, on in (
         ("turns", turns), ("projects", bool(row.project_key)),
-        ("slots", target == "slot")) if on}
+        ("slots", target == "slot"), ("comms", identity_ is not None)) if on}
     return Replayed(
         harness=row.harness, mode=mode, values=MappingProxyType(values),
         sources=MappingProxyType({}), chosen=frozenset(), preset_kind=None,
         preset_name=None, cwd=row.cwd, scratch=bool(values.get("scratch")),
-        project_key=row.project_key, agents=(), identity=None, scope=None, posture="",
+        project_key=row.project_key, agents=(), identity=identity_, scope=scope, posture="",
         target=target, off_posture=bool(row.values.get("off_posture", False)),
         links=frozenset(links), warnings=tuple(warnings), hold=request.hold,
         model_pin=model_pin)

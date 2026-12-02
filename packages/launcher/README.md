@@ -1073,7 +1073,13 @@ of the shipped catalogs carries one, and a row without one fails the catalog che
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 
-So a fork has no comms name, no start posture, no brief and no preset. Its environment is
+So a fork has no start posture, no brief and no preset. A fork made by hand of a session
+with a comms name takes a comms name of its own, the session's name with `-fork-` and the
+first eight letters and digits of the fork's request id (`builder@acme` forks as
+`builder-fork-3f2a1b9c@acme`), checked with comms as any launch's name is, so the children
+it keeps (a subconscious that reports to its parent through comms among them) start as in
+any session. A fork comms' wrapper can't run here (headless, or Codex, where comms has no
+wrapper for it) takes none, with a warning; a child's fork takes none. Its environment is
 built as a resume's is, from what the launch recorded, never from the shell that asks for
 the fork. Its row records `fork_of`, and its launch kind is `fork`; a resume of a fork is
 still one. A fork is pointed to no handoff at its start. It is refused when no launch holds

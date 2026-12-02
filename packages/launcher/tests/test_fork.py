@@ -214,6 +214,75 @@ def test_a_fork_made_by_hand_keeps_the_sessions_children(work, harness, no_exec)
     assert new.values["children"] == [{"preset": "sub"}] and new.child_of is None
 
 
+@pytest.fixture
+def comms_free(monkeypatch):
+    """comms is installed and calls every name free; the names it was asked about."""
+    from moxi_launcher import slots
+
+    asked = []
+
+    def identity_state(name, scope=None):
+        asked.append((name, scope))
+        return SimpleNamespace(qualified=name, state="free", holder=None, module=None,
+                               reason=None)
+
+    real = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms" or real(name))
+    monkeypatch.setattr(api, "_comms_api",
+                        lambda: SimpleNamespace(identity_state=identity_state))
+    return asked
+
+
+def test_a_fork_made_by_hand_takes_a_comms_name_of_its_own_so_its_helpers_start(
+        work, harness, no_exec, comms_free):
+    from moxi_launcher import listen_children
+
+    parent(work, identity="builder", scope="acme")
+    _with_children([{"preset": "sub"}])
+    fork.fork(SID, request_id="r2")
+    fork.fork(SID, request_id="r3")
+    first, second = row("r2"), row("r3")
+    assert first.identity.startswith("builder-fork-") and first.scope == "acme"
+    assert second.identity.startswith("builder-fork-")
+    assert len({row("r1").identity, first.identity, second.identity}) == 3
+    assert (first.identity, "acme") in comms_free
+    helper = {"preset": "sub", "route": "session", "target": ["headless"],
+              "report": {"to": "parent"}}
+    assert listen_children.trigger_problem(helper, row("r1")) is None
+    assert listen_children.trigger_problem(helper, first) is None
+    assert listen_children.granted_names(first, ["sub"]) \
+        != listen_children.granted_names(row("r1"), ["sub"])
+
+
+def test_a_child_fork_takes_no_comms_name_of_its_own(work, harness, no_exec, comms_free):
+    parent(work, identity="builder", scope="acme")
+    mark = api.ChildMark(of=SID, name="sub", lifetime="until-report",
+                         session_name="sub-lead", rows={}, stamps={})
+    fork.start(SID, request_id="r2", child=mark, brief="Find it.")
+    assert not row("r2").identity
+
+
+def test_a_fork_comms_wrapper_cant_run_takes_no_name_with_a_warning(
+        work, harness, no_exec, comms_free, monkeypatch):
+    from moxi_launcher import presets
+
+    monkeypatch.setattr(targets, "_spawn", lambda argv, **kw: 999999)
+    monkeypatch.setattr(presets, "comms_headless", lambda comms: ())
+    parent(work, identity="builder", scope="acme")
+    warned = []
+    result = fork.fork(SID, target="headless", request_id="r2", brief="Check it.",
+                       warn=warned.append)
+    assert result.exit_code == 0 and not row("r2").identity
+    assert any("comms name builder-fork-r2 is not taken" in line for line in warned)
+
+
+def test_a_fork_of_a_session_with_no_comms_name_takes_none(work, harness, no_exec,
+                                                           comms_free):
+    parent(work)
+    fork.fork(SID, request_id="r2")
+    assert not row("r2").identity
+
+
 def test_a_fork_of_a_row_recorded_with_compact_and_limit_at_composes(work, harness,
                                                                       no_exec):
     parent(work)
