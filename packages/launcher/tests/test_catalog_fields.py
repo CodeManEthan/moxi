@@ -80,6 +80,34 @@ def test_a_plain_catalog_parses_with_its_fields():
     assert cat.modes["interactive"].prompt == "argv"
 
 
+def test_a_plain_mode_may_fix_a_row_for_one_target():
+    text = kit.text().replace(
+        'targets = ["terminal", "slot"]\nprompt = "argv"',
+        'targets = ["terminal", "slot"]\n'
+        'target_values = { slot = { model = "slot-model" } }\n'
+        'prompt = "argv"')
+    cat = catalog.parse_text(text, harness="toy", source="toy.toml")
+    assert dict(cat.modes["interactive"].target_values["slot"]) == {
+        "model": "slot-model"}
+
+
+@pytest.mark.parametrize(("replacement", "said"), [
+    ('target_values = []', "target_values is not a table"),
+    ('target_values = { headless = { model = \"x\" } }',
+     "names target headless, which the mode does not take"),
+    ('target_values = { slot = { missing = true } }', "names no harness row"),
+    ('target_values = { slot = { permission_mode = \"plan\" } }',
+     "cannot fix an owned or posture row"),
+    ('target_values = { slot = { model = \"\" } }', "does not set the row"),
+])
+def test_a_bad_target_value_is_refused(replacement, said):
+    text = kit.text().replace(
+        'targets = ["terminal", "slot"]\nprompt = "argv"',
+        f'targets = ["terminal", "slot"]\n{replacement}\nprompt = "argv"')
+    with pytest.raises(CatalogError, match=said):
+        catalog.parse_text(text, harness="toy", source="toy.toml")
+
+
 @pytest.mark.parametrize(("meta", "said"), [
     ('launched_by = "agents"', "launched_by is 'agents'"),
     ('passthrough = "yes"', "passthrough is 'yes', not a bool"),
@@ -121,7 +149,7 @@ def plain_text(mode_tables: str, command: str = 'command = "toy"') -> str:
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal", "slot"]\n'
      '[catalog.modes.two]\nwords = "toy x"\ntargets = ["slot"]\n', "names target slot"),
     ('[catalog.modes.one]\nwords = "toy"\ntargets = ["terminal"]\nhow = "x"\n',
-     "takes only words, args, targets, prompt, prompt_flag"),
+     "takes only words, args, targets, target_values, prompt, prompt_flag"),
 ])
 def test_a_malformed_plain_mode_table_is_refused(tables, said):
     with pytest.raises(CatalogError, match=said):

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   firstOpened, foldFor, holdsOpened, nextApart, notOpenWords, questionLines,
 } from "../src/round-model.ts";
@@ -83,7 +85,8 @@ test("the next step's section is set apart to fold", () => {
 
 test("a round not open says how it ended, or that it is not open", () => {
   const value = board({ closed: [{ name: "kestrel/archive", project: "kestrel", flow: null,
-                                   ended_at: "2026-11-20T09:00:00Z", how: "closed" }] });
-  assert.equal(notOpenWords(value, "kestrel/archive"), "archive closed 2026-11-20.");
-  assert.equal(notOpenWords(value, "kestrel/gone"), "gone is not an open round.");
+                                   ended_at: "2026-11-20T20:00:00Z", how: "closed" }] });
+  const clock = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  assert.equal(notOpenWords(value, "kestrel/archive", clock), "archive closed Nov 21.");
+  assert.equal(notOpenWords(value, "kestrel/gone", clock), "gone is not an open round.");
 });

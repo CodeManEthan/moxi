@@ -224,7 +224,7 @@ def _locks() -> Iterator[Row]:
         hours = one.holder.age_s() / 3600
         yield Row(MODULE, f"finish lock {key} {one.ref}", "warn",
                   f"held for {hours:.1f} hours, longer than finish takes, by "
-                  f"{one.holder.line}",
+                  f"{one.holder.shown}",
                   f"ask the holder; once no finish of theirs runs: {one.clear}")
     if not old:
         yield Row(MODULE, "finish locks", "ok",

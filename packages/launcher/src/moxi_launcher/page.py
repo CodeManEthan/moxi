@@ -234,8 +234,10 @@ FORM_ROW = _table(name=_text(), value=_text(nullable=True),
                   items=Out("list", items=Out("string"), nullable=True),
                   source=_text(), withheld=Out("bool"))
 #: The command a launch of the form's harness composes when it runs in `target`, one of
-#: the names a catalog row's `modes` holds; null where such a launch is refused.
-FORM_MODE = _table(target=_text(), mode=_text(nullable=True))
+#: the names a catalog row's `modes` holds (null where such a launch is refused), and the
+#: row values that mode fixes for `target`, spelled as a preset's values are.
+FORM_MODE = _table(target=_text(), mode=_text(nullable=True),
+                   fixed=Out("list", items=PRESET_VALUE))
 #: One value an earlier launch's own request gave, spelled as a preset's value is.
 HANDED = _table(name=_text(), value=_text(nullable=True, mark="redact"),
                 items=Out("list", items=Out("string", mark="redact"), nullable=True))
