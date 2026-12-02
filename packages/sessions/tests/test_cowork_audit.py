@@ -137,6 +137,33 @@ def test_audit_subagents_are_split_by_parent_tool_use_id(tmp_path):
         assert again.records == ()
 
 
+def test_an_audit_log_cursor_is_kept_when_a_read_asks_for_skill_loads(tmp_path):
+    a = CoworkAudit(tmp_path / "local-agent-mode-sessions", session_id=SID)
+    a.init()
+    a.user("first", uuid="u1")
+    a.assistant("one", uuid="u2")
+    a.user("second", uuid="u3")
+    path = a.write()
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:-1]))
+    src = Source(CLAUDE, str(path), SID)
+
+    first = read.records_since(src)
+    assert {r.extra.get("uuid") for r in first.records if r.kind == "message"} == {"u1", "u2"}
+
+    kinds = {"message", "skill_load"}
+    same = read.records_since(src, first.cursor, kinds=kinds)
+    assert not same.reset
+    assert same.records == ()
+
+    with open(path, "ab") as fh:
+        fh.write(lines[-1])
+    more = read.records_since(src, same.cursor, kinds=kinds)
+    assert not more.reset
+    assert [r.extra.get("uuid") for r in more.records] == ["u3"]
+    assert not [r for r in more.records if r.kind == "skill_load"]
+
+
 def test_an_audit_subagent_ends_at_its_calls_result(tmp_path):
     a = CoworkAudit(tmp_path / "local-agent-mode-sessions", session_id=SID)
     a.init()

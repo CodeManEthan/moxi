@@ -1079,7 +1079,8 @@ def records_since(source: Any, cursor: str | None = None, *,
     reads that line. The cursor carries what a load needs from the lines before it, so
     a read resumed from a cursor gives the loads a whole read gives. A Claude or Codex
     cursor written by a read that did not ask for loads holds none of that, so a read
-    asking for them from it starts over, with `reset` true.
+    asking for them from it starts over, with `reset` true. A Cowork `audit.jsonl` log
+    gives no loads, so its cursor is kept.
 
     OpenCode: the source is the database, and the session when `session_id` is set (None
     reads the whole database). A batch returns, whole, every message new or changed since
@@ -1097,9 +1098,11 @@ def records_since(source: Any, cursor: str | None = None, *,
     if obj is not None and fields is None:
         reset = True
     if (fields is not None and src.harness == CLAUDE and wanted is not None
-            and "skill_load" in wanted and fields["loads"] is None):
+            and "skill_load" in wanted and fields["loads"] is None
+            and not cowork.is_audit_source(src)):
         # The cursor was read without loads, so it holds none of the state a load needs
-        # from the lines before it: the read starts over.
+        # from the lines before it: the read starts over. An audit log gives no loads, so
+        # its cursor never holds any and is kept.
         fields, reset = None, True
     if (fields is not None and src.harness == CODEX and wanted is not None
             and "skill_load" in wanted and not fields["state"].loads_tracked):

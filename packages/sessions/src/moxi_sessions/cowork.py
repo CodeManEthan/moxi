@@ -555,7 +555,10 @@ def audit_line_records(raw: bytes | str, *, position: dict, session_id: Any = No
 
 
 class AuditMapper:
-    """Forward mapper for a Cowork `audit.jsonl` log, matching `claude.Mapper`'s interface."""
+    """Forward mapper for a Cowork `audit.jsonl` log, matching `claude.Mapper`'s interface.
+
+    An audit log gives no skill loads, so `loads`, the load state a cursor keeps, is
+    always None."""
 
     def __init__(self, *, session_id: str | None = None, agent_id: str | None = None,
                  keep_raw: bool = False, prompt_id: str | None = None,
@@ -569,6 +572,7 @@ class AuditMapper:
         self.closed: list[str] = []
         self.started: list[str] = []
         self._held: tuple | None = None
+        self.loads: claude.SkillLoads | None = None
         self.kinds = frozenset(kinds) if kinds is not None else None
         self._content = self.kinds is None or not self.kinds.isdisjoint(claude.CONTENT_KINDS)
 
