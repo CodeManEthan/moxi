@@ -2,6 +2,8 @@
 
 ## 0.1.2 (unreleased)
 
+- The security doc says Cowork sessions and sessions uploaded with `moxi sessions upload`
+  are served like every session.
 - Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
   Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
   the validated identifier from the current call.

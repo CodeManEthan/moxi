@@ -483,42 +483,67 @@ def _norm_path(path: str | os.PathLike) -> str:
     return os.path.normpath(os.fspath(path))
 
 
+#: The upload store's folder under sessions' data dir, and where each harness's sessions
+#: sit in it: a Claude Code projects root, a Codex sessions root, an OpenCode database.
+UPLOADS_DIR = "uploads"
+UPLOAD_PARTS = {CLAUDE: ("claude",), CODEX: ("codex",), OPENCODE: ("opencode", "opencode.db")}
+
+
+def uploads_dir(env: Mapping[str, str] | None = None) -> Path:
+    """The upload store: `<sessions data dir>/uploads`, over `env` (this process's
+    environment when None)."""
+    from moxi.paths import Layout
+
+    return Layout("sessions").data_dir(env) / UPLOADS_DIR
+
+
+def upload_root(harness: str, env: Mapping[str, str] | None = None) -> Path:
+    """The upload store's root for `harness`: its `claude` folder (laid out as a projects
+    root), its `codex` folder (laid out as a sessions root) or its OpenCode database."""
+    return uploads_dir(env).joinpath(*UPLOAD_PARTS[harness])
+
+
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
-              existing_cowork_only: bool = True) -> tuple[HarnessRoot, ...]:
+              existing_only: bool = True) -> tuple[HarnessRoot, ...]:
     from . import archives, cowork
 
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness sessions reads")
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {_norm_path(ordered[0].path)}
-    if harness == CLAUDE:
-        cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
-                        else cowork.cowork_candidate_dirs(env))
-        for cowork_root in cowork_roots:
-            key = _norm_path(cowork_root)
-            if key not in seen:
-                seen.add(key)
-                ordered.append(HarnessRoot(cowork_root, COWORK))
-    for archive_dir in archives.archive_dirs(harness):
-        key = _norm_path(archive_dir)
+
+    def add(path: Path, held_in: str) -> None:
+        key = _norm_path(path)
         if key not in seen:
             seen.add(key)
-            ordered.append(HarnessRoot(Path(archive_dir), ARCHIVE))
+            ordered.append(HarnessRoot(path, held_in))
+
+    if harness == CLAUDE:
+        cowork_roots = (cowork.cowork_dirs(env) if existing_only
+                        else cowork.cowork_candidate_dirs(env))
+        for cowork_root in cowork_roots:
+            add(cowork_root, COWORK)
+    store = upload_root(harness, env)
+    if not existing_only or os.path.exists(store):
+        add(store, UPLOADED)
+    for archive_dir in archives.archive_dirs(harness):
+        add(Path(archive_dir), ARCHIVE)
     return tuple(ordered)
 
 
 def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
-    * `claude`: live root; each existing Cowork root when `cowork.enabled` is true; each
-      archive folder.
-    * `codex`: live root; each archive folder.
-    * `opencode`: live database.
+    * `claude`: live root; each existing Cowork root when `cowork.enabled` is true; the
+      upload store's `claude` folder once an upload made it; each archive folder.
+    * `codex`: live root; the upload store's `codex` folder once made; each archive
+      folder.
+    * `opencode`: live database; the upload store's database once made.
 
     Raises `ValueError` for an unknown harness, and `moxi.config.ConfigError` when
     sessions' config cannot be read.
     """
-    return _roots_of(harness, env, existing_cowork_only=True)
+    return _roots_of(harness, env, existing_only=True)
 
 
 def root_kind(harness: str, path: str | os.PathLike,
@@ -553,4 +578,4 @@ __all__ = ["HEAD_LINES", "HEAD_BYTES", "Source", "Header", "unpack", "sidecar_la
            "codex_header", "codex_head", "opencode_header",
            "codex_root", "opencode_root", "root", "root_origin", "RootOrigin", "ROOT_KEYS",
            "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN",
-           "HarnessRoot", "roots", "root_kind"]
+           "HarnessRoot", "roots", "root_kind", "UPLOADS_DIR", "uploads_dir", "upload_root"]

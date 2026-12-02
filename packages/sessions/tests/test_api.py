@@ -22,8 +22,8 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_8():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8})
+def test_the_announcement_offers_interfaces_2_to_9():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -39,7 +39,12 @@ def test_the_announcement_declares_its_doctor_and_kept_tail_store():
     assert module.STORES == {
         "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                         "private": True, "retention": "8M", "rebuildable": False,
-                        "lazy": True}}
+                        "lazy": True},
+        "uploads": {"root": "data", "path": "uploads", "kind": "dir", "private": True,
+                    "retention": "keep", "rebuildable": False, "lazy": True},
+        "uploads-record": {"root": "state", "path": "uploads.json", "kind": "file",
+                           "private": True, "retention": "keep", "rebuildable": False,
+                           "lazy": True}}
     assert module.DOCTOR == "moxi_sessions.doctor:rows"
     target, _, name = module.DOCTOR.partition(":")
     assert callable(getattr(importlib.import_module(target), name))
@@ -63,7 +68,23 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=6).ok
     assert modules.load("sessions", interface=7).ok
     assert modules.load("sessions", interface=8).ok
-    assert not modules.load("sessions", interface=9).ok
+    assert modules.load("sessions", interface=9).ok
+    assert not modules.load("sessions", interface=10).ok
+
+
+def test_interface_9_adds_uploads():
+    from moxi_sessions import formats, uploads
+
+    assert api.upload_files is uploads.upload_files
+    assert api.uploads is uploads.uploads
+    assert api.remove_upload is uploads.remove_upload
+    assert api.formats is formats.formats
+    assert (api.FORMATS_GROUP, api.STORED_GROUP) == ("moxi.sessions.formats",
+                                                    "moxi.sessions.stored")
+    for name in ("Member", "Pick", "FileSession", "OpenCodeSession", "MemberSession",
+                 "UploadResult", "StoredSession"):
+        assert getattr(api, name) is not None
+    assert [f.name for f in api.formats()][:3] == ["claude-code", "codex", "opencode-export"]
 
 
 def test_interface_3_adds_retention():
@@ -150,7 +171,8 @@ def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent
                                  "codex.archives", "opencode.database",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
-                                 "cowork.enabled", "cowork.desktop_dirs"]
+                                 "cowork.enabled", "cowork.desktop_dirs",
+                                 "uploads.max_file_mib", "uploads.max_read_mib"]
     for name in ("claude.archives", "codex.archives"):
         key = schema.keys[name]
         assert (key.type, key.items, key.default, key.read) == ("list", "str", [], "use")

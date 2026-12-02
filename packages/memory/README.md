@@ -294,6 +294,9 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
   an endpoint's read asks the root only, and waits on no archive folder.
 - The `ingest` timer, off by default, runs a catch-up walk every hour, for a machine where
   sessions rarely end.
+- sessions stored uploaded sessions (`moxi sessions upload`): memory's entry point in
+  sessions' `moxi.sessions.stored` group starts a catch-up walk, which reads the upload
+  store as it reads every root and marks its rows `uploaded`.
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
 
 ### Archive folders

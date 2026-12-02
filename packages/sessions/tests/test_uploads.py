@@ -1,0 +1,599 @@
+"""The upload store: its layout per harness, the checks before a write, one session one
+copy (added, updated, unchanged, kept, here, refused), the record, removal, the lock, and
+the store as a root every read reaches."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from conftest import write_config
+
+SID = "11111111-2222-4333-8444-555555555555"
+SID2 = "22222222-3333-4444-8555-666666666666"
+THREAD = "0190c000-0000-7000-8000-0000000c0de1"
+
+
+@pytest.fixture
+def places(own_config, tmp_path):
+    """Each harness's live root in the test's folder (none of them made), and the
+    folder exports are written to."""
+    live = tmp_path / "live"
+    write_config(own_config, textwrap.dedent(f"""\
+        [claude]
+        projects = "{live / 'claude'}"
+        [codex]
+        sessions = "{live / 'codex'}"
+        [opencode]
+        database = "{live / 'opencode.db'}"
+        """))
+    return SimpleNamespace(live=live, export=tmp_path / "export", config=own_config)
+
+
+def _transcript(root: Path, session_id: str = SID, *, start: float | None = None,
+                turns: int = 1, subagent: str | None = None, workflow: str | None = None):
+    from moxi_sessions.testing import ClaudeTranscript
+
+    kw = {} if start is None else {"start": start}
+    t = ClaudeTranscript(root, session_id=session_id, **kw)
+    for n in range(turns):
+        t.user(f"question {n}")
+        t.assistant(f"answer {n}")
+    if subagent is not None:
+        child = t.subagent(subagent, workflow=workflow)
+        child.user("look into it")
+        child.assistant("found it")
+    t.write()
+    return t
+
+
+def _upload(*paths, **kw):
+    from moxi_sessions.uploads import upload_files
+
+    return upload_files([str(p) for p in paths], **kw)
+
+
+def _store() -> Path:
+    from moxi_sessions.source import uploads_dir
+
+    return uploads_dir()
+
+
+def _outcomes(result) -> list[str]:
+    return [s.outcome for s in result.sessions]
+
+
+# --- the layout ------------------------------------------------------------------------------
+
+def test_a_claude_session_is_stored_as_a_projects_root_with_its_subagents(places):
+    t = _transcript(places.export, subagent="abc123")
+    result = _upload(places.export)
+    assert _outcomes(result) == ["added"]
+    assert result.ok
+    store = _store()
+    assert (store / "claude" / "sessions" / f"{SID}.jsonl").read_bytes() == t.path.read_bytes()
+    sub = store / "claude" / "sessions" / SID / "subagents" / "agent-abc123.jsonl"
+    assert sub.is_file()
+    assert not list(store.rglob("*.meta.json"))      # sidecars are skipped, never stored
+    assert not list((store / ".staging").iterdir())
+
+
+def test_a_workflow_agent_is_stored_under_its_workflow(places):
+    _transcript(places.export, subagent="wfa1", workflow="wf_run1")
+    result = _upload(places.export)
+    assert result.ok
+    assert (_store() / "claude" / "sessions" / SID / "subagents" / "workflows" / "wf_run1"
+            / "agent-wfa1.jsonl").is_file()
+
+
+def test_a_codex_rollout_is_stored_under_the_name_its_session_meta_gives(places):
+    from moxi_sessions.testing import CodexRollout
+
+    r = CodexRollout(places.export)
+    r.turn()
+    r.write()
+    result = _upload(r.path)
+    assert _outcomes(result) == ["added"]
+    stored = list((_store() / "codex").rglob("rollout-*.jsonl"))
+    assert [p.relative_to(_store() / "codex").as_posix() for p in stored] == [
+        f"2026/10/30/rollout-2026-10-30T10-00-00-{THREAD}.jsonl"]
+
+
+def test_a_rollout_named_in_local_time_is_still_recognised(places):
+    from moxi_sessions.testing import CodexRollout
+
+    r = CodexRollout(places.export)
+    r.turn()
+    r.write()
+    local = r.path.with_name(f"rollout-2026-10-30T04-00-00-{THREAD}.jsonl")   # UTC-6
+    r.path.rename(local)
+    result = _upload(local)
+    assert _outcomes(result) == ["added"]
+    assert list((_store() / "codex").rglob(f"rollout-2026-10-30T10-00-00-{THREAD}.jsonl"))
+
+
+def _opencode_export(tmp: Path, *, title: str = "fix it", extra: bool = False) -> tuple[Path, dict]:
+    """One session written by the builder, and the `opencode export` JSON of it."""
+    import sqlite3
+
+    from moxi_sessions.testing.opencode import OpenCodeDb
+
+    db = OpenCodeDb(tmp / "oc-src")
+    s = db.session(title=title)
+    s.user("run the tests")
+    a = s.assistant()
+    a.step_start()
+    a.text("all green")
+    a.step_finish(input_tokens=10, output=5)
+    a.complete()
+    if extra:
+        s.user("and again")
+    path = db.write()
+    conn = sqlite3.connect(path)
+    sess = dict(zip([c[0] for c in conn.execute("SELECT * FROM session").description],
+                    conn.execute("SELECT * FROM session").fetchone()))
+    info = {"id": sess["id"], "title": sess["title"], "directory": sess["directory"],
+            "version": sess["version"], "agent": sess["agent"],
+            "model": json.loads(sess["model"]), "cost": sess["cost"],
+            "tokens": {"input": sess["tokens_input"], "output": sess["tokens_output"],
+                       "reasoning": sess["tokens_reasoning"],
+                       "cache": {"read": sess["tokens_cache_read"],
+                                 "write": sess["tokens_cache_write"]}},
+            "time": {"created": sess["time_created"], "updated": sess["time_updated"]}}
+    messages = []
+    for mid, created, data in conn.execute(
+            "SELECT id, time_created, data FROM message ORDER BY time_created, id"):
+        minfo = {"id": mid, "sessionID": sess["id"], **json.loads(data)}
+        parts = [{"id": pid, "messageID": mid, "sessionID": sess["id"], **json.loads(pdata)}
+                 for pid, pdata in conn.execute(
+                     "SELECT id, data FROM part WHERE message_id = ? ORDER BY id", (mid,))]
+        messages.append({"info": minfo, "parts": parts})
+    conn.close()
+    export = {"info": info, "messages": messages}
+    out = tmp / f"export-{sess['id']}.json"
+    out.write_text(json.dumps(export), encoding="utf-8")
+    return path, export
+
+
+def test_an_opencode_export_reads_from_the_store_as_from_opencodes_own_database(places,
+                                                                                tmp_path):
+    from moxi_sessions.read import records
+    from moxi_sessions.shape import to_json
+    from moxi_sessions.source import Source, upload_root
+
+    db_path, export = _opencode_export(tmp_path)
+    sid = export["info"]["id"]
+    result = _upload(tmp_path / f"export-{sid}.json")
+    assert _outcomes(result) == ["added"], result.as_dict()
+
+    def plain(path):
+        out = []
+        with records(Source("opencode", str(path), sid)) as got:
+            for rec in got:
+                data = to_json(rec)
+                data.pop("at", None)
+                out.append(data)
+        return out
+
+    ours, theirs = plain(upload_root("opencode")), plain(db_path)
+    assert len(ours) == len(theirs)
+    # A step's request takes its times from its parts' rows, and an export carries no
+    # part times: each part takes its message's, so those two times are all that differ.
+    diffs = {(a["kind"], k) for a, b in zip(ours, theirs)
+             for k in set(a) | set(b) if a.get(k) != b.get(k)}
+    assert diffs <= {("request", "time"), ("request", "start_time")}
+
+
+def test_opencode_rows_the_export_doesnt_bring_stay(places, tmp_path):
+    import sqlite3
+
+    from moxi_sessions.source import upload_root
+
+    _db, export = _opencode_export(tmp_path)
+    sid = export["info"]["id"]
+    path = tmp_path / f"export-{sid}.json"
+    assert _upload(path).ok
+    first = export["messages"][0]["info"]["id"]
+    newer = dict(export, info=dict(export["info"], time=dict(export["info"]["time"],
+                                                             updated=export["info"]["time"]
+                                                             ["updated"] + 1000)),
+                 messages=export["messages"][1:])
+    path.write_text(json.dumps(newer), encoding="utf-8")
+    assert _outcomes(_upload(path)) == ["updated"]
+    conn = sqlite3.connect(upload_root("opencode"))
+    assert conn.execute("SELECT count(*) FROM message WHERE id = ?", (first,)).fetchone()[0] == 1
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(session)")}
+    conn.close()
+    from moxi_sessions.opencode import COLUMNS
+    assert columns == set(COLUMNS["session"])
+
+
+# --- one session, one copy -------------------------------------------------------------------
+
+def test_a_newer_copy_updates_and_keeps_the_stored_files_it_doesnt_bring(places):
+    _transcript(places.export, subagent="abc123")
+    assert _outcomes(_upload(places.export)) == ["added"]
+    newer = places.export / "newer"
+    _transcript(newer, turns=3)                       # later lines, no subagent
+    result = _upload(newer)
+    assert _outcomes(result) == ["updated"]
+    stored = _store() / "claude" / "sessions"
+    assert (stored / SID / "subagents" / "agent-abc123.jsonl").is_file()
+    assert (stored / f"{SID}.jsonl").read_text().count("answer 2") == 1
+
+
+def test_the_same_copy_again_is_unchanged(places):
+    _transcript(places.export)
+    _upload(places.export)
+    assert _outcomes(_upload(places.export)) == ["unchanged"]
+
+
+def test_an_older_copy_or_the_same_time_with_other_bytes_is_kept(places):
+    _transcript(places.export, turns=3)
+    _upload(places.export)
+    older = places.export / "older"
+    _transcript(older, turns=1)
+    result = _upload(older)
+    assert [(s.outcome, s.why) for s in result.sessions] == [
+        ("kept", "the stored copy is as new or newer")]
+    assert result.ok                                  # kept is no refusal
+    same_time = places.export / "same"
+    t = _transcript(same_time, turns=3)
+    t.path.write_text(t.path.read_text().replace("question 0", "question zero"))
+    assert _outcomes(_upload(same_time)) == ["kept"]
+
+
+def test_an_older_codex_rollout_of_a_thread_stays_beside_a_newer_one(places):
+    from moxi_sessions.testing import CodexRollout
+
+    a = CodexRollout(places.export / "a", start=1793354400.0)
+    a.turn()
+    a.write()
+    _upload(a.path)
+    b = CodexRollout(places.export / "b", start=1793358000.0)
+    b.turn()
+    b.write()
+    assert _outcomes(_upload(b.path)) == ["updated"]
+    assert len(list((_store() / "codex").rglob("rollout-*.jsonl"))) == 2
+
+
+def test_a_session_the_live_root_holds_is_here_and_not_stored(places):
+    _transcript(places.live / "claude", turns=1)
+    _transcript(places.export, turns=3)
+    result = _upload(places.export)
+    assert [s.outcome for s in result.sessions] == ["here"]
+    assert str(places.live / "claude") in result.sessions[0].why
+    assert not (_store() / "claude" / "sessions" / f"{SID}.jsonl").exists()
+
+
+def test_a_session_a_cowork_root_holds_is_here(places, tmp_path):
+    from moxi_sessions.testing import ClaudeTranscript
+
+    desktop = tmp_path / "desktop"
+    session_dir = desktop / "local-agent-mode-sessions" / "org" / "user" / "local_abc"
+    t = ClaudeTranscript(session_dir / ".claude" / "projects", session_id=SID)
+    t.user("hi")
+    t.assistant("hello")
+    t.write()
+    with open(places.config / "sessions" / "config.toml", "a", encoding="utf-8") as fh:
+        fh.write(f'[cowork]\nenabled = true\ndesktop_dirs = ["{desktop}"]\n')
+    _transcript(places.export, turns=2)
+    result = _upload(places.export)
+    assert [s.outcome for s in result.sessions] == ["here"]
+
+
+def _archive(places, archive: Path) -> None:
+    config = places.config / "sessions" / "config.toml"
+    config.write_text(config.read_text().replace(
+        "[claude]\n", f'[claude]\narchives = ["{archive}"]\n'), encoding="utf-8")
+
+
+def test_an_archive_dir_older_copy_is_shadowed_and_a_newer_one_is_here(places, tmp_path):
+    archive = tmp_path / "archive"
+    _archive(places, archive)
+    _transcript(archive, turns=1)
+    _transcript(places.export, turns=3)
+    assert _outcomes(_upload(places.export)) == ["added"]       # the archive copy is older
+    sid2_archive = _transcript(archive, SID2, turns=4)
+    _transcript(places.export / "two", SID2, turns=1)
+    result = _upload(places.export / "two")
+    assert [s.outcome for s in result.sessions] == ["here"]
+    assert str(archive) in result.sessions[0].why
+    assert sid2_archive.path.is_file()
+
+
+def test_an_archive_dir_that_doesnt_answer_is_named_and_the_session_stored(places,
+                                                                             tmp_path):
+    from moxi_sessions.archives import ArchiveAnswer
+    from moxi_sessions.testing import archive_tests
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    _archive(places, archive)
+    _transcript(places.export)
+
+    def asleep(archive_dir, *, fresh=False):
+        return ArchiveAnswer(archive_dir=archive_dir, ok=False,
+                             reason="no answer within 0.1 s")
+
+    with archive_tests(stand_in=asleep):
+        result = _upload(places.export)
+    assert _outcomes(result) == ["added"]
+    assert result.notes == [f"not compared with {archive}, which didn't answer"]
+
+
+def test_a_codex_thread_is_keyed_by_its_thread_id_across_its_rollouts(places):
+    from moxi_sessions.testing import CodexRollout
+
+    live = CodexRollout(places.live / "codex", start=1793354400.0)
+    live.turn()
+    live.write()
+    other = CodexRollout(places.export, start=1793358000.0)    # another rollout file
+    other.turn()
+    other.write()
+    assert [s.outcome for s in _upload(other.path).sessions] == ["here"]
+
+
+# --- the checks before a write ---------------------------------------------------------------
+
+def test_a_name_that_disagrees_with_its_lines_is_refused_and_nothing_written(places):
+    t = _transcript(places.export)
+    wrong = t.path.with_name(f"{SID2}.jsonl")
+    t.path.rename(wrong)
+    result = _upload(wrong)
+    assert not result.ok
+    assert result.members[0].refused == "its name names another session than its lines do"
+    assert not (_store() / "claude").exists()
+
+
+def test_a_session_id_that_could_name_a_path_is_refused(places):
+    from moxi_sessions.testing import ClaudeTranscript
+
+    t = ClaudeTranscript(places.export, session_id="../../escape")
+    t.user("hi")
+    t.assistant("ok")
+    t.write()
+    bad = places.export / "x.jsonl"
+    bad.write_bytes(t.path.read_bytes())
+    result = _upload(bad)
+    assert [(s.outcome, s.why) for s in result.sessions] == [
+        ("refused", "its id isn't one its harness's reader takes")]
+    assert not list(_store().rglob("*.jsonl"))
+
+
+def test_a_format_handing_back_a_file_its_reader_cant_read_is_refused(places, monkeypatch):
+    from moxi_sessions import uploads
+    from moxi_sessions.formats import FileSession, installed
+
+    class Broken:
+        name = "broken"
+        doc = "hands back lines that name another session"
+
+        def claims(self, member):
+            return member.base_name == "x.data"
+
+        def read(self, member):
+            yield FileSession("claude", SID, (("main", b'{"type":"user","sessionId":"'
+                                               + SID2.encode() + b'","uuid":"u"}\n'),))
+
+    ep = SimpleNamespace(name="broken", load=lambda: Broken())
+    monkeypatch.setattr(uploads, "installed", lambda: installed(entries=[ep]))
+    (places.export).mkdir(parents=True)
+    (places.export / "x.data").write_text("anything")
+    result = _upload(places.export / "x.data")
+    assert [(s.outcome, s.why) for s in result.sessions] == [
+        ("refused", "its lines name another session than it is stored as")]
+    assert not list(_store().rglob("*.jsonl"))
+
+
+def test_an_app_or_id_with_a_path_character_never_reaches_a_path():
+    from moxi_sessions.uploads import _target
+
+    for role in ("main", "subagent ../x", "workflow ../x a", "workflow wf_a/b a"):
+        with pytest.raises(ValueError):
+            _target("claude", "../x", role)
+    with pytest.raises(ValueError):
+        _target("claude", SID, "subagent a/b")
+    with pytest.raises(ValueError):
+        _target("codex", THREAD, f"rollout-2026-10-30T10-00-00-{SID}.jsonl")
+
+
+# --- the record ------------------------------------------------------------------------------
+
+def test_the_record_keeps_counts_and_no_names(places):
+    from moxi_sessions.uploads import record_path, uploads
+
+    _transcript(places.export, subagent="abc123")
+    _upload(places.export)
+    text = record_path().read_text()
+    record = json.loads(text)
+    assert [s["id"] for s in record["sessions"]] == [SID]
+    assert record["uploads"][-1]["counts"]["added"] == 1
+    assert "export" not in text and "-work-project" not in text
+    assert "question" not in text
+    held = uploads()
+    assert [(s.harness, s.format) for s in held] == [("claude", "claude-code")]
+    assert held[0].own_time is not None
+
+
+def test_a_lost_record_is_written_again_from_the_store(places):
+    from moxi_sessions.uploads import disagreements, record_path
+
+    _transcript(places.export)
+    _upload(places.export)
+    record_path().unlink()
+    assert disagreements() == [f"the store holds claude {SID}, which the record doesn't name"]
+    _transcript(places.export / "two", SID2)
+    _upload(places.export / "two")
+    assert disagreements() == []
+    assert {s["id"] for s in json.loads(record_path().read_text())["sessions"]} == {SID, SID2}
+
+
+def test_the_record_keeps_the_last_twenty_uploads(places):
+    from moxi_sessions.uploads import KEPT_UPLOADS, read_record
+
+    _transcript(places.export)
+    for _ in range(KEPT_UPLOADS + 2):
+        _upload(places.export)
+    assert len(read_record()["uploads"]) == KEPT_UPLOADS
+
+
+# --- removing --------------------------------------------------------------------------------
+
+def test_removing_a_session_removes_its_files_and_never_a_dir(places):
+    from moxi_sessions.uploads import remove_upload, uploads
+
+    _transcript(places.export, subagent="abc123")
+    _upload(places.export)
+    removed = remove_upload("claude", SID)
+    assert removed.id == SID
+    store = _store()
+    assert not list(store.rglob("*.jsonl"))
+    assert (store / "claude" / "sessions" / SID / "subagents").is_dir()
+    assert uploads() == ()
+    with pytest.raises(LookupError):
+        remove_upload("claude", SID)
+
+
+def test_removing_an_opencode_session_removes_its_rows(places, tmp_path):
+    import sqlite3
+
+    from moxi_sessions.source import upload_root
+    from moxi_sessions.uploads import remove_upload
+
+    _db, export = _opencode_export(tmp_path)
+    sid = export["info"]["id"]
+    _upload(tmp_path / f"export-{sid}.json")
+    remove_upload("opencode", sid)
+    conn = sqlite3.connect(upload_root("opencode"))
+    assert conn.execute("SELECT count(*) FROM message").fetchone()[0] == 0
+    conn.close()
+    assert upload_root("opencode").is_file()           # an empty database stays one
+
+
+# --- the store as a root ---------------------------------------------------------------------
+
+def test_the_store_is_no_root_until_an_upload_makes_it(places):
+    from moxi_sessions.source import UPLOADED, roots
+
+    assert [hr.held_in for hr in roots("claude")] == ["live"]
+    _transcript(places.export)
+    _upload(places.export)
+    assert [hr.held_in for hr in roots("claude")] == ["live", UPLOADED]
+    assert [hr.held_in for hr in roots("codex")] == ["live"]
+
+
+def test_an_uploaded_session_is_found_listed_and_read(places, capsys):
+    from moxi_sessions.cli import main
+    from moxi_sessions.find import corpus, find
+    from moxi_sessions.read import records
+
+    _transcript(places.export)
+    _upload(places.export)
+    found = find("claude", SID)
+    assert found.held_in == "uploaded"
+    with records(found.hits[0].source) as got:
+        assert any(getattr(r, "text", None) == "answer 0" for r in got)
+    listings = corpus("claude")
+    assert [(lst.held_in, len(lst)) for lst in listings] == [("live", 0), ("uploaded", 1)]
+    assert main(["list", "--harness", "claude", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["rows"]
+    assert [(r["session"], r["held_in"]) for r in rows] == [(SID, "uploaded")]
+
+
+def test_the_store_database_is_listed_after_opencodes_own_with_shadowing(places, tmp_path):
+    from moxi_sessions.find import corpus
+
+    _db, export = _opencode_export(tmp_path)
+    sid = export["info"]["id"]
+    _upload(tmp_path / f"export-{sid}.json")
+    listings = corpus("opencode")
+    assert [lst.held_in for lst in listings] == ["live", "uploaded"]
+    assert [e.source.session_id for e in listings[1]] == [sid]
+
+
+def test_the_guard_covers_the_store(places):
+    from moxi_sessions.readguard import transcript_roots
+    from moxi_sessions.source import upload_root
+
+    covered = {root for _harness, root in transcript_roots()}
+    assert str(upload_root("claude")) in covered
+    assert str(upload_root("codex")) in covered
+
+
+# --- the lock and the stored group -----------------------------------------------------------
+
+def test_a_second_upload_waits_for_the_first_and_says_so(places):
+    from moxi_sessions.uploads import lock_path
+
+    _transcript(places.export)
+    lock = lock_path()
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    ready = lock.parent / "ready"
+    holder = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""\
+        import time
+        from pathlib import Path
+        from moxi import files
+        with files.lock({str(lock)!r}):
+            Path({str(ready)!r}).write_text("1")
+            time.sleep(1.0)
+        """)], env=dict(os.environ))
+    try:
+        for _ in range(200):
+            if ready.exists():
+                break
+            import time
+            time.sleep(0.02)
+        said = []
+        result = _upload(places.export, say=said.append)
+    finally:
+        holder.wait(timeout=30)
+    assert result.ok
+    assert said and said[0].startswith("waiting for another upload")
+
+
+def test_each_stored_entry_point_hears_the_sessions_written(places):
+    from moxi_sessions.uploads import UploadResult, SessionResult, _tell_stored
+
+    heard = []
+    result = UploadResult(sessions=[SessionResult("claude", SID, "added"),
+                                    SessionResult("codex", THREAD, "kept"),
+                                    SessionResult("claude", SID2, "updated")])
+    good = SimpleNamespace(name="a", load=lambda: lambda h, ids: heard.append((h, ids)))
+
+    def boom(harness, ids):
+        raise RuntimeError("no walk today")
+
+    bad = SimpleNamespace(name="b", load=lambda: boom)
+    _tell_stored(result, entries=[bad, good])
+    assert heard == [("claude", (SID, SID2))]
+    assert result.notes == ["b wasn't told of the sessions stored: no walk today"]
+
+
+def test_memory_registers_a_stored_entry_point():
+    from importlib.metadata import entry_points
+
+    from moxi_sessions.formats import STORED_GROUP
+
+    names = {ep.name: ep.value for ep in entry_points(group=STORED_GROUP)}
+    assert names.get("memory") == "moxi_memory.start:stored"
+
+
+def test_a_zip_upload_reads_its_members_as_a_stream(places, tmp_path):
+    t = _transcript(places.export / "src", subagent="abc123")
+    bundle = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        for path in (places.export / "src").rglob("*"):
+            if path.is_file():
+                zf.write(path, path.relative_to(places.export / "src").as_posix())
+    result = _upload(bundle)
+    assert _outcomes(result) == ["added"]
+    assert (_store() / "claude" / "sessions" / f"{SID}.jsonl").read_bytes() == \
+        t.path.read_bytes()

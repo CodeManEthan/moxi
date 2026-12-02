@@ -98,3 +98,21 @@ doc = "Claude Desktop's data folders to look in; empty looks in the system's usu
 read = "use"
 label = "Claude Desktop folders"
 line = "Folders holding Claude Desktop's local-agent-mode-sessions; empty looks in the system's usual ones."
+
+[uploads.max_file_mib]
+type = "int"
+default = 2048
+doc = "The largest file an upload takes, in MiB, a zip counted packed; a larger one is refused before it is read."
+read = "use"
+label = "Largest file an upload takes"
+line = "A larger file is refused before it is read; a zip is counted packed."
+unit = "MiB"
+
+[uploads.max_read_mib]
+type = "int"
+default = 8192
+doc = "The most one upload reads, every file and zip member of its set together, in MiB; the members read whole by then are kept and the rest refused."
+read = "use"
+label = "Most one upload reads"
+line = "Every file and zip member of one upload together; the rest past it is refused."
+unit = "MiB"

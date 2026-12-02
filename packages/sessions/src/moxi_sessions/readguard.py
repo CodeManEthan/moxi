@@ -253,7 +253,7 @@ def transcript_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str, s
     roots_env = dict(os.environ if env is None else env)
     out: list[tuple[str, str]] = list(_configured_roots())
     for harness in HARNESSES:
-        for hr in _roots_of(harness, roots_env, existing_cowork_only=False):
+        for hr in _roots_of(harness, roots_env, existing_only=False):
             if hr.held_in not in (ARCHIVE, COWORK):
                 out.append((harness, str(hr.path)))
     return tuple(dict.fromkeys(out))
@@ -268,7 +268,7 @@ def guard_cowork_roots(env: Mapping[str, str] | None = None) -> tuple[tuple[str,
 
     roots_env = dict(os.environ if env is None else env)
     out = [(CLAUDE, str(hr.path))
-           for hr in _roots_of(CLAUDE, roots_env, existing_cowork_only=False)
+           for hr in _roots_of(CLAUDE, roots_env, existing_only=False)
            if hr.held_in == COWORK]
     return tuple(dict.fromkeys(out))
 

@@ -78,6 +78,10 @@ memory = "moxi_memory.additions:additions"
 [project.entry-points."moxi.connector.providers"]
 memory = "moxi_memory.connector:PROVIDER"
 
+# The catch-up walk sessions starts after it stores uploaded sessions.
+[project.entry-points."moxi.sessions.stored"]
+memory = "moxi_memory.start:stored"
+
 # The recall brief a child preset names with brief_from = "memory.recall".
 [project.entry-points."moxi.launcher.briefs"]
 "memory.recall" = "moxi_memory.recall_brief:recall"

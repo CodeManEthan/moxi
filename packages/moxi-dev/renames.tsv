@@ -8642,3 +8642,8 @@ sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in
 memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
+sessions	packages/sessions/src/moxi_sessions/source.py	return env.get("HOME") or str(Path.home())	keep	HOME	HOME
+sessions	packages/sessions/src/moxi_sessions/uploads.py	session = (sid, parent, info.get("title"), info.get("directory"), info.get("version"),	keep	directory	directory
+sessions	packages/sessions/src/moxi_sessions/uploads.py	_SESSION_COLUMNS = ("id", "parent_id", "title", "directory", "version", "model", "agent",	keep	directory	directory
+sessions	packages/sessions/tests/test_upload_formats.py	return path, {"info": {"id": sid, "title": "a session", "directory": "/work/project",	keep	directory	directory
+sessions	packages/sessions/tests/test_uploads.py	info = {"id": sess["id"], "title": sess["title"], "directory": sess["directory"],	keep	directory	directory

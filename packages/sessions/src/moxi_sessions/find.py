@@ -49,7 +49,7 @@ from __future__ import annotations
 import os
 import re
 import stat as stat_mod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -788,7 +788,9 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
       entry at all.
     * Every Codex folder is read with the live root's imports file, Codex's own record of
       the threads it imported.
-    * OpenCode has its live database (`sources("opencode")`'s).
+    * OpenCode has its live database (`sources("opencode")`'s), then the upload store's
+      database once an upload made it; a session the live database holds is left out of
+      the store's listing and counted in its `shadowed`.
 
     Raises `moxi.config.ConfigError` when sessions' config cannot be read. Writes nothing
     in any folder.
@@ -796,9 +798,9 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
     _harness(harness)
     all_roots = harness_roots(harness)
     live = all_roots[0].path
-    if harness == OPENCODE:
-        return (_opencode_sources(live, _since_of(since, str(live))),)
     later = all_roots[1:]
+    if harness == OPENCODE:
+        return _opencode_corpus(live, later, since)
     imports = codex.read_imports(codex.imports_path(live)) if harness == CODEX else None
     first, held = _list_dir(harness, live, since=_since_of(since, str(live)),
                             heads=heads, imports=imports, shadow=frozenset(),
@@ -830,6 +832,47 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
         out.append(listing)
         shadow |= held
     return tuple(out)
+
+
+def _opencode_corpus(live: Path, later: Sequence[HarnessRoot],
+                     since: Any) -> tuple[Listing, ...]:
+    """OpenCode's corpus: its live database, then each later database (the upload
+    store's), each leaving out the sessions an earlier one holds."""
+    first_since = _since_of(since, str(live))
+    first = _opencode_sources(live, first_since)
+    out = [first]
+    if not later:
+        return tuple(out)
+    held = _opencode_ids(first, live, whole=first_since is None)
+    for hr in later:
+        root_since = _since_of(since, str(hr.path))
+        listing = _opencode_sources(hr.path, root_since)
+        if listing.ok:
+            kept = tuple(e for e in listing if e.source.session_id not in held)
+            held |= _opencode_ids(listing, hr.path, whole=root_since is None)
+            listing = Listing(OPENCODE, listing.root, ok=True, entries=kept,
+                              shadowed=len(listing) - len(kept), held_in=hr.held_in)
+        else:
+            listing = Listing(OPENCODE, listing.root, ok=False, reason=listing.reason,
+                              held_in=hr.held_in)
+        out.append(listing)
+    return tuple(out)
+
+
+def _opencode_ids(listing: Listing, database: Path, *, whole: bool) -> set[str]:
+    """Every session id a database holds: from its listing when that was whole, else
+    read again (a listing since a time leaves the older sessions out)."""
+    if not listing.ok:
+        return set()
+    if whole:
+        return {e.source.session_id for e in listing}
+    from .opencode import Snapshot
+
+    try:
+        with Snapshot(database) as snap:
+            return {row.id for row in snap.sessions()}
+    except Unreadable:
+        return {e.source.session_id for e in listing}
 
 
 # --- subagents ------------------------------------------------------------------------------

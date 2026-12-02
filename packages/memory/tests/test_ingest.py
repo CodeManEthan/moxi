@@ -858,6 +858,32 @@ def test_a_turn_starts_at_most_one_child_per_session_per_minute(monkeypatch):
     assert started[0] == ["--turn", "claude", "s1"]
 
 
+def test_sessions_storing_uploaded_sessions_starts_one_walk(monkeypatch):
+    from importlib.metadata import entry_points
+
+    started = []
+    monkeypatch.setattr(start, "spawn", lambda args: started.append(args) or 7)
+    assert start.stored("claude", ("s1", "s2")) == 7
+    assert started == [["--walk"]]
+    registered = {ep.name: ep.value for ep in entry_points(group="moxi.sessions.stored")}
+    assert registered["memory"] == "moxi_memory.start:stored"
+
+
+def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path):
+    export = tmp_path / "export"
+    t = T.ClaudeTranscript(export, session_id="11111111-2222-4333-8444-555555555555")
+    t.user("text from another machine")
+    t.assistant("an answer from there")
+    t.write()
+    result = api.upload_files([str(export)])
+    assert [s.outcome for s in result.sessions] == ["added"]
+    run()
+    assert "text from another machine" in texts()
+    with index.open_read() as r:
+        held = r.conn.execute("SELECT DISTINCT held_in FROM rows").fetchall()
+    assert held == [("uploaded",)]
+
+
 def test_the_real_child_ingests_detached():
     t = claude()
     t.user("detached child text")

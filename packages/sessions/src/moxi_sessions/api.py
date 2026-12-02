@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 8, the module other Moxi modules import
+"""sessions' interfaces 2 to 9, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -14,7 +14,10 @@ the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `U
 `ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
 a row's `held_in`, `find` and `sources` reading a root handed in by its kind, and the
 `SkillLoad` record and `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to
-decide when to read every source again. Every call of interface 7 behaves as it did.
+decide when to read every source again; interface 9 is interface 8 plus uploads
+(`upload_files`, `uploads`, `remove_upload`, `formats`, the format contract and the
+groups `moxi.sessions.formats` and `moxi.sessions.stored`), and the upload store as a root
+of `held_in` `UPLOADED`. Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -75,6 +78,20 @@ Each harness's transcript retention (interface 3):
   Code's `cleanupPeriodDays`, Codex's compression switch and its archive folder, and that
   sessions reads no setting for OpenCode (`Retention`, with the lines a setup prints).
   It reads and changes nothing else.
+
+Uploads (interface 9; `moxi_sessions.uploads` and `moxi_sessions.formats` say how):
+
+* `upload_files(paths, *, names=None, format=None)`: read one set of export files into
+  the upload store (`UploadResult`, each session `added`, `updated`, `unchanged`, `kept`,
+  `here` or `refused`), then call each `moxi.sessions.stored` entry point with each
+  harness and the ids it added or updated.
+* `uploads(harness=None)`: what the store holds, as the record says (`StoredSession`).
+* `remove_upload(harness, session, *, app=None)`: remove one stored session.
+* `formats()`: every format an upload asks, in order. A format (`FORMATS_GROUP`, the
+  entry-point group `moxi.sessions.formats`) has `name`, `doc`, `claims(member)`,
+  `read(member)` and optionally `pick(members)`; it reads a `Member` and yields a
+  `FileSession` or an `OpenCodeSession` (`MemberSession`), and `pick` answers a `Pick`.
+  `STORED_GROUP` names `moxi.sessions.stored`.
 
 The list of sessions (interface 4; `moxi_sessions.lists` says what each answers):
 
@@ -179,6 +196,10 @@ _HOMES: dict[str, str] = {
                      "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
                     "source"),
     **dict.fromkeys(("cowork_dirs",), "cowork"),
+    **dict.fromkeys(("upload_files", "uploads", "remove_upload", "UploadResult",
+                     "MemberResult", "SessionResult", "StoredSession"), "uploads"),
+    **dict.fromkeys(("formats", "Member", "Pick", "FileSession", "OpenCodeSession",
+                     "MemberSession"), "formats"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
     **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
                      "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
@@ -194,7 +215,18 @@ _HOMES: dict[str, str] = {
 __all__ = [*_HOMES]
 
 
+#: Names that are another module's under a name of their own here.
+_ALIASES = {"FORMATS_GROUP": ("formats", "GROUP"), "STORED_GROUP": ("formats", "STORED_GROUP")}
+
+__all__ += [*_ALIASES]
+
+
 def __getattr__(name: str) -> Any:
+    if name in _ALIASES:
+        home_module, own = _ALIASES[name]
+        value = getattr(importlib.import_module(f"{__package__}.{home_module}"), own)
+        globals()[name] = value
+        return value
     home = _HOMES.get(name)
     if home is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

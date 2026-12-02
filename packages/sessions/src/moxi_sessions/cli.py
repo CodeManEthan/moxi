@@ -7,6 +7,10 @@ the newest sessions, and one session's turns.
                        [--json]
     moxi sessions read SESSION [--harness H] [--around TIME] [--turns N] [--all]
                        [--results] [--json]
+    moxi sessions upload PATH... [--format NAME] [--json]
+    moxi sessions uploads list|remove ...
+
+`upload` and `uploads` are `moxi_sessions.uploadcli`'s.
 
 `find` prints where the session's records are (a Claude Code transcript, every rollout
 file of a Codex thread, or the OpenCode database that holds the session), or every root it
@@ -76,13 +80,13 @@ from datetime import datetime
 
 from moxi.config import ConfigError
 
-from . import claude, cowork, view
+from . import claude, cowork, uploadcli, view
 from .archives import archive_dirs
 from .errors import Unreadable
 from .find import Found, find
 from .locate import locate
 from .shape import CLAUDE, CODEX, HARNESSES, document
-from .source import ARCHIVE, COWORK, LIVE, root, root_origin, roots as harness_roots
+from .source import ARCHIVE, COWORK, LIVE, UPLOADED, root, root_origin, roots as harness_roots
 
 #: The turns `read` shows unless asked, and the most it shows without `--all`.
 TURNS_DEFAULT = 5
@@ -161,8 +165,12 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi sessions") -> i
                              "module)")
     reader.add_argument("--json", action="store_true", help="print one JSON object")
 
+    uploadcli.add_verbs(verbs)
+
     args = parser.parse_args(argv)
     try:
+        if args.verb in ("upload", "uploads"):
+            return uploadcli.run(args, prog)
         if args.verb == "find":
             return _find(args, prog)
         if args.verb == "read":
@@ -242,6 +250,9 @@ def _root_entries(harness: str, origin) -> list[dict]:
         elif hr.held_in == ARCHIVE:
             entries.append({"root": str(hr.path), "held_in": ARCHIVE,
                             "from": f"{harness}.archives"})
+        elif hr.held_in == UPLOADED:
+            entries.append({"root": str(hr.path), "held_in": UPLOADED,
+                            "from": "sessions' upload store (moxi sessions upload)"})
         else:
             entries.append({"root": str(hr.path), "held_in": hr.held_in, "from": hr.held_in})
     return entries

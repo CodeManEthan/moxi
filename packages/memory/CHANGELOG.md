@@ -2,6 +2,9 @@
 
 ## 0.1.1 (unreleased)
 
+- memory registers `moxi_memory.start:stored` in sessions' `moxi.sessions.stored` group:
+  when sessions stores uploaded sessions, memory starts one catch-up walk, which reads
+  the upload store as it reads every root, its rows marked `uploaded`.
 - A chat recall is the launcher's `chat-recall` child preset, which memory now ships
   beside the subconscious: the recall tool launches it with the launcher's
   `launch_child` (interface 5) and reads its checked report back with `wait_report`,

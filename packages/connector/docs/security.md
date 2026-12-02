@@ -443,6 +443,9 @@ recorded writers is never returned until `moxi memory reindex` writes it again, 
 rows of a Codex rollout that Codex compressed, which sessions can't read, are never
 returned at all.
 
+Sessions read from Claude Desktop's Cowork folders and sessions uploaded with `moxi
+sessions upload` are served like every session, by the same rules.
+
 No full local path leaves through the transcript tools' session fields: `list_sessions`
 and `read_session` give a session's folder as its last segment only. `read_session` also
 cuts every local path in every string it shows (message text, tool-call lines, the title,

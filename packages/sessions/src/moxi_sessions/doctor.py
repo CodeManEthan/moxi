@@ -1,7 +1,8 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
 harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
 whether each archive folder answers, then `retention`, each harness's transcript
-retention as set, `shell tails`, the bounded kept output, then `guard`.
+retention as set, `shell tails`, the bounded kept output, `uploads`, the upload store,
+then `guard`.
 
 * `ok`: the root is readable. For Codex the imports file beside the sessions root is
   readable too, or absent (an absent one means the user never imported). For OpenCode the
@@ -33,6 +34,13 @@ switch is on, or a setting holds a value that isn't one. It never changes a sett
 
 The `shell tails` row is `off` before an ended Claude Code shell tail has been kept, and
 otherwise reports the bytes in the current and older generations of `shell-tails.jsonl`.
+
+The `uploads` row is the upload store's (`moxi_sessions.uploads`):
+
+* `off`: nothing was ever uploaded and every format loads.
+* `ok`: the stored sessions per harness, and the last upload's time and counts.
+* `warn`: a format's entry point won't load (named), a stored file can't be opened, or
+  the record disagrees with the store (the next upload writes it again from the store).
 
 The `guard` row is the transcript-read guard's (`moxi_sessions.readguard`):
 
@@ -288,13 +296,14 @@ def _in_turns(guard_id: str, env) -> tuple[object | None, str | None]:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `cowork`, `archives`, `retention`, `shell tails` and `guard`."""
+    `cowork`, `archives`, `retention`, `shell tails`, `uploads` and `guard`."""
     for harness in HARNESSES:
         yield check(harness)
     yield cowork_row()
     yield archives_row()
     yield retention_row()
     yield shell_tails_row()
+    yield uploads_row()
     yield guard_row()
 
 
@@ -320,5 +329,45 @@ def shell_tails_row() -> Row:
                f"{total:,} bytes in {STORE_NAME}{generations}")
 
 
+def uploads_row() -> Row:
+    """The upload store: what it holds per harness and the last upload, or what is
+    wrong with it."""
+    from . import uploads
+    from .formats import installed
+
+    try:
+        broken = installed().broken
+        held = uploads.store_sessions()
+        record = uploads.read_record()
+        unreadable = uploads.unreadable_files()
+        disagree = uploads.disagreements()
+    except OSError as exc:
+        return Row(MODULE, "uploads", "warn", f"the upload store can't be read: {_why(exc)}")
+    problems = [f"format {name} {why}" for name, why in broken]
+    if unreadable:
+        problems.append(f"{len(unreadable)} stored file(s) can't be opened: "
+                        + ", ".join(unreadable[:3]))
+    if disagree:
+        problems.append("the record disagrees with the store (the next upload writes it "
+                        "again): " + "; ".join(disagree[:3]))
+    if problems:
+        return Row(MODULE, "uploads", "warn", "; ".join(problems))
+    if not held and not record["uploads"]:
+        return Row(MODULE, "uploads", "off", "nothing has been uploaded")
+    per: dict[str, int] = {}
+    for harness, _session in held:
+        per[harness] = per.get(harness, 0) + 1
+    parts = [", ".join(f"{count} {harness}" for harness, count in sorted(per.items()))
+             or "no stored session"]
+    if record["uploads"]:
+        last = record["uploads"][-1]
+        from .view import stamp
+
+        counts = last.get("counts") or {}
+        parts.append(f"last upload {stamp(last.get('at') or 0)}: "
+                     + ", ".join(f"{key} {value}" for key, value in counts.items()))
+    return Row(MODULE, "uploads", "ok", "; ".join(parts))
+
+
 __all__ = ["rows", "check", "cowork_row", "archives_row", "retention_row",
-           "shell_tails_row", "guard_row", "GUARD_FIX", "ARCHIVES_FIX", "MODULE"]
+           "shell_tails_row", "uploads_row", "guard_row", "GUARD_FIX", "ARCHIVES_FIX", "MODULE"]
