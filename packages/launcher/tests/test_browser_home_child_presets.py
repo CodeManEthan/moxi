@@ -169,7 +169,7 @@ def preview(page, piece) -> dict:
     """`Preview` in the button's menu; returns the body it sent once the answer is drawn."""
     piece.locator(".more").click()
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
-        piece.locator('[data-menu="run"] [data-act="preview"]').click()
+        piece.locator('[data-menu="run"] button[data-act="preview"]').click()
     expect(piece.locator('[data-part="preview"]')).to_be_visible()
     return json.loads(sent.value.post_data)
 
