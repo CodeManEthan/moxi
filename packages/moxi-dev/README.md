@@ -91,12 +91,14 @@ to `<what>_dir`, database connections to `conn` or `<what>_conn`, open files to 
 connections, or stored `actor` fields as parameters.
 
 Ruff runs from the repository root as `ruff check --no-cache .`. The root
-`pyproject.toml` selects N, A and FBT, ignores N818, excludes the core's vendored code,
-and declares MX as an external code so MX marks are valid. Ruff reports PEP 8 naming,
-builtin shadowing and boolean traps in the same check summary as the other steps.
+`pyproject.toml` selects N, A, FBT and F821, ignores N818, excludes the core's vendored
+code, and declares MX as an external code so MX marks are valid. Ruff reports PEP 8
+naming, builtin shadowing, boolean traps and undefined names in the same check summary as
+the other steps. F821 catches a name a merge left without its import: fix it with the
+import, and mark a line only where the name is defined in a way Ruff can't see.
 
 A valid MX mark with a reason suppresses that naming rule on its line. The naming step
-refuses a bare `# noqa` and an MX, N, A or FBT mark without ` -- <why>`; put a parameter
+refuses a bare `# noqa` and an MX, N, A, FBT or F821 mark without ` -- <why>`; put a parameter
 exception on its function definition line and a settings exception on the key's table
 line.
 

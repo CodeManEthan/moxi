@@ -623,19 +623,21 @@ def test_only_ruff_runs_the_real_binary_and_filters_printing(tmp_path, monkeypat
     git(root, "init", "-q")
     (root / "pyproject.toml").write_text('''
 [tool.ruff.lint]
-select = ["N", "A", "FBT"]
+select = ["N", "A", "FBT", "F821"]
 ignore = ["N818"]
 external = ["MX"]
 ''')
     for package in ("a", "b"):
         path = root / "packages" / package
         path.mkdir(parents=True)
-        (path / "one.py").write_text("def choose(flag: bool):\n    return flag\n")
+        (path / "one.py").write_text("def choose(flag: bool):\n    return flag\n"
+                                     "def gone():\n    return sys.argv\n")
     git(root, "add", "-A")
     monkeypatch.chdir(root)
     assert check.main(["--only", "ruff", "packages/a"]) == 1
     out = capsys.readouterr().out
     assert "packages/a/one.py:1: FBT001: ruff:" in out
+    assert "packages/a/one.py:4: F821: ruff: Undefined name `sys`" in out
     assert "packages/b/one.py" not in out
 
 

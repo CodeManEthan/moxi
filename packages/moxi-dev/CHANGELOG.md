@@ -2,6 +2,9 @@
 
 ## 0.1.2 (unreleased)
 
+- The root `pyproject.toml` adds Ruff's F821 (undefined name) to the rules `moxi-dev
+  check`'s Ruff step runs, so a name a merge left without its import fails the static
+  steps. The naming step refuses an F821 mark without its ` -- <why>`.
 - `moxi-dev check --only lint [PATH...]` runs the packages' import rules
   (import-linter and deptry) alone, through the check's own lint step, after syncing the
   check's environment as the check does: the packages the paths are in, or every package
