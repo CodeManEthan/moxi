@@ -156,7 +156,7 @@ def test_the_announcement_offers_the_page_and_nothing_imports_it():
 
     assert module.PAGE == "moxi_repo.page:PAGE"
     assert module.COMPONENTS["page"]["place"] == "page"
-    assert set(module.OPTIONAL) == {"ui", "projects", "notes"}
+    assert set(module.OPTIONAL) == {"ui", "projects"}
 
 
 def test_the_project_facts_component_is_inline_with_its_two_attributes():
@@ -564,9 +564,10 @@ def test_the_cli_and_the_page_list_the_same_project_repos(demo, with_projects, c
                        **{u["root"]: u["project"] for u in body["unindexed"]}}
 
 
-def test_a_spec_carries_its_push_times_its_doc_and_its_timer(demo, clock):
+def test_a_spec_carries_its_push_times_its_doc_and_its_timer(demo, clock, owners):
     from tests.test_committer import deny, make_remote
 
+    owners.installed("demo")
     repo = demo.repo()
     api.add(repo, ["demo/gate"])
     bare = make_remote(demo, repo)
@@ -591,23 +592,93 @@ def test_a_spec_carries_its_push_times_its_doc_and_its_timer(demo, clock):
     assert (failed["since"], failed["failed_at"]) == (began, clock[0])
 
 
-def test_notes_spec_words_come_from_notes_live_config(demo, monkeypatch):
+OWNER_WORDS = """
+def live(root, name):
+    return {"doc": "commits the " + name + " notes on its own", "timer": "inkwell/snap"}
+
+
+def other(root, name):
+    return None
+
+
+def broken(root, name):
+    raise ValueError("inkwell's config is broken")
+
+
+def shape(root, name):
+    return {"doc": 7, "timer": ["inkwell/snap"]}
+"""
+
+
+@pytest.fixture
+def owners(tmp_path, monkeypatch):
+    """A site on `sys.path` for fake modules: `installed(name)` makes module `name`'s
+    package importable, `owner(name, words)` also declares, for each spec entry in
+    `words`, the target that answers with its words."""
+    import importlib
+    import sys
+
+    root = tmp_path / "owners-site"
+    root.mkdir()
+    monkeypatch.syspath_prepend(str(root))
+    made: list[str] = []
+
+    def installed(name: str) -> str:
+        package = root / f"moxi_{name}"
+        package.mkdir()
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "words.py").write_text(OWNER_WORDS, encoding="utf-8")
+        made.append(package.name)
+        importlib.invalidate_caches()
+        return package.name
+
+    def owner(name: str, words: dict[str, str]) -> None:
+        installed(name)
+        info = root / f"moxi_{name}-0.1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: moxi-{name}\nVersion: 0.1.0\n", encoding="utf-8")
+        (info / "entry_points.txt").write_text(
+            "[moxi.repo.specs]\n" + "".join(f"{entry} = {target}\n"
+                                            for entry, target in words.items()),
+            encoding="utf-8")
+        importlib.invalidate_caches()
+
+    yield SimpleNamespace(installed=installed, owner=owner)
+    for mod in [m for m in sys.modules if m.split(".")[0] in made]:
+        del sys.modules[mod]
+
+
+def test_a_specs_owner_gives_its_words_at_every_read(demo, owners, caplog):
     repo = demo.repo()
     api.add(repo, ["demo/gate"])
-    moxi_repo.save_spec(spec(repo, name="notes/snapshot",
-                             doc="commits and pushes your notes on its own",
-                             timer="notes/snapshot"))
-    notes_api = SimpleNamespace(
-        find_repo_spec=lambda root, name: {"doc": None, "timer": None})
-    real_available, real_load = modules.available, modules.load
-    monkeypatch.setattr(modules, "available",
-                        lambda name: True if name == "notes" else real_available(name))
-    monkeypatch.setattr(
-        modules, "load",
-        lambda name, **kwargs: (SimpleNamespace(ok=True, api=notes_api)
-                                if name == "notes" else real_load(name, **kwargs)))
-    [snap] = read()["repos"][0]["specs"]
-    assert (snap["doc"], snap["timer"]) == (None, None)
+    owners.owner("inkwell", {"inkwell.live": "moxi_inkwell.words:live",
+                            "inkwell.other": "moxi_inkwell.words:other",
+                            "inkwell.broken": "moxi_inkwell.words:broken",
+                            "inkwell.shape": "moxi_inkwell.words:shape",
+                            "inkwell.unloadable": "moxi_inkwell.missing:live",
+                            "inkwell.twice": "moxi_inkwell.words:live"})
+    owners.owner("quill", {"inkwell.twice": "moxi_quill.words:live",
+                          "ledger.snap": "moxi_quill.words:live"})
+    names = ["inkwell/live", "inkwell/other", "inkwell/broken", "inkwell/shape",
+             "inkwell/unloadable", "inkwell/twice", "inkwell/plain", "ledger/snap",
+             "gone/snap"]
+    for name in names:
+        moxi_repo.save_spec(spec(repo, name=name, doc="the saved words",
+                                 timer="inkwell/saved"))
+    with caplog.at_level(logging.ERROR, logger="moxi.repo.page"):
+        body = read()
+    assert body["state"] == "up"
+    words = {snap["name"]: (snap["doc"], snap["timer"]) for snap in body["repos"][0]["specs"]}
+    assert words == {
+        "inkwell/live": ("commits the inkwell/live notes on its own", "inkwell/snap"),
+        "ledger/snap": ("commits the ledger/snap notes on its own", "inkwell/snap"),
+        "inkwell/plain": ("the saved words", "inkwell/saved"),
+        **dict.fromkeys(["inkwell/other", "inkwell/broken", "inkwell/shape",
+                         "inkwell/unloadable", "inkwell/twice", "gone/snap"], (None, None))}
+    logged = [r.getMessage() for r in caplog.records]
+    assert logged.count("reading a spec's words from its module failed (ValueError)") == 1
+    assert logged.count("reading a spec's words from its module failed (ExtensionError)") == 1
 
 
 def test_a_piece_left_by_an_uninstalled_module_carries_when_it_went(demo, monkeypatch):

@@ -452,6 +452,27 @@ that text the commit's subject, and a callable `message` can't be saved.
 A failure the committer can't show its caller, such as a refused pass run from a timer, is
 kept as a doctor record, replaced on each pass and cleared once the condition ends.
 
+### Words a spec's module gives the page
+
+A saved spec's `doc` and `timer` are what its module said when it last saved the spec. A
+module whose words can change with its config answers for its spec at every read of the
+git hooks page, in the entry-point group `moxi.repo.specs`, named `<module>.<name>` for
+the spec `<module>/<name>`:
+
+```toml
+[project.entry-points."moxi.repo.specs"]
+"notes.snapshot" = "moxi_notes.spec:words"
+```
+
+The target is called as `words(root, name)` and returns `{"doc": ..., "timer": ...}`
+(each a string or None) or None when that root and name aren't its spec now; the page
+shows what it returns. The entry may come from any installed distribution, so a spec's
+words follow whichever module answers for it. A target that can't be loaded or that
+raises, two declarations of one spec, or an answer of another shape gives the page no
+line and no timer, and the page still loads; repo logs the failure once. A spec no module
+declares shows its saved words while the module its name begins with is installed, and
+none once that module is gone.
+
 repo also exports the small git helper the committer uses:
 `moxi_repo.git(root, *args, timeout_s=30)` runs git with no prompts and git's local and
 pathspec variables removed, `moxi_repo.changes(root, staged=True)` returns the staged (or
@@ -598,9 +619,11 @@ An auto-commit says whether it still pushes: a push that keeps failing is an ite
 its news with `last pushed <time>` until everything is pushed again. Opened, an
 auto-commit whose module gives it a line says it first (`notes/snapshot · commits and
 pushes your notes on its own`), with a `Services` button to the timer that runs it when
-the module names one and services is installed. notes' line and timer come from its live
-read API, so switching both snapshot triggers off removes them at the next page read,
-without waiting for another snapshot pass. A piece left by a module that was
+the module names one and services is installed. A module that answers for its spec gives
+the line and timer at every page read (see [Words a spec's module gives the
+page](#words-a-specs-module-gives-the-page)), so notes switching both snapshot triggers off
+removes them at the next read, without waiting for another snapshot pass. A piece left by
+a module that was
 uninstalled says `<module> was uninstalled at <time> and left its piece`, timed `since`
 then.
 
@@ -663,8 +686,7 @@ lists the other modules.
 ## Dependencies
 
 `moxi`, Moxi's core. The projects module is optional and reached only when installed.
-The notes module is optional too; when installed, repo reads notes' current snapshot
-sentence and timer through its API. The `ui` extra (`moxi-ui`, the browser UI shell)
+The `ui` extra (`moxi-ui`, the browser UI shell)
 adds the git hooks page; see [The git hooks page](#the-git-hooks-page).
 
 ## License

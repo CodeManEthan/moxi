@@ -72,6 +72,11 @@ notes = "moxi_notes.connector:PROVIDER"
 "notes.secret-gate" = "moxi_notes.gitpieces:SECRET_GATE"
 "notes.push-gate" = "moxi_notes.gitpieces:PUSH_GATE"
 
+# repo's Git hooks page asks notes for its snapshot spec's line and timer, as notes'
+# config gives them now.
+[project.entry-points."moxi.repo.specs"]
+"notes.snapshot" = "moxi_notes.spec:words"
+
 # projects reads the topic kind, its field defaults and the remove refusal from here.
 [project.entry-points."moxi.projects"]
 notes = "moxi_notes.projects_link"

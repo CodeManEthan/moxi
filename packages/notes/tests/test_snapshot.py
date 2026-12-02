@@ -9,11 +9,12 @@ import time
 import types
 from pathlib import Path
 
+import moxi.modules
 import moxi.paths
 import pytest
 from moxi_repo.api import Prepared, saved_spec
 
-from moxi_notes import api, settle, snapshot, spec
+from moxi_notes import settle, snapshot, spec
 
 from notes_kit import configure, git, git_env, home, moxi_cmd, repo
 
@@ -103,16 +104,21 @@ def test_a_timer_switched_on_saves_the_spec_again(notes):
 
 
 def test_repo_reads_the_spec_words_from_live_config(notes):
+    [entry] = [ext for ext in moxi.modules.extensions("moxi.repo.specs")
+               if ext.name == "notes.snapshot"]
+    words = entry.load()
+    assert words is spec.words
     configure(snapshot__push="origin", snapshot__timer=True)
     spec.ensure_saved(spec.build())
-    assert api.find_repo_spec(notes, "notes/snapshot") == {
+    assert words(str(notes), "notes/snapshot") == {
         "doc": "commits and pushes your notes on its own", "timer": "notes/snapshot"}
     configure(snapshot__session_end=False, snapshot__timer=False)
     saved = saved_spec(notes, "notes/snapshot")
     assert (saved.doc, saved.timer) == ("commits and pushes your notes on its own",
                                         "notes/snapshot")
-    assert api.find_repo_spec(notes, "notes/snapshot") == {"doc": None, "timer": None}
-    assert api.find_repo_spec(notes.parent, "notes/snapshot") is None
+    assert words(str(notes), "notes/snapshot") == {"doc": None, "timer": None}
+    assert words(str(notes.parent), "notes/snapshot") is None
+    assert words(str(notes), "notes/other") is None
 
 
 def test_the_spec_is_saved_only_when_it_differs(notes):

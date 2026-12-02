@@ -107,27 +107,45 @@ def _problem(problem: Any) -> dict[str, Any]:
             "uninstalled_at": getattr(problem, "uninstalled_at", None)}
 
 
+#: The extension group in which a module answers for a spec it owns with the spec's words
+#: now: the entry `<module>.<name>` for the spec `<module>/<name>`.
+SPEC_WORDS = "moxi.repo.specs"
+
+
 def _spec_words(root: str, name: str, saved: dict) -> tuple[str | None, str | None]:
-    """The spec's line and timer for the page. notes owns the live words for its one
-    spec, read through its interface 2; without that interface or a matching live spec,
-    nothing is said. Other modules' specs keep the words they saved."""
-    if name != "notes/snapshot":
-        return saved.get("doc"), saved.get("timer")
+    """The spec's line and timer for the page.
+
+    A module that declares the spec in `SPEC_WORDS` owns its words: its target, called
+    as `target(root, name)`, gives a mapping with `doc` and `timer` (each a str or None),
+    or None when `root` and `name` aren't its spec now, and the page says what it gives.
+    A target that can't be loaded or that raises, a second declaration of the same spec,
+    or an answer of another shape says nothing. A spec no module declares keeps the words
+    it saved while the module its name begins with is installed, and says nothing once
+    that module is gone.
+    """
+    module, _, rest = name.partition("/")
+    entry = f"{module}.{rest}"
     try:
         from moxi import modules
 
-        if not modules.available("notes"):
+        owners = [ext for ext in modules.extensions(SPEC_WORDS) if ext.name == entry]
+        if not owners:
+            if modules.available(module):
+                return saved.get("doc"), saved.get("timer")
             return None, None
-        found = modules.load("notes", interface=2)
-        if not found.ok or found.api is None:
+        if len(owners) > 1:
             return None, None
-        live = found.api.find_repo_spec(root, name)
-        if live is None:
+        live = owners[0].load()(root, name)
+        if not isinstance(live, Mapping):
             return None, None
-        return live.get("doc"), live.get("timer")
+        return _word(live.get("doc")), _word(live.get("timer"))
     except Exception as exc:  # noqa: BLE001 - one module's words never fail the page
-        _log_once(exc, "reading notes' auto-commit words failed")
+        _log_once(exc, "reading a spec's words from its module failed")
         return None, None
+
+
+def _word(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _spec(root: str, item: dict, head: Any) -> dict[str, Any]:

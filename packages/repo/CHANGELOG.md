@@ -9,9 +9,11 @@
   pushes began (one `since` per failing branch, dropped once a push clears it): `last
   pushed <t>`, and `since <t>` on a failing push. A `Spec` takes `doc`, its one line,
   and `timer`, the `<module>/<name>` of the timer that runs it; the opened `Auto-commit`
-  row shows the line and, with services installed, links the timer's row. For notes'
-  spec, the page reads both from notes API interface 2, so a config change cannot leave
-  its saved words or Services link behind.
+  row shows the line and, with services installed, links the timer's row. A module
+  answers for its spec with the words its config gives now through the entry-point group
+  `moxi.repo.specs` (`<module>.<name>` for the spec `<module>/<name>`), so a config change
+  can't leave saved words or a Services link behind; a spec no module answers for shows
+  its saved words while its module is installed, and none once it is gone.
 - A `project-facts` component for the Projects page: `a git hook broke at <time>` on
   the row of a project whose repo has a broken hook, and the opened project's `Git
   hooks` row, linking to the page at `project/<key>`. A refused commit is not counted

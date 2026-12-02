@@ -1,6 +1,5 @@
-"""The notes API: where a session's notes live, its handoffs folder, the inbox one-offs,
-the frontmatter reader and validation. Interface 2 also gives repo the live words for
-notes' snapshot spec.
+"""The notes API, interface 1: where a session's notes live, its handoffs folder, the
+inbox one-offs, the frontmatter reader and validation.
 
 A module reaches it through the core, `available()` first and `load()` only on yes:
 
@@ -9,8 +8,6 @@ A module reaches it through the core, `available()` first and `load()` only on y
     if found is None or not found.ok:
         ...  # no notes
     folder = found.api.handoffs_dir(cwd, create=True, override=notes_dir)
-
-Those calls need interface 1. A caller of `find_repo_spec` asks for interface 2.
 
 The calls:
 
@@ -29,9 +26,6 @@ The calls:
   as one line when the header lacks it; a key that is there is never replaced.
 - `validate()`: the read-only walk of the notes root against the types file, as a
   `Report` (`ok` False, with `reason`, when the types file can't be used).
-- `find_repo_spec(root, name)`: the current `doc` and `timer` for notes' snapshot spec
-  when `root` and `name` identify it, else None. This reads notes' config now, so repo's
-  page never answers from an older saved description.
 
 Nothing here reads the process environment for the override: the caller passes it, so a
 launch inside an agent session never hands a child its parent's folder. Paths are
@@ -104,19 +98,6 @@ def validate():
     return walk()
 
 
-def find_repo_spec(root, name: str) -> dict[str, str | None] | None:
-    """The live page facts for notes' repo spec at `root` named `name`, or None when it
-    is not notes' current snapshot spec. Raises `moxi.config.ConfigError` when notes'
-    config cannot be read."""
-    from . import spec
-
-    current = spec.build()
-    if current.name != name or os.path.realpath(current.root) != os.path.realpath(root):
-        return None
-    return {"doc": current.doc, "timer": current.timer}
-
-
 __all__ = ["HANDOFFS", "NOTES_DIR_ENV", "Resolution", "Inbox", "NotesError", "Refused", "BadSlug", "root",
            "notes_dir", "handoffs_dir", "notes_root_for", "inbox_dir", "make_inbox",
-           "inbox_list", "rename_inbox", "frontmatter", "upsert_frontmatter", "validate",
-           "find_repo_spec"]
+           "inbox_list", "rename_inbox", "frontmatter", "upsert_frontmatter", "validate"]

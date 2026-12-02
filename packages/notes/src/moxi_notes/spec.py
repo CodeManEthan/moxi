@@ -9,6 +9,10 @@ snapshot), and the timer `notes/snapshot` while `snapshot.timer` is on. The auth
 this author's last commit on any ref, so a snapshot fetched from another machine never
 throttles this one. The email's `.invalid` domain is never a real address.
 
+`words(root, name)` answers repo's Git hooks page for the spec, through notes' entry in
+repo's `moxi.repo.specs` group: the line and timer notes' config gives now, so the page
+never shows words a config change has made untrue before the next pass saves the spec.
+
 `ensure_saved(spec)` compares the spec with the one saved in the notes repo (one
 `git config` read) and saves it when they differ, so a config edit takes effect at the
 next pass notes starts. `moxi repo commit` runs the spec as it was last saved.
@@ -72,6 +76,16 @@ def build(places=None):
                 timer=TIMER if s["snapshot.timer"] else None)
 
 
+def words(root, name: str) -> dict[str, str | None] | None:
+    """The `doc` and `timer` notes' config gives now for the spec `name` at `root`, or
+    None when that isn't notes' spec. Raises `moxi.config.ConfigError` when notes' config
+    can't be read."""
+    current = build()
+    if current.name != name or os.path.realpath(current.root) != os.path.realpath(root):
+        return None
+    return {"doc": current.doc, "timer": current.timer}
+
+
 def _plain(spec):
     return dataclasses.replace(spec, root=os.path.realpath(spec.root))
 
@@ -101,4 +115,4 @@ def ensure_saved(spec) -> bool:
 
 
 __all__ = ["NAME", "PREPARE", "PATHS", "TIMER", "author", "doc", "build", "same",
-           "ensure_saved"]
+           "ensure_saved", "words"]

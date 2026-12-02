@@ -5,9 +5,10 @@
 - The snapshot spec says what runs it, for repo's Git hooks page: `commits and pushes
   your notes on its own` (or `commits your notes on its own` with no push remote; none
   while neither a session's end nor the timer starts a snapshot), and the timer
-  `notes/snapshot` while `snapshot.timer` is on. The page reads both from notes' live
-  config through notes API interface 2, so switching the triggers off removes stale
-  words before another snapshot pass. It needs moxi-repo 0.1.3.
+  `notes/snapshot` while `snapshot.timer` is on. notes answers for the spec in repo's
+  `moxi.repo.specs` group, so the page reads both from notes' live config and switching
+  the triggers off removes stale words before another snapshot pass. It needs moxi-repo
+  0.1.3.
 - With the secrets release whose credentials set finds `sk-` keys and real URL
   passwords, every judge (the snapshot, the pre-commit and push gates, the clean filter)
   refuses a note holding one. A note already committed with one is refused when it is
