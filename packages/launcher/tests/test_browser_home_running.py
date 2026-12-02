@@ -40,6 +40,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
 #: Home's Launches row, last of its rows, which a seeded launch puts there.
 LAUNCHES = "launcher.launches"
+#: The rows in sight, top first, once every row has reported and none needs the user.
+SETTLED = (PEER, ROW, HEALTH, LAUNCHES)
 RUNNING = "/m/launcher/api/running"
 #: What the seeded transcript's agent said last.
 ANSWER = "The login form is fixed."
@@ -154,9 +156,12 @@ def _joined(shell, request_id: str, **want) -> dict:
     return next(entry for entry in data["sessions"] if entry["request_id"] == request_id)
 
 
-def _opened(page):
-    """Home opened, with the Sessions row's list opened in place."""
+def _opened(page, rows: tuple[str, ...] = SETTLED):
+    """Home opened, with the Sessions row's list opened in place, once `rows` are the rows
+    in sight. Home moves a row's entry when its first report comes, and a browser sends a
+    click whose press and release straddle such a move to the rows' list, not the row."""
     page.goto("/m/ui/")
+    _expect_order(page, list(rows))
     _line(page).click()
     expect(_line(page)).to_have_attribute("aria-expanded", "true")
     return _component(page)
@@ -268,7 +273,7 @@ def test_the_three_cases_read_in_their_order_and_the_uncovered_one_raises_the_ro
     expect(_line(ui_page).locator(".time")).to_have_text("3 running")
     _expect_order(ui_page, [ROW, PEER, HEALTH, LAUNCHES])
 
-    component = _opened(ui_page)
+    component = _opened(ui_page, (ROW, PEER, HEALTH, LAUNCHES))
     # Opened, the fact is the count alone.
     expect(_line(ui_page).locator(".fact")).to_have_text("3 running")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_count(0)
@@ -353,7 +358,9 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
             None, None, False, None)
 
         page = ui_contexts(small_shell).pages[0]
-        component = _opened(page)
+        # This shell has no peer.
+        shown = (ROW, HEALTH, LAUNCHES)
+        component = _opened(page, shown)
         expect(_line(page).locator(".fact")).to_have_text("1 running")
         row = _session(page, request_id)
         expect(row.locator(".name")).to_have_text("planner")
@@ -364,7 +371,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(row.locator(".lead")).to_have_count(0)
         component.get_by_role("link", name="Open").click()
         expect(page).to_have_url(re.compile(r"/m/launcher/$"))
-        _opened(page).get_by_role("link", name="All sessions (1)").click()
+        _opened(page, shown).get_by_role("link", name="All sessions (1)").click()
         expect(page).to_have_url(re.compile(r"/m/launcher/$"))
     finally:
         small.close()
