@@ -38,7 +38,8 @@ With the `ui` extra, cache's page in Moxi's browser shell lists each session tha
 clock record. A row is named as the Sessions page names it, by its typed name, else its
 folder and when it started, and never by its id. The rows sit in two groups, `warm` and
 `cold`, each with its count: warm rows say when they go cold, soonest first; cold rows
-say since when, most recent first. A row turns cold at its time with no new read.
+say since when, most recent first. A row turns cold at its time with no new read. Every
+time it shows follows the core's time zone and clock settings, as the CLI's times do.
 Sessions whose record holds no clock time sit behind one line at the foot of the list.
 Opened, a row shows its last request and its cold time to the second, the time left or
 since, the lifetime in words, a line saying when an old record was last rewritten, its

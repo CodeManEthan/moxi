@@ -89,6 +89,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from moxi import times
+
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
                folders, model_tiers, open_builds, places, questions, report_block, stages,
                stepping, tracing, versions, waits, write)
@@ -238,7 +240,7 @@ def _again(state: states.State, block: report_block.ReportBlock,
     again = next((one for one in state.verdicts if one.sha256 == block.sha256), None)
     if again is None:
         return []
-    return [Unmet(f"a report with these bytes was recorded already, at {again.at} by "
+    return [Unmet(f"a report with these bytes was recorded already, at {times.moment(again.at)} by "
                   f"{again.actor} as {again.report}: its verdict is in the record and "
                   "is not recorded twice", shown)]
 

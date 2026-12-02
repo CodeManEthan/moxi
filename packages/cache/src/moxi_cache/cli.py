@@ -47,6 +47,7 @@ import sys
 import time
 from collections.abc import Sequence
 
+from moxi import times
 from moxi.config import ConfigError
 
 from . import api, drift, records, table
@@ -201,7 +202,7 @@ def _config_entries() -> tuple[object, str | None]:
 def _clock_time(t: float | None, now: float) -> str:
     if t is None:
         return "never"
-    when = time.strftime("%H:%M:%S", time.localtime(t))
+    when = times.clock(t, show_seconds=True)
     delta = t - now
     if abs(delta) < 1:
         return f"now ({when})"
@@ -404,11 +405,8 @@ def _timer_lines() -> list[str]:
 
 
 def _when(t: float, now: float) -> str:
-    """A local time to the second, with its date when that is not today's."""
-    when = time.localtime(t)
-    if time.strftime("%Y-%m-%d", when) != time.strftime("%Y-%m-%d", time.localtime(now)):
-        return time.strftime("%Y-%m-%d %H:%M:%S", when)
-    return time.strftime("%H:%M:%S", when)
+    """A shown time to the second, with its date when that is not today's."""
+    return times.near(t, now=now, show_seconds=True)
 
 
 def _watcher_line(now: float | None = None) -> str:

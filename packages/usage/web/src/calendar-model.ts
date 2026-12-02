@@ -7,7 +7,7 @@
 
 import type { Table } from "./chart-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { addDays, dateWord, daysOf, LOCAL, seconds, weekday } from "./days.ts";
+import { addDays, dateWord, daysOf, noonIn, seconds, weekday } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, Period, Periods, Report } from "./feed.ts";
 import { heatStep, heatThresholds } from "./heat-model.ts";
@@ -17,14 +17,10 @@ export interface DayClock extends Clock {
   noon(day: string): number;
 }
 
-/** This browser's zone. */
-export const LOCAL_DAYS: DayClock = {
-  ...LOCAL,
-  noon: (day) => {
-    const [year, month, date] = day.split("-").map(Number);
-    return new Date(year, month - 1, date, 12).getTime() / 1000;
-  },
-};
+/** A `DayClock` from the shared `Times`: a day's noon in its zone (`noonIn`). */
+export function dayClock(times: Clock): DayClock {
+  return { ...times, noon: (day) => noonIn(day, times) };
+}
 
 /** How many periods are read, for the calendar and Windows' bars. */
 export const PERIODS_SHOWN = 13;
@@ -32,7 +28,7 @@ export const PERIODS_SHOWN = 13;
 export const CALENDAR_LABEL = `${PERIODS_SHOWN} windows, a column each`;
 
 /** The days of a period: each day whose local noon falls in it, in order. */
-export function periodDays(period: Pick<Period, "opened" | "resets_at">, clock: DayClock = LOCAL_DAYS): string[] {
+export function periodDays(period: Pick<Period, "opened" | "resets_at">, clock: DayClock ): string[] {
   const opened = seconds(period.opened);
   const resets = seconds(period.resets_at);
   if (opened === null || resets === null) return [];
@@ -46,14 +42,14 @@ export function periodDays(period: Pick<Period, "opened" | "resets_at">, clock: 
 }
 
 /** A period's span in words: `Nov 14 to Nov 20`. */
-export function periodSpan(period: Pick<Period, "opened" | "resets_at">, clock: DayClock = LOCAL_DAYS): string {
+export function periodSpan(period: Pick<Period, "opened" | "resets_at">, clock: DayClock ): string {
   const days = periodDays(period, clock);
   if (days.length === 0) return period.opened;
-  return `${dateWord(days[0])} to ${dateWord(days[days.length - 1])}`;
+  return `${dateWord(days[0], clock)} to ${dateWord(days[days.length - 1], clock)}`;
 }
 
 /** The path of the calendar's days: every day since the oldest period opened. */
-export function calendarPath(periods: Periods, today: string, clock: Clock = LOCAL): string | null {
+export function calendarPath(periods: Periods, today: string, clock: Clock ): string | null {
   const opened = periods.periods.map((period) => seconds(period.opened)).filter((at): at is number => at !== null);
   if (opened.length === 0) return null;
   const since = clock.day(Math.min(...opened));
@@ -102,7 +98,7 @@ export interface Calendar {
  * than a week, whose periods are shorter than a day.
  */
 export function calendarModel(periods: Periods | null, daily: Report<DayRow> | null, today: string,
-                              clock: DayClock = LOCAL_DAYS): Calendar | null {
+                              clock: DayClock ): Calendar | null {
   if (periods === null || daily === null || periods.window_minutes < 7 * 24 * 60) return null;
   const ordered = [...periods.periods].reverse()
     .map((period) => ({ period, days: periodDays(period, clock) }))
@@ -115,7 +111,7 @@ export function calendarModel(periods: Periods | null, daily: Report<DayRow> | n
   const thresholds = heatThresholds(shown.map((day) => sumOf(day).cost ?? 0));
   const longest = Math.max(...ordered.map((one) => one.days.length));
   const sample = ordered.find((one) => one.days.length === longest)?.days ?? [];
-  const months = ordered.map((one) => dateWord(one.days[0]).split(" ")[0]);
+  const months = ordered.map((one) => dateWord(one.days[0], clock).split(" ")[0]);
   const columns = ordered.map((one, k): CalendarColumn => ({
     opened: one.period.opened,
     head: k > 0 && months[k] === months[k - 1] ? null : months[k],
@@ -125,16 +121,16 @@ export function calendarModel(periods: Periods | null, daily: Report<DayRow> | n
       const day = one.days[i];
       if (day === undefined || day > today) return null;
       const sum = sumOf(day);
-      return { day, step: heatStep(sum.cost ?? 0, thresholds), words: `${dateWord(day)}: ${costWords(sum)}`,
+      return { day, step: heatStep(sum.cost ?? 0, thresholds), words: `${dateWord(day, clock)}: ${costWords(sum)}`,
                today: day === today };
     }),
   }));
   const table: Table = {
     columns: [{ label: "Day", num: false }, { label: "Window", num: false }, { label: "Est. cost", num: true }],
     rows: ordered.flatMap((one) => one.days.filter((day) => day <= today).map((day) => ({
-      key: day, cells: [dateWord(day), periodSpan(one.period, clock), costWords(sumOf(day))] }))),
+      key: day, cells: [dateWord(day, clock), periodSpan(one.period, clock), costWords(sumOf(day))] }))),
   };
-  return { rows: sample.map((day) => weekday(day)), columns, table,
+  return { rows: sample.map((day) => weekday(day, clock)), columns, table,
            aria: `Each day's estimated cost over the last ${countWords(columns.length, "window")}, a column each` };
 }
 

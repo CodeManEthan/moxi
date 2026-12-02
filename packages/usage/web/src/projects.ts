@@ -17,6 +17,7 @@
 
 import { css, html, nothing, svg } from "lit";
 import type { TemplateResult } from "lit";
+import { times } from "/m/ui/client.js";
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Table } from "./chart-model.ts";
@@ -80,7 +81,7 @@ export class ProjectsTab {
     const places = this.#readOf<Report<ProjectRow>>(paths.table)?.value ?? null;
     const charts = chartedPlaces(places, folders).map((row) => ({
       key: placeKey(row, folders) as string, name: placeName(row, folders, places?.home),
-      path: chartPath(row, folders, held.range, opened, today) as string,
+      path: chartPath(row, folders, held.range, opened, today, times) as string,
     }));
     const wanted = new Set([paths.table, ...(paths.window === null ? [] : [paths.window]),
                             ...charts.map((chart) => chart.path)]);
@@ -143,7 +144,7 @@ export class ProjectsTab {
     return projectsModel({
       range: held.range, opened, today, folders, window: value(paths.window), table: value(paths.table),
       daily: new Map(this.#charts.map((chart) => [chart.key, this.#readOf<Report<DayRow>>(chart.path)?.value ?? null])),
-    });
+    }, times);
   }
 
   /** The tab. */
