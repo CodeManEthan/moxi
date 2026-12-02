@@ -7598,6 +7598,7 @@ usage	packages/usage/tests/test_bench.py	usage_block=usage(input=3, cache_read=c
 usage	packages/usage/tests/test_bench.py	usage_block=usage(input=rnd.randint(1, 20),	use	input=	input_tokens=
 usage	packages/usage/tests/test_browser_addresses.py	child.assistant("Found it.", usage=T.usage(input=100, output=400),	use	input=	input_tokens=
 usage	packages/usage/tests/test_browser_addresses.py	t.assistant("Done.", usage=T.usage(input=200, output=1000 + m * 500),	use	input=	input_tokens=
+usage	packages/usage/tests/test_browser_borders.py	BULK = [{"session": session_id(200 + n), "folder": "proj-b", "model": SONNET, "requests": 1, "output": 10,	keep	folder	folder
 usage	packages/usage/tests/test_browser_chart.py	-	name	test_without_projects_the_filter_is_folder_and_filters_by_the_whole_path	test_without_projects_the_filter_is_dir_and_filters_by_the_whole_path
 usage	packages/usage/tests/test_browser_chart.py	t.assistant("Done.", usage=T.usage(input=200, output=1000 + m * 500),	use	input=	input_tokens=
 usage	packages/usage/tests/test_browser_frame.py	t.assistant("Done.", usage=T.usage(input=200, output=1000 + m * 500),	use	input=	input_tokens=

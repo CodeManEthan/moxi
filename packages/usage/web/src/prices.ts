@@ -277,7 +277,7 @@ export const PRICES_STYLES = css`
   .prc .prtop .prange { margin-left: 0; }
   .prc.stale section, .prc.stale .unpriced { opacity: 0.6; }
   .prc .unpriced { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 16px; padding: 8px 12px;
-                   border-left: 3px solid var(--moxi-warn); background: var(--moxi-warn-soft); font-size: 14px;
+                   border: 1px solid var(--moxi-border); border-left: 3px solid var(--moxi-warn); background: var(--moxi-warn-soft); font-size: 14px;
                    line-height: 20px; }
   .prc .unpriced p { flex: 1 1 320px; min-width: 0; }
   .prc td.wrap { white-space: normal; }
