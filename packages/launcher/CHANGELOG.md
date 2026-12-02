@@ -2,6 +2,12 @@
 
 ## 0.1.5 (unreleased)
 
+- The `__all__` of `api`, `cli`, `children`, `presets` and `selfrecycle`, the own-package
+  imports of `children` and `presets`, and the keyword-only parameters of
+  `selfrecycle.missing` and `_cannot` with the arguments of the two `_cannot` calls are
+  kept one per line in sorted order,
+  between `keep-sorted` marks; `tests/test_keep_sorted.py` checks them. Nothing they do
+  changes.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
   its next turn, carrying the firing's invocation when the child reports to its parent,
