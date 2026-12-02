@@ -439,7 +439,7 @@ def read_tip(worktree: Path, branch: str) -> Tip:
 
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
-            tips: Mapping[str, str] | None = None) -> dict:
+            tips: Mapping[str, str] | None = None, run_trial: bool = False) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -448,7 +448,11 @@ def seen_of(state: states.State, name: str, *, settings,
     that can't be read is given with its problem. Under no stage (`None`) is what the
     round's own steps read: the project's `ratify` setting, given whatever is open
     where the round's flow has a `ratify` step, and what `commission` refuses on while
-    `design.md` changed since its current version was frozen. Nothing is written."""
+    `design.md` changed since its current version was frozen. Nothing is written,
+    except with `run_trial`: a reader that decides a finish's drift gate (`finish`, the
+    join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
+    merge of each build whose drift asks for one, and keeps its answer
+    (`drift.with_trial`); every other reader reads the kept answer."""
     from . import closing, skips, steps, versions
 
     found: dict = {}
@@ -473,6 +477,7 @@ def seen_of(state: states.State, name: str, *, settings,
         read = open_builds.of_round(name, [one.repo for one in opened], settings=settings,
                                     tips=tips)
     tips = tips or {}
+    ran: dict | None = {} if run_trial else None
     for build in opened:
         now = read.get(build.stage)
         if now is None or now.problem is not None or now.status is None:
@@ -496,9 +501,11 @@ def seen_of(state: states.State, name: str, *, settings,
                      or set(Git(root).present([before, head])) != {before, head}
                      else Git(root).is_ancestor(before, head))
             since, moved = _since_verdict(state, build, now.status, Git(root),
-                                          head=head, settings=settings)
+                                          head=head, settings=settings,
+                                          run_trial=run_trial, ran=ran)
             reported = {step: _since_verdict(state, build, now.status, Git(root),
-                                             head=head, settings=settings, step=step)
+                                             head=head, settings=settings, step=step,
+                                             run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
             first_at = first_commit_at(Git(root), build.base, head)
@@ -578,11 +585,13 @@ def _tree(commissioned: Mapping, worktree: Path, *, here: bool) -> str | None:
 
 def _since_verdict(state: states.State, build: builds.Build, status: builds.Status,
                    git: Git, *, head: str | None, settings,
-                   step: str = findings.VERIFY_BUILD):
+                   step: str = findings.VERIFY_BUILD, run_trial: bool = False,
+                   ran: dict | None = None):
     """The commits from the head the build's newest verdict read to `head`, None when
-    it has no verdict or git does not hold that head; and the build's drift (`drift`).
-    With `step` a report step of the user's own, the same against that step's newest
-    verdict: each step is read on its own reports."""
+    it has no verdict or git does not hold that head; and the build's drift (`drift`),
+    its trial merge run with `run_trial`, once for each tip and target `ran` holds
+    (`drift.with_trial`). With `step` a report step of the user's own, the same against
+    that step's newest verdict: each step is read on its own reports."""
     from . import drift
 
     verdict = drift.newest_verdict(state, build, step)
@@ -590,7 +599,8 @@ def _since_verdict(state: states.State, build: builds.Build, status: builds.Stat
         return None, None
     since = (tuple(git.between(verdict.head, head))
              if verdict.head and git.present([verdict.head]) else None)
-    return since, drift.of_build(state, build, status, git, settings=settings, step=step)
+    return since, drift.of_build(state, build, status, git, settings=settings, step=step,
+                                 run_trial=run_trial, ran=ran)
 
 
 def _ci_now(settings, build: builds.Build, *, name: str, root, tip: str | None):

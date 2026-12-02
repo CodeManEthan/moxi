@@ -636,10 +636,12 @@ def finish_waits(state: states.State, stage: str, *, name: str,
                  settings) -> tuple[str, ...]:
     """What the finish of `stage` still waits for, a line each: every gate of
     `finish_gates` that does not hold at the build's tip, with its number, or what
-    kept the build from being read. Empty once every gate holds. Reads git."""
+    kept the build from being read. Empty once every gate holds. Reads git, running
+    the trial merge a build's drift asks for as finish would (`checking.seen_of` with
+    `run_trial`)."""
     from . import steps
 
-    seen = checking.seen_of(state, name, settings=settings)
+    seen = checking.seen_of(state, name, settings=settings, run_trial=True)
     found = steps.one(state, findings.FINISH, stage, name=name, seen=seen)
     if found is None or found.settled:
         return ()

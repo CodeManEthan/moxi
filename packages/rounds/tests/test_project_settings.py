@@ -41,7 +41,8 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
             for key in settings.BUILD_KEYS} == {
         "into": None, "land": "finish", "check": None, "ci": None,
         "finish": [{"do": "merge", "id": "merge"}],
-        "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
+        "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
+        "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "generated_files": None, "batches_at_once": 1,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",

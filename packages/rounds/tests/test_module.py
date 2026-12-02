@@ -9,7 +9,7 @@ import pytest
 from moxi import cli, modules
 
 import moxi_rounds.api
-from moxi_rounds import module, paths, sweeping
+from moxi_rounds import module, paths, sweeping, trial
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
@@ -50,9 +50,9 @@ def test_the_announcement_declares_no_variable_of_its_own():
     assert dict(found.internal_env) == {} and dict(found.session_env) == {}
 
 
-def test_the_stores_are_the_index_which_can_be_rebuilt_and_the_sweeps_log():
+def test_the_stores_are_the_index_which_can_be_rebuilt_the_sweeps_log_and_the_trials():
     found = modules.load("rounds")
-    assert set(found.stores) == {"index", "sweeps"}
+    assert set(found.stores) == {"index", "sweeps", "trials"}
     index = found.stores["index"]
     assert (index["root"], index["path"], index["kind"]) == ("data", "index.db", "sqlite")
     assert index["rebuildable"] is True and index["lazy"] is True
@@ -62,6 +62,11 @@ def test_the_stores_are_the_index_which_can_be_rebuilt_and_the_sweeps_log():
                                                                 "jsonl")
     assert sweeps["rebuildable"] is False and sweeps["retention"] != "keep"
     assert sweeps["path"] == sweeping.LOG_FILE
+    trials = found.stores["trials"]
+    assert (trials["root"], trials["path"], trials["kind"]) == ("cache", "trial.jsonl",
+                                                                "jsonl")
+    assert trials["rebuildable"] is True and trials["retention"] != "keep"
+    assert trials["path"] == trial.TRIAL_FILE
 
 
 def test_the_package_declares_psutil_itself():
