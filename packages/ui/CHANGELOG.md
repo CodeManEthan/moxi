@@ -2,6 +2,13 @@
 
 ## 0.2.9 (unreleased)
 
+- `/m/ui/client.js` defines `<moxi-ui-harness name label model size>`, the harness mark:
+  two letters on a rounded square, in the harness's kind colour on a 10% tint for the
+  five shipped harnesses, a monogram from the name alone in the dim colour for any other,
+  `>_` for `command` and an outlined `*` for `any`. Its accessible name and tooltip are
+  `<label> · <model>`. A shipped harness's colour reads `--moxi-harness-<name>` first, so
+  a theme changes it in one line. `HarnessElement` is in `client.d.ts`, and the contrast
+  test holds each kind colour at 4.5:1 on its tint in every colour set.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
