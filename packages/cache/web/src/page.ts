@@ -34,7 +34,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, subscribe } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, subscribe, times } from "/m/ui/client.js";
 
 import { UsageReads } from "./cost.ts";
 import { Feed } from "./feed.ts";
@@ -318,7 +318,7 @@ export class CachePage extends LitElement {
     return pageModel({
       feed, kept: this.#kept, now: feed.now(), names: { answer: names.answer, failed: names.failed },
       arrivals: this.#arrivals, nowMs, waitedMs: nowMs - this.#openedAt, opened: this.#opened,
-      untimedShown: this.#untimedShown, others: this.#others(),
+      untimedShown: this.#untimedShown, others: this.#others(), times,
     });
   }
 
@@ -401,7 +401,7 @@ export class CachePage extends LitElement {
     if (kept === null || now === null || record === undefined) return nothing;
     const answer = this.#names?.answer ?? null;
     const view = openedModel(record, now, namesBy(answer), answer?.home ?? null, this.#models.get(row.key),
-                             todayOf(kept, answer), undefined, this.#others());
+                             todayOf(kept, answer), times, this.#others());
     const copied = `id ${row.key}`;
     return html`<div class="det" data-part="opened">
       ${view.lines.map((line) => html`<div class="r" data-line=${line.label}><span class="k">${line.label}</span><span

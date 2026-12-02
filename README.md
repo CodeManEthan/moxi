@@ -20,6 +20,7 @@ repository holds all of them.
 | `packages/fleet` | `moxi-fleet` | A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start |
 | `packages/launcher` | `moxi-launcher` | Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot |
 | `packages/loadout` | `moxi-loadout` | Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode |
+| `packages/machines` | `moxi-machines` | A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start |
 | `packages/memory` | `moxi-memory` | Search past sessions: a keyword index of every harness's transcripts, read where the harness keeps them |
 | `packages/notes` | `moxi-notes` | Where each session keeps its notes, snapshots of the notes repository, and the secret checks that guard it |
 | `packages/projects` | `moxi-projects` | A list of named places: projects, their roots, kinds and agents |

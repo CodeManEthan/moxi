@@ -42,6 +42,11 @@ nothing ran.
 serve --probe`; the request names each project's preflight lines for the lane, then a
 payload of every byte value, then stdin closes. The far side answers what it read and
 what it has (`serving.probe`); nothing is taken or kept there.
+
+Automatic selection uses `PollSession`, request version 2. It sends the request once,
+then one `TRY` at a time. A `BUSY` answer keeps no far ticket or lock; a later `TRY`
+reads admission again. Only `PLACED` proceeds to refs and a bundle. Ordinary sends and
+probes stay on version 1.
 """
 
 from __future__ import annotations
@@ -60,7 +65,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import checking, frames, gitreads, serving
+from . import check_line, checking, frames, gitreads, serving, write
 from .errors import RoundsError
 from .gitreads import Git
 
@@ -142,9 +147,11 @@ def session_argv(lane: Mapping) -> list[str]:
 def request_of(*, name: str, stage: str, step: str, repo: str, branch: str, tip: str,
                into: str, into_head: str | None, argv: Sequence[str], timeout_s: float,
                memory_mib: int | None, preflight: Iterable[str], wait: bool,
-               shared_lock: str | None) -> dict:
+               shared_lock: str | None, poll: bool = False) -> dict:
     """The request a near side sends, for the build `stage` of the round `name`."""
-    return {"version": frames.VERSION, "round": name, "stage": stage, "step": step,
+    return {"version": frames.POLL_VERSION if poll else frames.VERSION,
+            **({"poll": True} if poll else {}),
+            write.ROUND: name, "stage": stage, "step": step,
             "repo": repo, "branch": branch, "tip": tip, "into": into,
             "into_head": into_head, "argv": [str(word) for word in argv],
             "timeout_s": timeout_s, "memory_mib": memory_mib,
@@ -289,6 +296,12 @@ class _Session:
             thread.join(timeout=5)
         return code
 
+    def close_now(self) -> None:
+        """Close the lifeline without waiting for ssh or its readers."""
+        self.close_stdin()
+        threading.Thread(target=self.end, args=(END_WAIT_S,), daemon=True,
+                         name="rounds-lane-end").start()
+
     def left_output(self) -> bytes:
         """The output frames read but not taken yet, as one piece."""
         found = bytearray()
@@ -315,7 +328,13 @@ class _Log:
         self.data = bytearray()
         self.written_at = time.monotonic()
         self.written_len = 0
-        self.write()
+        self.active = False
+
+    def activate(self) -> None:
+        """Allocate the file after final admission and bundle construction."""
+        if not self.active:
+            self.active = True
+            self.write()
 
     def add(self, chunk: bytes) -> None:
         self.data += chunk
@@ -324,7 +343,7 @@ class _Log:
     def tick(self) -> float | None:
         """Write the file when output waits and `LOG_EVERY_S` has passed since the last
         write; the `time.monotonic` time it is next due, or None when nothing waits."""
-        if len(self.data) == self.written_len:
+        if not self.active or len(self.data) == self.written_len:
             return None
         due = self.written_at + LOG_EVERY_S
         if time.monotonic() < due:
@@ -333,6 +352,8 @@ class _Log:
         return None
 
     def write(self) -> None:
+        if not self.active:
+            return
         files.atomic_write(self.path, bytes(self.data))
         self.written_at = time.monotonic()
         self.written_len = len(self.data)
@@ -386,12 +407,13 @@ def _no_client(lane_name: str, lane: Mapping, exc: OSError) -> Unreachable:
                        f"install OpenSSH's client, or set ssh in [lanes.{lane_name}]")
 
 
-def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str) -> Unreachable:
+def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
+                 wait_s: float = 5.0) -> Unreachable:
     """Why the far side gave no answer, told from how the session ended: ssh could not
     reach the host, `serve` is missing there, or it failed to start, with the last lines
     ssh wrote to stderr."""
     try:
-        code = session.popen.wait(timeout=5)
+        code = session.popen.wait(timeout=wait_s)
     except subprocess.TimeoutExpired:
         code = None
     err = session.stderr_words()
@@ -514,6 +536,8 @@ class _Exchange:
         tail = value.get("tail")
         if tail:
             reason += "; its output ended:\n" + str(tail)
+        self.log.add((reason + "\n").encode())
+        self.log.write()
         return NotReady(self.name, f"lane {self.name} ({self.host}) is not ready, so the "
                         f"check did not run there: {reason}",
                         value.get("fix") or f"fix the lane's preflight or {self.host}, "
@@ -527,6 +551,7 @@ class _Exchange:
         except RoundsError:
             self.session.end(checking.GRACE_S + END_WAIT_S)
             raise
+        self.log.activate()
         # A send that fails means the session ended; the next read says how.
         if not self.session.send(frames.BUNDLE, data):
             return
@@ -535,13 +560,17 @@ class _Exchange:
                 return
         self.session.send(frames.FILES_END)
 
-    def result(self) -> dict:
-        deadline = None
+    def result(self, preparation_by: float | None = None) -> dict:
+        deadline = preparation_by
+        started = False
         while True:
             try:
                 found = self.frame(deadline, before="its result")
             except _LateFor:
                 self.session.end(checking.GRACE_S + END_WAIT_S)
+                if not started:
+                    raise self.lost("no started or no-run answer came after the bundle "
+                                    "within the lane preparation bound") from None
                 raise self.lost(
                     f"no result came within {float(self.request['timeout_s']):g} s and "
                     f"{checking.GRACE_S + BACKSTOP_S:g} s more after the command "
@@ -560,11 +589,12 @@ class _Exchange:
             elif kind == frames.NOT_READY:
                 raise self.not_ready(value)
             elif kind == frames.REFUSED:
-                if deadline is None:
+                if not started:
                     raise self.not_ready(value)
                 raise RoundsError(f"lane {self.name} ({self.host}): "
                                   f"{value.get('reason')}", value.get("fix"))
             elif kind == frames.STARTED:
+                started = True
                 deadline = (time.monotonic() + float(self.request["timeout_s"])
                             + checking.GRACE_S + BACKSTOP_S)
             elif kind == frames.RESULT:
@@ -575,6 +605,120 @@ class _Exchange:
     def ended_words(self) -> str:
         err = self.session.stderr_words()
         return "the session ended with no result" + (f": {err}" if err else "")
+
+
+class PollSession:
+    """One reusable version-2 polling session. `ask` sends at most one unanswered
+    `TRY`; `read` never waits past the caller's local tick and returns `busy` or
+    `placed`. `finish` sends the build only after placement."""
+
+    def __init__(self, lane_name: str, lane: Mapping, request: Mapping,
+                 *, say: Callable[[str], None] | None = None):
+        self.name = lane_name
+        self.lane = lane
+        self.request = {**request, "version": frames.POLL_VERSION, "poll": True,
+                        "wait": False}
+        self.say = say or (lambda _line: None)
+        self.answer_by: float | None = None
+        self.placed: dict | None = None
+        self._closed = False
+        try:
+            self.session = _Session(session_argv(lane))
+        except OSError as exc:
+            raise _no_client(lane_name, lane, exc) from None
+        if not self.session.send(frames.REQUEST, _json(self.request)):
+            raise _unreachable(self.session, lane_name, lane,
+                               "the session ended before the polling request was sent",
+                               wait_s=0.0)
+
+    def ask(self, now: float | None = None) -> None:
+        """Send one `TRY` when none is unanswered."""
+        if self.answer_by is not None or self.placed is not None:
+            return
+        now = time.monotonic() if now is None else now
+        if not self.session.send(frames.TRY):
+            raise _unreachable(self.session, self.name, self.lane,
+                               "the session ended before its try was sent", wait_s=0.0)
+        self.answer_by = now + float(self.lane["connect_timeout_s"]) + ANSWER_WAIT_S
+
+    def read(self, until: float) -> tuple[str, object] | None:
+        """Read one polling answer without waiting past `until`. None means no frame
+        was due by then."""
+        if self.answer_by is None:
+            return None
+        deadline = min(until, self.answer_by)
+        try:
+            found = self.session.next(deadline)
+        except _Late:
+            if time.monotonic() < self.answer_by:
+                return None
+            self.close()
+            raise Unreachable(
+                self.name, f"lane {self.name}: {self.lane['host']} gave no answer from "
+                f"its check lock within {deadline_words(self.lane)}",
+                f"check that ssh {self.lane['host']} works here, then run the check "
+                "again") from None
+        except frames.FrameError as exc:
+            raise _unreachable(self.session, self.name, self.lane,
+                               f"its polling answer can't be read: {exc}",
+                               wait_s=0.0) from None
+        if found is None:
+            raise _unreachable(self.session, self.name, self.lane,
+                               "the session ended before its polling answer",
+                               wait_s=0.0)
+        kind, payload = found
+        value = _message(payload)
+        if kind == frames.WAIT:
+            self.say(f"lane {self.name}: {value.get('line')}")
+            return None
+        if kind == frames.BUSY:
+            self.answer_by = None
+            return "busy", str(value.get("reason"))
+        if kind == frames.REFUSED:
+            self.answer_by = None
+            raise Unreachable(
+                self.name, f"lane {self.name}: {self.lane['host']} refused polling: "
+                f"{value.get('reason')}", value.get("fix") or
+                serving.fix_line(str(self.lane["host"])))
+        if kind == frames.PLACED:
+            self.placed = value
+            return "placed", value
+        raise _unreachable(self.session, self.name, self.lane,
+                           f"a {kind} frame came where a polling answer was due",
+                           wait_s=0.0)
+
+    def finish(self, *, worktree: Path, output: Path, brought: object = ()) -> LaneRan:
+        """Send and run after `PLACED`; the lane result."""
+        if self.placed is None or self.answer_by is None:
+            raise ValueError("the polling session has no placed run")
+        log = _Log(output)
+        exchange = _Exchange(self.session, self.name, self.lane, self.request, log,
+                             self.say)
+        ended = False
+        try:
+            refs = exchange.refs(self.answer_by, self.placed)
+            exchange.send_build(worktree, brought, refs)
+            preparation_by = (time.monotonic() + check_line.QUIET_S
+                              + serving.PREFLIGHT_TIMEOUT_S
+                              * len(self.request.get("preflight") or ()))
+            result = exchange.result(preparation_by)
+            self.session.end(checking.GRACE_S + END_WAIT_S)
+            ended = True
+            return LaneRan(exit_code=result.get("exit_code"),
+                           duration_s=float(result.get("duration_s") or 0.0),
+                           host=str(result.get("host") or self.lane["host"]),
+                           check_lock=result.get("check_lock"), output=output)
+        finally:
+            if not ended:
+                self.session.end(checking.GRACE_S + END_WAIT_S)
+            log.data += self.session.left_output()
+            log.write()
+
+    def close(self) -> None:
+        """Close the lifeline and stop the session without delaying the local tick."""
+        if not getattr(self, "_closed", False):
+            self._closed = True
+            self.session.close_now()
 
 
 # -- the doctor's probe ------------------------------------------------------------------
@@ -655,4 +799,5 @@ def _json(value) -> bytes:
 __all__ = ["ANSWER_WAIT_S", "LOG_EVERY_S", "BACKSTOP_S", "END_WAIT_S", "STDERR_LINES",
            "BUNDLE_TIMEOUT_S", "SSH_FAILED", "NOT_FOUND", "LaneError", "Unreachable",
            "Busy", "NotReady", "Lost", "LaneRan", "session_argv", "request_of",
-           "bundle_of", "brought_files", "send", "PROBE_PAYLOAD", "probe_argv", "probe"]
+           "bundle_of", "brought_files", "send", "PollSession", "PROBE_PAYLOAD",
+           "probe_argv", "probe"]

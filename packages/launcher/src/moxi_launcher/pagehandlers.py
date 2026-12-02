@@ -346,11 +346,19 @@ def child_field(name: str, spec: children.KeySpec) -> dict[str, Any]:
     }
 
 
+def child_keys() -> dict[str, Any]:
+    """The fields of every key a child preset takes and of its report, the same for every
+    harness."""
+    return {"definition_fields": [child_field(name, spec) for name, spec in children.KEYS.items()],
+            "report_fields": [child_field(name, spec)
+                              for name, spec in children.REPORT_KEYS.items()]}
+
+
 def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
     """The generated definition, attachment, report and catalog fields for children."""
-    definition = [child_field(name, spec) for name, spec in children.KEYS.items()]
+    keys = child_keys()
+    definition, report = keys["definition_fields"], keys["report_fields"]
     attachment = [entry for entry in definition if entry["name"] != "from"]
-    report = [child_field(name, spec) for name, spec in children.REPORT_KEYS.items()]
     rows = [row for row in (*catalog.launcher(), *catalog.load(harness)) if row.settable]
     fresh = [field(row, available, harness) for row in rows]
     fork = [field(row, available, harness) for row in rows
@@ -369,7 +377,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 
 def read_catalog(call: Any) -> dict[str, Any]:
-    """`GET /api/catalog`: per harness, the rows a launch may set."""
+    """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
+    preset takes, which the page types a child's table by whatever harness it runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name
@@ -378,13 +387,15 @@ def read_catalog(call: Any) -> dict[str, Any]:
             harnesses = [{"name": harness,
                           "person_only": fence.person_only(harness),
                           "fields": fields(harness, available),
-                          "child": child_fields(harness, available)}
+                          "child": child_fields(harness, available)
+                          if children.runs_children(harness) else None}
                          for harness in catalog.HARNESSES]
             harness_names = {name: display_name(name)
                              for name in catalog.HARNESSES}
         except Exception as exc:
-            return _failed(exc, "reading the catalog failed", harnesses=[], harness_names={})
-        return _up(harnesses=harnesses, harness_names=harness_names)
+            return _failed(exc, "reading the catalog failed", harnesses=[], harness_names={},
+                           child_keys=None)
+        return _up(harnesses=harnesses, harness_names=harness_names, child_keys=child_keys())
 
 
 # -- /api/presets ---------------------------------------------------------------------------
@@ -529,18 +540,23 @@ def _was(body: Mapping[str, Any]) -> dict[str, Any] | None:
     return was
 
 
-def _child_map(rows: object) -> dict[str, Mapping[str, object]]:
-    if isinstance(rows, str):
-        parsed = json.loads(rows)
-        if not isinstance(parsed, dict):
-            raise ValueError("children is not a JSON object")
-        return {str(name): _structured_child_values(values)
-                for name, values in parsed.items()
-                if isinstance(values, Mapping)}
-    if not isinstance(rows, list):
+def _child_map(body: Mapping[str, Any], key: str) -> dict[str, Mapping[str, object]]:
+    """`body[key]`, a JSON object of child name to table sent as text, with each table
+    typed; empty when `body` has no `key`. Text that is not such an object is the
+    request's fault, so it is the server's 400 naming `key`, not a refusal."""
+    text = body.get(key)
+    if text is None:
         return {}
-    return {str(row["name"]): _structured_child_values(row.get("values") or {})
-            for row in rows if isinstance(row, Mapping) and row.get("name")}
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        raise lb.BadRequest(key, "not JSON") from None
+    if not isinstance(parsed, dict):
+        raise lb.BadRequest(key, "not a JSON object")
+    for name, values in parsed.items():
+        if not isinstance(values, dict):
+            raise lb.BadRequest(f"{key}.{name}", "not a table")
+    return {str(name): _structured_child_values(values) for name, values in parsed.items()}
 
 
 def _structured_child_values(values: Mapping[str, object]) -> dict[str, object]:
@@ -571,9 +587,9 @@ def saved_preset(body: Mapping[str, Any]) -> dict[str, Any]:
                              body.get("values") or {}, body.get("cleared") or [], was,
                              create=was is None, old_name=body.get("old_name") or None,
                              start_from=body.get("start_from") or None,
-                             child_values=_child_map(body.get("children")),
+                             child_values=_child_map(body, "children"),
                              detached_children=body.get("detached_children") or (),
-                             was_children=(_child_map(body.get("was_children"))
+                             was_children=(_child_map(body, "was_children")
                                            if "was_children" in body else None),
                              available=_available())
     except presets.Unsaved as exc:
@@ -591,6 +607,8 @@ def save_preset(call: Any) -> dict[str, Any]:
     with call.busy("preset"):
         try:
             return saved_preset(call.body)
+        except lb.BadRequest:
+            raise
         except Exception as exc:
             return _saved(refused=_unexpected(exc, "a preset save from the page failed"))
 

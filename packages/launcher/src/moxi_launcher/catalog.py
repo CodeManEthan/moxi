@@ -1490,9 +1490,14 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
 
     A row not in `values` is not offered here and is not looked at. First come
     `refuse_scratch_recycle` and `refuse_stop_mark`, so a launch, its preview and
-    `presets check` all refuse those pairs in their own words."""
+    `presets check` all refuse those pairs in their own words. Run limits are checked
+    here too, so a preset and a typed launch reject the same negative or unsupported
+    value."""
     refuse_scratch_recycle(values)
     refuse_stop_mark(values)
+    from . import run_limit
+
+    run_limit.refuse(harness, values)
     avail = _available(available)
     chosen = frozenset(chosen)
     for name, value in values.items():
@@ -2097,6 +2102,14 @@ def _version_key(text: str) -> tuple:
 def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
     """`argv`'s output, run with this process's environment less the names `remove`
     lists (case-blind on Windows); None when its command is not on PATH."""
+    read = _read_help(argv, remove=remove)
+    return None if read is None else read[1]
+
+
+def _read_help(argv: Sequence[str], *,
+               remove: Sequence[str] = ()) -> tuple[int, str] | None:
+    """`argv`'s exit status and output, run as `_run_help` runs it; None when its
+    command is not on PATH."""
     import shutil
 
     from moxi import proc
@@ -2110,7 +2123,8 @@ def _run_help(argv: Sequence[str], *, remove: Sequence[str] = ()) -> str | None:
         gone = {norm(name) for name in remove}
         env = {name: value for name, value in os.environ.items() if norm(name) not in gone}
     done = proc.run([exe, *argv[1:]], timeout_s=HELP_TIMEOUT, env=env)
-    return (done.stdout or b"").decode("utf-8") + (done.stderr or b"").decode("utf-8")
+    return done.returncode, ((done.stdout or b"").decode("utf-8")
+                             + (done.stderr or b"").decode("utf-8"))
 
 
 # -- describing -----------------------------------------------------------------------

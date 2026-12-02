@@ -153,7 +153,9 @@ test("the words and rules are turns' own, where its source sits beside sessions'
   for (const name of Object.keys(ours)) assert.equal(ours[name], turns[name], name);
   for (const key of Object.keys(LABELS)) assert.equal(LABELS[key], turns.LABELS[key], key);
   for (const status of [0, 200, 502]) assert.equal(liveRead({ status, data: null }).failure, turns.failureWhy(status));
-  const utc = { time: clock, seconds: clock, day: (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10) };
+  const { timesFor } = await import(new URL("../../../ui/web/src/times.ts", import.meta.url).href);
+  const utc = timesFor({ zone: "UTC", clock: "24-hour" });
+  const noon = Date.parse("2026-11-08T12:00:00Z") / 1000;
   const raws = [
     session("a"), session("b", { facts: facts({ turn_open: false }), ended_at: at("18:52") }),
     session("c", { facts: facts({ turn_open: false, turn_number: 0 }) }), session("d", { facts: null, agents: null }),
@@ -172,7 +174,7 @@ test("the words and rules are turns' own, where its source sits beside sessions'
     assert.deepEqual(busyWords(mine), turns.newsOf(theirs).map((news) => news.text).filter((text) => text !== DRAFT_NOT_SENT),
                      mine.key);
     assert.equal(liveRow(mine).words?.startsWith("working") ?? false, turns.stateOf(theirs) === "working", mine.key);
-    assert.equal(nowLine(mine, clock), turns.nowLine(theirs, "2026-11-08", utc), mine.key);
+    assert.equal(nowLine(mine, clock), turns.nowLine(theirs, noon, utc), mine.key);
     assert.deepEqual(agentsLines(mine), turns.agentsLines(theirs), mine.key);
     assert.equal(promptBoxLine(mine), turns.promptBoxLine(theirs), mine.key);
   });

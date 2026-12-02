@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from moxi import times
 from moxi_sessions.api import claude as transcripts
 from moxi_sessions.api import codex as rollouts
 from moxi_sessions.api import find, records_back
@@ -525,7 +526,7 @@ def _clock_from(scan: Scan, record, thread_id, *, table, now, drift, bound_at,
 
 def _measured_key(key, row, lifetime, lowered_at) -> str:
     if lifetime < row.seconds:
-        when = f" on {lowered_at[:10]}" if isinstance(lowered_at, str) and lowered_at else ""
+        when = f" on {times.date(lowered_at)}" if isinstance(lowered_at, str) and lowered_at else ""
         return f"{key} (measured on this box, lowered from {span(row.seconds)}{when})"
     return f"{key} (measured on this box)"
 

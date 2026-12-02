@@ -5,11 +5,9 @@ import {
   agentLabel, agentLabels, agentsHead, cacheWord, modelWord, sessionHead, sessionModels, sessionsPageRoute, spanWords,
   tabMap, wentTo,
 } from "../src/session-tab-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-19";
 const at = (text) => Date.parse(`${text.replace(" ", "T")}:00Z`) / 1000;
 

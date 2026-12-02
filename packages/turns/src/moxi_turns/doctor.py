@@ -39,6 +39,7 @@ import time
 from collections.abc import Iterator
 
 from moxi import doctor as moxi_doctor
+from moxi import times
 from moxi.config import ConfigError
 
 from . import client, config, hooktimes, kept, listeners, protocol
@@ -445,8 +446,7 @@ def _codex_limits_row() -> moxi_doctor.Row:
         detail = f"no reading yet on {hosts} live Codex host{'s' if hosts > 1 else ''}"
     else:
         at, kind, pid = newest
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at))
-        detail = f"last reading {when} ({kind or 'read'}), Codex host pid {pid}"
+        detail = f"last reading {times.moment(at, show_seconds=True)} ({kind or 'read'}), Codex host pid {pid}"
     if unread:
         detail += f"; {unread} host{'s' if unread > 1 else ''} did not answer"
     return Row("codex limits", ok=True, detail=detail)

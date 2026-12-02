@@ -114,6 +114,22 @@ def seeded_page(seeded, ui_contexts):
     return ui_contexts(seeded).pages[0]
 
 
+@pytest.fixture(scope="module")
+def times_seeded(ui_shells, ui_shell_options):
+    """`seeded` again, for the tests run in ui's time arrangements (`ui_times`), which set
+    its zone and clock."""
+    shell = ui_shells(**ui_shell_options)
+    seed_plain(shell, *SESSIONS)
+    build_index(shell)
+    seed_readings(shell, READINGS)
+    return shell
+
+
+@pytest.fixture
+def times_page(times_seeded, ui_contexts, ui_times):
+    return ui_times.context(times_seeded).pages[0]
+
+
 @pytest.fixture
 def own_shell(ui_shells, ui_shell_options, ui_contexts):
     """A shell of the test's own, with no index yet, and a signed-in page on it."""
@@ -148,8 +164,6 @@ def band_of(panel):
 
 def lines_of(panel):
     return panel.locator("[data-part=lines] p")
-
-
 
 
 FIXED = ["Overview", "Windows", "Sessions", "Projects", "Prices"]
@@ -197,7 +211,8 @@ def test_the_strip_holds_the_five_tabs_and_open_with_overview_shown(seeded, seed
 
 
 @pytest.mark.parametrize("name", list(OTHER_TABS))
-def test_each_other_tab_shows_the_leading_windows_meter(seeded, seeded_page, name):
+def test_each_other_tab_shows_the_leading_windows_meter(times_page, name, ui_times):
+    seeded_page = times_page
     panel = open_page(seeded_page)
     tab(panel, name).click()
     expect(seeded_page).to_have_url(re.compile(rf"/m/usage/{OTHER_TABS[name]}$"))
@@ -209,6 +224,7 @@ def test_each_other_tab_shows_the_leading_windows_meter(seeded, seeded_page, nam
         "label", re.compile(r"^Codex 59% left of the week, \d+% of the window gone$"))
     expect(meter.locator("moxi-ui-meter")).to_have_attribute("value", "41")
     expect(meter).to_have_attribute("title", re.compile(r"^\d+ d \d+ h to the reset$"))
+    ui_times.check(seeded_page.locator("#moxi-panel"))
 
 
 # --- the leading window --------------------------------------------------------------------
@@ -227,8 +243,8 @@ def test_codex_leads_when_its_reading_is_the_newest(seeded, seeded_page):
     expect(meter_of(panel)).to_have_text(re.compile(r"^\s*Codex 59% left"))
 
 
-def test_claude_leads_when_its_reading_is_the_newest(claude_first, ui_contexts):
-    panel = open_page(ui_contexts(claude_first).pages[0])
+def test_claude_leads_when_its_reading_is_the_newest(claude_first, ui_contexts, ui_times):
+    panel = open_page(ui_times.context(claude_first).pages[0])
     head = panel.locator("[data-part=head]")
     expect(head).to_have_attribute("data-limit", "claude/plan/10080")
     expect(head.locator("[data-part=left]")).to_have_text("38% left")
@@ -238,11 +254,13 @@ def test_claude_leads_when_its_reading_is_the_newest(claude_first, ui_contexts):
     expect(meter_of(panel)).to_have_text(re.compile(rf"^\s*Claude 38% left\s+resets \w+ {TIME}\s*$"))
     # Nothing fills early here, so there is no band.
     expect(band_of(panel)).to_have_count(0)
+    ui_times.check(panel)
 
 
 # --- the band ------------------------------------------------------------------------------
 
-def test_the_band_names_the_window_that_fills_before_it_resets(seeded, seeded_page):
+def test_the_band_names_the_window_that_fills_before_it_resets(times_page, ui_times):
+    seeded_page = times_page
     panel = open_page(seeded_page)
     band = band_of(panel)
     expect(band).to_have_attribute("data-kind", "fill")
@@ -252,6 +270,7 @@ def test_the_band_names_the_window_that_fills_before_it_resets(seeded, seeded_pa
         rf"at the last hour's pace, 1 h \d\d? m before the {DAY}{TIME} reset"))
     # On Overview the band has no act: the pace is there already.
     expect(band.get_by_role("button")).to_have_count(0)
+    ui_times.check(seeded_page.locator("#moxi-panel"))
 
 
 def test_see_the_pace_opens_overview_from_another_tab(seeded, seeded_page):
@@ -268,7 +287,9 @@ def test_see_the_pace_opens_overview_from_another_tab(seeded, seeded_page):
 
 # --- the status line -----------------------------------------------------------------------
 
-def test_the_status_line_says_when_the_sessions_were_read_and_offers_a_pass(seeded, seeded_page):
+def test_the_status_line_says_when_the_sessions_were_read_and_offers_a_pass(times_page,
+                                                                           ui_times):
+    seeded_page = times_page
     panel = open_page(seeded_page, "sessions")
     status = status_of(panel)
     expect(status).to_have_attribute("data-state", "up")
@@ -278,6 +299,7 @@ def test_the_status_line_says_when_the_sessions_were_read_and_offers_a_pass(seed
     expect(status.locator("[data-part=prices]")).to_have_text("Costs are API list prices, not a bill")
     expect(status.locator("[data-part=keys]")).to_have_text("1–5 views, / open a session, w close tab")
     expect(lines_of(panel)).to_have_count(0)
+    ui_times.check(seeded_page.locator("#moxi-panel"))
 
 
 # --- dim lines and Reading… ----------------------------------------------------------------

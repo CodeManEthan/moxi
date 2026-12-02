@@ -51,11 +51,11 @@ included) or a time (ISO 8601 with its offset, `since` included and `until` excl
 whose `cwd` it is, whatever project key they carry), `model` and `utc`; `project` and
 `folder` each take one key or several, one to a line, and keep the files any of them
 matches. Days are cut in
-the page server's local zone, or in UTC with `utc`. Each route declares exactly the query
+the zone the page server shows times in, or in UTC with `utc`. Each route declares exactly the query
 keys it reads.
 
 Every report's answer, `/api/status`, `/api/window` and `/api/limits` with its topic
-carry `today`, the page server's local date (`YYYY-MM-DD`), so the page words a time's
+carry `today`, the page server's date in the shown zone (`YYYY-MM-DD`), so the page words a time's
 day against the server's day and not the browser's.
 
 Where the API's answer holds a map with open keys, the route carries it as a list of
@@ -179,7 +179,7 @@ INDEX = lb.Out("table", items={"passed": _BOOL, "last_pass": _WHEN, "note": _MAY
 
 def _report(row: dict[str, lb.Out], *, total: dict[str, lb.Out] | None = None,
             **extra: lb.Out) -> dict[str, lb.Out]:
-    """A report's whole answer: the page server's local date, its range (epoch seconds,
+    """A report's whole answer: the page server's date in the shown zone, its range (epoch seconds,
     null for an open end), zone, filters as given, rows, total (`SUMS` unless the report
     adds to it), unpriced models and rules, and the index note."""
     return {
@@ -522,7 +522,7 @@ WINDOW = lb.Out("table", items={
     "dollars": _named(_FLOAT),
     "unknown": _WORDS,
 })
-#: The windows, the page server's local date, and what the last Codex pull did when one
+#: The windows, the page server's date in the shown zone, and what the last Codex pull did when one
 #: was wanted: always null on `/api/limits`, which makes none.
 LIMITS = {
     "today": _TEXT,

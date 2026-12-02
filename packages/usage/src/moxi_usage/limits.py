@@ -947,17 +947,13 @@ def iso(epoch: Any) -> Any:
 
 
 def format_reset(epoch: Any, now: float) -> str:
-    """Local wall time, as coarse as the distance allows: `18:20` today, `Fri 09:00`
-    within the week, `Nov 06 09:00` beyond it; `unknown` for None or `UNKNOWN`."""
+    """A reset in the shown zone and clock: `18:20` today, `Fri Nov 13 09:00` in the
+    coming week, `Nov 4 19:12` beyond it; `unknown` for None or `UNKNOWN`."""
     if epoch is None or epoch is UNKNOWN:
         return "unknown"
-    when = datetime.fromtimestamp(epoch)
-    today = datetime.fromtimestamp(now)
-    if when.date() == today.date():
-        return when.strftime("%H:%M")
-    if abs((when - today).days) < 7:
-        return when.strftime("%a %H:%M")
-    return when.strftime("%b %d %H:%M")
+    from moxi import times
+
+    return times.near(epoch, now=now)
 
 
 # --- a limit rule ---------------------------------------------------------------------
@@ -1547,7 +1543,7 @@ def _headroom(item: WindowRoom) -> float:
 
 def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
          days: float, now: float) -> str:
-    """The answer in one line. A time in it is the machine's local time; the fields
+    """The answer in one line. A time in it is in the shown zone and clock; the fields
     keep UTC."""
     window = deciding.window
     if reason == "at-mark":

@@ -9,7 +9,7 @@
 
 import type { Table } from "./chart-model.ts";
 import { costWords, countWords, sumRows } from "./cost-model.ts";
-import { dayPart, LOCAL, whenWord } from "./days.ts";
+import { dayPart, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
   AgentRow, Context, Report, RequestRow, RequestsTotal, RestartPoint, SessionMark, SessionRef, SessionRow, TermsRow,
@@ -127,7 +127,7 @@ const plain = (text: string): Part => ({ text, dim: false });
 /** `34 requests from 12:45 to 19:09 · the dearest $0.28 at 18:34, the start of turn 9`;
  * with `whose`, the count says whose they are: `315 requests by the main agent from …`. */
 export function requestsLine(report: Report<RequestRow, RequestsTotal>, today: string | null,
-                             clock: Clock = LOCAL, whose: string | null = null): Part[] | null {
+                             clock: Clock , whose: string | null = null): Part[] | null {
   const rows = report.rows;
   if (rows.length === 0) return null;
   const count = countWords(report.total.requests || rows.length, "request");
@@ -140,9 +140,9 @@ export function requestsLine(report: Report<RequestRow, RequestsTotal>, today: s
   const when = (at: number): string => whenWord(at, today, clock, named);
   let span = "";
   if (first !== null && last !== null) {
-    span = first === last || clock.time(first) === clock.time(last) && clock.day(first) === clock.day(last)
+    span = first === last || clock.clock(first) === clock.clock(last) && clock.day(first) === clock.day(last)
       ? ` at ${when(first)}`
-      : ` from ${when(first)} to ${clock.day(first) === clock.day(last) ? clock.time(last) : when(last)}`;
+      : ` from ${when(first)} to ${clock.day(first) === clock.day(last) ? clock.clock(last) : when(last)}`;
   }
   const parts = [plain(`${count}${whose === null ? "" : ` by ${whose}`}${span}`)];
   const priced = rows.filter((row) => row.cost !== null && row.cost > 0);
@@ -207,7 +207,7 @@ export function subagentsLine(report: Report<AgentRow>): Part[] | null {
  * the effort its running launch was launched with and the session's start, each absent
  * when not known. */
 export function sessionLine(harness: string, model: string | null, started: number | null, today: string | null,
-                            clock: Clock = LOCAL, effort: string | null = null): Part[] {
+                            clock: Clock , effort: string | null = null): Part[] {
   const parts = [plain([harness, model, effort].filter((part) => part !== null).join(" · "))];
   if (started !== null) parts.push(dim(` · started ${whenWord(started, today, clock, true)}`));
   return parts;
@@ -241,7 +241,7 @@ function lastContext(session: Report<AgentRow> | null, requests: RequestRow[]): 
 
 /** The opened session's lines in order, a `Reading…` in place of the first line a read
  * still out will fill, and its acts. */
-export function openedSession(facts: OpenedFacts, clock: Clock = LOCAL): OpenedSession {
+export function openedSession(facts: OpenedFacts, clock: Clock ): OpenedSession {
   const items: Item[] = [];
   const reading = (key: string): void => {
     if (items[items.length - 1]?.kind !== "reading") items.push({ kind: "reading", key });
@@ -300,7 +300,7 @@ export function openedSession(facts: OpenedFacts, clock: Clock = LOCAL): OpenedS
 /** The requests as a table: a row each, with its tokens and cost by class; a compaction
  * is a row of its own after the request it follows. */
 export function requestsTable(report: Report<RequestRow, RequestsTotal>, today: string | null,
-                              clock: Clock = LOCAL): Table {
+                              clock: Clock ): Table {
   const columns = [
     ...["#", "Time", "Turn", "Model"].map((label) => ({ label, num: false })),
     { label: "Context", num: true },
@@ -440,7 +440,7 @@ export interface SessionChart {
  * marked `passed 2×` where the context last went over it.
  */
 export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure: "cost" | "tokens", width: number,
-                             textWidth: TextWidth, today: string | null, clock: Clock = LOCAL,
+                             textWidth: TextWidth, today: string | null, clock: Clock,
                              shape: ChartShape = SESSION_CHART, scale: ChartScale | null = null,
                              marks: readonly SessionMark[] = []): SessionChart | null {
   const rows = report.rows;
@@ -483,7 +483,7 @@ export function sessionChart(report: Report<RequestRow, RequestsTotal>, measure:
     return { n: row.n, x: xs[i] - barWidth / 2, y: S.barBase - height, height, width: barWidth, dearest: i === dearest };
   });
   const gap = rows.length > 1 ? Math.max(4, Math.min(24, span / rows.length)) : 24;
-  const hits = rows.map((row, i) => ({ n: row.n, x: xs[i] - gap / 2, width: gap, title: readout(row) }));
+  const hits = rows.map((row, i) => ({ n: row.n, x: xs[i] - gap / 2, width: gap, title: readout(row, clock) }));
   const cy = (tokens: number): number => S.contextBase - (most > 0 ? (tokens / most) : 0) * (S.contextBase - S.contextTop);
   let windowLine = "";
   let level: number | null = null;
@@ -597,19 +597,19 @@ function timeLabels(t0: number, t1: number, left: number, end: number, today: st
   const named = dayPart(t0, today, clock) !== null || dayPart(t1, today, clock) !== null;
   const out: SessionChart["labels"] = [
     { x: round(left), text: whenWord(t0, today, clock, named), anchor: "start" },
-    { x: round(end), text: clock.day(t0) === clock.day(t1) ? clock.time(t1) : whenWord(t1, today, clock, named),
+    { x: round(end), text: clock.day(t0) === clock.day(t1) ? clock.clock(t1) : whenWord(t1, today, clock, named),
       anchor: "end" },
   ];
   if (t1 - t0 > 2 * 86_400) return out;
   const hours: number[] = [];
-  for (let at = Math.ceil(t0 / 900) * 900; at < t1; at += 900) if (/:00(?!\d)/.test(clock.time(at))) hours.push(at);
+  for (let at = Math.ceil(t0 / 900) * 900; at < t1; at += 900) if (/:00(?!\d)/.test(clock.clock(at))) hours.push(at);
   const room = 56;
   for (const step of [1, 2, 3, 4, 6, 12, 24]) {
     const picked = hours.filter((_, i) => i % step === 0)
       .filter((at) => x(at) - left >= room && end - x(at) >= room);
     const apart = picked.every((at, i) => i === 0 || x(at) - x(picked[i - 1]) >= room);
     if (picked.length <= 3 && apart) {
-      out.splice(1, 0, ...picked.map((at) => ({ x: round(x(at)), text: clock.time(at), anchor: "middle" as const })));
+      out.splice(1, 0, ...picked.map((at) => ({ x: round(x(at)), text: clock.clock(at), anchor: "middle" as const })));
       break;
     }
   }

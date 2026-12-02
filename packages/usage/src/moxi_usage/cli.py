@@ -53,9 +53,11 @@ session's context cannot be read. `marks` alone prints each session's fired mark
 on disk, and each agent the worker ceiling has stopped.
 
 The report verbs run the index's pass first, unless `--no-pass`, and print tokens and cost
-from the index (`moxi_usage.reports`). Days are local time, or UTC with `--utc`; `--since`
-and `--until` are dates (`YYYY-MM-DD`), both included. A cost the model table cannot give
-is never printed as $0: the row is marked and the tokens are counted as unpriced.
+from the index (`moxi_usage.reports`). Days are cut in the shown zone, or UTC with
+`--utc`; `--since` and `--until` are days (`YYYY-MM-DD`, `YYYYMMDD`, `Nov 5`, `today`),
+both included, or times (`YYYY-MM-DDTHH:MM`) in the same zone. A cost the model table
+cannot give is never printed as $0: the row is marked and the tokens are counted as
+unpriced.
 
 `terms` prints every term of each cost: per price group, each token class's tokens, the
 price it paid and the dollars, adding up to the group's cost; then the total and the cost
@@ -677,9 +679,12 @@ def _report_verbs(verbs: Any) -> None:
 
 def _report_args(parser: Any) -> None:
     parser.add_argument("--since", metavar="DATE",
-                        help="the first day to count (YYYY-MM-DD)")
+                        help="the first day to count (YYYY-MM-DD, YYYYMMDD, Nov 5, "
+                             "today, yesterday or tomorrow), or a time to count from "
+                             "(YYYY-MM-DDTHH:MM)")
     parser.add_argument("--until", metavar="DATE",
-                        help="the last day to count (YYYY-MM-DD), included")
+                        help="the last day to count, as --since, included; or a time "
+                             "to count up to")
     parser.add_argument("--harness", choices=harnesses.SESSIONS,
                         help="count one harness only")
     parser.add_argument("--project", metavar="KEY",
@@ -687,10 +692,43 @@ def _report_args(parser: Any) -> None:
                              "with no project shows")
     parser.add_argument("--model", metavar="MODEL", help="count one model only")
     parser.add_argument("--utc", action="store_true",
-                        help="cut days in UTC, not local time")
+                        help="cut days in UTC, not the shown zone")
     parser.add_argument("--no-pass", action="store_true",
                         help="read the index as it is, without running its pass")
     parser.add_argument("--json", action="store_true", help="print one JSON object")
+
+
+#: What `--since` and `--until` read, as a refusal names them.
+BOUND_FORMS = ("a day (2026-11-05, 20261105, Nov 5, today, yesterday or tomorrow) or a "
+               "time (2026-11-05T10:00)")
+#: The days `today`, `yesterday` and `tomorrow` name, as days after today.
+_AHEAD = {"today": 0, "yesterday": -1, "tomorrow": 1}
+
+
+def _bound_text(text: str, *, utc: bool) -> str:
+    """`--since` or `--until` as `reports.bound` reads it: a compact day (`20261105`) as
+    its `YYYY-MM-DD`, a time (`2026-11-05T10:00`) as given, in the zone days are cut in;
+    any other text as `times.read_day` reads a day, with `today`, `yesterday` and
+    `tomorrow` UTC's days under `--utc`. Raises `ValueError` naming every form."""
+    import datetime as dt
+
+    plain = text.strip()
+    try:
+        if len(plain) == 8 and plain.isdigit():
+            return dt.date(int(plain[:4]), int(plain[4:6]), int(plain[6:])).isoformat()
+        if len(plain) > 10 and plain[10:11] in ("T", "t", " "):
+            dt.datetime.fromisoformat(plain)
+            return plain
+        if utc and plain.lower() in _AHEAD:
+            import time
+
+            today = dt.datetime.fromtimestamp(time.time(), dt.UTC).date()
+            return (today + dt.timedelta(days=_AHEAD[plain.lower()])).isoformat()
+        return times.read_day(plain)
+    except ValueError as exc:
+        weekday = "names a weekday" in str(exc)
+        said = str(exc).split("; ", 1)[0] if weekday else f"{text!r} is not a day or a time"
+        raise ValueError(f"{said}; give {BOUND_FORMS}") from exc
 
 
 def _report(args: argparse.Namespace, prog: str) -> int:
@@ -704,8 +742,15 @@ def _report(args: argparse.Namespace, prog: str) -> int:
         extra = {"by": args.by, "session": args.session}
     elif args.verb == "requests":
         extra = {"session": args.session, "agent": args.agent}
+    since = until = None
     try:
-        found = reports.report(args.verb, since=args.since, until=args.until,
+        since = _bound_text(args.since, utc=args.utc) if args.since else None
+        until = _bound_text(args.until, utc=args.utc) if args.until else None
+    except ValueError as exc:
+        print(f"{prog} {args.verb}: {exc}", file=sys.stderr)
+        return codes.USAGE
+    try:
+        found = reports.report(args.verb, since=since, until=until,
                                harness=args.harness, project=args.project,
                                model=args.model, tz="UTC" if args.utc else None,
                                fresh=not args.no_pass, **extra)
@@ -925,7 +970,9 @@ def requests_lines(found: Any) -> list[str]:
     lines = [f"agent {agent}: {_requests(total['requests'])}, "
              + ("no turns" if turns is None else f"{turns} turn{'' if turns == 1 else 's'}")
              + f", {count} compaction{'' if count == 1 else 's'}, {window}"]
-    head = [f"{'#':>5}", f"{'time':<14}", f"{'turn':>4}", f"{'model':<24}",
+    stamps = [_clock(row["ts"]) for row in found.rows]
+    width = max([len("time"), *map(len, stamps)])
+    head = [f"{'#':>5}", f"{'time':<{width}}", f"{'turn':>4}", f"{'model':<24}",
             f"{'context':>9}", f"{'%':>4}"]
     head += [f"{name:>{width}}" for name, _, width in _REQUEST_CLASSES]
     lines.append("  ".join([*head, f"{'cost':>10}"]))
@@ -933,12 +980,12 @@ def requests_lines(found: Any) -> list[str]:
     for mark in total["marks"]:
         marks.setdefault(mark["after"], []).append(mark)
     lines.extend(_compaction_line(mark) for mark in marks.get(0, []))
-    for row in found.rows:
+    for row, stamp in zip(found.rows, stamps, strict=True):
         context = row["context"]
         percent = ""
         if context is not None and row["window"] is not UNKNOWN:
             percent = f"{100 * context / row['window']:.0f}%"
-        cells = [f"{row['n']:>5}", f"{_clock(row['ts'], found.tz):<14}",
+        cells = [f"{row['n']:>5}", f"{stamp:<{width}}",
                  f"{'' if row['turn'] is None else row['turn']:>4}",
                  f"{_cut(_model(row['model']), 24):<24}",
                  f"{'?' if context is None else _tokens(context):>9}", f"{percent:>4}"]
@@ -975,15 +1022,11 @@ def _compaction_line(mark: dict[str, Any]) -> str:
     return f"{'':>5}  -- compaction" + (f" ({', '.join(said)})" if said else "") + " --"
 
 
-def _clock(epoch: Any, tz: str) -> str:
-    """A request's time, month and day to the second, in the report's zone."""
-    import datetime as dt
-
+def _clock(epoch: Any) -> str:
+    """A request's moment to the second, in the shown zone and clock."""
     if not isinstance(epoch, (int, float)):
         return "?"
-    zone = dt.timezone.utc if tz == "UTC" else None
-    moment = dt.datetime.fromtimestamp(epoch, zone)
-    return moment.strftime("%m-%d %H:%M:%S")
+    return times.moment(epoch, show_seconds=True)
 
 
 def _requests(count: int) -> str:
@@ -1127,9 +1170,7 @@ def _print_status(found: Any) -> None:
 
 
 def _local(epoch: float) -> str:
-    from datetime import datetime
-
-    return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d %H:%M:%S")
+    return times.moment(epoch, show_seconds=True)
 
 
 def _print_check(differ: list[int]) -> None:

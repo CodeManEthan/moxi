@@ -2,11 +2,13 @@
 // auto-commits, `Rules`, `Git`, the foot, and the `Turn off` block. Each part is drawn only
 // when its fact is there. No DOM, so the Node tests read it.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { Command, Offered, PieceRow, RecordRow, RepoRow, SpecRow } from "./feed.ts";
 import type { Item } from "./items-model.ts";
 import { runOrder, shownNames, specNews } from "./rows-model.ts";
 import {
-  byGitOrder, type Clock, counted, eventLabel, firstLine, homeForm, LOCAL, pieceName, recordSeconds, repoName, whenWord,
+  byGitOrder, counted, eventLabel, firstLine, homeForm, pieceName, recordSeconds, repoName, whenWord,
 } from "./words.ts";
 
 /** One piece on its event's row. */
@@ -153,22 +155,22 @@ export function recordWhat(record: RecordRow, repo: Pick<RepoRow, "specs">, name
 /** The repo's open records whose `at` is today, newest first. A record whose `at` doesn't
  * read is not one of them. */
 export function todayLines(repo: Pick<RepoRow, "records" | "specs" | "pieces">, today: string | null,
-                           clock: Clock = LOCAL): TodayLine[] {
+                           times: Times): TodayLine[] {
   if (today === null) return [];
   const names = shownNames(repo.pieces);
   return repo.records
     .map((record) => ({ record, at: recordSeconds(record.at) }))
-    .filter((one): one is { record: RecordRow; at: number } => one.at !== null && clock.day(one.at) === today)
+    .filter((one): one is { record: RecordRow; at: number } => one.at !== null && times.day(one.at) === today)
     .sort((a, b) => b.at - a.at)
-    .map(({ record, at }) => ({ record, time: clock.time(at), what: recordWhat(record, repo, names),
+    .map(({ record, at }) => ({ record, time: times.clock(at), what: recordWhat(record, repo, names),
                                 first: firstLine(record.text) }));
 }
 
 /** One auto-commit: its state words, then dim, its last commit, each branch pushed (or
  * that it doesn't push), its last pass when it has no item, and that it ran unsaved. */
-export function autoView(spec: SpecRow, items: readonly Item[], today: string | null, clock: Clock = LOCAL): AutoView {
-  const at = (time: number): string => whenWord(time, today, clock);
-  const news = specNews(spec, today, clock);
+export function autoView(spec: SpecRow, items: readonly Item[], today: string | null, times: Times): AutoView {
+  const at = (time: number): string => whenWord(time, today, times);
+  const news = specNews(spec, today, times);
   const prefix = `Auto-commit ${spec.name}: `;
   const lines: string[] = [];
   if (spec.last_commit !== null) {
@@ -210,13 +212,13 @@ export function gitLine(repo: Pick<RepoRow, "git_version" | "mode" | "pinned" | 
 
 /** The opened repo. */
 export function openedView(repo: RepoRow, items: readonly Item[], offered: readonly Offered[],
-                           { home = null, today = null, clock = LOCAL }:
-                           { home?: string | null; today?: string | null; clock?: Clock } = {}): OpenedView {
+                           { home = null, today = null, times }:
+                           { home?: string | null; today?: string | null; times: Times }): OpenedView {
   const moved = repo.problems.find((problem) => problem.code === "shim-moved" && problem.state === "ok") ?? null;
   return {
     events: eventsOf(repo, offered, home),
-    today: todayLines(repo, today, clock),
-    autos: repo.specs.map((spec) => autoView(spec, items, today, clock)),
+    today: todayLines(repo, today, times),
+    autos: repo.specs.map((spec) => autoView(spec, items, today, times)),
     rules: rulesView(repo),
     git: gitLine(repo),
     moved: moved?.detail ?? null,

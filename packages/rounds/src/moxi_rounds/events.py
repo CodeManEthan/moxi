@@ -262,6 +262,12 @@ TYPES = _types(
     # its place.
     EventType("queue.requeued", ("stage", "tip", "batch", "why"),
               required=("stage", "batch")),
+    # A presence-rule hold ended the member's batch and set it aside; a release names
+    # why it is built again as a source group.
+    EventType("queue.held", ("stage", "tip", "batch", "reason"),
+              required=("stage", "batch", "reason")),
+    EventType("queue.released", ("stage", "tip", "batch", "why", "by"),
+              required=("stage", "why")),
     # A dead holder's finish lock was cleared.
     EventType("lock.cleared", ("ref", "holder")),
     # A build or the whole round was withdrawn: by whom, the pointer, each open build's

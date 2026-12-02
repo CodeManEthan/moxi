@@ -99,7 +99,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import moxi.paths
-from moxi import modules
+from moxi import modules, times
 
 from . import acts, jobs, rows, state, store, verdict
 from .cli import split_command
@@ -219,7 +219,7 @@ def _unexpected(err: Exception) -> str:
 def _iso(seconds: float | None) -> str | None:
     if seconds is None:
         return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))  # noqa: MX7 -- a UTC stamp the page formats
 
 
 def _switch(row) -> str | None:
@@ -227,15 +227,6 @@ def _switch(row) -> str | None:
         return row.switch
     if state.is_wrapped(row):
         return state.key(row.name)
-    return None
-
-
-def _schedule(row: UserRow) -> str | None:
-    if row.every:
-        return f"every {row.every}"
-    if row.at:
-        days = f" on {','.join(row.days)}" if row.days else ""
-        return f"at {','.join(row.at)}{days}"
     return None
 
 
@@ -307,7 +298,7 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
         "argv": _list(user.argv) if user else None,
         "cwd": user.cwd if user else None,
         "unit": user.unit if user else None,
-        "schedule": _schedule(user) if user else None,
+        "schedule": rows.schedule_text(user) if user else None,
         "health": _list(user.health) if user else None,
         "stopped": view.stopped,
         "removing": bool(user and user.removing),
@@ -456,13 +447,14 @@ def gather(*, check_health: bool = False) -> dict[str, Any]:
                   for v in seen]
     except ServicesError as exc:
         return {"state": "error", "detail": _text(exc), "at": None, "rows": [],
-                "problems": []}
+                "problems": [], "in_machine_zone": times.in_machine_zone()}
     except Exception as unexpected_exc:  # noqa: BLE001 - the page says so, never a 500
         _log_once(unexpected_exc, "listing the rows failed")
         return {"state": "error", "detail": _unexpected(unexpected_exc), "at": None,
-                "rows": [], "problems": []}
+                "rows": [], "problems": [], "in_machine_zone": times.in_machine_zone()}
     value = {"state": "up", "detail": None, "at": read_at, "rows": listed,
-             "problems": [{"module": m, "reason": r} for m, r in problems]}
+             "problems": [{"module": m, "reason": r} for m, r in problems],
+             "in_machine_zone": times.in_machine_zone()}
     with _gathered_lock:
         _gathered[where] = value
     return value
@@ -473,16 +465,17 @@ def listing(call: Any) -> dict[str, Any]:
     return gather()
 
 
-def _local_day(utc: Any) -> tuple[int, int, int] | None:
+def _shown_day(utc: Any) -> str | None:
     seconds = verdict.utc_seconds(utc) if isinstance(utc, str) else None
-    return None if seconds is None else time.localtime(seconds)[:3]
+    return None if seconds is None else times.day(seconds)
 
 
 def count_today(lines: list[dict], *, limit: int = TODAY_LINES) -> dict[str, Any]:
-    """`lines`' runs on this machine's local day, of the newest `limit` read: how many,
-    how many failed, and `more` when every line read is today's, so there may be more."""
-    today = time.localtime()[:3]
-    ran = [line for line in lines if _local_day(line.get("at")) == today]
+    """`lines`' runs on today's date in the shown zone, of the newest `limit` read: how
+    many, how many failed, and `more` when every line read is today's, so there may be
+    more."""
+    today = times.day(time.time())
+    ran = [line for line in lines if _shown_day(line.get("at")) == today]
     return {"runs": len(ran), "failed": sum(verdict.run_of(line).failed for line in ran),
             "more": len(lines) >= limit and len(ran) == len(lines)}
 
@@ -832,6 +825,10 @@ def add(call: Any) -> Any:
     fields = dict(name=name, kind="timer" if timer else "daemon", platform=sys.platform,
                   every=body.get("every"), at=body.get("at"), days=body.get("days"),
                   cwd=body.get("cwd"), **common)
+    try:
+        fields["at"] = rows.schedule_at(fields["at"])
+    except ServicesError as exc:
+        raise _answer(exc) from None
     if command is not None:
         argv = _split(command, "command line")
         if not _absolute(argv[0]):

@@ -3,23 +3,25 @@ functions and nothing else.
 
 The structured value is for an agent to parse: every time in it is ISO 8601 UTC ending in
 `Z`, every duration whole seconds in a field whose name ends in _s, every amount US
-dollars in a field whose name ends in _usd. Every string in it is a fixed word of this
-module, a value it formats, or an id that matches its pattern (`LIMIT_ID`, `SESSION_ID`),
-but the zone's name and a session's name and folder; no text of usage's reasons or notes,
-no exception, path or model id reaches it. A session's name and folder are text from
-records: each goes out only through secrets' chat redaction, the name with each local path
-in it cut to its last part and the folder cut to its last part, the cut run between the
-redaction's two passes, as sessions' `list_sessions` sends them. The zone's name is the
+dollars in a field whose name ends in _usd. A time or day the text shows has a field
+beside it, its name ending in _shown, that gives it as `moxi.times` shows it (`Shown`).
+Every string in it is a fixed word of this module, a value it formats, or an id that
+matches its pattern (`LIMIT_ID`, `SESSION_ID`), but the zone's name and a session's name
+and folder; no text of usage's reasons or notes, no exception, path or model id reaches
+it. A session's name and folder are text from records: each goes out only through
+secrets' chat redaction, the name with each local path in it cut to its last part and
+the folder cut to its last part, the cut run between the redaction's two passes, as
+sessions' `list_sessions` sends them. The zone's name is the
 zone the text's times are in, as `zone_name` gives it: an IANA key, or the name the zone
 gives itself. When the caller names no zone it is the zone Moxi shows times in by
 default, the core's (`machine_zone`), by its IANA name; only where the core has no name
 for the machine's zone, just a fixed offset, is it the machine's own as the system names
 it.
 
-* `limits_part(env, now)` gives one row per plan window from `limits.limits(pull=False)`,
-  which never asks a harness for a new reading. A row's state is usage's own
-  (`windows.row_state`); its `why` is worked out from the row's data and the fixed
-  not-reported reason.
+* `limits_part(env, now, tz=...)` gives one row per plan window from
+  `limits.limits(pull=False)`, which never asks a harness for a new reading. A row's
+  state is usage's own (`windows.row_state`); its `why` is worked out from the row's
+  data and the fixed not-reported reason. Its times are shown in the zone `tz` names.
 * `today_part(env, now, tz=..., pass_step=...)` gives today's estimated cost from the
   `daily` report over the index as it is, the day cut in the zone `tz` names (the
   machine's own when None, as `reports` cuts days), with the index's state and age. A
@@ -44,12 +46,16 @@ it.
   (`moxi.times.read()`), from the time settings, the run or the machine, as a
   `ZoneInfo`, so a time past a daylight-saving change gets that day's offset. It is None,
   the machine's own as the system gives it, where the core fell back to a fixed offset.
+* `Shown(now, tz)` writes a time or a day as the text shows it, when the value is
+  built: through `moxi.times` (`near`, `date`), in the clock the time settings give, in
+  the zone `tz` names, the shown zone when None. A moment in a named zone is handed to
+  `moxi.times` as the moment the shown zone reads at the same wall time, so a wall time
+  the shown zone skips (a spring-forward gap) shows as the time after the gap.
 * `text(value)` writes the text part, to be read aloud, from the structured value alone.
-  Its `now`, `zone`, `utc_offset`, `own_zone` and `history_days` fields carry every
-  fact the render needs. A time in it is in that zone, each at its own offset, 24-hour,
-  a time on today's local day alone and another day's led by its weekday and date; its
-  first line names the zone and today's offset. A percent and an age are rounded down,
-  so it never says more is used than is.
+  Its `utc_offset`, `own_zone` and `history_days` fields and each _shown field carry
+  every fact the render needs, so the text doesn't change with the settings or the wall
+  clock after the value is built. Its first line names the zone and today's offset. A
+  percent and an age are rounded down, so it never says more is used than is.
 * `sessions_part(env, day, tz=..., redaction=...)` gives today's `SESSIONS_MAX`
   dearest sessions from the `sessions` report, rows whose id doesn't match `SESSION_ID`
   left out first. `redaction()` opens the chat redaction for the call
@@ -158,6 +164,8 @@ SESSIONS_OFFS = (REDACTION_OFF, INDEX_OFF, READ_FAILED)
 _TIME = {"type": ["string", "null"], "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"}
 _SECONDS = {"type": ["integer", "null"], "minimum": 0}
 _COUNT = {"type": ["integer", "null"], "minimum": 0}
+#: A time as the text shows it (`Shown`), null where its time is.
+_SHOWN = {"type": ["string", "null"], "minLength": 1}
 
 #: The structured value's schema.
 OUTPUT: dict[str, Any] = {
@@ -183,11 +191,14 @@ OUTPUT: dict[str, Any] = {
                 "resets_at": _TIME, "resets_in_s": _SECONDS,
                 "full_at": _TIME, "full_in_s": _SECONDS,
                 "read_at": _TIME, "read_age_s": _SECONDS,
+                "resets_at_shown": _SHOWN, "full_at_shown": _SHOWN,
+                "read_at_shown": _SHOWN,
                 "stale": {"type": "boolean"},
             },
             "required": ["harness", "limit", "window", "window_minutes", "state", "why",
                          "used_percent", "resets_at", "resets_in_s", "full_at",
-                         "full_in_s", "read_at", "read_age_s", "stale"],
+                         "full_in_s", "read_at", "read_age_s", "resets_at_shown",
+                         "full_at_shown", "read_at_shown", "stale"],
             "additionalProperties": False,
         }},
         "limits_off": {"enum": [None, TOO_NEW, READ_FAILED]},
@@ -213,6 +224,7 @@ OUTPUT: dict[str, Any] = {
             "type": "object",
             "properties": {
                 "day": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"},
+                "day_shown": {"type": "string", "minLength": 1},
                 "utc_offset": {"type": "string", "pattern": r"^[+-]\d{2}:\d{2}$"},
                 "starts_at": {**_TIME, "type": "string"},
                 "ends_at": {**_TIME, "type": "string"},
@@ -232,8 +244,8 @@ OUTPUT: dict[str, Any] = {
                     "additionalProperties": False,
                 },
             },
-            "required": ["day", "utc_offset", "starts_at", "ends_at", "cost_usd",
-                         "complete", "unpriced_tokens", "requests", "index"],
+            "required": ["day", "day_shown", "utc_offset", "starts_at", "ends_at",
+                         "cost_usd", "complete", "unpriced_tokens", "requests", "index"],
             "additionalProperties": False,
         },
     },
@@ -315,6 +327,37 @@ def zone_name(moment: dt.datetime) -> str:
     return moment.tzname() or f"UTC{offset_text(moment.utcoffset())}"
 
 
+class Shown:
+    """The times and days of one answer as its text shows them, written when the value
+    is built (module doc): through `moxi.times`, in the clock the time settings give, in
+    the zone `tz` names, the shown zone when None. "Today" is `now`'s day in that zone."""
+
+    def __init__(self, now: float, tz: dt.tzinfo | None = None):
+        self.tz = tz
+        self.now = self._carried(now)
+
+    def _carried(self, epoch: float) -> float:
+        """`epoch` as the moment whose wall time in the shown zone is `epoch`'s in `tz`."""
+        if self.tz is None:
+            return epoch
+        try:
+            wall = dt.datetime.fromtimestamp(epoch, self.tz).replace(tzinfo=None)
+            return times.read_local(wall.isoformat(timespec="seconds"))
+        except (OverflowError, OSError, ValueError):
+            return epoch
+
+    def __call__(self, epoch: Any) -> str | None:
+        """A time: its time of day on today's day, else led by its date (`times.near`);
+        None for anything `utc` doesn't take as a time."""
+        if utc(epoch) is None:
+            return None
+        return times.near(self._carried(math.floor(number(epoch))), now=self.now)
+
+    def day(self, day: dt.date) -> str:
+        """A day with no time (`times.date`)."""
+        return times.date(day.isoformat(), now=self.now)
+
+
 def limit_id(value: Any) -> str:
     """A limit's id as it goes out: itself when it matches `LIMIT_ID`, else `other`."""
     return value if isinstance(value, str) and LIMIT_ID.fullmatch(value) else OTHER_LIMIT
@@ -322,11 +365,13 @@ def limit_id(value: Any) -> str:
 
 # --- the limits part ------------------------------------------------------------------
 
-def limits_part(env: Mapping[str, str] | None, now: float
+def limits_part(env: Mapping[str, str] | None, now: float, *,
+                tz: dt.tzinfo | None = None
                 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """`(rows, None)`, one row per window, or `(None, code)` when the readings could not
-    be read: `too-new` for a store a newer usage wrote, `read-failed` for anything else,
-    which is logged. `moxi.config.ConfigError` is raised."""
+    """`(rows, None)`, one row per window, its times shown in the zone `tz` names
+    (`Shown`), or `(None, code)` when the readings could not be read: `too-new` for a
+    store a newer usage wrote, `read-failed` for anything else, which is logged.
+    `moxi.config.ConfigError` is raised."""
     try:
         found = limits_mod.limits(pull=False, env=env, now=now)
     except ConfigError:
@@ -336,7 +381,9 @@ def limits_part(env: Mapping[str, str] | None, now: float
     except Exception:  # noqa: BLE001 - logged, and the answer says only the code
         log.warning("refresh_usage: the limits could not be read", exc_info=True)
         return None, READ_FAILED
-    return [limit_row(row, now) for row in found.rows if row.harness in HARNESSES], None
+    shown = Shown(now, tz)
+    return [limit_row(row, now, shown=shown) for row in found.rows
+            if row.harness in HARNESSES], None
 
 
 def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
@@ -358,10 +405,12 @@ def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
     return WHY_NO_PERCENT
 
 
-def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
+def limit_row(row: limits_mod.Row, now: float, *, shown: Shown | None = None
+              ) -> dict[str, Any]:
     """One window as it goes out: `used_percent` only on a fresh row, `resets_at`
     whenever the reading gives one and `resets_in_s` only while it is to come, `full_at`
-    only on a fresh row and before the reset, and when the figures were last reported.
+    only on a fresh row and before the reset, and when the figures were last reported;
+    each time also as `shown` writes it (`Shown(now)`, the shown zone's, when None).
 
     A percent that is not a finite number, or a reset time that is not a time, goes out
     as none, and a fresh row with either is given the state usage's `row_state` gives
@@ -379,6 +428,7 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
     full = number(row.full_at) if fresh and utc(row.full_at) is not None else None
     if full is not None and resets is not None and full >= resets:
         full = None
+    shown = Shown(now) if shown is None else shown
     seen = number(row.seen_at)
     observed = number(row.observed_at) if utc(row.observed_at) is not None else None
     read = seen if seen is not None else observed
@@ -401,6 +451,9 @@ def limit_row(row: limits_mod.Row, now: float) -> dict[str, Any]:
         "full_in_s": None if full is None else whole_s(full - now),
         "read_at": utc(read),
         "read_age_s": age,
+        "resets_at_shown": shown(resets),
+        "full_at_shown": shown(full),
+        "read_at_shown": shown(read),
         "stale": age is not None and age > STALE_S,
     }
 
@@ -543,6 +596,7 @@ def today_part(env: Mapping[str, str] | None, now: float, *,
     zone = reports.Zone(tz)
     out: dict[str, Any] = {
         "day": day.isoformat(),
+        "day_shown": Shown(now, tz).day(day),
         "utc_offset": offset_text(moment.utcoffset()),
         "starts_at": utc(zone.start_of(day)),
         "ends_at": utc(zone.start_of(day + dt.timedelta(days=1))),
@@ -714,30 +768,6 @@ _LIMITS_OFF_WORDS = {
 }
 
 
-def parse_utc(text: str) -> dt.datetime:
-    """A time of the structured value, back as an aware time."""
-    return dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
-
-
-def value_zone(value: Mapping[str, Any]) -> dt.tzinfo:
-    """The zone named by a structured value.
-
-    An IANA name keeps its daylight-saving rules when its offset at the value's `now`
-    agrees with `utc_offset`. Any other name, or a disagreement, uses the value's fixed
-    UTC offset and keeps that name.
-    """
-    name = value["zone"]
-    offset = value["utc_offset"]
-    sign = -1 if offset.startswith("-") else 1
-    hours, minutes = (int(part) for part in offset[1:].split(":"))
-    fixed = dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes), name)
-    try:
-        named = zoneinfo.ZoneInfo(name)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        return fixed
-    return named if named.utcoffset(parse_utc(value["now"])) == fixed.utcoffset(None) else fixed
-
-
 def span(seconds: int) -> str:
     """A span in days, hours and minutes, rounded down: `2 d 18 h 40 min`; under a
     minute, its seconds."""
@@ -753,20 +783,6 @@ def ago(seconds: int) -> str:
     return "just now" if seconds < 60 else f"{span(seconds)} ago"
 
 
-class _Clock:
-    """Times for the text, in one zone, against one local day."""
-
-    def __init__(self, now: float, tz: dt.tzinfo | None):
-        self.tz = tz
-        self.today = local_moment(now, tz).date()
-
-    def __call__(self, text: str) -> str:
-        when = parse_utc(text).astimezone(self.tz)
-        if when.date() == self.today:
-            return when.strftime("%H:%M")
-        return f"{when:%a} {when.day} {when:%b} {when:%H:%M}"
-
-
 def window_name(row: Mapping[str, Any]) -> str:
     """A row's name in the text: `5-hour`, `weekly`, `<n>-minute`, with the limit after
     it when it is not the harness's main one (`weekly opus`)."""
@@ -777,27 +793,27 @@ def window_name(row: Mapping[str, Any]) -> str:
     return f"{word} {row['limit']}" if word else row["limit"]
 
 
-def row_text(row: Mapping[str, Any], clock: _Clock, *, history_days: int) -> str:
+def row_text(row: Mapping[str, Any], *, history_days: int) -> str:
     """One row's sentence, its first letter not yet raised."""
     name = window_name(row)
     why_code = row["why"]
     if row["state"] == FRESH:
         said = (f"{name} {math.floor(row['used_percent'])}% used, resets "
-                f"{clock(row['resets_at'])}, in {span(row['resets_in_s'])}")
+                f"{row['resets_at_shown']}, in {span(row['resets_in_s'])}")
         if row["full_at"] is not None:
-            said += f"; fills at this rate at {clock(row['full_at'])}, before it resets"
+            said += f"; fills at this rate at {row['full_at_shown']}, before it resets"
         return said + "."
     if why_code == WHY_NOT_REPORTED:
-        return f"{name} not reported since {clock(row['read_at'])}."
+        return f"{name} not reported since {row['read_at_shown']}."
     if why_code == WHY_RESET:
-        return f"{name} has reset since, at {clock(row['resets_at'])}, and hasn't been read since."
+        return f"{name} has reset since, at {row['resets_at_shown']}, and hasn't been read since."
     if why_code == WHY_RESET_NO_TIME:
         return f"{name} has reset; its newest reading gives no new reset time yet."
     if why_code == WHY_NO_READING:
         return f"no {name} reading in the last {history_days} days."
     said = f"{name} has no percent in its reading"
     if row["resets_in_s"] is not None:
-        said += f"; it resets at {clock(row['resets_at'])}"
+        said += f"; it resets at {row['resets_at_shown']}"
     return said + "."
 
 
@@ -805,7 +821,7 @@ def _raised(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def harness_text(harness: str, rows: list[Mapping[str, Any]], clock: _Clock, *,
+def harness_text(harness: str, rows: list[Mapping[str, Any]], *,
                  history_days: int) -> str | None:
     """One harness's line: how long ago it was read, then each window. None with no
     rows."""
@@ -824,7 +840,7 @@ def harness_text(harness: str, rows: list[Mapping[str, Any]], clock: _Clock, *,
         head += ", so it may be behind: " if newest > STALE_S else ": "
     said = []
     for row in rows:
-        sentence = row_text(row, clock, history_days=history_days)
+        sentence = row_text(row, history_days=history_days)
         sentence = _raised(sentence) if said else sentence
         age = row["read_age_s"]
         if newest is not None and age is not None and age - newest >= 60:
@@ -840,8 +856,7 @@ def harness_text(harness: str, rows: list[Mapping[str, Any]], clock: _Clock, *,
 def today_text(today: Mapping[str, Any]) -> str:
     """Today's line: the cost, then what the pass step did when that needs saying, then
     how old the index behind it is."""
-    day = dt.date.fromisoformat(today["day"])
-    head = f"Today, {day.day} {day:%b}: "
+    head = f"Today, {today['day_shown']}: "
     index = today["index"]
     if index["state"] != INDEX_OK:
         return head + _INDEX_WORDS[index["state"]]
@@ -889,16 +904,9 @@ def sessions_text(rows: list[Mapping[str, Any]] | None, off: str | None,
 
 
 def text(value: Mapping[str, Any]) -> str:
-    """The text part of the structured value `value`, built from it alone."""
-    now = parse_utc(value["now"]).timestamp()
-    return _text(value, now=now, tz=value_zone(value), own=value["own_zone"],
-                 history_days=value["history_days"])
-
-
-def _text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None, own: bool,
-          history_days: int) -> str:
-    """`text` in the zone `tz`, its first line naming the zone this machine's when `own`."""
-    clock = _Clock(now, tz)
+    """The text part of the structured value `value`, built from it alone, its first line
+    naming the zone this machine's when `own_zone`."""
+    own, history_days = value["own_zone"], value["history_days"]
     offset = value["utc_offset"]
     zone = f"this machine's, UTC{offset}" if own else f"UTC{offset}"
     lines = [f"Usage on this machine, from Moxi usage's records. Times are {zone}."]
@@ -908,7 +916,7 @@ def _text(value: Mapping[str, Any], *, now: float, tz: dt.tzinfo | None, own: bo
     else:
         for harness in HARNESSES:
             line = harness_text(harness, [r for r in rows if r["harness"] == harness],
-                                clock, history_days=history_days)
+                                history_days=history_days)
             if line is not None:
                 lines.append(line)
     lines.append(today_text(value["today"]))
@@ -950,7 +958,7 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
     cost, over the index that read, and only when that read succeeded."""
     history_days = int(settings_mod.current(env)["limits.history_days"])
     shown = tz if tz is not None else machine_zone()
-    rows, off = limits_part(env, now)
+    rows, off = limits_part(env, now, tz=shown)
     today = today_part(env, now, tz=shown, pass_step=pass_step)
     if today["index"]["state"] == INDEX_OK:
         sessions, sessions_off = sessions_part(env, today["day"], tz=shown,
@@ -973,7 +981,7 @@ def build(env: Mapping[str, str] | None, *, now: float, tz: dt.tzinfo | None = N
 
 
 __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "row_text",
-           "harness_text", "today_text", "sessions_text", "parse_utc",
+           "harness_text", "today_text", "sessions_text", "Shown",
            "WORK_DIR_MAX_BYTES", "INDEX_OFF", "OTHER_HARNESS", "REDACTION_OFF",
            "RedactionOff", "SECRETS_INTERFACE", "SESSION_HARNESSES", "SESSION_ID",
            "SESSIONS_MAX", "SESSIONS_OFFS", "cut_work_dir", "open_redaction", "session_row",
@@ -982,7 +990,7 @@ __all__ = ["OUTPUT", "Answer", "build", "text", "span", "ago", "window_name", "r
            "STALE_S", "TOO_NEW", "WHYS", "WHY_NOT_REPORTED", "index_state",
            "last_pass", "limit_id",
            "limit_row", "limits_part", "local_moment", "machine_zone", "money", "number",
-           "offset_text", "pass_step", "today_part", "utc", "value_zone", "whole_s", "why",
+           "offset_text", "pass_step", "today_part", "utc", "whole_s", "why",
            "zone_name",
            "CHILD", "CHILD_ERROR_LOGGED_CHARS", "CHILD_LINES", "GRACE_S", "KILL_S",
            "child_command", "end_child", "run_pass"]

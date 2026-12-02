@@ -162,9 +162,51 @@ def check_schedule(every: object = None, at: object = None, days: object = None)
             raise Usage("--days goes with --at, not --every", None)
         return
     if not _str_list(at) or not at or not all(_AT.fullmatch(t) for t in at):
-        raise Usage(f"--at {at!r}: give one or more 24-hour times, HH:MM[,HH:MM...]", None)
+        raise Usage(_at_refused(at), None)
     if days is not None and (not _str_list(days) or not days or not set(days) <= set(DAYS)):
         raise Usage(f"--days {days!r}: give days drawn from {','.join(DAYS)}", None)
+
+
+def _at_refused(at: object) -> str:
+    """Why `--at` was refused, with two times in the clock setting, in the machine's
+    zone, which a schedule keeps."""
+    from moxi import times
+
+    zone = "" if times.in_machine_zone() else " in machine time"
+    return (f"--at {at!r}: give one or more times of day, separated by commas, such as "
+            f"{times.time_of_day('09:00')} or {times.time_of_day('17:30')}{zone}")
+
+
+def schedule_at(at: object) -> object:
+    """A timer's `at` as typed, each time in either clock (`5:30 PM`, `17:30`), in the
+    form the store keeps, `HH:MM`. Raises `Usage` (exit 2) for a time that isn't one.
+    None, and a value that isn't a list of texts, come back as given, for
+    `check_schedule` to judge."""
+    if not _str_list(at):
+        return at
+    from moxi import times
+
+    try:
+        return [times.parse_time_of_day(text) for text in at]
+    except ValueError:
+        raise Usage(_at_refused(at), None) from None
+
+
+def schedule_text(row: UserRow) -> str | None:
+    """A written timer's schedule for a person: `every 5m`, or `at 9:00 AM, 5:30 PM on
+    mon, fri` with each time in the clock setting. A schedule runs in the machine's zone,
+    so `machine time` follows its times when times are shown in another zone. None for a
+    row with no schedule."""
+    if row.every:
+        return f"every {row.every}"
+    if not row.at:
+        return None
+    from moxi import times
+
+    when = "at " + ", ".join(times.time_of_day(text) for text in row.at)
+    if not times.in_machine_zone():
+        when += " machine time"
+    return when + (f" on {', '.join(row.days)}" if row.days else "")
 
 
 def check_fields(fields: Mapping[str, object]) -> None:
@@ -392,4 +434,4 @@ def module_rows(modules: Iterable[str] | None = None
 __all__ = [
     "MODULE", "FORMS", "KINDS", "PLATFORMS", "DAYS", "COLUMNS", "UserRow", "ModuleRow",
     "is_name", "check_name", "row_id", "parse_id", "is_user", "is_own_ref", "check_ref",
-    "check_schedule", "check_fields", "from_sql", "module_rows"]
+    "check_schedule", "schedule_at", "schedule_text", "check_fields", "from_sql", "module_rows"]

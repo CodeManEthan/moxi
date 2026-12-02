@@ -38,6 +38,11 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [dependency-groups]
 dev = ["pytest", "moxi-dev"]
 
+# Import names that differ from their distribution's name. pytest's own modules are
+# imported as `_pytest`.
+[tool.moxi.imports]
+_pytest = "pytest"
+
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"

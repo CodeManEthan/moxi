@@ -533,7 +533,7 @@ def _history(daemon, ctx: sending.Context, identity: str, limit: int, read, *,
     for m, ml, author, direction in rows:
         older = from_archive(m)
         gone = {} if older else dropped.get(str(m.id), {})
-        lines.append(f"{m.id}  {m.timestamp}  {direction:<4} {author.qualified} "
+        lines.append(f"{m.id}  {m.timestamp}  {direction:<4} {author.qualified} "  # noqa: MX7 -- MCP history rows stay ISO UTC, ruled
                      f"({author.tier}, {attribution.rendered(author.attribution)})"
                      f"  -> {', '.join(ml.recipients)}"
                      + (f" re:{ml.reply_to}" if ml.reply_to else "")

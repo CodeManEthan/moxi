@@ -520,6 +520,63 @@ def test_the_first_answer_line_counts_though_the_ping_runs_on_past_the_wall(
 
 REAL_OPENCODE = shutil.which("opencode")
 needs_opencode = pytest.mark.skipif(REAL_OPENCODE is None, reason="no OpenCode on PATH")
+# A fresh fenced home makes OpenCode install its matching plugin runtime before it can
+# report the resolved config. On a loaded CI runner that bootstrap can take over 90 s.
+RESOLVE_CONFIG_TIMEOUT_S = 240
+REAL_OPENCODE_ENV = dict(os.environ)
+
+
+@pytest.fixture(scope="session")
+def opencode_install_seed(tmp_path_factory):
+    """A matching installed plugin runtime, and one cache for the network fallback."""
+    root = tmp_path_factory.mktemp("opencode-install")
+    npm_cache = root / "npm-cache"
+    npm_cache.mkdir()
+    if REAL_OPENCODE is None:
+        return None, npm_cache
+    version_done = subprocess.run(
+        [REAL_OPENCODE, "--version"], capture_output=True, text=True, timeout=60,
+        env=REAL_OPENCODE_ENV, stdin=subprocess.DEVNULL,
+    )
+    found = re.search(r"(\d+\.\d+\.\d+)", version_done.stdout)
+    if version_done.returncode != 0 or found is None:
+        return None, npm_cache
+    version = found.group(1)
+    paths_done = subprocess.run(
+        [REAL_OPENCODE, "debug", "paths"], capture_output=True, text=True, timeout=60,
+        env=REAL_OPENCODE_ENV, stdin=subprocess.DEVNULL,
+    )
+    candidates = []
+    if paths_done.returncode == 0:
+        for line in paths_done.stdout.splitlines():
+            key, _, value = line.partition(" ")
+            if key == "config" and value.strip():
+                candidates.append(Path(value.strip()))
+    executable = Path(REAL_OPENCODE).resolve()
+    candidates.extend(executable.parents)
+    for candidate in dict.fromkeys(candidates):
+        package = candidate / "package.json"
+        lock = candidate / "package-lock.json"
+        installed = candidate / "node_modules" / "@opencode-ai" / "plugin" / "package.json"
+        try:
+            dependency = json.loads(package.read_text())["dependencies"]["@opencode-ai/plugin"]
+            installed_version = json.loads(installed.read_text())["version"]
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+        if dependency == installed_version == version and lock.is_file():
+            return candidate, npm_cache
+    return None, npm_cache
+
+
+def seed_opencode_install(seed: Path | None) -> None:
+    """Copy `seed`'s dependency install into this test's fenced OpenCode config."""
+    if seed is None:
+        return
+    config_dir = plugins_dir().parent
+    config_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(seed / "package.json", config_dir)
+    shutil.copy2(seed / "package-lock.json", config_dir)
+    shutil.copytree(seed / "node_modules", config_dir / "node_modules")
 
 
 def plugins_dir():
@@ -826,7 +883,7 @@ def test_opencode_2s_rule_refuses_a_plugin_with_no_default_definition(
 def resolved_plugins(env, cwd) -> list[dict]:
     """The plugins a real OpenCode resolves for `env`, from `opencode debug config`."""
     done = subprocess.run([REAL_OPENCODE, "debug", "config"], capture_output=True,
-                          text=True, timeout=90, env=env, cwd=cwd,
+                          text=True, timeout=RESOLVE_CONFIG_TIMEOUT_S, env=env, cwd=cwd,
                           stdin=subprocess.DEVNULL)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout).get("plugin_origins") or []
@@ -847,14 +904,17 @@ def real_major() -> int | None:
 @needs_opencode
 @pytest.mark.parametrize("who", ["by hand", "hosted"])
 def test_opencode_itself_loads_the_placed_plugin_once_and_not_its_settings(
-        who, tmp_path):
+        who, tmp_path, opencode_install_seed):
     if (real_major() or 0) >= 2:
         pytest.skip("OpenCode 2's debug config names no plugin_origins, and turns' host "
                     "starts OpenCode 1 only; the real run below covers OpenCode 2")
+    seed, npm_cache = opencode_install_seed
+    seed_opencode_install(seed)
     opencode_plugin.place(ping=["/opt/moxi/bin/moxi-turns-ping"])
     work = tmp_path / "work"
     work.mkdir()
     env = dict(os.environ) if who == "by hand" else hosted_env(work)
+    env["npm_config_cache"] = str(npm_cache)
     plugin_url = (plugins_dir() / opencode_plugin.PLUGIN_FILE).as_uri()
     origins = resolved_plugins(env, work)
     assert [o["spec"] for o in origins] == [plugin_url]

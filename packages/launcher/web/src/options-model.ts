@@ -33,7 +33,7 @@
 import type { FieldDescriptor, FormChange, FormValue } from "/m/ui/client.js";
 
 import { GROUPS, isListField, leaveOutChoice, same, shownValue } from "./panel.ts";
-import type { FormMode } from "./panel.ts";
+import type { Catalog, ChildFields, FormMode } from "./panel.ts";
 import { BUILT_IN_TOOLS, FIRST_TURN, launchedValue, offPosture } from "./prompt-model.ts";
 
 /** A launch form's field with what the catalog says of its place in the panel. */
@@ -52,6 +52,8 @@ export interface PanelField extends FieldDescriptor {
   carry?: boolean;
   /** The command modes the row's flag is passed in. */
   modes?: string[];
+  /** An enum's values this launcher can't run yet: offered, marked and never picked. */
+  not_yet?: string[];
 }
 
 /** The panel's width, which Home moves its column aside by. */
@@ -634,4 +636,81 @@ export function withTools(options: Readonly<Record<string, FormValue>>, fields: 
     if (field !== undefined && !same(now[name], next[name])) out = withOption(out, field, [...next[name]], fields);
   }
   return out;
+}
+
+// --- a child's fields ----------------------------------------------------------------------
+//
+// A child's form is what `/api/catalog` generates for the parent's harness from the
+// launcher's child specs: the definition's keys (an attachment's lack `from`), the report's
+// keys as `report.<key>` in a Report group, then the catalog rows the child's start mode
+// accepts, each with its own group. Nothing here lists a key by name. A harness only the
+// person may start offers no child form, by its catalog's mark.
+
+/** The prefix a report key's row is named by in a child's form. */
+export const REPORT_PREFIX = "report.";
+
+/** The group the report keys are drawn in. */
+export const REPORT_GROUP = "Report";
+
+/** The start mode a child takes when its table and its base name none. */
+export const DEFAULT_START = "fork";
+
+/** What a value this launcher can't run yet says beside it. */
+export const NOT_YET = "not yet";
+
+/** Which child form: a definition's, or an attachment's, which takes no `from`. */
+export type ChildFormKind = "definition" | "attachment";
+
+/** The child fields `harness` offers, or null when its catalog sends none or only the person
+ * may start it. */
+export function childFieldsFor(catalog: Catalog | null, harness: string): ChildFields | null {
+  const found = catalog?.harnesses.find((item) => item.name === harness);
+  if (found === undefined || found.personOnly) return null;
+  return found.child ?? null;
+}
+
+/** Whether a parent on `harness` offers child forms: the catalog sends them and the harness
+ * is not one only the person may start. */
+export function childOffered(catalog: Catalog | null, harness: string): boolean {
+  return childFieldsFor(catalog, harness) !== null;
+}
+
+/** The rows of a child's form for `start`: the definition's or the attachment's keys, the
+ * report's keys under `report.`, then the catalog rows `start` accepts. A catalog row whose
+ * name a child key holds is left out. */
+export function childForm(child: ChildFields, kind: ChildFormKind, start: string): PanelField[] {
+  const own: PanelField[] = kind === "definition" ? child.definition : child.attachment;
+  const report: PanelField[] = child.report.map((field: PanelField) => ({
+    ...field, name: `${REPORT_PREFIX}${field.name}`, group: REPORT_GROUP,
+  }));
+  const rows: PanelField[] = start === "fresh" ? child.rowsByStart.fresh : child.rowsByStart.fork;
+  const taken = new Set(own.map((field) => field.name));
+  return [...own, ...report, ...rows.filter((field) => !taken.has(field.name) && field.owned !== true)];
+}
+
+/** One choice of an enum row in a child's form: a value this launcher can't run yet is
+ * marked and can't be picked. "" is the row left unset, which takes `fallback`. */
+export interface ChildChoice {
+  value: string;
+  label: string;
+  disabled: boolean;
+}
+
+/** The choices of an enum row, unset first. A value in the row's `not_yet` reads
+ * `<value> (not yet)` and is disabled. */
+export function childChoices(field: PanelField, fallback: string | null): ChildChoice[] {
+  const notYet = new Set(field.not_yet ?? []);
+  const unset = fallback === null || fallback === "" ? "unset" : `unset (${fallback})`;
+  const out: ChildChoice[] = [{ value: "", label: unset, disabled: false }];
+  for (const value of field.values ?? []) {
+    if (value === "") continue;
+    const later = notYet.has(value);
+    out.push({ value, label: later ? `${value} (${NOT_YET})` : value, disabled: later });
+  }
+  return out;
+}
+
+/** Whether `value` is one of the row's values this launcher can't run yet. */
+export function isNotYet(field: PanelField, value: FormValue): boolean {
+  return typeof value === "string" && (field.not_yet ?? []).includes(value);
 }

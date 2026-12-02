@@ -22,7 +22,7 @@ moxi projects find ~/code/alpha/src     # alpha
 | `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root]` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
-| `moxi projects show KEY` | one project with its lead and associated agents |
+| `moxi projects show KEY` | one project with its lead, associated agents and when it was added |
 | `moxi projects find [PATH]` | the key of the project PATH (default: here) is in, or nothing |
 | `moxi projects kinds` | the kinds, built in and contributed, and any contribution that won't load |
 | `moxi projects agents add KEY NAME`, `agents remove KEY NAME` | add or remove an associated agent |
@@ -144,7 +144,8 @@ would run in a terminal, and refuses where that command refuses, before it makes
   without one the list is by key, and bad news stays on its row's second line. Past
   twelve projects the list gains a find field (by name or folder), a `Kind` filter when
   it holds more than one kind, and an `Earlier` fold for the projects not used in 30
-  days, which only a module that knows all activity can say.
+  days, which only a module that knows all activity can say. Its times and day words
+  follow the core's time zone and clock settings, as the CLI's do.
 - **Reading.** The page reads its list when it opens, when its tab is shown again, after
   each change and on `moxi-projects-changed`; a read still out after 400 ms shows
   `Reading…`. While the page server isn't answering, the last list stays, dim and with

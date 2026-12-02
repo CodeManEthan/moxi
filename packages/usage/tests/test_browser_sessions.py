@@ -60,17 +60,34 @@ r.write()
 """
 
 
-@pytest.fixture(scope="module")
-def shell(ui_shells, ui_shell_options):
-    shell = seed_shell(ui_shells, SESSIONS + BULK, **ui_shell_options)
+def seeded_shell(ui_shells, options):
+    """A shell with the sessions, the bulk and Codex's session indexed."""
+    shell = seed_shell(ui_shells, SESSIONS + BULK, **options)
     run(shell, sys.executable, "-c", CODEX_SEED, str(Path(shell.env["HOME"]) / "work" / "proj-a"), CODEX)
     run(shell, sys.executable, "-m", "moxi", "usage", "index")
     return shell
 
 
+@pytest.fixture(scope="module")
+def shell(ui_shells, ui_shell_options):
+    return seeded_shell(ui_shells, ui_shell_options)
+
+
 @pytest.fixture
 def page(shell, ui_contexts):
     return ui_contexts(shell).pages[0]
+
+
+@pytest.fixture(scope="module")
+def times_shell(ui_shells, ui_shell_options):
+    """The same shell again, for the tests run in ui's time arrangements (`ui_times`),
+    which set its zone and clock."""
+    return seeded_shell(ui_shells, ui_shell_options)
+
+
+@pytest.fixture
+def times_page(times_shell, ui_contexts, ui_times):
+    return ui_times.context(times_shell).pages[0]
 
 
 def sessions(page, *, opened: bool = False):
@@ -134,7 +151,8 @@ def chip(tab, name: str):
 
 # --- the chips and the range -------------------------------------------------------------------
 
-def test_the_chips_count_their_sessions_and_this_window_opens_first(page):
+def test_the_chips_count_their_sessions_and_this_window_opens_first(times_page, ui_times):
+    page = times_page
     _panel, tab = sessions(page)
     expect(chip(tab, "This window")).to_have_text("This window 5")
     expect(chip(tab, "This window")).to_have_attribute("aria-checked", "true")
@@ -150,6 +168,7 @@ def test_the_chips_count_their_sessions_and_this_window_opens_first(page):
         ["Session", "Project", "Started", "Active", "Requests", "Output", "Context", re.compile(r"^Cost")])
     expect(rows_of(tab).first.locator("td[data-col=cost]")).to_have_text(re.compile(MONEY))
     expect(rows_of(tab).last.locator("td[data-col=cost]")).to_contain_text("no price")
+    ui_times.check(page.locator("#moxi-panel"))
 
 
 def test_running_now_says_none_run(page):

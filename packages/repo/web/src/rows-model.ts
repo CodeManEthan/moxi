@@ -2,10 +2,12 @@
 // lines and its acts, and the projects with no hooks after them. No DOM, so the Node tests
 // read it.
 
+import type { Times } from "/m/ui/client.js";
+
 import type { PieceRow, RepoRow, Repos, SpecRow, Unindexed } from "./feed.ts";
 import { type Item, itemOrder, leadOrder, repoItems, stopsEvery, type Weight } from "./items-model.ts";
 import {
-  byGitOrder, canRefuse, type Clock, eventWords, LOCAL, pieceName, recordSeconds, refuseWord, repoName, whenWord,
+  byGitOrder, canRefuse, eventWords, pieceName, recordSeconds, refuseWord, repoName, whenWord,
 } from "./words.ts";
 
 /** One repo's row. */
@@ -130,8 +132,8 @@ export function factOf(repo: RepoRow, items: readonly Item[]): { fact: string | 
 
 /** A spec's news: refused or failed since, else its last commit and whether it's pushed.
  * `pushed` only for a spec with a remote, no branch left unpushed and no push failing. */
-export function specNews(spec: SpecRow, today: string | null, clock: Clock = LOCAL): string | null {
-  const at = (time: number): string => whenWord(time, today, clock);
+export function specNews(spec: SpecRow, today: string | null, times: Times): string | null {
+  const at = (time: number): string => whenWord(time, today, times);
   const last = spec.last_commit_time === null ? null : `last commit ${at(spec.last_commit_time)}`;
   const head = `Auto-commit ${spec.name}: `;
   if (spec.refused_since !== null) return head + [`refused since ${at(spec.refused_since)}`, last].filter(Boolean).join(" · ");
@@ -144,7 +146,7 @@ export function specNews(spec: SpecRow, today: string | null, clock: Clock = LOC
 /** The row's news, led by its heaviest: each open `piece` record's break, and each spec's
  * line, ordered as their items are (`leadOrder`, a break that stops every act first); a spec's line with no item comes after
  * them, newest commit first. */
-export function newsOf(repo: RepoRow, names: Map<string, string>, today: string | null, clock: Clock = LOCAL,
+export function newsOf(repo: RepoRow, names: Map<string, string>, today: string | null, times: Times,
                        items: readonly Item[] = []): string[] {
   const news: { text: string; weight: Weight | null; time: number | null; stops: boolean }[] = [];
   const heaviest = (of: (item: Item) => boolean): Item | undefined => [...items].filter(of).sort(leadOrder)[0];
@@ -152,12 +154,12 @@ export function newsOf(repo: RepoRow, names: Map<string, string>, today: string 
     if (record.kind !== "piece") continue;
     const name = record.piece === null ? "a piece" : names.get(record.piece) ?? pieceName(record.piece);
     const time = recordSeconds(record.at);
-    const text = time === null ? `${name} broke` : `${name} broke at ${whenWord(time, today, clock)}`;
+    const text = time === null ? `${name} broke` : `${name} broke at ${whenWord(time, today, times)}`;
     const item = heaviest((one) => one.record === record);
     news.push({ text, weight: item?.weight ?? "need", time: item?.time ?? time, stops: item !== undefined && stopsEvery(item) });
   }
   for (const spec of repo.specs) {
-    const text = specNews(spec, today, clock);
+    const text = specNews(spec, today, times);
     if (text === null) continue;
     const item = heaviest((one) => one.spec === spec);
     news.push({ text, weight: item?.weight ?? null, time: item === undefined ? spec.last_commit_time : item.time,
@@ -171,11 +173,11 @@ export function newsOf(repo: RepoRow, names: Map<string, string>, today: string 
 }
 
 /** One repo's row. */
-export function repoRow(repo: RepoRow, { home = null, today = null, clock = LOCAL }:
-  { home?: string | null; today?: string | null; clock?: Clock } = {}): RowView {
-  const items = repoItems(repo, { home, today, clock }).sort(itemOrder);
+export function repoRow(repo: RepoRow, { home = null, today = null, times }:
+  { home?: string | null; today?: string | null; times: Times }): RowView {
+  const items = repoItems(repo, { home, today, times }).sort(itemOrder);
   const { fact, heavy } = factOf(repo, items);
-  const news = newsOf(repo, shownNames(repo.pieces), today, clock, items);
+  const news = newsOf(repo, shownNames(repo.pieces), today, times, items);
   const gone = repo.problems.some((problem) => problem.code === "gone");
   return {
     key: repo.root, repo, unindexed: null, name: repoName(repo, home), where: whereLine(repo), fact, factHeavy: heavy,
@@ -211,8 +213,8 @@ export function rowOrder(a: RowView, b: RowView): number {
  * With no repo in the list, each of those is a row reading `no hooks`; else one dim line
  * names them. Without projects there is neither. */
 export function reposView(value: Pick<Repos, "repos" | "today" | "unindexed">,
-                          { home = null, clock = LOCAL }: { home?: string | null; clock?: Clock } = {}): ReposView {
-  const rows = value.repos.map((repo) => repoRow(repo, { home, today: value.today, clock }));
+                          { home = null, times }: { home?: string | null; times: Times }): ReposView {
+  const rows = value.repos.map((repo) => repoRow(repo, { home, today: value.today, times }));
   const projects = [...(value.unindexed ?? [])].sort((a, b) => compare(a.project, b.project));
   if (!value.repos.some((repo) => repo.indexed)) {
     rows.push(...projects.map(unindexedRow));

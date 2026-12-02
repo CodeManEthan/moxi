@@ -89,7 +89,9 @@ def _known_text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _source(sessions: Any, session_id: str, harness: str | None) -> tuple[Any, str | None, str]:
+def _source(sessions: Any, session_id: str, harness: str | None, *,
+            session_roots: Mapping[str, Any] | None = None
+            ) -> tuple[Any, str | None, str]:
     """The session's source, the harness that held it, and why there is none. With no
     `harness` every harness is asked, and an id more than one holds is refused, naming
     each harness and the path of each record it holds, rather than guessed at."""
@@ -98,7 +100,8 @@ def _source(sessions: Any, session_id: str, harness: str | None) -> tuple[Any, s
     readable: list[tuple[str, Any]] = []
     holders = []
     for name in asked:
-        found = sessions.find(name, session_id)
+        root = session_roots.get(name) if session_roots is not None else None
+        found = sessions.find(name, session_id, root=root)
         if found.hits:
             paths = ", ".join(str(hit.source.path) for hit in found.hits)
             holders.append(f"{name} at {paths}")
@@ -153,7 +156,8 @@ def _agent(sessions: Any, source: Any, agent_id: str) -> tuple[Any, str]:
 
 
 def context(session_id: str, *, harness: str | None = None, agent_id: str | None = None,
-            env: Mapping[str, str] | None = None) -> Context:
+            env: Mapping[str, str] | None = None,
+            session_roots: Mapping[str, Any] | None = None) -> Context:
     """The context of `session_id` (or of its agent `agent_id`), from its newest request.
 
     `harness` is `claude`, `codex` or `opencode`; None asks each, and a session more than
@@ -167,7 +171,8 @@ def context(session_id: str, *, harness: str | None = None, agent_id: str | None
 
     if harness is not None and harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness ({', '.join(HARNESSES)})")
-    source, held_by, why = _source(sessions, session_id, harness)
+    source, held_by, why = _source(
+        sessions, session_id, harness, session_roots=session_roots)
     if source is None:
         return Context(session_id, None, agent_id, reason=why, found=False)
     if agent_id is not None:

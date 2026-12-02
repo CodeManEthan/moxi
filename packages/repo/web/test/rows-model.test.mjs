@@ -4,7 +4,7 @@ import test from "node:test";
 import { noHooksActs, repoRow, reposView, specNews, unindexedRow, whereLine } from "../src/rows-model.ts";
 import { AT, event, HOME, piece, problem, record, repo, spec, T, TODAY, UTC, value } from "./fixtures.mjs";
 
-const opts = { home: HOME, today: TODAY, clock: UTC };
+const opts = { home: HOME, today: TODAY, times: UTC };
 const line = (row) => [row.name, row.where, row.fact, row.factHeavy, row.lead, row.note];
 
 test("where: pieces in run order, off ones, then its own hook, and own hooks of events with no piece", () => {
@@ -130,7 +130,7 @@ test("rows: needs by their first item, then project keys, then ~ folders, a gone
     repo({ root: `${HOME}/code/able`, pieces: [piece()] }),
   ];
   const view = reposView(value({ repos, unindexed: [{ project: "reviewer-home", root: "/r/rh" },
-                                                    { project: "orbit-cli", root: "/r/oc" }] }), { home: HOME, clock: UTC });
+                                                    { project: "orbit-cli", root: "/r/oc" }] }), { home: HOME, times: UTC });
   assert.deepEqual(view.rows.map((row) => row.name),
                    ["early", "late", "alpha", "bravo", "~/code/able", "~/code/zeta", "~/code/gone"]);
   assert.equal(view.noHooks.text, "No hooks: orbit-cli, reviewer-home");
@@ -138,11 +138,11 @@ test("rows: needs by their first item, then project keys, then ~ folders, a gone
 });
 
 test("with no repo in the list, each project with no hooks is a row; without projects, nothing", () => {
-  const view = reposView(value({ repos: [], unindexed: [{ project: "orbit-cli", root: "/r/oc" }] }), { clock: UTC });
+  const view = reposView(value({ repos: [], unindexed: [{ project: "orbit-cli", root: "/r/oc" }] }), { times: UTC });
   assert.equal(view.noHooks, null);
   assert.deepEqual(view.rows.map((row) => [row.name, row.fact, row.add, row.open]), [["orbit-cli", "no hooks", true, false]]);
-  assert.deepEqual(reposView(value({ repos: [repo({ pieces: [piece()] })] }), { clock: UTC }).noHooks, null);
-  assert.deepEqual(reposView(value({ repos: [repo({ pieces: [piece()] })], unindexed: [] }), { clock: UTC }).noHooks, null);
+  assert.deepEqual(reposView(value({ repos: [repo({ pieces: [piece()] })] }), { times: UTC }).noHooks, null);
+  assert.deepEqual(reposView(value({ repos: [repo({ pieces: [piece()] })], unindexed: [] }), { times: UTC }).noHooks, null);
 });
 
 test("the No hooks line's Add: one for one project, one per project named for several", () => {

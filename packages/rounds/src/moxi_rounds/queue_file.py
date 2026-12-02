@@ -67,7 +67,7 @@ from pathlib import Path
 
 from moxi import files
 
-from . import log, paths
+from . import log, paths, write
 
 #: The folder, in rounds' state directory, of each repo's queue folder.
 QUEUE_DIR = "queue"
@@ -86,9 +86,11 @@ RESUMED = "resumed"
 RED = "red"
 GREEN = "green"
 TOLD = "told"
+HOLD = "hold"
+RELEASED = "released"
 #: Every kind of event the file holds.
 KINDS = (JOIN, LEFT, BATCH, RUN, LANDED, EJECTED, WAITING, PAUSED, RESUMED, RED, GREEN,
-         TOLD)
+         TOLD, HOLD, RELEASED)
 
 #: A batch's states: built and not yet ended, or ended.
 BUILT = "built"
@@ -97,6 +99,7 @@ ENDED = "ended"
 #: A member's states.
 QUEUED = "queued"
 IN_BATCH = "in batch"
+HELD = "held"
 #: The reasons a member leaves that are not a gate: `finish --leave`, and a branch that
 #: moved after the member joined.
 BY_HAND = "by hand"
@@ -147,7 +150,7 @@ class Member:
 
     @property
     def waiting(self) -> bool:
-        return self.state in (QUEUED, IN_BATCH)
+        return self.state in (QUEUED, IN_BATCH, HELD)
 
 
 @dataclass
@@ -173,7 +176,12 @@ class Batch:
     source: tuple[str, int] | None = None
     on: str | None = None
     regroups: list[tuple[tuple[str, str, str], ...]] = field(default_factory=list)
+    regroup_roles: list[str | None] = field(default_factory=list)
+    regroup_ids: list[str | None] = field(default_factory=list)
     target: str | None = None
+    role: str | None = None
+    group_id: str | None = None
+    comparison: str | None = None
 
 
 @dataclass
@@ -252,6 +260,19 @@ class Queue:
                     found.append(((batch.id, index), members))
         return found
 
+    def group_fields(self, source: tuple[str, int]) -> dict:
+        """The additive fields of an ended batch's source group."""
+        batch = self.batch(source[0])
+        if batch is None or source[1] >= len(batch.regroups):
+            return {}
+        index = source[1]
+        return {"role": batch.regroup_roles[index], "group_id": batch.regroup_ids[index]}
+
+    def held(self) -> list[Member]:
+        """The members set aside by a presence hold, in join order."""
+        return sorted((one for one in self.members.values() if one.state == HELD),
+                      key=lambda one: one.line)
+
     def main_at(self, head: str) -> dict | None:
         """The newest `red` or `green` event of the target's full run at `head`."""
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
@@ -305,7 +326,8 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       candidate=event.get("candidate"),
                       source=(tuple(event["source"]) if event.get("source") else None),
                       on=event.get("on"),
-                      target=event.get("target"))
+                      target=event.get("target"), role=event.get("role"),
+                      group_id=event.get("group_id"), comparison=event.get("comparison"))
         queue.batches.append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
@@ -316,9 +338,21 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
             batch.ended, batch.why = True, event.get("why")
-            batch.regroups = [tuple((str(name), str(stage), str(tip))
-                                    for name, stage, tip in group)
-                              for group in event.get("regroups") or ()]
+            groups = event.get("groups")
+            if groups is None:
+                batch.regroups = [tuple((str(name), str(stage), str(tip))
+                                        for name, stage, tip in group)
+                                  for group in event.get("regroups") or ()]
+                batch.regroup_roles = [None] * len(batch.regroups)
+                batch.regroup_ids = [None] * len(batch.regroups)
+            else:
+                batch.regroups = [tuple((str(one.get(write.ROUND)), str(one.get("stage")),
+                                         str(one.get("tip"))) if isinstance(one, dict)
+                                        else (str(one[0]), str(one[1]), str(one[2]))
+                                        for one in group.get("members") or ())
+                                  for group in groups]
+                batch.regroup_roles = [group.get("role") for group in groups]
+                batch.regroup_ids = [group.get("id") for group in groups]
             for one in queue.members.values():
                 if one.state == IN_BATCH and one.batch == batch.id:
                     one.state = QUEUED
@@ -345,6 +379,17 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
+    elif kind == HOLD and member is not None and member.waiting:
+        member.state = HELD
+        member.batch = event.get("batch") or member.batch
+        member.reason = event.get("reason")
+    elif kind == RELEASED and member is not None and member.state in (HELD, QUEUED):
+        member.state = QUEUED
+        batch = queue.batch(str(event.get("batch")))
+        if batch is not None:
+            batch.regroups.append(((member.name, member.stage, member.tip),))
+            batch.regroup_roles.append(event.get("role"))
+            batch.regroup_ids.append(event.get("group_id"))
 
 
 def _landed_late(member: Member, event: dict) -> bool:
@@ -385,7 +430,7 @@ def append(repo: str, event: dict, env=None) -> dict:
 
 
 __all__ = ["QUEUE_DIR", "QUEUE_FILE", "KINDS", "JOIN", "LEFT", "BATCH", "RUN", "LANDED",
-           "EJECTED", "WAITING", "PAUSED", "RESUMED", "RED", "GREEN", "TOLD", "BUILT",
-           "ENDED", "QUEUED", "IN_BATCH", "BY_HAND", "MOVED", "READ_KIND",
+           "EJECTED", "WAITING", "PAUSED", "RESUMED", "RED", "GREEN", "TOLD", "HOLD",
+           "RELEASED", "BUILT", "ENDED", "QUEUED", "IN_BATCH", "HELD", "BY_HAND", "MOVED", "READ_KIND",
            "BRANCH_PREFIX", "queue_dir", "queue_file", "Member", "Batch", "Queue", "read",
            "fold", "appending", "append"]

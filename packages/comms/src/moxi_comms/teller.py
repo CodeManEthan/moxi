@@ -1077,7 +1077,9 @@ def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Se
 # --------------------------------------------------------------------------- words
 
 def _when(at: datetime) -> str:
-    return at.strftime("%Y-%m-%d %H:%M:%S UTC")
+    from moxi import times
+
+    return times.moment(at.timestamp(), show_seconds=True)
 
 
 def _told_lines(told: Told) -> tuple[str, ...]:

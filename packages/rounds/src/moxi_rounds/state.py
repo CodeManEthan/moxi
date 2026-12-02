@@ -1133,6 +1133,8 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "queue.landed": _kept,
     "queue.ejected": _kept,
     "queue.requeued": _kept,
+    "queue.held": _kept,
+    "queue.released": _kept,
 }
 
 __all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",

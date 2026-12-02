@@ -121,7 +121,8 @@ def pick_run(piece, lead: str) -> None:
 
 def preview(page, piece) -> tuple[dict, Any]:
     """`Preview` picked in the button's menu: the body it sent, and the preview drawn."""
-    entry = open_run(piece).locator('[data-act="preview"]')
+    # A dim row until the button can launch, which ignores a click: wait for the button.
+    entry = open_run(piece).locator('button[data-act="preview"]')
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
         entry.click()
     shown = piece.locator('.shown [data-part="preview"]')
@@ -182,9 +183,11 @@ def test_preview_is_the_menus_last_entry_and_previews_what_a_press_would_send(pa
     assert newest(shell) == before
     expect(piece.locator("textarea")).to_have_value(BRIEF)
     # The button would send the same request.
+    go = piece.locator(".split .go")
+    expect(go).to_be_enabled()
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as again:
         page.route(f"**{PREVIEW}", lambda route: route.fulfill(status=500, body="{}"))
-        piece.locator(".split .go").click()
+        go.press("Enter")
     page.unroute(f"**{PREVIEW}")
     assert json.loads(again.value.post_data) == sent
     # The press takes the preview away.

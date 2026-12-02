@@ -34,7 +34,7 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 
-import { api, gateway, installed, readLater, subscribe, WaitClock } from "/m/ui/client.js";
+import { api, gateway, installed, readLater, subscribe, times, WaitClock } from "/m/ui/client.js";
 
 import { addressPath, sessionAddress } from "./address-model.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, parseClocks } from "./cache-model.ts";
@@ -289,7 +289,7 @@ export class SessionsTab {
     return tabTable({
       rows: this.#shown(facts, scope), by: this.by, today: facts.today, projects: facts.projects, home: facts.home,
       running: scope === "running", launched: facts.launched ?? null, clocks: this.#clockValue(),
-      now: this.#clocks?.now() ?? Date.now() / 1000, checked: this.checked,
+      now: this.#clocks?.now() ?? Date.now() / 1000, checked: this.checked, clock: times,
     });
   }
 
@@ -437,7 +437,7 @@ export class SessionsTab {
     const chips = chipsModel({ scope, range: facts.state.range, opened, running: facts.launched, counts });
     const count = scope === "running" ? table.rows.length : list?.value?.count ?? null;
     const said = sentence({ scope, count, lead: facts.lead ?? null, opened, range: facts.state.range, today: facts.today,
-                            state: facts.state, find: this.#sent, by: this.by, home: facts.home });
+                            state: facts.state, find: this.#sent, by: this.by, home: facts.home, clock: times });
     const stale = list?.stale === true;
     const waiting = (list?.loading === true || stale) && this.#waited.waitedMs() >= READING_AFTER_MS;
     const harness = line?.harness ?? null;

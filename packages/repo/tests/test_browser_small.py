@@ -40,11 +40,13 @@ def repos(ui_shell) -> dict:
 
 
 @pytest.fixture
-def page(repos, ui_contexts):
-    return ui_contexts().pages[0]
+def page(repos, ui_contexts, ui_times):
+    """The module's shell in one of the two time arrangements: every drawing of the list
+    says when it was read."""
+    return ui_times.context().pages[0]
 
 
-def test_repos_take_the_home_form_with_no_project_line_or_link(repos, page):
+def test_repos_take_the_home_form_with_no_project_line_or_link(repos, page, ui_times):
     panel = kit.open_page(page)
     atlas = repos["atlas-api"]
     expect(panel.locator("[data-group=repos] moxi-ui-row")).to_have_count(2)
@@ -57,9 +59,10 @@ def test_repos_take_the_home_form_with_no_project_line_or_link(repos, page):
     expect(foot.locator("[data-action=add-piece]")).to_be_visible()
     expect(foot.locator("[data-action=refresh]")).to_be_visible()
     expect(foot.locator("[data-action=project]")).to_have_count(0)
+    ui_times.check(panel)
 
 
-def test_a_listed_repo_with_no_hooks_has_add_which_opens_add_a_piece(repos, page):
+def test_a_listed_repo_with_no_hooks_has_add_which_opens_add_a_piece(repos, page, ui_times):
     panel = kit.open_page(page)
     quill = repos["quill-mobile"]
     bare = kit.row(panel, quill)
@@ -78,19 +81,23 @@ def test_a_listed_repo_with_no_hooks_has_add_which_opens_add_a_piece(repos, page
     # Open, the row draws no Add of its own; the repo with pieces has none.
     expect(bare.locator("button[data-action=add]")).to_have_count(0)
     expect(kit.row(panel, repos["atlas-api"]).locator("button[data-action=add]")).to_have_count(0)
+    ui_times.check(panel)
 
 
-def test_a_project_address_names_no_repo(repos, page):
+def test_a_project_address_names_no_repo(repos, page, ui_times):
     panel = kit.open_page(page, "project/atlas-api")
     expect(panel.locator("[data-line=unknown]")).to_have_text("No repo is named atlas-api.")
     expect(panel.locator("[data-group=repos] moxi-ui-row[open]")).to_have_count(0)
+    ui_times.check(panel)
 
 
 @pytest.mark.parametrize("width", [1280, 400])
-def test_the_small_install_fits_the_width(repos, page, ui_width_check, width):
+def test_the_small_install_fits_the_width(repos, page, ui_width_check, ui_times, width):
     page.set_viewport_size({"width": width, "height": 900})
     panel = kit.open_page(page, "repo/~!2Fcode!2Fatlas-api")
     expect(kit.row(panel, repos["atlas-api"])).to_have_attribute("open", "")
     ui_width_check(page, width=width)
+    ui_times.check(panel)
     panel = kit.open_page(page, "pieces")
     ui_width_check(page, width=width)
+    ui_times.check(panel)

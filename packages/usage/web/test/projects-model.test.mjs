@@ -5,11 +5,9 @@ import {
   chartBy, chartedPlaces, chartPath, CHARTS, choiceRange, customDays, dayCosts, dearestFirst, NOTHING_HERE, placeKey, placeName,
   placePatch, placesTable, projectsModel, projectsPaths, rangeChoices, rangeInForce, rangeKeys, rangeTitle, shadeStart,
 } from "../src/projects-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-20";
 const OPENED = "2026-11-14T23:00:00+00:00";
 const HOME = "/home/you";
@@ -34,10 +32,10 @@ test("the tab's range reads the window since it opened, a preset by its days, al
 test("This window with no window open is the last 30 days", () => {
   assert.deepEqual(rangeInForce({ kind: "window" }, null), { kind: "30d" });
   assert.deepEqual(rangeKeys({ kind: "window" }, null, TODAY), [["since", "2026-10-22"], ["until", TODAY]]);
-  assert.equal(rangeTitle({ kind: "window" }, null, TODAY), "Last 30 days");
-  assert.equal(rangeTitle({ kind: "window" }, OPENED, TODAY), "This window");
-  assert.equal(rangeTitle({ kind: "all" }, OPENED, TODAY), "All time");
-  assert.equal(rangeTitle({ kind: "custom", since: "2026-10-10", until: "2026-11-01" }, OPENED, TODAY), "Oct 10 to Nov 1");
+  assert.equal(rangeTitle({ kind: "window" }, null, TODAY, UTC), "Last 30 days");
+  assert.equal(rangeTitle({ kind: "window" }, OPENED, TODAY, UTC), "This window");
+  assert.equal(rangeTitle({ kind: "all" }, OPENED, TODAY, UTC), "All time");
+  assert.equal(rangeTitle({ kind: "custom", since: "2026-10-10", until: "2026-11-01" }, OPENED, TODAY, UTC), "Oct 10 to Nov 1");
 });
 
 test("the range menu offers This window only while a window is open", () => {
@@ -170,7 +168,7 @@ test("until the range's places answer, nothing is charted or listed", () => {
 test("This window's charts count its days from the local day it opened on", () => {
   // Ten hours east of UTC the window opened on Aug 21, the day after its UTC date: 92
   // days to TODAY, which a chart still draws by day.
-  const east = { time: (at) => UTC.time(at + 36000), day: (at) => UTC.day(at + 36000) };
+  const east = timesFor({ zone: "Etc/GMT-10", clock: "24-hour" });
   const opened = "2026-08-20T15:00:00+00:00";
   assert.equal(chartBy({ kind: "window" }, opened, TODAY, east), "day");
   assert.equal(chartBy({ kind: "window" }, opened, TODAY, UTC), "month");

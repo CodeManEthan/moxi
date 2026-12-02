@@ -4,6 +4,7 @@
 
 import { bandText } from "./gateway-model.ts";
 import { el, style } from "./gateway-page.ts";
+import { times } from "./times.ts";
 import { offlineInfo, RETRY_MS } from "./worker-model.ts";
 
 style();
@@ -15,7 +16,7 @@ if (main !== null) {
   again.addEventListener("click", () => location.reload());
   const buttons = el("div", undefined, "buttons");
   buttons.append(again);
-  main.append(el("p", bandText(reach, location.hostname, last)), buttons,
+  main.append(el("p", bandText(reach, location.hostname, last, times)), buttons,
               el("p", "This page tries again every 30 seconds while it's open.", "dim"));
   setInterval(() => {
     if (document.visibilityState === "visible") location.reload();

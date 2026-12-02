@@ -29,6 +29,7 @@ import sys
 import time
 from pathlib import Path
 
+from moxi import times
 from moxi.doctor import Row
 
 from moxi_repo import _records, api, committer, gitconf, pieces
@@ -251,8 +252,9 @@ def _changed(top: Path) -> list[str]:
     return [os.fsdecode(item[3:]) for item in done.stdout.split(b"\0") if len(item) > 3]
 
 
-def _stamp(t) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else "never"
+def _shown(t) -> str:
+    """`t` as a doctor row says it, in the shown zone and clock; `never` with no time."""
+    return times.moment(t) if t else "never"
 
 
 def _named(paths: list[str]) -> str:
@@ -269,15 +271,15 @@ def _cadence_rows(repo, label: str, name: str, spec: dict, item: dict, changed: 
                and any(_covers(sp, p) for sp in spec["paths"])]
     since = committer.last_commit_time(repo.root, tuple(spec["author"]))
     last = item.get("last") or {}
-    passed = (f"; last pass {last.get('status')} at {_stamp(last.get('time'))}"
+    passed = (f"; last pass {last.get('status')} at {_shown(last.get('time'))}"
               if last else "; no pass has run")
     if waiting and (since is None or now - since > interval + STALLED_AFTER):
         return [Row(MODULE, label, "warn",
                     f"{len(waiting)} changed {'path' if len(waiting) == 1 else 'paths'} "
                     f"waiting ({_named(waiting)}); the last commit by {spec['author'][0]} "
-                    f"was at {_stamp(since)}, interval {committer._plain(interval)} s"
+                    f"was at {_shown(since)}, interval {committer._plain(interval)} s"
                     + passed, f"moxi repo commit {quote_arg(root)} --spec {name}")]
-    return [Row(MODULE, label, "ok", f"last commit at {_stamp(since)}, interval "
+    return [Row(MODULE, label, "ok", f"last commit at {_shown(since)}, interval "
                 f"{committer._plain(interval)} s" + passed)]
 
 
@@ -306,7 +308,7 @@ def _left_rows(label: str, item: dict, now: float) -> list[Row]:
                  if now - float((entry or {}).get("since") or now) > LEFT_OUT_AFTER)
     if not old:
         return []
-    named = "; ".join(f"{path} ({entry.get('why')}, since {_stamp(entry.get('since'))})"
+    named = "; ".join(f"{path} ({entry.get('why')}, since {_shown(entry.get('since'))})"
                       for path, entry in old[:NAMED])
     more = f"; and {len(old) - NAMED} more" if len(old) > NAMED else ""
     return [Row(MODULE, f"{label} left out", "warn",

@@ -28,6 +28,8 @@ INTERNAL_ENV = {
                               "launch names for turns' runner plugin to read",
     "MOXI_TURNS_TOOLS": "a launcher's tool list for one launch, which turns' tool-list "
                         "guard enforces in that session",
+    "MOXI_TURNS_RUN_LIMIT": "a launcher's seconds and tool-call limits for each turn, "
+                            "which turns' run-limit guard enforces in that session",
     "MOXI_TURNS_REPORT": "a launcher's report duty for one child launch, which the "
                          "child's endpoint checks at its Stop",
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
@@ -44,6 +46,8 @@ SESSION_ENV = {
     "MOXI_TURNS_GUARDS_SEEN": "the record of the last guard table one Claude launch "
                               "names, stamped per launch",
     "MOXI_TURNS_TOOLS": "the tool list one launch is limited to, stamped per launch",
+    "MOXI_TURNS_RUN_LIMIT": "the seconds and tool calls each turn is limited to, stamped "
+                            "per launch",
     "MOXI_TURNS_REPORT": "the report one child launch owes the session that fired it, "
                          "stamped per launch",
 }

@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
-  dayTime, dayWord, DRAFT_NOT_SENT, factOf, folderName, groupOf, groupsOf, harnessName, isBusy, isWaiting,
+  DRAFT_NOT_SENT, factOf, folderName, groupOf, groupsOf, harnessName, isBusy, isWaiting,
   isWatchAlone, LIST_NOT_WHOLE, LIVE_READ_FAILED, liveReason, nameOf, newsOf, NO_ANSWER_IN_TIME, ordered,
-  problemsOf, READ_ON_TIMER, rowLines, sinceOf, timeWord, TROUBLE_LEAD, UNREAD_LEAD,
+  problemsOf, READ_ON_TIMER, rowLines, sinceOf, TROUBLE_LEAD, UNREAD_LEAD,
 } from "../src/rows-model.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  seconds: (at) => new Date(at * 1000).toISOString().slice(11, 19),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-18";
+/** Noon on `TODAY`, UTC: the moment the times are worded against. */
+const NOW = Date.parse(`${TODAY}T12:00:00Z`) / 1000;
 /** 2026-11-18 at hh:mm UTC, in epoch seconds. */
 const at = (hhmm, day = TODAY) => Date.parse(`${day}T${hhmm}:00Z`) / 1000;
 
@@ -38,33 +38,46 @@ const session = (extra) => ({ key: "claude-n1", harness: "claude", pid: 4321, se
 const agent = (extra) => ({ id: "a1", kind: "subagent", state: "running", final: false,
                             description: null, parent_id: null, ...extra });
 
-test("day words each side of midnight, and the weekday within six days", () => {
-  assert.equal(dayWord("2026-11-18", TODAY), "today");
-  assert.equal(dayWord("2026-11-17", TODAY), "yesterday");
-  assert.equal(dayWord("2026-11-19", TODAY), "tomorrow");
-  assert.equal(dayWord("2026-11-13", TODAY), "Fri");
-  assert.equal(dayWord("2026-11-11", TODAY), "Nov 11");
-  assert.equal(dayTime(at("23:59", "2026-11-17"), TODAY, UTC), "yesterday 23:59");
-  assert.equal(dayTime(at("00:01"), TODAY, UTC), "today 00:01");
-  assert.equal(timeWord(at("00:01"), TODAY, UTC), "00:01");
-  assert.equal(timeWord(at("23:59", "2026-11-17"), TODAY, UTC), "yesterday 23:59");
+test("day words each side of midnight, the weekday within six days, and the date past them", () => {
+  const started = (hhmm, day) => folderName(session({ started: at(hhmm, day) }), NOW, UTC);
+  assert.equal(started("00:01"), "kestrel-web · started today 00:01");
+  assert.equal(started("23:59", "2026-11-17"), "kestrel-web · started yesterday 23:59");
+  assert.equal(started("00:10", "2026-11-19"), "kestrel-web · started tomorrow 00:10");
+  assert.equal(started("09:00", "2026-11-13"), "kestrel-web · started Fri 09:00");
+  assert.equal(started("09:00", "2026-11-11"), "kestrel-web · started Nov 11 09:00");
+  assert.equal(started("09:00", "2025-11-18"), "kestrel-web · started 2025-11-18 09:00");
+  const since = (hhmm, day) => factOf(session({ ended_at: at(hhmm, day), facts: facts({ ready: null }) }), "idle", NOW, UTC);
+  assert.equal(since("00:01"), "since 00:01");
+  assert.equal(since("23:59", "2026-11-17"), "since yesterday 23:59");
+});
+
+test("the day and the time are the formatter's zone and clock, not the process's", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  // 19:00 UTC on the 17th is 00:30 on the 18th in Kolkata, the day NOW is there too.
+  const late = folderName(session({ started: at("19:00", "2026-11-17") }), NOW, kolkata);
+  assert.equal(late, "kestrel-web · started today 12:30 AM");
+  assert.equal(folderName(session({ started: at("18:00", "2026-11-17") }), NOW, kolkata),
+               "kestrel-web · started yesterday 11:30 PM");
+  const fact = factOf(session({ ended_at: at("10:05") }), "idle", NOW, kolkata);
+  assert.equal(fact, "since 3:35 PM");
+  for (const text of [late, fact]) noRawTimes(text, "12-hour");
 });
 
 test("names by folder and start, without started, without cwd, without harness", () => {
-  assert.equal(folderName(session(), TODAY, UTC), "kestrel-web · started today 08:20");
-  assert.equal(folderName(session({ cwd: "/work/kestrel-web/" }), TODAY, UTC), "kestrel-web · started today 08:20");
-  assert.equal(folderName(session({ started: at("21:10", "2026-11-17") }), TODAY, UTC),
+  assert.equal(folderName(session(), NOW, UTC), "kestrel-web · started today 08:20");
+  assert.equal(folderName(session({ cwd: "/work/kestrel-web/" }), NOW, UTC), "kestrel-web · started today 08:20");
+  assert.equal(folderName(session({ started: at("21:10", "2026-11-17") }), NOW, UTC),
                "kestrel-web · started yesterday 21:10");
-  assert.equal(folderName(session({ started: at("09:00", "2026-11-14") }), TODAY, UTC),
+  assert.equal(folderName(session({ started: at("09:00", "2026-11-14") }), NOW, UTC),
                "kestrel-web · started Sat 09:00");
-  assert.equal(folderName(session({ started: at("09:00", "2026-10-30") }), TODAY, UTC),
+  assert.equal(folderName(session({ started: at("09:00", "2026-10-30") }), NOW, UTC),
                "kestrel-web · started Oct 30 09:00");
-  assert.equal(folderName(session({ started: null }), TODAY, UTC), "kestrel-web");
-  assert.equal(folderName(session({ cwd: null }), TODAY, UTC), "Claude Code session");
-  assert.equal(folderName(session({ cwd: null, harness: "codex" }), TODAY, UTC), "Codex session");
-  assert.equal(folderName(session({ cwd: null, harness: "opencode" }), TODAY, UTC), "OpenCode session");
-  assert.equal(folderName(session({ cwd: null, harness: "fake" }), TODAY, UTC), "fake session");
-  assert.equal(folderName(session({ cwd: null, harness: "" }), TODAY, UTC), "A session");
+  assert.equal(folderName(session({ started: null }), NOW, UTC), "kestrel-web");
+  assert.equal(folderName(session({ cwd: null }), NOW, UTC), "Claude Code session");
+  assert.equal(folderName(session({ cwd: null, harness: "codex" }), NOW, UTC), "Codex session");
+  assert.equal(folderName(session({ cwd: null, harness: "opencode" }), NOW, UTC), "OpenCode session");
+  assert.equal(folderName(session({ cwd: null, harness: "fake" }), NOW, UTC), "fake session");
+  assert.equal(folderName(session({ cwd: null, harness: "" }), NOW, UTC), "A session");
   assert.equal(harnessName(""), "unknown harness");
 });
 
@@ -127,7 +140,7 @@ test("the live part that did not read says why: no answer in time, a read that f
   assert.equal(liveReason("something new"), LIST_NOT_WHOLE);
   const late = session({ facts: facts({ agents: null, draft: null, live_error: "timeout" }), unread_since: 1 });
   assert.deepEqual(problemsOf(late), [{ lead: UNREAD_LEAD, reason: NO_ANSWER_IN_TIME }]);
-  const lines = rowLines(late, "problem", TODAY, null, UTC);
+  const lines = rowLines(late, "problem", NOW, UTC);
   assert.deepEqual([lines.lead, lines.rest], [UNREAD_LEAD, "the session did not answer in time"]);
   const failed = session({ facts: facts({ agents: null, draft: null, live_error: "failed" }), unread_since: 1 });
   assert.deepEqual(problemsOf(failed), [{ lead: UNREAD_LEAD, reason: LIVE_READ_FAILED }]);
@@ -135,12 +148,12 @@ test("the live part that did not read says why: no answer in time, a read that f
 
 test("the name: typed in the harness first, then the launch's, then the folder and start", () => {
   const launch = { name: "planner-Nov-08-2026 12:45", where: "slot 3 · atlas-api" };
-  assert.equal(nameOf(session({ typed_name: "orders-skeleton" }), TODAY, launch, UTC), "orders-skeleton");
-  assert.equal(nameOf(session({ typed_name: "orders-skeleton" }), TODAY, null, UTC), "orders-skeleton");
-  assert.equal(nameOf(session(), TODAY, launch, UTC), "planner-Nov-08-2026 12:45");
-  assert.equal(nameOf(session(), TODAY, null, UTC), "kestrel-web · started today 08:20");
-  assert.equal(nameOf(session({ typed_name: "" }), TODAY, null, UTC), "kestrel-web · started today 08:20");
-  const lines = rowLines(session({ typed_name: "orders-skeleton" }), "idle", TODAY, launch, UTC);
+  assert.equal(nameOf(session({ typed_name: "orders-skeleton" }), NOW, UTC, launch), "orders-skeleton");
+  assert.equal(nameOf(session({ typed_name: "orders-skeleton" }), NOW, UTC), "orders-skeleton");
+  assert.equal(nameOf(session(), NOW, UTC, launch), "planner-Nov-08-2026 12:45");
+  assert.equal(nameOf(session(), NOW, UTC), "kestrel-web · started today 08:20");
+  assert.equal(nameOf(session({ typed_name: "" }), NOW, UTC), "kestrel-web · started today 08:20");
+  const lines = rowLines(session({ typed_name: "orders-skeleton" }), "idle", NOW, UTC, launch);
   assert.deepEqual([lines.name, lines.where], ["orders-skeleton", "slot 3 · atlas-api"]);
 });
 
@@ -195,16 +208,16 @@ test("groups carry their labels, come problem, idle, working, and leave out a gr
 });
 
 test("the fact: since on an idle or working row, the state on a problem row", () => {
-  assert.equal(factOf(session({ ended_at: at("17:35") }), "idle", TODAY, UTC), "since 17:35");
-  assert.equal(factOf(session(), "idle", TODAY, UTC), null);
-  assert.equal(factOf(session({ ended_at: at("23:10", "2026-11-17"), facts: facts({ ready: null }) }), "idle", TODAY, UTC), "since yesterday 23:10");
+  assert.equal(factOf(session({ ended_at: at("17:35") }), "idle", NOW, UTC), "since 17:35");
+  assert.equal(factOf(session(), "idle", NOW, UTC), null);
+  assert.equal(factOf(session({ ended_at: at("23:10", "2026-11-17"), facts: facts({ ready: null }) }), "idle", NOW, UTC), "since yesterday 23:10");
   const trouble = { trouble: "t" };
-  assert.equal(factOf(session({ ...trouble, ended_at: at("17:35") }), "problem", TODAY, UTC), "idle since 17:35");
+  assert.equal(factOf(session({ ...trouble, ended_at: at("17:35") }), "problem", NOW, UTC), "idle since 17:35");
   assert.equal(factOf(session({ ...trouble, facts: facts({ turn_open: true, turn_started_at: at("18:52") }) }),
-                      "problem", TODAY, UTC), "working since 18:52");
-  assert.equal(factOf(session(trouble), "problem", TODAY, UTC), "idle");
-  assert.equal(factOf(session({ ...trouble, facts: facts({ turn_open: true }) }), "problem", TODAY, UTC), "working");
-  assert.equal(factOf(session({ ...trouble, facts: null }), "problem", TODAY, UTC), null);
+                      "problem", NOW, UTC), "working since 18:52");
+  assert.equal(factOf(session(trouble), "problem", NOW, UTC), "idle");
+  assert.equal(factOf(session({ ...trouble, facts: facts({ turn_open: true }) }), "problem", NOW, UTC), "working");
+  assert.equal(factOf(session({ ...trouble, facts: null }), "problem", NOW, UTC), null);
 });
 
 test("busy is turns' rule: final not true, and a state still going", () => {
@@ -248,7 +261,7 @@ test("the draft cases on the wire: `draft not sent` for a draft read, nothing fo
   for (const [name, read, shown] of cases) {
     const words = newsOf(session({ facts: read })).map((n) => n.text);
     assert.deepEqual(words, shown ? [DRAFT_NOT_SENT] : [], name);
-    const all = JSON.stringify(rowLines(session({ facts: read }), groupOf(session({ facts: read })), TODAY, null, UTC));
+    const all = JSON.stringify(rowLines(session({ facts: read }), groupOf(session({ facts: read })), NOW, UTC));
     assert.doesNotMatch(all, /box|not known|may hold/, name);
   }
   assert.equal(DRAFT_NOT_SENT, "draft not sent");
@@ -260,7 +273,7 @@ test("line two and three on a problem row: lead heavy, reason in the text colour
   const two = session({ trouble: "the runner is old", facts: facts({ agents: null }), unread_since: 1,
                         agents: { entries: [agent({ description: "Review" })], complete: false },
                         ended_at: at("17:35") });
-  const lines = rowLines(two, "problem", TODAY, null, UTC);
+  const lines = rowLines(two, "problem", NOW, UTC);
   assert.equal(lines.name, "kestrel-web · started today 08:20");
   assert.equal(lines.fact, "idle since 17:35");
   assert.equal(lines.lead, TROUBLE_LEAD);
@@ -269,7 +282,7 @@ test("line two and three on a problem row: lead heavy, reason in the text colour
   assert.equal(lines.restStrong, true);
   assert.equal(lines.tail, null);
   assert.equal(lines.note, `${UNREAD_LEAD} · ${LIST_NOT_WHOLE} · 1 subagent busy · Review`);
-  const one = rowLines(session({ trouble: "t" }), "problem", TODAY, null, UTC);
+  const one = rowLines(session({ trouble: "t" }), "problem", NOW, UTC);
   assert.equal(one.note, null);
 });
 
@@ -278,7 +291,7 @@ test("line two on another row: the first phrase leads, its description is the re
                          agents: { entries: [agent({ description: "Check the plan" }),
                                              agent({ id: "s", kind: "shell", description: "npm test" })],
                                    complete: true } });
-  const lines = rowLines(busy, "working", TODAY, null, UTC);
+  const lines = rowLines(busy, "working", NOW, UTC);
   assert.equal(lines.fact, "since 18:52");
   assert.equal(lines.lead, "1 subagent busy");
   assert.equal(lines.leadHeavy, false);
@@ -286,32 +299,32 @@ test("line two on another row: the first phrase leads, its description is the re
   assert.equal(lines.restStrong, false);
   assert.equal(lines.tail, "1 shell running · npm test · draft not sent");
   assert.equal(lines.note, null);
-  const quiet = rowLines(session(), "idle", TODAY, null, UTC);
+  const quiet = rowLines(session(), "idle", NOW, UTC);
   assert.deepEqual([quiet.lead, quiet.rest, quiet.tail, quiet.note], [null, null, null, null]);
 });
 
 test("a row whose watch alone is down keeps its lines and says on line three it is read every 30 s", () => {
   const late = { read_error: "Moxi can't watch it, so what shows is read every 30 s and may be up to 30 s old" };
   assert.equal(READ_ON_TIMER, "read every 30 s");
-  const idle = rowLines(session(late), "idle", TODAY, null, UTC);
+  const idle = rowLines(session(late), "idle", NOW, UTC);
   assert.deepEqual([idle.lead, idle.tail, idle.note], [null, null, "read every 30 s"]);
   const busy = session({ ...late, facts: facts({ turn_open: true, turn_started_at: at("18:52") }),
                          agents: { entries: [agent({ description: "Check the plan" })], complete: true } });
   assert.equal(groupOf(busy), "working");
-  const working = rowLines(busy, "working", TODAY, null, UTC);
+  const working = rowLines(busy, "working", NOW, UTC);
   assert.deepEqual([working.fact, working.lead, working.rest, working.note],
                    ["since 18:52", "1 subagent busy", "Check the plan", "read every 30 s"]);
   // On a problem row it comes after the problems and the news.
-  const trouble = rowLines(session({ ...late, trouble: "t" }), "problem", TODAY, null, UTC);
+  const trouble = rowLines(session({ ...late, trouble: "t" }), "problem", NOW, UTC);
   assert.equal(trouble.note, "read every 30 s");
   // A watch down with a read: a problem, and no timer line.
   const both = session({ read_error: "Moxi can't watch it or read its turn, and tries again", unread_since: at("19:09") });
-  assert.equal(rowLines(both, "problem", TODAY, null, UTC).note, null);
+  assert.equal(rowLines(both, "problem", NOW, UTC).note, null);
 });
 
 test("a launch's name and where take the folder's place", () => {
-  const lines = rowLines(session(), "idle", TODAY, { name: "planner-Nov-08-2026 12:45", where: "slot 3 · atlas-api" }, UTC);
+  const lines = rowLines(session(), "idle", NOW, UTC, { name: "planner-Nov-08-2026 12:45", where: "slot 3 · atlas-api" });
   assert.equal(lines.name, "planner-Nov-08-2026 12:45");
   assert.equal(lines.where, "slot 3 · atlas-api");
-  assert.equal(rowLines(session(), "idle", TODAY, null, UTC).where, null);
+  assert.equal(rowLines(session(), "idle", NOW, UTC).where, null);
 });

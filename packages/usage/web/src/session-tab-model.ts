@@ -12,7 +12,7 @@ import { hierarchy, treemap, treemapSquarify } from "d3-hierarchy";
 
 import { costWords, countWords, sumRows, whyNotWhole } from "./cost-model.ts";
 import type { Sum } from "./cost-model.ts";
-import { LOCAL, spanShort, whenWord } from "./days.ts";
+import { spanShort, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { AgentRow, Report, SessionRef, TermsRow, TermsTotal } from "./feed.ts";
 import type { Launch } from "./launched-model.ts";
@@ -75,10 +75,10 @@ export function sessionSpan(rows: AgentRow[]): { first: number; last: number } |
 
 /** `Tue 8:23 PM to Wed 3:16 PM (18 h 52 m)`; the end's day is said only when it is not the
  * start's, and a session of one moment is `at <time>`. */
-export function spanWords(span: { first: number; last: number }, today: string | null, clock: Clock = LOCAL): string {
+export function spanWords(span: { first: number; last: number }, today: string | null, clock: Clock ): string {
   const start = whenWord(span.first, today, clock, true);
   if (span.last <= span.first) return `at ${start}`;
-  const end = clock.day(span.first) === clock.day(span.last) ? clock.time(span.last)
+  const end = clock.day(span.first) === clock.day(span.last) ? clock.clock(span.last)
     : whenWord(span.last, today, clock, true);
   return `${start} to ${end} (${spanShort(span.last - span.first)})`;
 }
@@ -96,7 +96,7 @@ export function sessionSum(report: Report<AgentRow>): Sum {
 /** The tab's head from the session's answer. The folder leads the line only where the
  * name doesn't carry it already: under a typed name or a launch's. */
 export function sessionHead(report: Report<AgentRow>, ref: SessionRef | null, harness: string, today: string | null,
-                            clock: Clock = LOCAL, launch: Launch | null = null): SessionHead {
+                            clock: Clock , launch: Launch | null = null): SessionHead {
   const named = sessionName(ref ?? { harness, name: null, folder: null, started: null }, today, clock, launch);
   const sum = sessionSum(report);
   const parts: string[] = [];
@@ -193,18 +193,18 @@ function agentsOf(rows: AgentRow[]): Agent[] {
 /** What an agent is called on the tab: `main agent`, else its model's word and the time
  * it started (`Sonnet 8:29 PM`), its model the one it spent the most tokens on; either
  * part absent when not known, and `subagent` with neither. */
-export function agentLabel(agent: string, rows: AgentRow[], clock: Clock = LOCAL): string {
+export function agentLabel(agent: string, rows: AgentRow[], clock: Clock ): string {
   if (agent === MAIN) return MAIN_CELL;
   const most = [...rows].sort((one, other) => other.tokens - one.tokens)[0];
   const word = modelWord(most?.model ?? null);
   const firsts = rows.map((row) => row.first_ts).filter((ts): ts is number => ts !== null);
-  const when = firsts.length ? clock.time(Math.min(...firsts)) : null;
+  const when = firsts.length ? clock.clock(Math.min(...firsts)) : null;
   const parts = [word, when].filter((part): part is string => part !== null);
   return parts.length ? parts.join(" ") : "subagent";
 }
 
 /** Each agent's label, by agent. */
-export function agentLabels(report: Report<AgentRow>, clock: Clock = LOCAL): Map<string, string> {
+export function agentLabels(report: Report<AgentRow>, clock: Clock ): Map<string, string> {
   return new Map(agentsOf(report.rows).map((one) => [one.agent, agentLabel(one.agent, one.rows, clock)]));
 }
 
@@ -247,7 +247,7 @@ const ROOM = 8;
 /** The session's agents, `main` among them, as a squarified map sized by cost, or by
  * tokens when nothing could be priced, each cell named by `agentLabel`; null when
  * nothing has either. */
-export function tabMap(report: Report<AgentRow>, width: number, height: number, clock: Clock = LOCAL): TabMap | null {
+export function tabMap(report: Report<AgentRow>, width: number, height: number, clock: Clock ): TabMap | null {
   const agents = agentsOf(report.rows);
   const measure = agents.some((one) => (one.sum.cost ?? 0) > 0) ? "cost" : "tokens";
   const value = (sum: Sum): number => Math.max(0, measure === "cost" ? sum.cost ?? 0 : sum.tokens);
@@ -288,7 +288,7 @@ export interface CacheWord {
  * dollars out. */
 export function cacheWord(state: { cold: boolean; at: number | null } | null, context: { tokens: number } | null,
                           resume: { dollars: number | null } | null, now: number, today: string | null,
-                          clock: Clock = LOCAL): CacheWord | null {
+                          clock: Clock ): CacheWord | null {
   if (state === null || state.at === null) return null;
   if (!state.cold) {
     return { cold: false, text: `Warm, cold in ${spanShort(state.at - now)}. Resuming now costs nothing extra.` };

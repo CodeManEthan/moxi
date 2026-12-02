@@ -64,12 +64,16 @@ def row(rid: str) -> store.LaunchRow:
     return found
 
 
-def parent(work: Path, **typed) -> api.LaunchResult:
+def parent(work: Path, *, stable_prefix: bool | None = None,
+           append_flags: tuple[str, ...] = (), wall_clock_s: int | None = None,
+           **typed) -> api.LaunchResult:
     """A launch to fork: a named session with a model, a brief, a posture and options."""
     typed = {"model": "opus", "effort": "high", "name": "lead", "posture": "go",
              "brief": "Start the build.", "add_dir": [str(work)], **typed}
-    return api.launch(LaunchRequest(typed=typed, cwd=str(work), request_id="r1",
-                                    session_id=SID, actor="ann"))
+    return api.launch(LaunchRequest(
+        typed=typed, cwd=str(work), request_id="r1", session_id=SID, actor="ann",
+        stable_prefix=stable_prefix, append_flags=append_flags,
+        wall_clock_s=wall_clock_s))
 
 
 # -- the values -----------------------------------------------------------------------
@@ -248,7 +252,6 @@ def test_a_resume_of_a_fork_is_a_fork(work, harness, no_exec):
 
 
 @pytest.mark.parametrize("given, code", [
-    ({"target": "headless"}, "bad-value"),
     ({"target": "terminal", "slot": "2"}, "bad-value"),
 ])
 def test_a_fork_in_a_target_it_cant_take_is_refused(work, harness, no_exec, given, code):
@@ -261,6 +264,53 @@ def test_a_fork_in_a_target_it_cant_take_is_refused(work, harness, no_exec, give
         assert store.get(conn, "r2") is None
     finally:
         conn.close()
+
+
+def test_a_headless_claude_fork_takes_its_own_prompt_files_warning_and_bound(
+        work, harness, monkeypatch):
+    spawned = []
+
+    def spawn(argv, **kw):
+        spawned.append({"argv": list(argv), **kw})
+        return 999999
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    parent(work, target="headless", wall_clock_s=30)
+    handoff = work / "handoff.md"
+    result = fork.fork(
+        SID, target="headless", request_id="r2", brief="Check it.",
+        handoff_to=str(handoff), warn_at="2x", wall_clock_s=90)
+    assert result.exit_code == 0
+    launched = row("r2")
+    assert launched.target == "headless" and launched.fork_of == SID
+    assert launched.values["wall_clock_s"] == 90
+    assert launched.values["handoff_to"] == str(handoff)
+    assert launched.values["warn_at"] == "2x"
+    assert "Check it." in " ".join(spawned[-1]["argv"])
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_a_public_headless_fork_matches_its_parents_prompt_layout(
+        work, harness, monkeypatch, supported):
+    spawned = []
+
+    def spawn(argv, **kwargs):
+        spawned.append(list(argv))
+        return 999999
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    flag = "--exclude-dynamic-system-prompt-sections"
+    parent(work, target="headless", stable_prefix=supported,
+           append_flags=(flag,) if supported else ())
+    fork.fork(SID, target="headless", request_id="r2", brief="Check it.")
+    launched = row("r2")
+    argv = spawned[-1]
+    prompt_path = Path(argv[argv.index("--append-system-prompt-file") + 1])
+    system_prompt = prompt_path.read_text()
+    assert launched.values[api.STABLE_PREFIX] is supported
+    assert (flag in argv) is supported
+    assert ("project cwd:" not in system_prompt) is supported
+    assert ("project cwd:" in " ".join(argv)) is supported
 
 
 def test_a_session_no_launch_holds_is_refused(work, harness, no_exec):
@@ -510,6 +560,21 @@ def test_a_codex_fork_with_an_older_turns_is_refused_with_nothing_written(
     with pytest.raises(catalog.Refused, match="needs moxi-turns 0.2.6") as raised:
         fork.fork("thread-7", request_id="r2")
     assert raised.value.code == "not-yet" and row_absent("r2")
+
+
+def test_a_headless_codex_fork_is_refused_before_writing(work, harness, no_exec):
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by="ann", harness="codex", target="terminal",
+                     cwd=str(work), values={"harness": "codex", "cwd": str(work),
+                                            "mode": "host"},
+                     argv=["host"], env={}, posture="", session_id=None)
+        store.learn_session(conn, "r1", "thread-7", "startup")
+    finally:
+        conn.close()
+    with pytest.raises(api.ReuseRefused) as raised:
+        fork.fork("thread-7", request_id="r2", target="headless", brief="Check it.")
+    assert raised.value.code == "headless-fork-claude-only" and row_absent("r2")
 
 
 def row_absent(rid: str) -> bool:

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from moxi_rounds import (checking, commissioning, finishing, joining, log, next_step,
-                         opening, queue_file, queue_log, verdicts)
+from moxi_rounds import (checking, commissioning, finishing, joining, lander, log,
+                         next_step, opening, queue_file, queue_log, verdicts, write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -225,6 +225,68 @@ def test_joining_again_at_the_same_tip_writes_nothing(ready, round_log):
     assert again.already and again.position == 1
     assert len(events(round_log, joining.JOINED)) == 1
     assert len(queue_file.read("proj-a").events) == 1
+
+
+def hold_member(tree, round_log) -> None:
+    """Put the joined member into one ended presence hold."""
+    joining.join(ROUND, "B1", by="coder")
+    queue_file.append("proj-a", {
+        "event": queue_file.BATCH, "state": queue_file.BUILT, "id": "abc-1", "n": 1,
+        "main": "a" * 40, "branch": "queue-abc-1", "candidate": "b" * 40,
+        "members": [{"round": ROUND, "stage": "B1", "tip": tree.rev()}]})
+    queue_file.append("proj-a", {"event": queue_file.BATCH,
+                                  "state": queue_file.ENDED, "id": "abc-1",
+                                  "why": "held"})
+    queue_file.append("proj-a", {"event": queue_file.HOLD, write.ROUND: ROUND,
+                                  "stage": "B1", "tip": tree.rev(),
+                                  "batch": "abc-1", "reason": "not compared"})
+    log.append(round_log, queue_log.HELD, {"stage": "B1", "tip": tree.rev(),
+                                           "batch": "abc-1",
+                                           "reason": "not compared"}, by="rounds")
+
+
+def test_finishing_a_held_member_again_releases_one_source_group(ready, round_log):
+    tree = ready()
+    hold_member(tree, round_log)
+    held = queue_file.read("proj-a")
+    assert held.member(ROUND, "B1").state == queue_file.HELD
+    assert held.waiting() == [] and held.position(ROUND, "B1") is None
+    again = joining.join(ROUND, "B1", by="coder")
+    queue = queue_file.read("proj-a")
+    assert not again.already and again.position == 1
+    assert queue.member(ROUND, "B1").state == queue_file.QUEUED
+    assert queue.events[-2]["event"] == queue_file.JOIN
+    assert queue.events[-1]["event"] == queue_file.RELEASED
+    [(source, members)] = queue.regrouped()
+    assert source == ("abc-1", 0) and [one.name for one in members] == [ROUND]
+    assert queue.group_fields(source)["role"] == "released"
+
+
+def test_leave_accepts_a_held_member_and_next_names_both_exits(ready, round_log):
+    tree = ready()
+    hold_member(tree, round_log)
+    said = next_step.as_text(next_step.read(ROUND))
+    assert "held: not compared; other builds keep landing" in said
+    assert f"moxi rounds finish {ROUND} B1 --leave" in said
+    left = joining.leave(ROUND, "B1", by="lead")
+    assert left.held and queue_file.read("proj-a").member(ROUND, "B1").state == (
+        queue_file.LEFT)
+
+
+def test_finish_leave_of_a_held_member_starts_the_lander(
+        ready, round_log, monkeypatch, capsys):
+    tree = ready()
+    hold_member(tree, round_log)
+    started = []
+
+    def start(repo, *, env=None, spawn=None):
+        started.append(repo)
+        return lander.Started("direct", lander.log_file(repo))
+
+    monkeypatch.setattr(lander, "start", start)
+    assert main(["finish", ROUND, "B1", "--leave"]) == 0
+    assert started == ["proj-a"]
+    assert "it reads the held member's exit" in capsys.readouterr().out
 
 
 def test_a_member_whose_branch_moved_leaves_and_joins_again_at_the_back(

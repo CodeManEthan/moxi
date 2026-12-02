@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   footLinks, KNOWN, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
 import { moduleRow, row, timer } from "./fixtures.mjs";
 
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
-const WHEN = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, clock: UTC };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
+const WHEN = { now: Date.parse("2026-11-03T12:00:00Z") / 1000, times: UTC };
 const DESK = { phone: false, usage: true, modulePage: null };
 const PHONE = { phone: true, usage: false, modulePage: null };
 const verdict = (state, cause, more = {}) => ({ state, reason: "r", fix: null, unknown: false, cause, ...more });

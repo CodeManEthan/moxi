@@ -117,7 +117,7 @@ test("rows with needs are out of Health: no problem, no count, not among the res
   const odd = run([row("ui", "x", "warn", { needs: "tunnel" }), row("ui", "a", "ok")]);
   assert.deepEqual(healthEntries(odd), []);
   assert.equal(text(healthView(odd, LISTED, TIMES).parts), "All checks pass");
-  assert.equal(text(healthLine(odd, true).parts), "All checks pass", "and Home's line agrees");
+  assert.equal(text(healthLine(odd, true, TIMES).parts), "All checks pass", "and Home's line agrees");
   const all = healthView(run([marked]), LISTED, TIMES);
   assert.equal(text(all.parts), "All checks pass", "a run whose rows are all marked still ran");
 });

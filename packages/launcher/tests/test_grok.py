@@ -162,7 +162,7 @@ def test_the_help_runs_without_the_catalogs_env_remove_names(monkeypatch):
 
     def run(argv, *, timeout_s, env=None):
         seen["env"] = env
-        return SimpleNamespace(stdout=b"Options:\n  --x  y\n", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout=b"Options:\n  --x  y\n", stderr=b"")
 
     from moxi import proc
 

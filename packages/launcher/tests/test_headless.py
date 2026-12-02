@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -149,6 +150,13 @@ def test_a_headless_resume_keeps_the_values_and_stamps(work, harness, spawned,
     # A resume of the resume keeps them too.
     api.continue_headless(SID, "and on", request_id="r3")
     assert spawned[-1]["env"][FORK_ENV] == "recall-1"
+
+
+def test_a_headless_resume_records_its_own_wall_clock_bound(work, harness, spawned):
+    api.launch(replace(request(work), wall_clock_s=30))
+    api.continue_headless(SID, "go on", request_id="r2", wall_clock_s=75)
+    assert row("r1").values["wall_clock_s"] == 30
+    assert row("r2").values["wall_clock_s"] == 75
 
 
 def test_a_headless_resume_is_launched_by_whom_its_caller_names(work, harness, spawned,

@@ -28,6 +28,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from moxi import times
 from moxi.paths import Layout, python
 
 from .. import cli, config
@@ -128,7 +129,7 @@ def cmd_pair(args: argparse.Namespace, say: Callable[[str], Any], *,
 def _when(stamp: Any) -> str:
     if not isinstance(stamp, (int, float)):
         return "?"
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp))
+    return times.moment(stamp)
 
 
 def cmd_devices(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
@@ -174,7 +175,8 @@ def cmd_log(args: argparse.Namespace, say: Callable[[str], Any]) -> int:
         if args.json:
             say(json.dumps(row, sort_keys=True))
             continue
-        say(f"{row.get('at', '?')} {row.get('kind', '?')} {detail(row)}".rstrip())
+        say(f"{times.moment(row.get('at', '?'), show_seconds=True)} "
+            f"{row.get('kind', '?')} {detail(row)}".rstrip())
     return 0
 
 

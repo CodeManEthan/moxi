@@ -139,7 +139,8 @@ def actor(env: Mapping[str, str] | None = None) -> str:
 def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None = None,
          handoff_text: str | None = None, relaunched: bool = False,
          note: str | None = None,
-         handoff_to: str | os.PathLike | None = None) -> str | None:
+         handoff_to: str | os.PathLike | None = None,
+         context_handoff: str | None = None) -> str | None:
     """The first turn a launch sends, or None when it has neither brief nor handoff.
 
     It starts with one header line naming the launcher and `by`. With a handoff the
@@ -156,7 +157,10 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
     if handoff is None:
         parts = [BRIEF_HEADER.format(actor=by)]
         if handoff_to is not None:
-            parts.append(HANDOFF_TO.format(path=os.fspath(handoff_to)))
+            instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
+            if context_handoff:
+                instruction += " " + context_handoff
+            parts.append(instruction)
         parts.append(brief)
         return "\n\n".join(parts)
     path = os.fspath(handoff)
@@ -167,7 +171,10 @@ def text(*, by: str, brief: str | None = None, handoff: str | os.PathLike | None
         header += "\n" + note
     parts = [header, handoff_text.strip("\n")]
     if handoff_to is not None:
-        parts.append(HANDOFF_TO.format(path=os.fspath(handoff_to)))
+        instruction = HANDOFF_TO.format(path=os.fspath(handoff_to))
+        if context_handoff:
+            instruction += " " + context_handoff
+        parts.append(instruction)
     if brief is not None:
         parts.append(brief)
     return "\n\n".join(parts)
