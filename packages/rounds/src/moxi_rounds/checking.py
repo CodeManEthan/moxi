@@ -1361,18 +1361,20 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
     only. The place's holder record names the output file, and the command's first
-    process once it starts; the command runs with the place's tag, with the caller's
+    process once it starts, and holds its memory as sampled (`check_line.sampling`),
+    whose peak is remembered for its repo and step; the command runs with the place's tag, with the caller's
     environment less every `GIT_` variable, and everything it started is ended before
     this returns, however it ends: SIGINT first, then SIGKILL `GRACE_S` later (read at
     the call). Raises `RoundsError` with `fix` when the command can't be started."""
     check_line.update_holder(taken.path, output=str(output))
     started = time.monotonic()
     try:
-        done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
-                        cwd=cwd, output=output, first_signal="SIGINT",
-                        grace_s=GRACE_S, tag=taken.tag,
-                        on_start=functools.partial(check_line.name_first, taken.path),
-                        end_leftovers=True)
+        with check_line.sampling(taken.path):
+            done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
+                            cwd=cwd, output=output, first_signal="SIGINT",
+                            grace_s=GRACE_S, tag=taken.tag,
+                            on_start=functools.partial(check_line.name_first, taken.path),
+                            end_leftovers=True)
         code: int | None = done.returncode
     except subprocess.TimeoutExpired:
         code = None

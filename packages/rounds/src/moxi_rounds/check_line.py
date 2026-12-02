@@ -53,12 +53,21 @@ keeps the last good figures, says so once, and says once when they read again
 
 The run that holds a place writes its holder record (`write_holder`): the ticket's
 fields less `since`, `check_lock` (which place), its `memory_mib` when declared, the
-run's `run_tag`, then `since`, the time it took the place; it adds `output` (the run's
-output file, `update_holder`), and `run_pid` and `run_started` once its command has
-started (`name_first`), and removes the record when it releases. A reader trusts it as the
+run's `run_tag`, `expect_mib` when its repo and step have enough peaks (below), then
+`since`, the time it took the place; it adds `output` (the run's output file,
+`update_holder`), and `run_pid` and `run_started` once its command has started
+(`name_first`), and removes the record when it releases. A reader trusts it as the
 holder's only while its `pid` and `created` name a live process (`holder`). The doctor's
 check lock row reads all of this without taking any lock (`tickets`, `holder`,
 `lock_pid`, `orphan`).
+
+While its command runs, the holder samples the run's memory every `SAMPLE_S`
+(`sampling`): the resident memory of its first process and every descendant
+(`tree_mib`), written into the record as `use_mib`, with the highest so far as
+`peak_mib`. When the run ends, however it ends, that peak is added to `check.peaks.json`
+beside the check lock (`PEAKS_FILE`, `remember_peak`), under the record's repo and step,
+the newest `PEAK_RUNS` kept. What a run is expected to reach (`expected_mib`) is the
+highest of those, once there are `PEAK_MIN_RUNS`. The stall clock reads no sample.
 
 **Whether a run lives** once its rounds process is gone (`run_alive`) is read from its
 holder record: its first process by `run_pid` and `run_started` (`moxi.proc.alive`),
@@ -83,6 +92,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -118,6 +128,17 @@ STALL_S = 6 * 3600.0
 REMOVE_RETRY_S = 1.0
 #: How many digits a ticket's number is padded to.
 _DIGITS = 12
+#: How often the holder of a place samples its run's memory, in seconds.
+SAMPLE_S = 2.0
+#: The peaks the holders' runs reached, beside the check lock.
+PEAKS_FILE = "check.peaks.json"
+#: How many peaks are kept for each repo and step, the newest.
+PEAK_RUNS = 20
+#: How many peaks a repo and step need before their highest is expected of a run.
+PEAK_MIN_RUNS = 5
+#: Held around every change to a holder record this process makes, so a sampler's
+#: write and the run's own never drop each other's fields.
+_HOLDER_LOCK = threading.Lock()
 
 
 def order(ticket: Ticket) -> tuple[int, int, int, int]:
@@ -597,10 +618,12 @@ def write_holder(lock_path: Path, fields: Mapping) -> None:
 
 
 def update_holder(lock_path: Path, **fields) -> None:
-    """Add `fields` to this process's holder record."""
-    found = holder(lock_path)
-    if found is not None and found.get("pid") == os.getpid():
-        files.atomic_write(holder_file(lock_path), json.dumps({**found, **fields}))
+    """Add `fields` to this process's holder record, under a lock of this process's
+    own, so two threads' changes never drop each other's fields."""
+    with _HOLDER_LOCK:
+        found = holder(lock_path)
+        if found is not None and found.get("pid") == os.getpid():
+            files.atomic_write(holder_file(lock_path), json.dumps({**found, **fields}))
 
 
 def name_first(lock_path: Path, first: proc.ProcId) -> None:
@@ -612,9 +635,133 @@ def name_first(lock_path: Path, first: proc.ProcId) -> None:
 
 def remove_holder(lock_path: Path) -> None:
     """Remove the holder record, when it is this process's."""
-    found = holder(lock_path)
-    if found is not None and found.get("pid") == os.getpid():
-        remove(holder_file(lock_path))
+    with _HOLDER_LOCK:
+        found = holder(lock_path)
+        if found is not None and found.get("pid") == os.getpid():
+            remove(holder_file(lock_path))
+
+
+def tree_mib(first: proc.ProcId) -> int | None:
+    """The resident memory of a run, in MiB: its first process, `first`, and every
+    descendant, summed (psutil's `rss`). None when that process is gone or its pid now
+    names another. A process that ends while it is read is left out."""
+    import psutil
+
+    if not proc.alive(first):
+        return None
+    try:
+        top = psutil.Process(first.pid)
+        members = [top, *top.children(recursive=True)]
+    except psutil.Error:
+        return None
+    total = 0
+    for one in members:
+        try:
+            total += one.memory_info().rss
+        except psutil.Error:
+            continue
+    return total // (1024 * 1024)
+
+
+def peaks_file(lock_path: Path) -> Path:
+    """The record of the peaks runs reached, beside the check lock `lock_path`."""
+    return lock_path.with_name(PEAKS_FILE)
+
+
+def _peaks(lock_path: Path) -> dict:
+    """The peaks file as it reads: `{repo: {step: [peak_mib, ...]}}`, oldest first. One
+    that can't be read or isn't that shape reads empty."""
+    try:
+        found = json.loads(peaks_file(lock_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(found, dict) or not all(
+            isinstance(steps, dict) and all(
+                isinstance(runs, list) and all(
+                    isinstance(one, int) and not isinstance(one, bool) for one in runs)
+                for runs in steps.values())
+            for steps in found.values()):
+        return {}
+    return found
+
+
+def remember_peak(lock_path: Path, repo: str | None, step: str | None,
+                  peak_mib: int) -> None:
+    """Under the line's lock, add `peak_mib` to the peaks of `repo` and `step` (each
+    `""` when None) in the peaks file beside the check lock `lock_path`, keeping the
+    newest `PEAK_RUNS`. A file that can't be read or isn't that shape starts afresh; a
+    write that fails is let go."""
+    try:
+        with changing(lock_path):
+            found = _peaks(lock_path)
+            runs = found.setdefault(repo or "", {}).setdefault(step or "", [])
+            runs.append(int(peak_mib))
+            del runs[:-PEAK_RUNS]
+            _retry_change(lambda: files.atomic_write(peaks_file(lock_path),
+                                                     json.dumps(found)))
+    except OSError:
+        pass
+
+
+def expected_mib(lock_path: Path, repo: str | None, step: str | None) -> int | None:
+    """What a run of `repo` and `step` is expected to reach: the highest of their newest
+    `PEAK_RUNS` peaks; None with fewer than `PEAK_MIN_RUNS`."""
+    runs = _peaks(lock_path).get(repo or "", {}).get(step or "", [])[-PEAK_RUNS:]
+    return max(runs) if len(runs) >= PEAK_MIN_RUNS else None
+
+
+class Sampled:
+    """What `sampling` read of a run: the highest of its samples (`peak_mib`), None
+    while none was read."""
+
+    def __init__(self):
+        self.peak_mib: int | None = None
+
+
+@contextmanager
+def sampling(lock_path: Path) -> Iterator[Sampled]:
+    """Sample the run of the place whose lock file is `lock_path`, which this process
+    holds, for the block: every `SAMPLE_S` once its holder record names the run's first
+    process, a thread reads the run's memory (`tree_mib`) and writes it into the record
+    (`use_mib`) with the highest read so far (`peak_mib`). After the block, however it
+    ends, the peak is added to the peaks file under the record's repo and step
+    (`remember_peak`). Samples never count as line progress: the stall clock does not
+    read them."""
+    record = read_holder(lock_path) or {}
+    repo, step = record.get("repo"), record.get("step")
+    found = Sampled()
+    stop = threading.Event()
+
+    def sample() -> None:
+        written = None
+        while not stop.wait(SAMPLE_S):
+            now = read_holder(lock_path)
+            if now is None or now.get("pid") != os.getpid():
+                continue
+            try:
+                first = proc.ProcId(int(now["run_pid"]), float(now["run_started"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            use = tree_mib(first)
+            if use is None:
+                continue
+            found.peak_mib = max(use, found.peak_mib or 0)
+            if (use, found.peak_mib) != written:
+                try:
+                    update_holder(lock_path, use_mib=use, peak_mib=found.peak_mib)
+                    written = (use, found.peak_mib)
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=sample, name="check-lock-sampler", daemon=True)
+    thread.start()
+    try:
+        yield found
+    finally:
+        stop.set()
+        thread.join()
+        if found.peak_mib is not None:
+            remember_peak(lock_path, repo, step, found.peak_mib)
 
 
 def holder(lock_path: Path) -> dict | None:
@@ -1094,9 +1241,12 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
 
 def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
           tag: str) -> Taken:
-    """Write the holder record of the place decided on; under the line's lock."""
+    """Write the holder record of the place decided on, with what its run is expected to
+    reach (`expect_mib`) when the peaks file gives it; under the line's lock."""
     path = slot_path(lock_path, decision.k)
-    write_holder(path, {**record, "check_lock": decision.k})
+    expect = expected_mib(lock_path, record.get("repo"), record.get("step"))
+    write_holder(path, {**record, "check_lock": decision.k,
+                        **({} if expect is None else {"expect_mib": expect})})
     return Taken(decision.k, at_once, path, tag, decision)
 
 
@@ -1197,7 +1347,8 @@ def held_by(found: Mapping | None, pid: int | None) -> str:
 
 
 __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FILE", "LINE_POLL_S",
-           "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
+           "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "SAMPLE_S", "PEAKS_FILE",
+           "PEAK_RUNS", "PEAK_MIN_RUNS", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "new_tag", "available_mib", "Limits", "Held", "Decision", "decide", "Taken",
            "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
@@ -1205,4 +1356,5 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
            "place_away", "restore", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",
+           "tree_mib", "peaks_file", "remember_peak", "expected_mib", "Sampled", "sampling",
            "seconds", "age", "held_by"]

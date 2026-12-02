@@ -13,8 +13,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   check lock for the run, as a check's run does (`check_line.slot`), its ticket first in
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
   waiting lines go to `say`. The command runs with the place's tag, its first process
-  named in the holder record, and everything it started is ended before the place is
-  let go. The `Local` it gives names the place it held (`Local.held`).
+  named in the holder record, its memory sampled into it (`check_line.sampling`), and
+  everything it started is ended before the place is let go. The `Local` it gives names the place it held (`Local.held`).
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -162,12 +162,13 @@ class QueueCi:
             check_line.update_holder(taken.path, output=str(self.local_log))
             began = time.monotonic()
             try:
-                done = proc.run(list(argv),
-                                timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
-                                env=gitreads.git_env(), cwd=place, output=self.local_log,
-                                tag=taken.tag,
-                                on_start=partial(check_line.name_first, taken.path),
-                                end_leftovers=True)
+                with check_line.sampling(taken.path):
+                    done = proc.run(list(argv),
+                                    timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
+                                    env=gitreads.git_env(), cwd=place,
+                                    output=self.local_log, tag=taken.tag,
+                                    on_start=partial(check_line.name_first, taken.path),
+                                    end_leftovers=True)
                 code: int | None = done.returncode
             except subprocess.TimeoutExpired:
                 code = None
