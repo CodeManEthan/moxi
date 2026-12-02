@@ -213,7 +213,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     chip = piece.locator(".chip")
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Grok").click()
-    expect(chip).to_have_text(re.compile(r"^grok · "))
+    expect(chip).to_have_text(re.compile(r"^Gkgrok · "))
     ui_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
     assert "permission_mode" in drawn, drawn
@@ -222,7 +222,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     # Claude's panel has its standing instructions.
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
-    expect(chip).to_have_text(re.compile(r"^claude · "))
+    expect(chip).to_have_text(re.compile(r"^Clclaude · "))
     ui_page.keyboard.press("Escape")
     assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
         "complementary", name="Options")))

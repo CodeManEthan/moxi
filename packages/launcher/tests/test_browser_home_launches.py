@@ -23,6 +23,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from moxi import harnesses
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
@@ -163,7 +164,14 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, e
     row = _launch(ui_page, running)
     expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
     expect(row.locator(".name")).to_have_text("kestrel-lead")
-    expect(row.locator(".how")).to_have_text("project preset kestrel · claude · opus · high")
+    shown = harnesses.display_name("claude", env=ui_shell.env)
+    expect(row.locator(".how")).to_have_text(f"project preset kestrel · {shown} · opus · high")
+    # The row is led by the harness's mark, after its time and before its name.
+    mark = row.get_by_role("img", name=f"{shown} · opus")
+    expect(mark).to_have_text("Cl")
+    time_box, mark_box, name_box = (found.bounding_box() for found in (
+        row.locator(".time"), mark, row.locator(".name")))
+    assert time_box["x"] + time_box["width"] <= mark_box["x"] < name_box["x"], (time_box, mark_box, name_box)
     expect(row.locator("[data-field='state']")).to_have_text("running")
     expect(_launch(ui_page, gone).locator("[data-field='state']")).to_have_text("ended")
     expect(_launch(ui_page, failed).locator("[data-field='state']")).to_have_text("failed")

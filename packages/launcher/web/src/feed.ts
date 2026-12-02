@@ -101,6 +101,8 @@ export interface LaunchRow {
   relaunch_of: string | null;
   /** What the launch is called wherever it is listed. */
   name: string;
+  /** The name a person knows its harness by; absent from a launcher that sends none. */
+  harness_name?: string;
   /** The model and effort it was launched with; null where it set none. */
   model: string | null;
   effort: string | null;

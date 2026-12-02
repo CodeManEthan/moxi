@@ -30,10 +30,11 @@
 // `Agent <key> running in slot 3 · Open`. A pick sets the place only: an agent home applies
 // no seat, and the `Seat preset` trigger shows what it showed before.
 //
-// The chip reads `/api/catalog` and `/api/form`: its face is the harness, the model and
-// the effort the form is filled with, until one is set in its menu. A read of either that
-// failed is made again when the tab is shown again and when the button's menu opens. The menu is three
-// lists side by side, the harness first; `older…` opens a field for a model's full name.
+// The chip reads `/api/catalog` and `/api/form`: its face is ui's mark of the harness, then
+// the harness, the model and the effort the form is filled with, until one is set in its
+// menu. A read of either that failed is made again when the tab is shown again and when
+// the button's menu opens. The menu is three lists side by side, the harness first, each
+// harness led by its mark; `older…` opens a field for a model's full name.
 // Another harness reads `/api/form` again for it and lets go of the model and the effort
 // set here and of the values filled from the last launch, which are the first harness's
 // own; the comms identity for the harness picked fills, unless one was set here.
@@ -294,7 +295,7 @@ import type { HeldPlaces, Kind, PaletteRow } from "./preset-model.ts";
 import { hrefOf, openPlace, parseRunning } from "./running-model.ts";
 import type { Place as SessionPlace, RunningEntry } from "./running-model.ts";
 import {
-  afterNoAnswer, aroundLaunches, buttonWords, chipFace, chipMenu, copied, dangerSentences, edited, followed, following,
+  afterNoAnswer, aroundLaunches, buttonWords, chipFace, chipMenu, harnessName, copied, dangerSentences, edited, followed, following,
   formUnread, handoffAtCopy, handoffAtLaunch, handoffAtPreset, handoffOf, hasEffort, IDLE,
   inFlight, launched, nextAgentName, notesOf,
   LAUNCHES_LIST, launchRequest, NO_PLACE, notLaunched, openWhere, parseAgentNames, parsePlaces, parseTargets, pickValues,
@@ -492,6 +493,8 @@ const STYLES = css`
   .chip { padding: 8px 10px; border: 1px solid var(--moxi-border); border-radius: 7px; background: none;
           color: var(--moxi-text); font: 13px/1 var(--moxi-font-mono); white-space: nowrap; }
   .chip .v { margin-left: 8px; }
+  .chip moxi-ui-harness, .model .row moxi-ui-harness { margin-right: 7px; }
+  .model [data-list="harness"] .row { grid-template-columns: 20px auto 1fr; align-items: center; }
   .open > .chip { border-color: var(--moxi-border-strong); }
   .menu.model { top: calc(100% + 6px); width: 440px; max-width: calc(100vw - 66px); padding: 8px 0 4px; }
   .cols { display: grid; grid-template-columns: 1.3fr 1fr 1fr; }
@@ -2232,19 +2235,21 @@ export class LauncherPrompt extends LitElement {
     const open = this.menu === "chip";
     return html`<span class=${open ? "anchor open" : "anchor"}><button type="button" class="chip"
       aria-haspopup="true" aria-expanded=${open ? "true" : "false"} aria-label="Harness and model"
-      ?disabled=${this.#onPast} @click=${this.#toggleChip}>${chipFace(this.harness, model, effort)}<span class="v"
+      ?disabled=${this.#onPast} @click=${this.#toggleChip}><moxi-ui-harness size="small" name=${this.harness}
+        label=${harnessName(this.harness)} model=${model || nothing}></moxi-ui-harness>${chipFace(this.harness, model, effort)}<span class="v"
       aria-hidden="true">▾</span></button>${open ? this.#chipMenu(model, effort ?? "") : nothing}</span>`;
   }
 
   #chipMenu(model: string, effort: string) {
     const menu = chipMenu(this.fields, this.harness, model, effort);
-    const list = (items: ChipItem[], pick: (value: string) => void) => items.map((item) =>
+    const list = (items: ChipItem[], pick: (value: string) => void, marked = false) => items.map((item) =>
       html`<button type="button" class="row" data-current=${item.current ? "true" : "false"}
-        @click=${() => pick(item.value)}><span aria-hidden="true">${item.current ? "✓" : ""}</span><span
-        class="name">${item.label}</span></button>`);
+        @click=${() => pick(item.value)}><span aria-hidden="true">${item.current ? "✓" : ""}</span>${marked
+        ? html`<moxi-ui-harness size="small" name=${item.value} label=${item.label} aria-hidden="true"></moxi-ui-harness>`
+        : nothing}<span class="name">${item.label}</span></button>`);
     return html`<div class="menu model" data-menu="chip">
       <div class="cols">
-        <div data-list="harness"><div class="hd">Harness</div>${list(menu.harness, (value) => this.#setHarness(value))}</div>
+        <div data-list="harness"><div class="hd">Harness</div>${list(menu.harness, (value) => this.#setHarness(value), true)}</div>
         <div data-list="model"><div class="hd">Model</div>${list(menu.model, (value) => this.#setChip("model", value))}
           <button type="button" class="row d" data-current=${menu.typed === "" ? "false" : "true"}
             @click=${this.#openOlder}><span aria-hidden="true">${menu.typed === "" ? "" : "✓"}</span><span

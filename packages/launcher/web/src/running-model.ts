@@ -260,22 +260,44 @@ export function withoutStamp(name: string): string {
   return stamp === null ? name : name.slice(stamp[0].length).trim();
 }
 
-/** Whether the entry's `name` is the launcher's own fallback for a launch with no name and
- * no comms identity: its folder's name and the time it started (`names.shown`). */
-function isFolderAndTime(entry: RunningEntry): boolean {
-  const folder = entry.where.folder;
-  if (entry.identity !== null || folder === "" || !entry.name.startsWith(`${folder} `)) return false;
-  return /^\d{2}:\d{2}$/.test(entry.name.slice(folder.length + 1));
+/** What names a launch, as a running entry or a launch log row carries it: its launch
+ * name (`names.shown`), its comms identity, the last segment of its folder and when it
+ * started. */
+export interface Naming {
+  name: string;
+  identity: string | null;
+  folder: string;
+  started_at: string;
 }
 
-/** What a session is called on its row: its comms identity; else its launch name without
- * the date and time it leads with; else, when that leaves nothing or the launch has no
- * name of its own, its folder and the time it started (`moxi · 04:13 PM`). */
-export function sessionName(entry: RunningEntry): string {
-  if (entry.identity) return entry.identity;
-  const named = isFolderAndTime(entry) ? "" : withoutStamp(entry.name);
+/** Whether `name` is the launcher's own fallback for a launch with no name and no comms
+ * identity: its folder's name and the time it started (`names.shown`). */
+function isFolderAndTime(naming: Naming): boolean {
+  const { folder, name } = naming;
+  if (naming.identity !== null || folder === "" || !name.startsWith(`${folder} `)) return false;
+  return /^\d{2}:\d{2}$/.test(name.slice(folder.length + 1));
+}
+
+/** What a launch is called on Home: its comms identity; else its launch name without the
+ * date and time it leads with; else, when that leaves nothing or the launch has no name of
+ * its own, its folder and the time it started (`moxi · 04:13 PM`). */
+export function shownName(naming: Naming): string {
+  if (naming.identity) return naming.identity;
+  const named = isFolderAndTime(naming) ? "" : withoutStamp(naming.name);
   if (named !== "") return named;
-  return [entry.where.folder, clock(entry.started_at)].filter(Boolean).join(" · ") || entry.name;
+  return [naming.folder, clock(naming.started_at)].filter(Boolean).join(" · ") || naming.name;
+}
+
+/** What a running session is called on its row (`shownName`). */
+export function sessionName(entry: RunningEntry): string {
+  return shownName({ name: entry.name, identity: entry.identity, folder: entry.where.folder,
+                     started_at: entry.started_at });
+}
+
+/** The last segment of a folder's path, either separator; "" for none. */
+export function folderOf(cwd: string): string {
+  const parts = cwd.split(/[\\/]+/).filter((part) => part !== "");
+  return parts.length === 0 ? "" : parts[parts.length - 1];
 }
 
 /** The row's tooltip: the launch's full name, and its request id when that differs. */

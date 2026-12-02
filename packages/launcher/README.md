@@ -1771,7 +1771,8 @@ session the launcher did not start holds its name (with `Open` to that session w
 roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
 a project preset picked before (a seat stays), and Home opens with none. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
-harness, the model and the effort. The button names where the launch runs, and its caret
+harness, the model and the effort; it, and each harness in its menu, is led by ui's
+harness mark. The button names where the launch runs, and its caret
 opens the choices: each slot with its state, your terminal, or headless. While a project
 preset without a fixed `identity` is applied and comms is installed, Home suppresses
 earlier or default comms name fill and labels the button with the preset's next free comms
@@ -1942,8 +1943,9 @@ full-width heading of its own: `Launches`, how many launches were made today (`5
 or `50+ today` when every launch of the newest page is today's), and `All launches` at
 its right while there is more to show. The newest five launches show under it with no
 click. Each
-has the time it was made (its date for an earlier day), its name, its preset, harness,
-model and effort, and its state in a word: `spawning` or `failed` before its session
+has the time it was made (its date for an earlier day), ui's mark of its harness, its
+name (named as a running session is, its full name and request id in its tooltip), its
+preset, harness (by its `harness_name`), model and effort, and its state in a word: `spawning` or `failed` before its session
 started, with `(stale)` beside a launch still starting long after it should have, then
 `running` while its session is live and `ended` once it isn't. A failed launch has its
 reason under it in the error colour. Click a launch to open it: where it ran and its

@@ -11,7 +11,7 @@
 // Every string here goes into the page as text.
 
 import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
-import { setHarnessNames } from "./harness-names.ts";
+import { displayName, setHarnessNames } from "./harness-names.ts";
 
 import type { LaunchRow, Launches, Refusal, States } from "./feed.ts";
 import { launchLabel, launchWhere, when } from "./views.ts";
@@ -835,6 +835,8 @@ export interface LaunchItem {
   mine: boolean;
   name: string;
   harness: string;
+  /** The name a person knows the harness by: the row's `harness_name`, else the page's. */
+  harnessName: string;
   model: string | null;
   effort: string | null;
   /** Where it ran (`slot 3`, `headless`, `terminal`) and its comms name. */
@@ -882,6 +884,7 @@ export function launchesView(launches: FeedState<Launches>, states: FeedState<St
     mine: mine.has(row.request_id),
     name: row.name,
     harness: row.harness,
+    harnessName: row.harness_name || displayName(row.harness),
     model: row.model,
     effort: row.effort,
     where: launchWhere(row),

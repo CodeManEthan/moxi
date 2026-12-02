@@ -12,6 +12,9 @@
   else its launch name without its leading date and time, else its folder and start time;
   the row's tooltip holds the launch's full name and request id. The closed row names an
   uncovered session the same way.
+- Home's Launches rows are led by their harness mark between the time and the name, name
+  the harness by `harness_name`, and name each launch as the Sessions list names a session.
+  The launch box's harness and model chip, and each harness in its menu, show the mark.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.
