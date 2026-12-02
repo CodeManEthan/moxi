@@ -94,6 +94,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -328,6 +329,7 @@ class Launch:
     hold: str | None = None
     respawn: bool = False
     chain: str | None = None
+    desktop: bool = False
 
     @property
     def first_owed(self) -> bool:
@@ -501,7 +503,28 @@ def _under_waiter(launch: Launch, argv: list[str], output: Path) -> int | None:
     harness's pid once the row is `started`, None once the waiter ended it `failed`."""
     from . import waiter
 
-    return waiter.start(launch, argv, output)
+    return waiter.start(launch, argv, output,
+                        spawn=in_desktop(launch.request_id) if launch.desktop else None)
+
+
+#: The name a launch's desktop-session job takes, after this prefix: its request id.
+DESKTOP_JOB = "launcher-"
+
+
+def in_desktop(request_id: str) -> Callable[..., int]:
+    """A spawn for `waiter.start` that starts the waiter as a one-off job in the user's
+    desktop session, its output the run log. Raises `OSError` when it can't."""
+    def spawn(argv, *, detached: bool = True, output, env, cwd) -> int:
+        from moxi import units
+
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            units.start_in_session(f"{DESKTOP_JOB}{request_id}", list(argv), env=dict(env),
+                                   cwd=cwd, output=str(output))
+        except ValueError as exc:
+            raise OSError(f"the desktop session job could not be written: {exc}") from None
+        return 0
+    return spawn
 
 
 #: The harnesses whose exit status in a slot says nothing of how they ended: slots is
@@ -768,6 +791,87 @@ def find(command: str, env: Mapping[str, str], *, cwd: str | None = None) -> str
         raise NoCommand(command)
     return (found if os.path.isabs(found) else os.path.join(cwd, found)) \
         if cwd is not None else found
+
+
+@dataclass(frozen=True)
+class Located:
+    """Where `locate` found a harness's command: `path`, its full path, or None when
+    nothing has it; `search_dir`, the search folder it was found in (None when `PATH` had
+    it); `tried`, the search folders looked in, each expanded."""
+
+    path: str | None
+    search_dir: str | None = None
+    tried: tuple[str, ...] = ()
+
+    def where(self) -> str:
+        """Where it was found, for a person: `on PATH` or `in <folder>`."""
+        return "on PATH" if self.search_dir is None else f"in {self.search_dir}"
+
+
+#: The folders a harness's own installers use, per system, are read from its catalog's
+#: `[catalog.search]` under these names.
+SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
+_VAR = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)%|\$\{([A-Za-z_][A-Za-z0-9_]*)\}"
+                  r"|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def search_dirs(harness: str, env: Mapping[str, str], *,
+                   system: str | None = None) -> tuple[str, ...]:
+    """The folders `harness`'s catalog names for this system (`system`, default
+    `SYSTEM`), each with its variables and `~` expanded from `env`; a folder whose
+    variable `env` lacks is left out."""
+    search_dirs = []
+    for search_dir in catalog.load(harness).search.get(system or SYSTEM, ()):
+        expanded = expand(search_dir, env)
+        if expanded is not None:
+            search_dirs.append(expanded)
+    return tuple(search_dirs)
+
+
+def expand(search_dir: str, env: Mapping[str, str]) -> str | None:
+    """`search_dir` with `%NAME%`, `$NAME` and `${NAME}` read from `env` and a leading `~`
+    the home folder `env` names (`HOME`, else `USERPROFILE`); None when one is unset."""
+    missing = []
+
+    def value(found: re.Match) -> str:
+        name = next(group for group in found.groups() if group)
+        if name in env:
+            return env[name]
+        # Windows reads its variable names in any case.
+        same = [key for key in env if key.upper() == name.upper()]
+        if sys.platform == "win32" and same:
+            return env[same[0]]
+        missing.append(name)
+        return ""
+
+    out = _VAR.sub(value, search_dir)
+    if out == "~" or out.startswith(("~/", "~\\")):
+        home = env.get("HOME") or env.get("USERPROFILE")
+        if not home:
+            return None
+        out = home + out[1:]
+    return None if missing else out
+
+
+def locate(command: str, env: Mapping[str, str], *,
+           search_dirs: tuple[str, ...] = ()) -> Located:
+    """Where `command` is found: on the child's `PATH` (`env`'s), else in the first of
+    `search_dirs` that holds it. Never raises; `path` is None when nothing has it."""
+    found = shutil.which(command, path=env.get("PATH", os.defpath))
+    if found is not None:
+        return Located(found, None, search_dirs)
+    for search_dir in search_dirs:
+        found = shutil.which(command, path=search_dir)
+        if found is not None:
+            return Located(found, search_dir, search_dirs)
+    return Located(None, None, search_dirs)
+
+
+def with_search_dir(env: Mapping[str, str], search_dir: str) -> dict[str, str]:
+    """`env` with `search_dir` first on its `PATH`, so a script beside a command found there
+    (npm's `.cmd` shims call `node`) is found too."""
+    path = env.get("PATH", "")
+    return {**env, "PATH": search_dir + (os.pathsep + path if path else "")}
 
 
 def run_log(request_id: str, env: Mapping[str, str] | None = None) -> Path:

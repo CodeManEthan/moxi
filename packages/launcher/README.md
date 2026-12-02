@@ -1329,6 +1329,106 @@ can't read a session's environment), as the launch's stamp and start text do. It
 red, with `failed` or `blocked` and why, when the latest run on the launch failed or was
 blocked and nothing has gone well since; a session merely waiting is never red.
 
+## On another machine
+
+With the machines module installed (`moxi install machines`, the launcher's `machines`
+extra), a machine in its record is a place to launch a session. The launch is handed to
+the launcher installed on that machine, which records, checks, composes and runs it as one
+typed there; that machine needs Moxi with the launcher. Nothing is written here: that
+machine's launch log holds the launch.
+
+```
+$ moxi launcher run --machine win-b --harness codex --target headless --cwd 'C:\work\site' --brief-file fix.md
+launched on win-b: headless, codex, request 7f3a..., pid 4412
+follow it: moxi launcher log --machine win-b
+```
+
+- **The words** after `--machine NAME` are sent as you typed them and read by the launcher
+  there, against its own catalog, presets and `[defaults]`. `--brief-file FILE` is the one
+  path read here: its text is sent as the brief. Every other path is a path on that
+  machine, and must be a full path there (`C:\work`, `\\server\share` or `~\work` on
+  Windows; `/srv/work` or `~/work` elsewhere), else it is refused `remote-path`. Quote a
+  `~` you mean for that machine (`--cwd '~/work'`): your shell expands an unquoted one to
+  this machine's home folder, and a `--cwd` or `--add-dir` under it gets a warning.
+- **A declaration** (`--declaration ID`) is made and checked on this machine, where you
+  ran `moxi launcher declare`, and is not sent: it is refused here as an unknown or used
+  one would be, and marked used by the launch's request id. The name it is for is not
+  checked, since the launch takes its name there. A launch refused there, or never taken
+  there, leaves it unused.
+- **Targets there**: `--target headless` (with a brief) on every system, and `--target
+  slot` where slots runs there (Linux, macOS, WSL2). The terminal target is refused
+  (`remote-terminal`): it needs a terminal over ssh, which this doesn't open. A launch
+  there needs its folder (`--cwd`, `--project`, `--scratch` or a preset with a place), else
+  it is refused `remote-place`.
+- **Asking again.** Each launch has a request id minted here. When the session to the
+  machine is lost before it answered, the line names the id, and `--request-id ID` asks
+  again under it: the launcher there answers a launch it already made and starts nothing
+  twice. Before that machine took the request it is `not-answering`, after it
+  `answer-lost`, both exit 75.
+- **No Moxi, no launcher, an older launcher there.** A machine that gives no answer is
+  asked once more what it runs, and the refusal says which (`no-moxi-there`,
+  `no-launcher-there`, `launcher-too-old-there`) with its fix.
+- **Nothing of this machine's environment** is sent: the request holds the words, a brief,
+  ids, this machine's host name and the name your record gives that machine, which
+  its lines call it by.
+
+`show`, `log` and `signins` take `--machine NAME` too and read that machine's (`show` with
+the launch's session id or request id there, which `log --machine NAME` lists). The acts on
+a launched session there (`exit-session`, `relaunch`, `resume`, `fork`, `park`,
+`keep-warm`) run there over ssh meanwhile: `ssh <host> moxi launcher ...`. A queued job, a
+preset or `[defaults]` naming a machine, and the page's machine choice are not there yet.
+
+### Sign-ins
+
+`moxi launcher signins [--harness H]... [--machine NAME] [--json]` reads, for each harness,
+where its command is and whether it is signed in, with the harness's own status command
+(`claude auth status`, `codex login status`), which spends no model request. A token the
+provider revoked shows when the launch fails. Each launch on another machine reads its
+harness's sign-in there before anything is written:
+
+| reading | the launch there |
+|---|---|
+| signed in | launches |
+| signed in, in the login keychain (Claude Code on macOS) | headless: runs in the desktop session; slot: refused `keychain-locked-there` |
+| not installed | refused `not-installed-there`: install it there, or add its folder to that PATH |
+| signed out | refused `signed-out-there`: user required: sign in to it there as the user ssh reaches, then launch again |
+| can't tell (a sign-in through the environment, a harness with no check) | launches, with a warning |
+
+"user required" marks a step only you can do, such as signing in or logging in at a
+desktop; installing a harness or Moxi over ssh is not one.
+
+**macOS and the login keychain.** Claude Code on macOS keeps its sign-in in the login
+keychain, which an ssh session can't open, so over ssh its status reads "Not logged in"
+even when it is signed in. The launcher reads the keychain item's presence instead (no
+secret is read), and a headless launch from another machine starts in your desktop session
+there, as a one-off launchd job (the core's `moxi.units`). With no one logged in at that
+Mac's desktop it is refused `no-desktop-there`: log in at the desktop, or give ssh sessions
+there a sign-in of their own (`claude setup-token` at the desktop, and
+`CLAUDE_CODE_OAUTH_TOKEN` in the environment ssh sessions get). The launcher can't see
+whether the login keychain is locked: a launch made while it is starts in the desktop
+session and fails in the harness, which `moxi launcher log --machine NAME` shows.
+
+**Search folders.** An ssh session's `PATH` is often shorter than a desktop's (npm's folder
+on Windows, `~/.local/bin` on macOS). A launch or a sign-in read asked from another machine
+also looks in each harness's install folders, which its catalog lists per system
+(`[catalog.search]`), after `PATH`; a command found there runs with its folder first on
+`PATH`, and the launch's `harness` event names where it was found. A launch typed on a
+machine itself finds the harness on `PATH` as before.
+
+### Every machine's launches
+
+`moxi launcher log --all-machines [--limit N] [--before TIME] [--json]` lists this
+machine's launches and every recorded machine's together, newest first, asking up to 8
+machines at once. Each row names its machine (`here` for this one), its request id, and
+its run as the machine it runs on reads it: `running` while its process lives (or its
+waiter is still to write the end), `ended` with its status, `gone` when it ended with no
+end written, `-` for a launch with no process. A machine that doesn't answer is one line,
+`<name>  not answering: <reason> (<fix>)`, and the list still exits 0. `log --machine NAME`
+is the same list for one machine.
+
+**Systems.** This side runs on Linux, macOS and Windows. The far side's proof covers a
+POSIX shell and PowerShell; cmd as the shell an ssh session lands in on Windows is untested.
+
 ## The wake guard
 
 A session whose cache has gone cold wakes when something outside it ends its background
@@ -2225,6 +2325,11 @@ and the `launcher section` row says so.
 | `moxi launcher handoff dir [--json]` | this session's handoff folder |
 | `moxi launcher handoffs [--key KEY] [--json]` | a key's handoffs, newest first, and which still wait; a `--key` in the folder of its newest launch |
 | `moxi launcher deliver REQUEST_ID --pid PID` | internal: the detached process that sends a launch's first turn |
+| `moxi launcher run --machine NAME [--request-id ID] [the launch's words]` | launch on a recorded machine, through the launcher there (needs machines) |
+| `--machine NAME`, on `show`, `log` and `signins` | read that machine's, over ssh |
+| `moxi launcher log --all-machines [--limit N] [--before TIME] [--json]` | every recorded machine's launches and this one's, together |
+| `moxi launcher signins [--harness H]... [--json]` | whether each harness is installed and signed in, read with its status command |
+| `moxi launcher serve` | internal: the far side of a launch or a read another machine asks over ssh |
 | `moxi launcher relaunch --self --handoff FILE [--dry-run] [--json]` | arm a relaunch of this session, with its handoff |
 | `moxi launcher relaunch SESSION_ID \| IDENTITY [--handoff FILE] [--dry-run] [--json]` | relaunch a session you direct, with a handoff for its new session |
 | `moxi launcher relaunch --status RUN [--json]` | a run and its events |
