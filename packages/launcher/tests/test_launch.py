@@ -338,8 +338,7 @@ def test_the_deliverer_starts_after_started_and_before_exec(work, harness, no_ex
     assert handed["row"].state == "started"
 
 
-@EXECS
-def test_a_deliverer_that_fails_to_start_fails_the_launch_and_execs_nothing(
+def test_a_deliverer_that_fails_to_start_fails_the_terminal_launch(
         work, harness, no_exec, turns, monkeypatch):
     def broken(rid, *, pid=None, env=None):
         raise OSError("no such file")
