@@ -602,9 +602,15 @@ when its parent's session ends; every child ends with its parent. Each end runs 
 launcher end-child`: the child's granted sender is revoked, then the session exits
 without waiting for an active turn to end (a headless child's process tree is ended
 with the core's `moxi.proc.end_tree`), and a child already ended is left as it is. A
-child's launch row records `child_of` (its parent's session id), `child` and `lifetime`;
-park leaves a child's slot alone, restore drops its entry, and crash discovery settles
-its slot, since nothing brings a child back.
+session that holds its exit because its turn still runs gets `child.end_grace_s`
+seconds: the exit is asked again within them, and once they are over the child's
+recorded process tree is ended with `moxi.proc.end_tree`. A newer firing of the same
+child waits for that end before it launches, and tells the parent `launch-failed` if
+the earlier child still runs. A child whose parent's endpoint crashed is ended the same
+way: crash discovery starts a detached `end-child` for each, and `moxi launcher doctor`
+names the `end-child` to run. A child's launch row records `child_of` (its parent's
+session id), `child` and `lifetime`; park leaves a child's slot alone, restore drops its
+entry, and crash discovery settles its slot, since nothing brings a child back.
 
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets list child`
@@ -2217,6 +2223,10 @@ Set with `moxi config set launcher <key> <value>`:
 - `runs.keep_days` (30): how long run logs, prompt files and settings run files are kept.
 - `relaunch.wait_s` (900): how long a self relaunch waits for its session to be quiet.
 - `park.wait_s` (300): how long park waits for each session to be quiet.
+- `child.end_grace_s` (15): how long a child session still in its turn gets to end once
+  it is asked to (its invocation or its parent ended, or a newer firing replaces it). Its
+  exit is asked again within the grace; once the grace is over, its recorded process tree
+  is ended. A newer firing launches nothing beside an earlier child that still runs.
 - `relaunch.person_s` (120): how recently a person's use of the pane, or a turn no
   delivery opened, holds an act.
 - `relaunch.dialog_s` (60): how long a relaunch or an exit waits at the exit dialog.
