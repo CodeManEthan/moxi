@@ -539,7 +539,8 @@ nothing written: an unknown name (`unknown-child`), a key no child takes or a va
 the wrong type or range (`child-key`), a row a fork copies from its parent set on a fork
 (`child-fork-row`: a fork copies those rows so it reads the parent's prompt cache), a
 module or condition the child needs and the machine lacks (`child-needs`: a report to
-the parent needs comms and turns, a slot target needs slots running here, a `brief_from`
+the parent needs comms and turns, a `target` list none of whose places can run here
+(a slot where slots don't run, with no `headless` after it), a `brief_from`
 its module, and the modules in its own `requires`), a report to a parent the launch
 doesn't have (`child-no-parent`) or to a caller it doesn't have (`child-no-caller`), and
 a value this version can't run yet (`not-yet`). Each refusal names the child and hints
@@ -569,8 +570,10 @@ comms name for a report, or slots don't run here) launches nothing and adds one 
 `[child NAME not started: REASON]`, to the prompt, at the first such prompt and again when
 the reason changes.
 
-A child starts as its `start` says: `fork`, a fork of its parent's session into a slot,
-named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
+A session child runs in the first place of its `target` list that can run here: `slot`
+where slots run, `headless` on every system, so `["slot", "headless"]` is a slot you can
+watch where slots run and headless elsewhere. A child starts as its `start` says: `fork`,
+a fork of its parent's session into that place, named as above, whose first turn is the brief; or `fresh`, a launch of its own (its
 row's kind reads `child`) on the harness its preset names or its parent's. Only a fresh
 child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
 (its parent's last `context_turns` turns, each prompt and answer, then the firing
@@ -582,8 +585,7 @@ at check. An agent may fire one of its session's children itself with
 `moxi launcher child NAME`.
 
 On the session route, a fork child runs from its parent's session and a fresh child runs
-as a separate child launch. Both run in a slot in this release, and neither takes the
-parent's children. A child that reports to its parent is first granted
+as a separate child launch. Neither takes the parent's children. A child that reports to its parent is first granted
 its sender by comms (`<parent's local name>-<name>@<domain>`) for the new launch,
 unclaimed at most the firing's launch bound, and turns' report duty
 (`MOXI_TURNS_REPORT`, naming the firing's invocation and the grant) is stamped on it. A
@@ -598,7 +600,8 @@ to set on.
 An `until-report` child ends when its first turn ends, when its invocation ends, and
 when its parent's session ends; every child ends with its parent. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits
-without waiting for an active turn to end, and a child already ended is left as it is. A
+without waiting for an active turn to end (a headless child's process tree is ended
+with the core's `moxi.proc.end_tree`), and a child already ended is left as it is. A
 child's launch row records `child_of` (its parent's session id), `child` and `lifetime`;
 park leaves a child's slot alone, restore drops its entry, and crash discovery settles
 its slot, since nothing brings a child back.
@@ -762,6 +765,25 @@ must record the same value. `launch_env(row)` reconstructs the environment recor
 launch, and `session_roots(row)` gives that Claude launch's transcript root. Interface 5
 also lets `fork` launch headless with a brief or brief file, hand-off destination, usage
 warning, and wall-clock bound.
+
+Interface 5 also launches a child for a caller with no session of its own, such as
+memory's recall tool answering a chat. `launch_child(name, parent=None, text=None,
+cwd=None)` launches the child preset `name` (with `[defaults.child.NAME]` over it), with
+`parent` the session it is a child of, if any, and `text` its context: a fresh child
+whose `context` is `prompt` gets `text` ahead of its brief, and a brief builder is called
+with it. It mints the child's invocation and stamps turns' report duty with the target
+`caller`, so the child's own endpoint keeps the end of its checked report; a headless
+child is bounded by its `hold_cap_s`. It returns the `LaunchResult` with `invocation`
+set; a declined brief, a refused launch or a failed one is the result at once, with
+`end` `declined` or `launch-failed`. It raises the child's refusal with nothing launched:
+`child-no-parent` for a fork or a child that reports to a parent with no `parent`, and
+`child-key` for a child that reports to a parent or runs as a subagent. A child whose
+`report.to` is `caller` runs only this way: on in a launch's nested tables or with
+`--child` it is refused `child-no-caller`. `wait_report(request_id, timeout_s=...)` reads
+that child's report through turns (`turns.kept_report`): a `Report` whose `outcome` is
+`passed` with its `text`, `nothing-found`, `failed`, `child-gone` (the launch ended with
+no kept end) or `pending` (still running at the timeout). A kept end read is acked, so
+it is read once. A launch `launch_child` didn't make is refused `not-a-caller-child`.
 
 ## Handoffs
 

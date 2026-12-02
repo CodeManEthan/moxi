@@ -207,7 +207,6 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
 
 @pytest.mark.parametrize("values, words", [
     ({"lifetime": "with-parent"}, "lifetime"),
-    ({"target": ["headless", "slot"]}, "headless"),
 ])
 def test_a_value_not_built_yet_is_refused_not_yet(values, words):
     got = refused({**RUNS, **values})
@@ -257,6 +256,33 @@ def test_an_unmet_need_is_refused_naming_the_module(missing):
 def test_a_slot_target_where_slots_dont_run_is_refused():
     got = refused(RUNS, conditions=lambda name: name != "slots-here")
     assert got.code == "child-needs" and "slots don't run here" in got.problem
+
+
+@pytest.mark.parametrize("target", [["headless"], ["headless", "slot"], ["slot", "headless"]])
+def test_a_headless_target_runs_where_slots_dont(target):
+    child = check({**RUNS, "target": target}, conditions=lambda name: name != "slots-here",
+                  available=lambda module: module != "slots")
+    assert child.settings["target"] == target
+    assert "slots" not in [module for module, _ in children.needs(child.settings)]
+
+
+@pytest.mark.parametrize("target, slots_run, place", [
+    (["slot", "headless"], True, "slot"),
+    (["slot", "headless"], False, "headless"),
+    (["headless", "slot"], True, "headless"),
+    (["slot"], False, None),
+])
+def test_the_first_place_of_the_target_list_that_runs_here_is_taken(target, slots_run,
+                                                                      place):
+    got = children.target_here({"target": target}, available=every,
+                               conditions=lambda name: slots_run)
+    assert got == place
+
+
+def test_a_slot_needs_slots_installed_to_be_taken():
+    assert children.target_here({"target": ["slot", "headless"]},
+                                available=lambda module: module != "slots",
+                                conditions=every) == "headless"
 
 
 def test_a_child_the_launch_has_off_is_never_checked(shipping):

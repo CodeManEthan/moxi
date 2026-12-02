@@ -19,8 +19,9 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
 3. builds the brief (`children.build_brief`): a builder's None tells the parent
    `declined`, a builder that raises or overruns `launch-failed`;
 4. launches the child (`launch_child`): a child reporting to its parent is granted its
-   sender by comms for the new launch, and the fork of the parent goes into a slot with
-   the brief as its first turn, turns' report duty (the invocation and the grant) among
+   sender by comms for the new launch, and the fork of the parent goes into the first
+   place of its `target` list that runs here (a slot, else headless) with the brief as
+   its first turn, turns' report duty (the invocation and the grant) among
    its stamps and the child mark on its row. It tells the parent `launched` with the
    launch's request id and the child's session id; a launch that raises tells
    `launch-failed`, its grant revoked;
@@ -34,7 +35,8 @@ row named has passed.
 
 **Ending a child** (`end_child`) is one path, whatever noticed the end: the child's
 granted sender is revoked (comms' `revoke_grant`, when comms offers it), then the
-launcher's `exit_session` ends the session without waiting for its turn to become quiet.
+launcher's `exit_session` ends the session without waiting for its turn to become quiet;
+a headless child's process tree is ended with the core's tree ender.
 A launch already ended is left as it is. Revoking first frees the child's name for a
 newer firing even while the earlier child's turn still runs.
 """
@@ -261,13 +263,25 @@ def revoke_grant(row: store.LaunchRow, *, turns: Any = None,
 def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
               exit_session: Callable[..., Any] | None = None) -> str:
     """End the child launch `row`: revoke its granted sender, then exit its session once
-    without waiting for its turn to become quiet. A child that has not claimed a turns
-    endpoint is ended through its recorded process tree. Returns the exit's outcome, or
-    why nothing was exited (`not-launched`, `not-live`, ...). Never raises."""
+    without waiting for its turn to become quiet. A headless child, which has no
+    terminal to exit, and a child that has not claimed a turns endpoint are ended
+    through their recorded process tree (`moxi.proc.end_tree`). Returns the exit's
+    outcome, or why nothing was exited (`not-launched`, `not-live`, ...). Never
+    raises."""
     from . import exits, target
     from .catalog import Refused
 
     revoke_grant(row, turns=turns, comms=comms)
+    if row.target == "headless":
+        try:
+            with contextlib.closing(store.connect(create=False)) as conn:
+                result = exits.end_process_tree(conn, row)
+        except Refused as exc:
+            return getattr(exc, "code", None) or "refused"
+        except Exception as exc:  # noqa: BLE001 -- logged; its own end ends it
+            log.warning("firing.end-failed launch=%s: %s", row.request_id, exc)
+            return "failed"
+        return str((result.data or {}).get("outcome") or "exited")
     try:
         with contextlib.closing(store.connect(create=False)) as conn:
             known = store.session_ids(conn, row.request_id)
@@ -488,11 +502,23 @@ def _end_failed_launch(result: Any, grant: str | None, turns: Any, comms: Any) -
     log.info("firing.ended-failed-launch launch=%s outcome=%s", row.request_id, outcome)
 
 
+def place(settings: Mapping[str, Any], harness: str) -> str | None:
+    """Where a session child runs here: the first of its `target` list that can
+    (`children.target_here`), slots asked whether they are installed and run here for
+    `harness`."""
+    from . import catalog, slots
+
+    return children.target_here(
+        settings, available=slots.links,
+        conditions=lambda name: catalog.CONDITIONS[name](harness) is None)
+
+
 def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
                  start: Callable[..., Any] | None = None,
                  fresh_launch: Callable[..., Any] | None = None) -> Launched:
-    """Launch the fired child into a slot, its first turn `brief` (a fresh child's
-    context ahead of it). A fork copies its parent; a fresh child is a launch of its
+    """Launch the fired child into the first place of its `target` list that runs here
+    (`place`: a slot, else headless), its first turn `brief` (a fresh child's context
+    ahead of it). A fork copies its parent; a fresh child is a launch of its
     own, on the harness its preset names or its parent's, whose row's kind reads
     `child`. A child that reports to its parent through comms is granted its sender
     first, for the new launch's request id; the grant goes in turns' report duty with
@@ -504,13 +530,14 @@ def launch_child(job: Job, brief: str, *, turns: Any = None, comms: Any = None,
 
     settings = job.child
     route = str(settings.get("route") or "session")
-    target = str((settings.get("target") or ["slot"])[0])
     start_kind = str(settings.get("start") or "fork")
     if route == "subagent":
         return launch_subagent(job, brief, turns=_turns(turns))
-    if route != "session" or target != "slot" or start_kind not in ("fork", "fresh"):
-        raise LaunchFailed(f"this launcher launches a child into a slot, not "
-                           f"start {start_kind}, route {route}, target {target}")
+    target = place(settings, job.harness)
+    if route != "session" or target is None or start_kind not in ("fork", "fresh"):
+        raise LaunchFailed(f"this launcher launches a child into a slot or headless, not "
+                           f"start {start_kind}, route {route}, target "
+                           f"{', '.join(map(str, settings.get('target') or ())) or 'none'}")
     with contextlib.closing(store.connect(create=False)) as conn:
         parent_row = store.get(conn, job.parent_request)
     if parent_row is None:
@@ -716,6 +743,6 @@ def end(request_id: str) -> int:
 __all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
            "STEP_S", "duty_of", "end", "end_child", "end_orphaned_children", "fire",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
-           "orphaned_children",
+           "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",
            "tell", "write_job"]

@@ -88,7 +88,7 @@ def test_the_tree_ender_ends_the_harness_and_the_waiter_writes_the_end(conn, tmp
         wait_for(lambda: store.get(conn, "r1").state == "started", timeout=30)
         row = store.get(conn, "r1")
         assert live.alive(row)
-        headless.end_tree(proc.ProcId(row.pid, row.pid_started))
+        proc.end_tree(proc.ProcId(row.pid, row.pid_started))
         wait_for(lambda: bool(done), timeout=30)
     finally:
         runner.join(timeout=30)

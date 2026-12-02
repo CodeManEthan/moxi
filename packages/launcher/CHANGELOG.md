@@ -2,6 +2,18 @@
 
 ## 0.1.5 (unreleased)
 
+- Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
+  session of its own launches a child preset, its invocation minted and turns' report
+  duty stamped with the target `caller`, and reads its checked report with
+  `wait_report(request_id, timeout_s=...)` (`passed`, `nothing-found`, `failed`,
+  `child-gone` or `pending`) through turns' kept end. A child that reports to its caller
+  runs only this way; a fork, or a child that reports to a parent, is refused with no
+  parent.
+- A child preset's `headless` target is built: a session child runs in the first place
+  of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
+  run and headless elsewhere. A headless child is ended through its process tree.
+- The launcher ends a process tree with the core's `moxi.proc.end_tree`; its own copy is
+  gone.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.

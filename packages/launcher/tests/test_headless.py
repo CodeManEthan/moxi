@@ -275,7 +275,7 @@ def test_end_headless_leaves_a_pid_whose_start_time_no_longer_matches(
         time.sleep(0.2)
         assert not _gone(seen["pid"])
     finally:
-        headless.end_tree(proc.identity(seen["pid"]))
+        proc.end_tree(proc.identity(seen["pid"]))
 
 
 def test_end_headless_of_an_unknown_launch_is_gone(work):

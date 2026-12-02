@@ -14,22 +14,16 @@ plain harness's (`plain-harness`), the launch was not headless (`not-headless`),
 session is still running or starting (`live`: the store's check as the row is written).
 Interface 5 adds an optional wall-clock bound for that resumed run.
 
-**Ending a headless launch** ends its process and every descendant, on every system. The
-row's pid and start time name the process; when `moxi.proc.identity` no longer matches
-them (the launch has ended, and the pid may be another process's) nothing is signalled.
-TERM first, then KILL to whatever is left after `KILL_GRACE_S`. On Linux and macOS the
-headless target starts the harness in a session of its own, so its process group is
-signalled, then every descendant found from the pid, for one that left the group. On
-Windows, where it starts in a detached process group with no job, each descendant found
-from the pid is ended, the root first so it starts no more.
+**Ending a headless launch** ends its process and every descendant, on every system, with
+the core's tree ender (`moxi.proc.end_tree`). The row's pid and start time name the
+process; when `moxi.proc.identity` no longer matches them (the launch has ended, and the
+pid may be another process's) nothing is signalled. TERM first, then KILL to whatever is
+left after `KILL_GRACE_S`.
 """
 
 from __future__ import annotations
 
 import os
-import signal
-import sys
-import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
@@ -126,68 +120,11 @@ def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> En
     if not proc.alive(root):
         return Ended(GONE)
     try:
-        end_tree(root)
+        proc.end_tree(root, grace_s=KILL_GRACE_S)
     except Exception as exc:  # noqa: BLE001 - an end that failed is said, not raised
         return Ended(FAILED, str(exc))
     return Ended(ENDED) if not proc.alive(root) else Ended(FAILED, "it still runs")
 
 
-def end_tree(root: proc.ProcId, *, reap: bool = True) -> None:
-    """End the process `root` names and every descendant, TERM first and KILL to what is
-    left after `KILL_GRACE_S`; nothing when its pid no longer names that process. With
-    `reap` false, a root that is this process's child is left for its caller to read."""
-    import psutil
-
-    if not proc.alive(root):
-        return
-    try:
-        top = psutil.Process(root.pid)
-        below = top.children(recursive=True)
-    except psutil.Error:
-        top, below = None, []
-    posix = sys.platform != "win32"
-    if posix:
-        _signal_group(root.pid, signal.SIGTERM)
-    for item in ([top] if top is not None else []) + below:
-        _quiet(item.terminate)
-    deadline = time.monotonic() + KILL_GRACE_S
-    while time.monotonic() < deadline and (
-            proc.alive(root) or any(_quiet(item.is_running) for item in below)):
-        time.sleep(0.05)
-    if posix and (proc.alive(root) or any(_quiet(item.is_running) for item in below)):
-        _signal_group(root.pid, signal.SIGKILL)
-    for item in ([top] if top is not None and proc.alive(root) else []) + below:
-        _quiet(item.kill)
-    if reap:
-        _reap(root.pid)
-
-
-def _signal_group(pgid: int, signum: int) -> None:
-    try:
-        os.killpg(pgid, signum)
-    except (OSError, AttributeError):
-        pass
-
-
-def _quiet(call):
-    import psutil
-
-    try:
-        return call()
-    except psutil.Error:
-        return None
-
-
-def _reap(pid: int) -> None:
-    """Reap `pid` when it is this process's child, so it leaves no zombie that reads
-    alive."""
-    if sys.platform == "win32":
-        return
-    try:
-        os.waitpid(pid, os.WNOHANG)
-    except (ChildProcessError, OSError):
-        pass
-
-
 __all__ = ["ENDED", "FAILED", "GONE", "KILL_GRACE_S", "STAMPS", "Ended", "NotHeadless",
-           "continue_headless", "end_headless", "end_tree"]
+           "continue_headless", "end_headless"]

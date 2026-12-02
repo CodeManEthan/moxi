@@ -744,9 +744,7 @@ class _Tick:
             return
         from moxi import proc
 
-        from . import headless
-
-        headless.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
+        proc.end_tree(proc.ProcId(int(row.pid), float(row.pid_started)))
 
     def _start(self, job: queue_store.Job, item: rotation.Entry, *,
                request_id: str | None = None) -> queue_store.Job | None:

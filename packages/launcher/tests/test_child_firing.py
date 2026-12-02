@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 from moxi import proc
@@ -576,13 +577,17 @@ def test_a_failed_launch_with_a_process_is_ended(conn):
             process.kill()
 
 
-def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn):
+def test_a_child_this_launcher_cant_launch_is_refused_before_any_grant(conn, monkeypatch):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {
+        **catalog.CONDITIONS, "slots-here": lambda harness: "no tmux here"})
     named_parent(conn)
-    comms = FakeComms()
-    with pytest.raises(firing.LaunchFailed, match="target headless"):
-        firing.launch_child(job(child=child("sub", target=["headless"])), "b",
-                            turns=FakeTurns(), comms=comms, start=Started())
-    assert comms.calls == []
+    comms, start = FakeComms(), Started()
+    with pytest.raises(firing.LaunchFailed, match="target slot"):
+        firing.launch_child(job(child=child("sub", target=["slot"])), "b",
+                            turns=FakeTurns(), comms=comms, start=start)
+    assert comms.calls == [] and start.calls == []
 
 
 def test_a_comms_that_grants_nothing_fails_the_launch(conn):
@@ -854,3 +859,41 @@ def test_a_subagent_wait_that_expires_fails_the_launch(conn):
 def test_the_child_verb_names_its_child():
     args = cli.parse(["child", "subconscious"])
     assert args.verb == "child" and args.name == "subconscious"
+
+
+# -- the headless target ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("targets_, slots_run, place", [
+    (["headless"], True, "headless"),
+    (["slot", "headless"], True, "slot"),
+    (["slot", "headless"], False, "headless"),
+])
+def test_a_fork_child_goes_to_the_first_place_of_its_target_list_that_runs_here(
+        conn, monkeypatch, targets_, slots_run, place):
+    from moxi_launcher import catalog
+
+    monkeypatch.setattr(catalog, "CONDITIONS", {
+        **catalog.CONDITIONS,
+        "slots-here": lambda harness: None if slots_run else "no tmux here"})
+    monkeypatch.setattr(slots, "links", lambda name: True)
+    named_parent(conn)
+    start = Started()
+    firing.launch_child(job(child=child("sub", target=targets_)), "b", turns=FakeTurns(),
+                        comms=FakeComms(), start=start)
+    assert start.calls[0][1]["target"] == place
+
+
+def test_a_headless_child_is_ended_through_its_process_tree(conn, monkeypatch):
+    from moxi_launcher import exits
+
+    row = store.insert(conn, request_id="h1", by="someone", harness="claude",
+                       target="headless", cwd="/work", values={"mode": "print"},
+                       argv=["claude"], env={}, posture="operator", session_id=CHILD_SID,
+                       child_of=PARENT_SID, child="sub", lifetime="until-report").row
+    ended = []
+    monkeypatch.setattr(exits, "end_process_tree", lambda c, r: ended.append(
+        r.request_id) or SimpleNamespace(data={"outcome": "exited"}))
+    monkeypatch.setattr(exits, "exit_session", lambda *a, **kw: pytest.fail("exited"))
+    assert firing.end_child(row, turns=FakeTurns(), comms=FakeComms()) == "exited"
+    assert ended == ["h1"]

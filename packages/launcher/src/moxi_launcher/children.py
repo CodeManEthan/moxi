@@ -38,7 +38,12 @@ the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
 chain deeper than one, a brief set two ways), `child-fork-row`, `child-needs` (an unmet
 need: a module or a condition, from the child's keys or its `requires`),
 `child-no-parent`, `child-no-caller`, and `not-yet` (a value this launcher can't run
-yet). A key this launcher does not know is refused like any other: the child never runs
+yet).
+
+**Where a session child runs** is the first of its `target` list that can run here
+(`target_here`): `slot` where slots run, `headless` everywhere, so `["slot",
+"headless"]` falls back to headless where slots don't run. A list none of whose places
+can run here is refused `child-needs`. A key this launcher does not know is refused like any other: the child never runs
 with a key left out.
 
 `resolve_on` is what a launch calls: the children on, each `Child` with its settings
@@ -596,10 +601,6 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                 f"to set its {', '.join(unsupported)} setting on",
                 "drop that setting, or use route = \"session\"",
             )
-    if not reads_refused("route", "target") and settings["route"] != "subagent" \
-            and any(t == "headless" for t in settings["target"][:1]):
-        refuse("not-yet", "target headless is not built yet",
-               "put slot first in target, " + _hint_leave_out(name))
     if not reads_refused("hold", "report.to") \
             and settings["hold"] == "until-report" and to == "none":
         refuse("child-key", "a hold until the report needs a report",
@@ -619,10 +620,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                        "install the module that provides it, or remove it from "
                        "report.references")
     if not reads_refused("route", "target") and settings["route"] != "subagent" \
-            and settings["target"][0] == "slot" \
-            and not conditions("slots-here"):
+            and target_here(settings, available=lambda _module: True,
+                            conditions=conditions) is None:
+        # A slots module that isn't installed is refused by the needs above.
         refuse("child-needs", f"child.{name} runs in a slot, and slots don't run here",
-               _hint_leave_out(name))
+               "add headless after slot in target, " + _hint_leave_out(name))
     brief_from = str(settings["brief_from"])
     if not reads_refused("brief_from") and brief_from \
             and not (briefs or registered)(brief_from):
@@ -741,8 +743,9 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
         out.append(("turns", "turns' guard enforces its run limit"))
     if settings.get("route") == "subagent":
         out.append(("turns", "turns' runner runs it as a subagent"))
-    if settings.get("route") != "subagent" \
-            and (settings.get("target") or [None])[0] == "slot":
+    targets = list(settings.get("target") or ())
+    if settings.get("route") != "subagent" and "slot" in targets \
+            and "headless" not in targets:
         out.append(("slots", "it runs in a slot"))
     found = _BRIEF_FROM.fullmatch(str(settings.get("brief_from") or ""))
     if found:
@@ -750,6 +753,20 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
     for module in settings.get("requires") or ():
         out.append((str(module), "the child preset requires it"))
     return list(dict.fromkeys(out))
+
+
+def target_here(settings: Mapping[str, object], *, available: Callable[[str], bool],
+                conditions: Callable[[str], bool]) -> str | None:
+    """The first of a session child's `target` list that can run here, or None when none
+    can: `slot` where slots is installed and slots run here (`slots-here`), `headless`
+    on every system. So `["slot", "headless"]` is a slot where slots run and headless
+    elsewhere."""
+    for place in settings.get("target") or ():
+        if place == "headless":
+            return "headless"
+        if place == "slot" and available("slots") and conditions("slots-here"):
+            return "slot"
+    return None
 
 
 # -- the brief ---------------------------------------------------------------------------
@@ -972,4 +989,4 @@ __all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpe
            "check_child_problems", "needs", "nested", "runs_children",
            "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
            "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
-           "build_brief", "session_name", "codex_hook_bounds"]
+           "build_brief", "session_name", "codex_hook_bounds", "target_here"]

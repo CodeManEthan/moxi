@@ -115,7 +115,7 @@ def test_a_plain_exit_reports_not_exited_when_its_tree_outlives_the_bound(monkey
         now[0] += seconds
 
     monkeypatch.setattr(exits.proc, "alive", lambda _root: True)
-    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    monkeypatch.setattr(exits.proc, "end_tree", lambda _root: None)
     result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
 
     assert result.data["outcome"] == "not-exited"
@@ -135,7 +135,7 @@ def test_a_plain_exit_reports_ended_when_its_tree_dies_within_the_bound(monkeypa
         now[0] += seconds
 
     monkeypatch.setattr(exits.proc, "alive", lambda _root: now[0] < 0.2)
-    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    monkeypatch.setattr(exits.proc, "end_tree", lambda _root: None)
     result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
 
     assert result.data["outcome"] == "exited"
@@ -182,7 +182,7 @@ def test_a_plain_exit_reports_not_exited_when_its_ender_raises(monkeypatch, conn
         def fail(_root):
             raise RuntimeError("ender failed")
 
-        monkeypatch.setattr(headless, "end_tree", fail)
+        monkeypatch.setattr(proc, "end_tree", fail)
         result = exits.exit_session(
             "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
             settings={})

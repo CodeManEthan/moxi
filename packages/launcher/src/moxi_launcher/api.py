@@ -20,6 +20,9 @@
     reuse_mismatch(request, parent_request_id)    # interface 5: compared row names
     launch_env(row) -> dict                 # interface 5: one row's recorded environment
     session_roots(row) -> dict              # interface 5: one row's transcript roots
+    launch_child(name, parent=None, text=None) -> LaunchResult  # interface 5: a caller's
+                                            # child, its invocation minted
+    wait_report(request_id, timeout_s) -> Report    # interface 5: that child's report
 
 A request is a `LaunchRequest` (presets and flags, resolved here) or a `ReplayRequest`
 (a stored launch made again: a relaunch, a resume or a fork, its values the stored
@@ -133,6 +136,11 @@ launcher refuses it as `reuse-mismatch` before writing a row. Both launches must
 headless Claude launches. `launch_env` and `session_roots` let callers read that launch
 under its recorded usage and transcript roots.
 
+**A caller's child** (interface 5): `launch_child` launches a child preset by name for a
+caller with no session of its own, or with `parent` the session it is a child of, `text`
+its context; its report goes back to that caller, read with `wait_report` through turns'
+kept end of its invocation (`caller`).
+
 **A run's wall-clock bound**: a `LaunchRequest`'s `wall_clock_s` (seconds; the run
 queue sets it on each launch it makes) goes in the row's values (`waiter.BOUND`), where the
 headless or slot waiter reads it and ends the run's tree once the harness has run that
@@ -180,7 +188,7 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
 
-from . import (catalog, compose, fence, first, handoffs, headless, identity, live, names, parks,
+from . import (caller, catalog, compose, fence, first, handoffs, headless, identity, live, names, parks,
                presets, recycle, slots, store, targets, waiter)
 from .compose import Composition, common
 from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
@@ -330,8 +338,9 @@ class LaunchRequest:
 
 @dataclass(frozen=True)
 class ChildMark:
-    """What makes a fork a child session another session's prompt fired: `of`, the
-    parent's session id; `name`, the child's name; `lifetime`, when it ends; the session
+    """What makes a launch a child session, one another session's prompt fired or a
+    caller launched (`caller.launch_child`): `of`, the parent's session id, empty for a
+    caller's child with no parent; `name`, the child's name; `lifetime`, when it ends; the session
     name it runs under (`session_name`); `rows`, the catalog rows its child preset sets,
     over the rows the fork copies; and `stamps`, variables the launcher sets on it itself
     (turns' report duty among them), which a caller's `stamps` may not set. The new row
@@ -446,7 +455,8 @@ class LaunchResult:
     session runs on, held on a screen (`screen-not-answered`, `screen-mismatch`) or not
     ready (`no-ready`); None when nothing did. `slot_made` is true when slots made a new
     slot for this launch because none was free (false for a duplicate: nothing was made
-    by it)."""
+    by it). `invocation` is the id a caller's child launch minted (`launch_child`), and
+    `end` its end when it ended at once (`declined`, `launch-failed`)."""
 
     request_id: str
     harness: str
@@ -466,6 +476,8 @@ class LaunchResult:
     base: str | None = None
     finding: str | None = None
     slot_made: bool = False
+    invocation: str | None = None
+    end: str | None = None
 
 
 def launch(request, *, env: Mapping[str, str] | None = None,
@@ -947,7 +959,7 @@ def _child_columns(request) -> dict[str, str]:
     mark = getattr(request, "child", None)
     if mark is None:
         return {}
-    return {"child_of": mark.of, "child": mark.name, "lifetime": mark.lifetime}
+    return {"child_of": mark.of or None, "child": mark.name, "lifetime": mark.lifetime}
 
 
 def _forked(request: ReplayRequest) -> Replayed:
@@ -1530,12 +1542,40 @@ __all__ = ["KINDS", "LAST", "MODEL_PIN", "TAKEN", "KEEP_WARM_ENV", "RECYCLE_ON_E
            "RELAUNCH_ENV", "REQUEST_ENV", "SLOTS_ENV", "TURNS_ENV", "Busy", "CommsOffline",
            "CommsUnanswered", "ChildMark", "DeclarationOtherName", "DeclarationUnknown",
            "DeclarationUsed", "IdentityRefused", "IdentityTaken", "LaunchRequest",
-           "LaunchResult", "NoDirectory", "Refusal", "ReplayRequest", "Replayed", "Running",
+           "LaunchResult", "NoDirectory", "NotACallerChild", "Refusal", "Report", "ReplayRequest", "Replayed", "Running",
            "Reuse", "ReuseMismatch", "ReuseRefused", "ScratchRecycle", "ScratchRoot",
            "check", "child_env", "exit_code", "exit_session", "fork",
-           "launch", "launch_env", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
+           "launch", "launch_child", "launch_env", "launch_kind", "launch_kinds", "launch_name", "open_hold", "prepare", "preview",
            "release_hold", "reuse_mismatch", "running", "settable_rows", "slots_here",
-           "session_roots", "turn_result_path"]
+           "session_roots", "turn_result_path", "wait_report"]
+
+
+#: What `wait_report` read (`caller.Report`), and its refusal for a launch no caller's
+#: child.
+Report = caller.Report
+NotACallerChild = caller.NotACallerChild
+
+
+def launch_child(name: str, *, parent: str | None = None, text: str | None = None,
+                 cwd: str | None = None,
+                 env: Mapping[str, str] | None = None) -> LaunchResult:
+    """Interface 5: launch the child preset `name` for a caller, with `parent` the
+    session it is a child of (None: none) and `text` its context, in `cwd` (else the
+    parent's folder, else this process's). Mints the child's invocation, set on the
+    result; a declined brief, a refused launch or a failed one is the result at once,
+    with `end` `declined` or `launch-failed`. Raises `children.ChildRefused` for a child
+    that can't run for a caller (`child-no-parent` for a fork or a parent target with no
+    parent), with nothing launched (`caller.launch_child`)."""
+    return caller.launch_child(name, parent=parent, text=text, cwd=cwd, env=env)
+
+
+def wait_report(request_id: str, *, timeout_s: float,
+                env: Mapping[str, str] | None = None) -> Report:
+    """Interface 5: the report of the caller's child launch `request_id`, waited for up to
+    `timeout_s`: outcome `passed` with its text, `nothing-found`, `failed`, `child-gone`
+    or `pending`. A kept end read is acked, so it is read once. Raises
+    `NotACallerChild` for a launch `launch_child` did not make (`caller.wait_report`)."""
+    return caller.wait_report(request_id, timeout_s=timeout_s, env=env)
 
 
 #: What `end_headless` did (`headless.Ended`), and its outcomes.
@@ -1576,7 +1616,7 @@ def turn_result_path(request_id: str | None = None,
 
 def end_headless(request_id: str, *, env: Mapping[str, str] | None = None) -> Ended:
     """Interface 4: end the running headless launch `request_id`'s whole process tree, on
-    every system, TERM first then KILL (`headless.end_tree`). Nothing is signalled when
+    every system, TERM first then KILL (`moxi.proc.end_tree`). Nothing is signalled when
     the row's pid and start time no longer name a running process: `gone`. Never
     raises."""
     return headless.end_headless(request_id, env=env)
