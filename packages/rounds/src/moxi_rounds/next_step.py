@@ -73,6 +73,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 
+from moxi import times
+
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
                model_tiers, notices, places, questions, queue_file, queue_view, rendering,
@@ -754,7 +756,7 @@ def as_text(said: dict) -> str:
             f"{one.get('to') or 'nobody'} {one.get('delivery')}"
             for one in stall.get("delivery") or ()) or "delivery pending"
         lines.append(f"stalled: {stall.get('scope')} step {stall.get('step')} since "
-                     f"{stall.get('since')}; {delivery}")
+                     f"{times.moment(stall.get('since'))}; {delivery}")
     if said["notice"] is not None:
         lines.append(said["notice"])
     return "\n".join(lines) + "\n"

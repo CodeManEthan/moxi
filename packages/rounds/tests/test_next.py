@@ -10,6 +10,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import time_settings
 
 from moxi_rounds import (answer_block, asking, closing, dropping, freezing, log,
                          next_step, opening, report_block, ruling, showing, steps,
@@ -519,12 +520,13 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
 
 def test_text_names_each_open_stall(opened):
     opened()
+    time_settings("Asia/Kolkata", "24-hour")
     data = next_step.read(ROUND)
     data["stalls"] = [{"scope": "B1", "step": "check",
                        "since": "2026-11-30T10:00:00Z",
                        "delivery": [{"to": "owner-a", "delivery": "error"}]}]
 
-    assert "stalled: B1 step check since 2026-11-30T10:00:00Z; owner-a error\n" \
+    assert "stalled: B1 step check since 2026-11-30 15:30; owner-a error\n" \
         in next_step.as_text(data)
 
 
