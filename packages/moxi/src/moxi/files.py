@@ -5,6 +5,8 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
 
 - `atomic_write` replaces a file in one step: a reader sees the old text or the new,
   never half of either.
+- `replace` renames one file over another, as `os.replace` does, trying again for up to
+  a second on Windows while something holds the target open.
 - `read_checked` reads one bounded regular-file descriptor and refuses a changed file.
 - `lock` holds an exclusive lock on a lock file for the length of a `with` block. The
   lock dies with its process, so a crashed holder frees it at once. With `nested=True`
@@ -41,7 +43,7 @@ POLL = 0.05
 #: On Windows, `msvcrt.locking` locks this one byte, past the pid text at offset 0, so a
 #: waiting process can still read the holder's pid.
 LOCK_OFFSET = 2 ** 30
-#: How long `atomic_write` retries a replace that meets a sharing violation (Windows).
+#: How long `replace` retries a replace that meets a sharing violation (Windows).
 REPLACE_RETRY = 1.0
 #: The block size `read_records` reads backwards in.
 BLOCK = 64 * 1024
@@ -155,7 +157,7 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
             os.fsync(fd)
         finally:
             os.close(fd)
-        _replace(tmp, path)
+        replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -166,7 +168,10 @@ def atomic_write(path: str | os.PathLike, data: bytes | str, *, mode: int = 0o60
         _fsync_dir(path.parent)
 
 
-def _replace(src: Path, dst: Path) -> None:
+def replace(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+    """Rename `src` over `dst` in one step, as `os.replace` does. On Windows a replace
+    refused (`PermissionError`) is tried again every 50 ms for up to a second, and one
+    still refused then raises."""
     if not _WINDOWS:
         os.replace(src, dst)
         return
@@ -672,7 +677,7 @@ def _write_line(path: Path, line: bytes, max_bytes: int | None, *, durable: bool
         # Another writer may have rolled the file while this one waited for the lock.
         if _size(path) + len(line) > max_bytes:
             try:
-                _replace(path, _older(path))
+                replace(path, _older(path))
             except FileNotFoundError:
                 pass
         _append(path, line, durable=durable)
@@ -994,5 +999,5 @@ def _owner(uid: int) -> str:
         return f"uid {uid}"
 
 
-__all__ = ["LockTimeout", "atomic_write", "lock", "adopt_core_claim", "update", "edit_toml",
-           "toml_item", "append_record", "Collapse", "read_records", "private_dir"]
+__all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update", "edit_toml",
+           "toml_item", "append_record", "Collapse", "read_records", "private_dir", "read_checked"]

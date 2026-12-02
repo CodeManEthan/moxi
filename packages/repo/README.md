@@ -610,7 +610,9 @@ event with its pieces in the order they run, today's records, the auto-commit's 
 pass, commit and pushes, the repo's rules, git's version and mode, and its commands.
 `Pieces` lists every piece the installed modules offer, where each is in use, and what
 happens when one breaks. The page reads the same facts as `moxi repo git-hooks list
---json` and `moxi repo specs --json`.
+--json` and `moxi repo specs --json`. Its times, and "today", follow the core time zone
+and clock settings (`moxi config moxi`), as do the times `moxi repo specs`, the doctor's
+rows and the committer's records show; `--json` keeps epoch seconds.
 
 The page can do three things itself: add pieces to a repo (or add the repo alone to the
 list), turn a registered piece on, and refresh a repo, each only where it would change
