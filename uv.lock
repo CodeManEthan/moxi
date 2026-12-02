@@ -16,6 +16,7 @@ members = [
     "moxi-fleet",
     "moxi-launcher",
     "moxi-loadout",
+    "moxi-machines",
     "moxi-memory",
     "moxi-notes",
     "moxi-projects",
@@ -969,6 +970,8 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-launcher" },
+    { name = "moxi-memory" },
     { name = "pytest" },
 ]
 
@@ -988,7 +991,11 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "pytest" }]
+dev = [
+    { name = "moxi-launcher", editable = "packages/launcher" },
+    { name = "moxi-memory", editable = "packages/memory" },
+    { name = "pytest" },
+]
 
 [[package]]
 name = "moxi-fleet"
@@ -1051,6 +1058,9 @@ connector = [
 fleet = [
     { name = "moxi-fleet" },
 ]
+loadout = [
+    { name = "moxi-loadout" },
+]
 memory = [
     { name = "moxi-memory" },
 ]
@@ -1095,6 +1105,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
+    { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
     { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
@@ -1107,7 +1118,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet", "loadout"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1160,6 +1171,40 @@ dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-machines"
+version = "0.1.0"
+source = { editable = "packages/machines" }
+dependencies = [
+    { name = "moxi" },
+]
+
+[package.optional-dependencies]
+turns = [
+    { name = "moxi-turns" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "moxi-turns" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
+]
+provides-extras = ["turns"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-turns", editable = "packages/turns" },
     { name = "pytest" },
 ]
 
@@ -1561,6 +1606,7 @@ dependencies = [
 [package.optional-dependencies]
 connector = [
     { name = "moxi-connector" },
+    { name = "moxi-secrets", extra = ["personal-data"] },
     { name = "python-stdnum" },
 ]
 projects = [
@@ -1590,6 +1636,7 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
+    { name = "moxi-sessions", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/sessions" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },

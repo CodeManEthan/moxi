@@ -41,6 +41,9 @@
 - sessions: rows in the session table, with an identity, settled, and with each launch
   kind. `warn` when memory's state store can't be opened or read.
 - links: whether comms, the launcher and notes load, and what memory does without each.
+  A link to a module that isn't installed is an `off` row of its own, `<m> link`, whose
+  `needs` names the module; `links` keeps the links that load, fail to load, or reach an
+  installed module without memory's interface, and is left out when none is left.
 - retention: each harness's transcript retention, from sessions. `warn` where sessions
   warns.
 - subconscious: for each live session whose launch turned the subconscious on, whether a
@@ -98,7 +101,8 @@ def rows() -> Iterator[Row]:
                partial(_subconscious, config_in_error=config is None, config=config), ()))
     for name, check, args in checks:
         try:
-            yield check(*args)
+            found = check(*args)
+            yield from found if isinstance(found, list) else (found,)
         except Exception as exc:  # noqa: BLE001 - one broken check never hides the rest
             yield Row(MODULE, name, "fail", f"the check failed: {exc}")
 
@@ -481,10 +485,11 @@ _WITHOUT = {
 }
 
 
-def _links() -> Row:
+def _links() -> list[Row]:
     from . import links
 
     parts = []
+    absent = []
     state = "ok"
     for name, link in (("comms", links.comms()), ("launcher", links.launcher()),
                        ("notes", links.notes())):
@@ -493,9 +498,15 @@ def _links() -> Row:
         elif link.state == links.FAILING:
             parts.append(f"{name} fails to load ({link.reason}): {_WITHOUT[name]}")
             state = "warn"
-        else:
+        elif links.NO_INTERFACE in link.reason:
             parts.append(f"{name} not linked ({link.reason}): {_WITHOUT[name]}")
-    return Row(MODULE, "links", state, "; ".join(parts))
+        else:
+            # The module isn't installed: a row of its own that names it.
+            absent.append(Row(MODULE, f"{name} link", "off",
+                              f"{name} not linked ({link.reason}): {_WITHOUT[name]}",
+                              needs=name))
+    found = [Row(MODULE, "links", state, "; ".join(parts))] if parts else []
+    return found + absent
 
 
 # -- retention --------------------------------------------------------------------------

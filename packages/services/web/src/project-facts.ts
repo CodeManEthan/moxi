@@ -11,7 +11,7 @@
 // `18:00` turns `yesterday 18:00` after midnight. It reports only when what it would say
 // changed, and always once after its first read since it was connected.
 
-import { api, subscribe } from "/m/ui/client.js";
+import { api, subscribe, times } from "/m/ui/client.js";
 
 import { FACTS_EVENT, factsReport, parseGiven } from "./facts.ts";
 import { Feed, parseRows } from "./feed.ts";
@@ -83,7 +83,7 @@ export class ServicesProjectFacts extends HTMLElement {
     if (feed === null || feed.loading) return;
     const good = feed.failure === null && !feed.gone ? feed.value : null;
     const detail = factsReport(good, parseGiven(this.getAttribute("projects")), this.getAttribute("open"),
-                               { now: Date.now() / 1000 });
+                               { now: Date.now() / 1000, times });
     const text = JSON.stringify(detail);
     if (text === this.#last) return;
     this.#last = text;

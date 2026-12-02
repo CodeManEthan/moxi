@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok", "muse"]
+values = ["claude", "codex", "grok", "muse", "antigravity"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -44,6 +44,27 @@ doc = "Start in notes' inbox folder of this slug, a new one-off, made at launch.
 fork = "copy"
 label = "Inbox folder"
 carry = false
+
+[profile_dir]
+type = "path"
+default = ""
+condition = "profile-dir"
+doc = "The selected harness's private profile directory."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Harness profile folder"
+
+[usage_state_home]
+type = "path"
+default = ""
+requires = "usage"
+condition = "usage-state-home"
+doc = "The state root for usage's index, readings, marks and stop state."
+fork = "copy"
+group = "config"
+sub = "Roots"
+label = "Usage state root"
 
 [identity]
 type = "string"
@@ -199,6 +220,26 @@ fork = "copy"
 group = "access"
 sub = "Tool limit"
 label = "Tool list"
+
+[run_limit_s]
+type = "int"
+default = 0
+requires = "turns"
+doc = "How many seconds one turn may run before turns refuses further tool calls; 0 means no time limit."
+fork = "copy"
+group = "lifecycle"
+sub = "Run limit"
+label = "Run limit (seconds)"
+
+[run_limit_calls]
+type = "int"
+default = 0
+requires = "turns"
+doc = "How many tool calls one turn may make before turns refuses further tool calls; 0 means no call limit."
+fork = "copy"
+group = "lifecycle"
+sub = "Run limit"
+label = "Run limit (calls)"
 
 [name]
 type = "string"

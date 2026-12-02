@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { parseRates } from "../src/cost.ts";
 import { KEEP_WARM_HOLDS_TAIL, KEEP_WARM_OFF_TAIL, OtherRead, parseKeepWarms, parseLaunched, UNLESS_KEPT }
   from "../src/launched.ts";
@@ -11,7 +13,7 @@ import { Arrivals, isLoud, keep, NO_OTHERS, openedModel, pageModel, rowModel } f
 import { setHarnessWords } from "../src/words.ts";
 
 const iso = (at) => new Date(at * 1000).toISOString();
-const UTC = { time: (at) => iso(at).slice(11, 16), seconds: (at) => iso(at).slice(11, 19), day: (at) => iso(at).slice(0, 10) };
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (text) => Date.parse(`${text}Z`) / 1000;
 const TODAY = "2026-11-10";
 const NOW = at("2026-11-10T19:09:00");
@@ -117,7 +119,7 @@ test("the loud row leads the warm group; the rest keep their order", () => {
   const arrivals = new Arrivals();
   arrivals.names({ state: "up", sessions: clocks.map((one) => ({ session: one.session, harness: "claude" })) });
   const input = { feed, kept: keep(null, feed, NOW), now: NOW, names: { answer: null, failed: false }, arrivals, nowMs: 0,
-                  waitedMs: 0, opened: new Set(), untimedShown: false, clock: UTC };
+                  waitedMs: 0, opened: new Set(), untimedShown: false, times: UTC };
   const order = (model) => model.groups.map((group) => group.rows.map((one) => one.session));
   assert.deepEqual(order(pageModel(input)), [["soon", "loud", "later"], ["gone"]]);
   const loud = others({ launched: launched([entry("r-1", "loud", 600, { waits: { kind: "agents", count: 2 } })]) });

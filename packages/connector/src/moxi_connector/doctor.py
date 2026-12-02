@@ -36,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from moxi import times
 from moxi.doctor import Row
 
 from . import calllog, checks
@@ -177,10 +178,11 @@ def check_line(row: dict[str, Any] | None) -> str:
     """The last `moxi connector check`, in a line."""
     if row is None:
         return "No check has run."
+    at = times.moment(row.get("at"))
     if row.get("passed"):
-        return f"The last check, at {row.get('at')}, passed."
+        return f"The last check, at {at}, passed."
     failed = row.get("failed")
-    return (f"The last check, at {row.get('at')}, failed"
+    return (f"The last check, at {at}, failed"
             + (f" at its {failed} step." if failed else "."))
 
 

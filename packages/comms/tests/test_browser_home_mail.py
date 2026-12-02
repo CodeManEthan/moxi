@@ -129,34 +129,37 @@ def _expect_mail_line(page) -> None:
 # --- at the desk ---------------------------------------------------------------------------
 
 def test_mail_for_a_name_nobody_runs_shows_its_count_and_name_and_never_its_text(
-        shell, rig, ui_contexts):
+        shell, rig, ui_contexts, ui_times):
     send_mail(rig)
     status, data = shell.session().get("/m/comms/api/mail")
     assert status == 200, data
     assert data["state"] == "up"
     assert [(row["qualified"], row["name"], row["count"]) for row in data["waiting"]] == [(TO, "main", 1)]
     assert TEXT not in json.dumps(data)
-    page = home_of(ui_contexts)
+    page = home_of(ui_times.context)
     _expect_mail_line(page)
     assert TEXT not in _home(page).inner_text()
     assert page.evaluate("window.homeNeeds")["moxi-comms-mail"] == 20
+    ui_times.check(target=_line(page, COMMS))
 
 
-def test_a_click_on_the_comms_row_opens_comms_page(shell, rig, ui_contexts):
+def test_a_click_on_the_comms_row_opens_comms_page(shell, rig, ui_contexts, ui_times):
     send_mail(rig)
-    page = home_of(ui_contexts)
+    page = home_of(ui_times.context)
     _line(page, COMMS).click()
     expect(page).to_have_url(f"{shell.url}/m/comms/")
     expect(page.locator("#moxi-panel > moxi-comms-page [data-part=foot]")).to_be_visible()
     expect(page.locator("#moxi-panel > moxi-comms-page h1")).to_have_count(0)
+    ui_times.check(target=page.locator("#moxi-panel > moxi-comms-page"))
 
 
 @pytest.mark.skipif(not WITH_USAGE, reason="usage isn't installed here")
-def test_waiting_mail_rises_above_a_filling_usage_row_and_health(shell, rig, ui_contexts):
+def test_waiting_mail_rises_above_a_filling_usage_row_and_health(
+        shell, rig, ui_contexts, ui_times):
     done = subprocess.run([sys.executable, "-c", FILLING], env=shell.env, capture_output=True,
                           text=True, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
-    page = home_of(ui_contexts)
+    page = home_of(ui_times.context)
     # No mail waits: no Comms row, and the filling Usage row leads.
     _expect_shown(page, [USAGE, HEALTH])
     expect(_line(page, USAGE).locator(".fact .heavy")).to_have_text(re.compile(r"^Claude 5-hour limit fills "))
@@ -166,6 +169,7 @@ def test_waiting_mail_rises_above_a_filling_usage_row_and_health(shell, rig, ui_
     # Lower `needs` sits higher: mail waits for the user (20) before a limit runs out (40).
     needs = page.evaluate("window.homeNeeds")
     assert (needs["moxi-comms-mail"], needs["moxi-usage-row"]) == (20, 40), needs
+    ui_times.check(target=_line(page, COMMS))
 
 
 # --- on a phone ----------------------------------------------------------------------------
@@ -219,18 +223,21 @@ def test_the_gateway_reaches_the_mail_read_and_no_other_comms_route(gw, phone_ri
         assert events.status == 404
 
 
-def test_the_phone_shows_the_comms_row(gw, phone_rig, ui_browser):
+def test_the_phone_shows_the_comms_row(gw, phone_rig, ui_browser, ui_contexts, ui_times):
     kit = phone_kit()
     shell, bridge = gw
+    ui_times.apply(shell)
     browser = bridge.launch(ui_browser.browser_type)
     try:
-        context = browser.new_context(**kit.PhoneBridge.context_args(ui_browser.browser_type.name))
+        context = browser.new_context(**kit.PhoneBridge.context_args(
+            ui_browser.browser_type.name, **ui_times.context_args))
         context.set_default_timeout(pytest.importorskip("moxi_ui.testing").WAIT_MS)
         page = kit.pair_page(context, shell)
         _expect_mail_line(page)
         # Home draws it as the desk does, a link to comms' page.
         expect(_line(page, COMMS)).to_have_attribute("href", "/m/comms/")
         assert TEXT not in _home(page).inner_text()
+        ui_times.check(target=_line(page, COMMS))
     finally:
         browser.close()
         # Every connection through the bridge ends inside the test that opened it.

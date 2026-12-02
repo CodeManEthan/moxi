@@ -10,14 +10,20 @@
 import type { ChartBar, DrawnBar } from "./chart-model.ts";
 import { MODEL_MARKS, OTHER_KEY } from "./chart-model.ts";
 import { countWords, sumRows } from "./cost-model.ts";
-import { atWords, dayPart, LOCAL, seconds, spanShort, weekday, whenWord } from "./days.ts";
+import { atWords, dayPart, seconds, spanShort, weekday, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type {
-  DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report, SessionRow, Window,
+  AgentRow, DayRow, ModelRow, Pace, Periods, PeriodSums, PerPercent, PointRate, ProjectRow, Readings, Report,
+  SessionMark, SessionRow, Window,
 } from "./feed.ts";
 import { SPLIT_OFF, tilde } from "./filter-model.ts";
 import { leftOf, recentWords, windowWord } from "./frame-model.ts";
+import type { SessionKey } from "./address-model.ts";
+import { resumeOf } from "./cache-model.ts";
+import type { CacheState } from "./cache-model.ts";
 import { harnessName, percentWords } from "./limits-model.ts";
+import { priceable } from "./price-form-model.ts";
+import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
 
 const HOUR = 3600;
@@ -95,7 +101,7 @@ export interface HeadFacts {
   today: string | null;
 }
 
-export function headModel(facts: HeadFacts, clock: Clock = LOCAL): Head {
+export function headModel(facts: HeadFacts, clock: Clock ): Head {
   const { lead, now, today } = facts;
   const used = lead.used_percent ?? 0;
   const resets = seconds(lead.resets_at);
@@ -103,7 +109,7 @@ export function headModel(facts: HeadFacts, clock: Clock = LOCAL): Head {
   const observed = seconds(lead.seen_at) ?? seconds(lead.observed_at);
   const parts: string[] = [];
   if (resets !== null) {
-    parts.push(`Resets ${dayPart(resets, today, clock) ?? "today"} at ${clock.time(resets)}, in ${spanShort(resets - now)}.`);
+    parts.push(`Resets ${dayPart(resets, today, clock) ?? "today"} at ${clock.clock(resets)}, in ${spanShort(resets - now)}.`);
   }
   if (full !== null && (resets === null || full < resets)) {
     const pace = facts.recentMinutes === null ? "" : ` at ${recentWords(facts.recentMinutes)} pace`;
@@ -218,7 +224,7 @@ function paceStart(pace: Pace, readings: Readings, now: number, resets: number, 
 /** The curve of the leading window's period at `width` px, its fan from `readings`' paces
  * with `chosen` the basis drawn. Null when the window's start and length are unknown. */
 export function curveDraw(readings: Readings, chosen: Basis | null, width: number, today: string | null,
-                          clock: Clock = LOCAL): CurveDraw | null {
+                          clock: Clock ): CurveDraw | null {
   const size = CURVE_SIZE;
   const resets = seconds(readings.resets_at) ?? NaN;
   const length = readings.window_minutes * 60;
@@ -239,7 +245,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
   const ticks: CurveDraw["ticks"] = [];
   for (let t = opened; t < resets - step / 4; t += step) {
     const mid = Math.min(resets, t + step / 2);
-    const label = step === DAY ? weekday(clock.day(mid)) : clock.time(t);
+    const label = step === DAY ? weekday(clock.day(mid), clock) : clock.clock(t);
     ticks.push({ x: x(t), labelX: step === DAY ? x(mid) : x(t), label, tick: t > opened });
   }
 
@@ -250,7 +256,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
   const gaps: [Point, Point][] = [];
   let gapLabel: CurveDraw["gapLabel"] = null;
   const gapLength = length * GAP_SHARE;
-  const named = (t: number): string => (step === DAY ? weekday(clock.day(t)) : clock.time(t));
+  const named = (t: number): string => (step === DAY ? weekday(clock.day(t), clock) : clock.clock(t));
   if (held.length) {
     gaps.push([point(opened, 0), point(held[0].t, held[0].p)]);
     let run: Point[] = [point(held[0].t, held[0].p)];
@@ -290,7 +296,7 @@ export function curveDraw(readings: Readings, chosen: Basis | null, width: numbe
     const endP = fills ? 100 : pace.at_reset ?? start.p;
     const to = point(endT, endP);
     const end: FanLine["end"] = fills
-      ? { x: to.x, y: to.y - 6, text: `full ${clock.time(full)}`, anchor: "middle" }
+      ? { x: to.x, y: to.y - 6, text: `full ${clock.clock(full)}`, anchor: "middle" }
       : { x: plotRight + 6, y: to.y + 4, text: `${Math.round(endP)}%`, anchor: "start" };
     fan.push({ basis, from: point(start.t, start.p), to, chosen: basis === chosen, end, fills });
     if (basis === chosen && !fills && endP < 100) {
@@ -363,7 +369,7 @@ export const SHOW_PACE = "Show that pace";
 
 const rate = (perHour: number): string => `${perHour.toFixed(1)}%`;
 
-export function paceWords(readings: Readings, basis: Basis, today: string | null, clock: Clock = LOCAL): PaceWords | null {
+export function paceWords(readings: Readings, basis: Basis, today: string | null, clock: Clock ): PaceWords | null {
   const pace = paceOf(readings, basis);
   if (pace === null) return null;
   const minutes = readings.recent_minutes;
@@ -432,7 +438,7 @@ export function otherRows(rows: Window[], lead: Window, others: Window[]): Windo
 }
 
 export function otherLines(rows: Window[], readings: Map<string, Readings | null>, now: number, today: string | null,
-                           clock: Clock = LOCAL): OtherLine[] {
+                           clock: Clock ): OtherLine[] {
   let last: string | null = null;
   return rows.map((row) => {
     const key = `${row.harness}/${row.limit_id}/${row.window_minutes ?? ""}`;
@@ -452,7 +458,7 @@ export function otherLines(rows: Window[], readings: Map<string, Readings | null
     const level = seconds(read?.level_since ?? null);
     const at = seconds(read?.at ?? null);
     const flat = read === null || level === null || at === null || at - level < read.recent_minutes * 60 ? null
-      : `flat since ${dayPart(level, today, clock) ?? clock.time(level)}`;
+      : `flat since ${dayPart(level, today, clock) ?? clock.clock(level)}`;
     const opened = seconds(row.opened);
     const used = Math.floor(Math.min(100, Math.max(0, row.used_percent)));
     const tick = opened !== null && resets !== null && resets > opened
@@ -527,21 +533,93 @@ export function costFigure(periods: Periods | null): CostFigure | null {
 
 // --- needs a look -----------------------------------------------------------------------
 
-/** A row that needs a look: its heavy start and the rest of its sentence. */
+/** A row that needs a look: its heavy start and the rest of its sentence, and the two
+ * sessions `Compare them` opens side by side where it has the act. */
 export interface Look {
   key: string;
   lead: string;
   rest: string;
+  /** The model `Price it` opens the price form for; absent or null on another row. */
+  price?: string | null;
+  compare?: [SessionKey, SessionKey] | null;
 }
 
-/** A row for each model of the last 30 days that has tokens and no price. */
+/** One running session past its 2× mark, as the needs-a-look row words it: its name, and
+ * with cache installed whether cache says it is cold and what a resume would pay (usage's
+ * figure, null with no price). */
+export interface PastSession {
+  key: SessionKey;
+  name: string;
+  /** Null without cache's word on it. */
+  cold: boolean | null;
+  resume: number | null;
+  /** Its context over its 2× mark: 1.4 is 40% past it. */
+  over: number;
+}
+
+export const COMPARE_THEM = "Compare them";
+
+/** A running session as the needs-a-look row takes it, from its `/api/session` read:
+ * null unless its context is at or over its 2× mark. `cache` is cache's word on it, null
+ * without cache or with no word; the resume cost is kept only where cache says cold. */
+export function pastSession(key: SessionKey, name: string, report: Report<AgentRow> | null,
+                            cache: CacheState | null): PastSession | null {
+  const context = report?.context ?? null;
+  const marks = report?.marks ?? [];
+  if (report === null || context === null || !pastLast(marks, context.tokens)) return null;
+  const last = marks.find((mark) => mark.mark === LAST_MARK) as SessionMark;
+  const cold = cache === null ? null : cache.cold;
+  return { key: { ...key }, name, cold, resume: cold === true ? resumeOf(context)?.dollars ?? null : null,
+           over: context.tokens / last.tokens };
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listWords(items: readonly string[]): string {
+  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+}
+
+/**
+ * The row for the running sessions past their 2× mark, first among the rows since it asks
+ * for an act: their names, heavy, the furthest past first, then `is running past its 2× restart mark` and, where
+ * cache says one is cold, that it went cold and what resuming it costs, naming the cold
+ * sessions that have no price when some have one. With exactly two,
+ * `Compare them` opens them side by side. Null with none.
+ */
+export function pastLook(given: readonly PastSession[]): Look | null {
+  if (given.length === 0) return null;
+  const sessions = [...given].sort((a, b) => b.over - a.over);
+  const one = sessions.length === 1;
+  const mark = `${markName(LAST_MARK)} restart mark`;
+  let rest = one ? ` is running past its ${mark}` : ` are running past their ${mark}`;
+  const cold = sessions.filter((session) => session.cold === true);
+  const priced = cold.filter((session) => session.resume !== null);
+  const unpriced = cold.filter((session) => session.resume === null);
+  const costs = listWords(priced.map((session) => fmtCost(session.resume as number)));
+  // One session's figure never stands for the others': with some unpriced, the sentence
+  // names whose cost it is and which have none.
+  const resume = priced.length === 0 ? ""
+    : unpriced.length === 0 ? ` Resuming ${cold.length === 1 ? "it" : "them"} costs ${costs}.`
+    : ` Resuming ${listWords(priced.map((session) => session.name))} costs ${costs}; `
+      + `${listWords(unpriced.map((session) => session.name))} ${unpriced.length === 1 ? "has" : "have"} no price.`;
+  if (cold.length === 0) rest += ".";
+  else if (cold.length === sessions.length) rest += ` and went cold.${resume}`;
+  else rest += `; ${listWords(cold.map((session) => session.name))} went cold.${resume}`;
+  return {
+    key: "past", lead: listWords(sessions.map((session) => session.name)), rest,
+    compare: sessions.length === 2 ? [{ ...sessions[0].key }, { ...sessions[1].key }] : null,
+  };
+}
+
+/** A row for each model of the last 30 days that has tokens and no price, each with
+ * `Price it` but the model of requests that named none. */
 export function unpricedLooks(models: Report<ModelRow> | null): Look[] {
   if (models === null) return [];
   return models.unpriced_models.map((model) => {
     const row = models.rows.find((one) => one.model === model);
     const tokens = row === undefined || row.unpriced_tokens <= 0 ? "Its tokens" : `${fmtTokens(row.unpriced_tokens)} tokens`;
     return { key: `unpriced:${model}`, lead: model,
-             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".` };
+             rest: ` has no price: ${tokens} in the last 30 days count as $0, so 30-day totals read "at least".`,
+             price: priceable(model) ? model : null };
   });
 }
 
@@ -569,7 +647,7 @@ export const ONE_CLIMB = "from one climb this window";
 /** The block, or null with no typical figure (a window at 0%, or not known to have
  * opened) or no climb: the one rate is drawn with the range its climbs ran at, and with
  * one climb, which has no range, says it stands on one. */
-export function buysModel(answer: PerPercent | null, today: string | null, clock: Clock = LOCAL): Buys | null {
+export function buysModel(answer: PerPercent | null, today: string | null, clock: Clock ): Buys | null {
   if (answer === null || answer.climb_count < 1) return null;
   const { typical, low, high } = answer.buys;
   if (typical.output === null) return null;
@@ -646,7 +724,7 @@ export function historySwitches(measure: "cost" | "tokens", split: HistorySplit,
 /** The chart's key under it: what the dashes and the `+?` mean, each only where the chart
  * draws one: a window that opened on one of its days, a bar that is not whole. */
 export function chartKey(periods: Periods | null, bars: Pick<ChartBar, "period" | "whole" | "empty">[],
-                         clock: Clock = LOCAL): string | null {
+                         clock: Clock ): string | null {
   const days = new Set(bars.map((bar) => bar.period));
   const resets = (periods?.periods ?? []).some((period) => {
     const at = seconds(period.opened);
@@ -694,7 +772,7 @@ export function dearestModel(report: Report<SessionRow> | null, name: (row: Sess
  * of every period of `periods` inside the chart's days. `start` gives a day's local
  * midnight in epoch seconds. */
 export function resetMarks(periods: Periods | null, bars: Pick<DrawnBar, "period" | "slot">[],
-                           start: (day: string) => number, clock: Clock = LOCAL): number[] {
+                           start: (day: string) => number, clock: Clock ): number[] {
   if (periods === null) return [];
   const out: number[] = [];
   for (const period of periods.periods) {

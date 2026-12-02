@@ -309,16 +309,15 @@ def held_mark(stamp, *, now=None) -> str:
 
 
 def sent_at(stamp, *, now=None) -> str | None:
-    """A record timestamp as the local wall clock: `19:22`, or `Sep 26 19:22` when it
-    was not today. None when the stamp will not parse; a rendering never raises."""
+    """A record timestamp in the shown zone and clock. None when the stamp will not
+    parse; a rendering never raises."""
     epoch = parse_timestamp(stamp)
     if epoch is None:
         return None
+    from moxi import times
+
     now = time.time() if now is None else now
-    then = time.localtime(epoch)
-    if time.strftime("%Y-%m-%d", then) == time.strftime("%Y-%m-%d", time.localtime(now)):
-        return time.strftime("%H:%M", then)
-    return time.strftime("%b %d %H:%M", then)
+    return times.near(epoch, now=now)
 
 
 def end_line(payload: dict) -> str:

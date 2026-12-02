@@ -342,7 +342,8 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     run_pass()
     found = row("index", now=NOW + 3 * 3600)
     assert found.state == "ok"
-    assert found.detail.startswith("last pass 2026-10-30 22:40 UTC (3h ago): ")
+    assert found.detail.startswith("last pass 2026-10-30 ")
+    assert " (3h ago): " in found.detail and " UTC " not in found.detail
     assert "1 request in 1 file over 3 lanes, 0 copies counted once" in found.detail
 
 
@@ -431,7 +432,7 @@ def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
     monkeypatch.setitem(sys.modules, "moxi_turns", None)
     assert not modules.available("turns")
     found = row("turns")
-    assert found.state == "off"
+    assert found.state == "off" and found.needs == "turns"
     assert found.detail == ("turns is not installed: Claude limits, Codex limits from the "
                             "app-server, the warn-at mark, the worker ceiling and the stop "
                             "need turns")
@@ -440,7 +441,7 @@ def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
 def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: name == "turns")
     found = row("turns")
-    assert found.state == "ok"
+    assert found.state == "ok" and found.needs is None
     assert found.detail == (
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
         "floor), gone (forgetting a session's fired marks), usage (Claude limits), "

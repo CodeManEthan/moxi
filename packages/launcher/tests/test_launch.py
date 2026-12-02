@@ -124,6 +124,15 @@ def nothing_written(rid: str = "r1") -> bool:
     return row(rid) is None and not targets.runs_dir().exists()
 
 
+def test_a_fresh_launch_records_its_resolved_children():
+    child = SimpleNamespace(as_json=lambda: {"preset": "reviewer", "trigger": "prompt-submit"})
+    resolved = SimpleNamespace(children=(child,), sources={}, model_pin=None)
+
+    got = api._recorded(LaunchRequest(), resolved, {"harness": "claude"})
+
+    assert got["children"] == [{"preset": "reviewer", "trigger": "prompt-submit"}]
+
+
 # -- this terminal, end to end, in a process of its own ------------------------------------
 
 
@@ -230,14 +239,29 @@ def test_a_terminal_launch_whose_harness_is_missing_writes_nothing(tmp_path, wor
 
 @pytest.fixture
 def no_exec(monkeypatch):
-    """exec stood in for: records what it was handed, and the row as it was then."""
+    """Record the process invocation and launch row without starting the harness."""
     seen = []
 
     def execve(command, argv, env):
         seen.append({"command": command, "argv": argv, "env": env, "cwd": os.getcwd(),
                      "row": row(env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
 
+    class Child:
+        pid = os.getpid()
+
+        def __init__(self, argv, env, cwd):
+            self.argv = argv
+            self.env = env
+            self.cwd = cwd
+
+        def wait(self):
+            seen.append({"command": self.argv[0], "argv": self.argv, "env": self.env,
+                         "cwd": self.cwd,
+                         "row": row(self.env["MOXI_LAUNCHER_REQUEST"]), "order": "exec"})
+            return 0
+
     monkeypatch.setattr(targets, "_execve", execve)
+    monkeypatch.setattr(targets, "_popen", Child)
     here = os.getcwd()
     yield seen
     os.chdir(here)
@@ -270,6 +294,51 @@ def test_the_terminal_writes_its_pid_and_started_before_it_execs(work, harness, 
     assert handed["env"][terminal.STARTED_BY_ENV] == terminal.marked({})[terminal.STARTED_BY_ENV]
 
 
+def test_the_profile_and_usage_roots_reach_the_launch_and_its_record(work, harness,
+                                                                     no_exec, tmp_path):
+    main_profile = str(tmp_path / "profiles" / "main")
+    second_profile = str(tmp_path / "profiles" / "second")
+    main_usage = str(tmp_path / "usage" / "main")
+    second_usage = str(tmp_path / "usage" / "second")
+    caller = {**os.environ, "CLAUDE_CONFIG_DIR": main_profile,
+              "MOXI_USAGE_STATE_HOME": main_usage}
+    api.launch(request(work, brief=BRIEF, profile_dir=second_profile,
+                       usage_state_home=second_usage), env=caller)
+    [handed] = no_exec
+    assert handed["env"]["CLAUDE_CONFIG_DIR"] == second_profile
+    assert handed["env"]["MOXI_USAGE_STATE_HOME"] == second_usage
+    got = row()
+    assert got.values["profile_dir"] == second_profile
+    assert got.values["usage_state_home"] == second_usage
+    assert got.base_env["CLAUDE_CONFIG_DIR"] == second_profile
+    assert got.base_env["MOXI_USAGE_STATE_HOME"] == second_usage
+    assert caller["CLAUDE_CONFIG_DIR"] == main_profile
+    assert caller["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
+def test_a_launch_refuses_usage_state_home_without_usage_interface_7_and_keeps_inheritance(
+        work, harness, no_exec, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from moxi_launcher.catalog import NeedsModule
+
+    main_usage = str(tmp_path / "usage" / "main")
+    backup_usage = str(tmp_path / "usage" / "backup")
+    caller = {**os.environ, "MOXI_USAGE_STATE_HOME": main_usage}
+    real_load = modules.load
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, api=None) if name == "usage" and kw.get("interface") == 7
+        else real_load(name, **kw)))
+    with pytest.raises(NeedsModule) as caught:
+        api.launch(request(work, rid="r-refused", brief=BRIEF,
+                           usage_state_home=backup_usage), env=caller)
+    assert caught.value.row == "usage_state_home"
+    assert no_exec == []
+    # Without an override, the launch still runs and inherits the caller's usage root.
+    api.launch(request(work, rid="r-inherit", brief=BRIEF), env=caller)
+    assert no_exec[-1]["env"]["MOXI_USAGE_STATE_HOME"] == main_usage
+
+
 def test_the_warnings_are_given_before_the_session_starts(work, harness, no_exec,
                                                           monkeypatch):
     real = modules.available
@@ -290,14 +359,17 @@ def test_the_deliverer_starts_after_started_and_before_exec(work, harness, no_ex
     assert handed["row"].state == "started"
 
 
-def test_a_deliverer_that_fails_to_start_fails_the_launch_and_execs_nothing(
+def test_a_deliverer_that_fails_to_start_fails_the_terminal_launch(
         work, harness, no_exec, turns, monkeypatch):
     def broken(rid, *, pid=None, env=None):
         raise OSError("no such file")
 
     monkeypatch.setattr(first, "start_deliverer", broken)
     result = api.launch(request(work, brief=BRIEF))
-    assert no_exec == []
+    if targets.WINDOWS:
+        assert len(no_exec) == 1
+    else:
+        assert no_exec == []
     assert (result.state, result.reason, result.exit_code) == (
         "failed", targets.NO_DELIVERER, exits.ERROR)
     assert row().state == "failed" and row().reason == targets.NO_DELIVERER

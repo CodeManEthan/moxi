@@ -17,6 +17,7 @@ out of the harness. This package is turns' whole public API, the announcement's
     f = s.facts()    # Facts(session_id, turn_number, turn_open, turn, agents, draft, at,
                      #       stale, ready); turn: OpenTurn | None
     a = s.agents()   # Agents(entries, complete, at)
+    sh = s.shells()  # a Codex host's running terminal tails (capability shells)
     turns.STALE_AFTER_S   # seconds a `waiting` Claude subagent must be silent to read
                           # stale (capability stale-agents): it reads `idle`, and an
                           # entry's `last_write_at` plus this is when it would
@@ -29,10 +30,13 @@ out of the harness. This package is turns' whole public API, the announcement's
                              # by: the asking module; senders: the names the text speaks
                              # for; prompt listeners read them as delivery_by and
                              # delivery_senders
-    d = s.fork(text, *, by, ref=None, keep=False, round_timeout_s=None)
-                             # a fork of the main loop (capability fork); Started
-                             # carries its agent_id, Ended its answer; round_timeout_s
-                             # bounds the wait for its answer (None: 120 s on Claude Code)
+    d = s.fork(text, *, by, ref=None, keep=False, round_timeout_s=None, name=None,
+               fresh=False, report=None)
+                             # a fork of the main loop (capability fork), or a fresh
+                             # subagent; name labels it, report checks its round's
+                             # answer before it returns; Started carries its agent_id,
+                             # Ended its answer; round_timeout_s bounds the wait for
+                             # its answer (None: 120 s on Claude Code)
     d = s.fork_continue(delivery, text, *, ref=None, keep=False, round_timeout_s=None)
                              # the fork's next round
     d.id, d.ref              # id None until a hand-in whose answer never came is found
@@ -109,6 +113,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
+    turns.run_limit_stamp(seconds, calls)  # the RUN_LIMIT_ENV value; zero means no
+                              # limit of that kind
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
     s.invocation(invocation)  # {state, end} of a child firing this session holds
@@ -161,6 +167,7 @@ _WHERE = {
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
+    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
     "report_flight_s": "config",
@@ -181,7 +188,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "report_flight_s", "CODEX_HOOK_LIMIT_S",
+    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "report_flight_s",
+    "CODEX_HOOK_LIMIT_S",
 ]
 
 

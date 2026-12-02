@@ -199,21 +199,29 @@ def test_the_tunnel_missing_or_too_old_is_refused_with_its_fix(monkeypatch):
     assert "leaves an installed tunnel as it is" in text and "uv tool upgrade moxi" in text
 
 
-def _device(state: Path, name: str, **kw):
+def _device(state: Path, name: str, *, clock=lambda: 1_794_744_000.0, **kw):
     credential = kw.get("credential")
-    return Devices.of(state).add(name=name, credential=credential,
-                                 public_key="AAEC" if credential else None,
-                                 sign_count=0, host="box.example.ts.net", provider="tailscale",
-                                 change="c1")
+    return Devices.of(state, clock=clock).add(
+        name=name, credential=credential, public_key="AAEC" if credential else None,
+        sign_count=0, host="box.example.ts.net", provider="tailscale", change="c1")
 
 
-def test_devices_lists_and_revoke_deletes_and_writes_its_row():
+@pytest.mark.parametrize(("clock", "stamp"), [
+    ("12-hour", "2026-11-15 5:30 PM"),
+    ("24-hour", "2026-11-15 17:30"),
+])
+def test_devices_lists_and_revoke_deletes_and_writes_its_row(clock, stamp):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
     state = Layout("ui").state_dir()
     one = _device(state, "phone", credential="abc")
     _device(state, "tablet")
     said = []
     verbs.cmd_devices(_ns(), said.append)
     assert len(said) == 2 and one.id in said[0] and "no passkey" in said[1]
+    assert f"paired {stamp}, last used {stamp}" in said[0]
+    assert_no_raw_times("\n".join(said), clock)
     verbs.cmd_revoke(_ns(id=one.id), said.append)
     assert Devices.of(state).get(one.id) is None
     rows = [r for r in read_rows(state) if r.get("kind") == "revoke"]
@@ -222,16 +230,23 @@ def test_devices_lists_and_revoke_deletes_and_writes_its_row():
         verbs.cmd_revoke(_ns(id="0" * 16), print)
 
 
-def test_log_prints_the_rows_plain_and_as_json(capsys):
-    state = Layout("ui").state_dir()
-    audit = Audit(state)
-    audit("held", {"reason": "port taken"})
-    audit.close()
+@pytest.mark.parametrize(("clock", "stamp"), [
+    ("12-hour", "2026-11-15 6:42:30 PM"),
+    ("24-hour", "2026-11-15 18:42:30"),
+])
+def test_log_prints_the_rows_plain_and_as_json(capsys, monkeypatch, clock, stamp):
+    from moxi_dev.testing import assert_no_raw_times, time_settings
+
+    time_settings("Asia/Kolkata", clock)
+    row = {"at": "2026-11-15T13:12:30.000Z", "kind": "held", "reason": "port taken"}
+    monkeypatch.setattr("moxi_ui.gateway.audit.read_rows", lambda *args, **kwargs: iter([row]))
     assert cli.main(["gateway", "log", "--json", "--days", "2"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert json.loads(lines[-1])["kind"] == "held"
+    assert json.loads(lines[-1]) == row
     assert cli.main(["gateway", "log"]) == 0
-    assert "held reason=port taken" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert shown == f"{stamp} held reason=port taken\n"
+    assert_no_raw_times(shown, clock)
     assert cli.main(["gateway", "log", "--days", "0"]) == 1
 
 
@@ -346,10 +361,40 @@ def test_off_clears_the_switch_and_asks_about_the_entry(env, monkeypatch):
 def _facts(tmp_path, **kw) -> Facts:
     base = dict(system="linux", kind="tcp", runtime_dir=str(tmp_path / "r"),
                 state_dir=str(tmp_path / "s"), switch=True, port=8460, gateway_port=8461,
-                extra=True, tunnel="current", address=Address(), shell_running=True,
+                extra=True, extra_listed=True, tunnel="current", address=Address(), shell_running=True,
                 acts={"acts": False, "reason": "tcp"}, hold=8461)
     base.update(kw)
     return Facts(**base)
+
+
+@pytest.mark.parametrize(("listed", "needs"), [(True, None), (False, "ui[gateway]")])
+def test_the_off_rows_need_the_gateway_extra_only_while_it_is_not_installed(
+        tmp_path, listed, needs):
+    facts = _facts(tmp_path, switch=False, address=None, extra=listed, extra_listed=listed)
+    found = [doctor.gateway_row(facts), doctor.login_row(facts), doctor.audit_row(facts)]
+    assert [(r.name, r.state, r.needs) for r in found] == [
+        ("gateway", "off", needs), ("gateway login", "off", needs),
+        ("gateway audit", "off", needs)]
+    # The words are the same either way: only the mark tells an offer from a switch.
+    other = _facts(tmp_path, switch=False, address=None, extra_listed=not listed)
+    assert [r.detail for r in found] == [doctor.gateway_row(other).detail,
+                                         doctor.login_row(other).detail,
+                                         doctor.audit_row(other).detail]
+
+
+def test_the_gateway_extra_is_listed_by_the_listings_own_test(monkeypatch):
+    from moxi import cli
+
+    asked = []
+
+    def extra_installed(dist, extra):
+        asked.append((dist, extra))
+        return extra == "gateway" and installed
+
+    monkeypatch.setattr(cli, "extra_installed", extra_installed)
+    for installed in (True, False):
+        assert doctor.gateway_extra_listed() is installed
+    assert asked == [("moxi-ui", "gateway")] * 2
 
 
 def test_the_gateway_row_is_off_then_ok_with_what_it_serves(tmp_path):
