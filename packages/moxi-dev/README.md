@@ -27,11 +27,15 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
-- `moxi_dev.testing` is the test kit every package loads from its root `conftest.py`:
-  the fence around each test, the run-level clear (see "A test run inside an agent's
-  session" below), the tier markers, the durations each run writes, where a run keeps
-  its temp files (see below) and the helpers tests share (`Seam` for a seam with two
-  implementations among them).
+- `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
+  installed: the fence around each test, the run-level clear (see "A test run inside an
+  agent's session" below), the tier markers, the durations each run writes, where a run
+  keeps its temp files (see below) and the helpers tests share (`Seam` for a seam with
+  two implementations among them). Each package still names the plugin in its root
+  `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
+  keeps its own environment patcher, so undoing a test's patches restores the fenced
+  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  config and state while the pytest run is active.
 - `moxi_dev.contract` holds the module contract check each package's
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
@@ -439,8 +443,8 @@ stayed under the line, 2.0 CPUs by default (`--idle-line`). The run waits for th
 most `--wait-s` seconds in all (300 by default), spent once across every package. Each
 test ends `passed`, `failed`, `skipped`, or `not measured` (the machine was busy during
 it, whatever it read), which is neither a pass nor a failure. On macOS the gauge is the
-one-minute load average; on Windows there is none yet, and a timed test there is not
-measured.
+one-minute load average; on Windows it is `systimes`, the busy rise of `GetSystemTimes`
+less the CPU time of the session's own Job Object.
 
 The last line is the summary:
 `moxi-dev timed: commit <sha> on <machine> | passed <n>, failed <n>, skipped <n>, not
@@ -510,26 +514,38 @@ empty, and exit 2 when its results folder is gone.
 
 ### The scheduled run
 
-`moxi-dev timed schedule` runs the timed tests every morning on Linux, as systemd user
-units. Run it once on each machine that measures, from the tree it should measure (the
-source), which is a uv workspace root:
+`moxi-dev timed schedule` runs the timed tests every morning: on Linux as systemd user
+units, and on Windows as one Task Scheduler task per account. Run it once on each machine
+that measures, from the tree it should measure (the source), which is a uv workspace root:
 
 ```sh
 uv run --locked moxi-dev timed schedule --machine NAME [--slack F] [--idle-line CPUS]
     [--record-dir DIR] [--stamp] [--take NAME=DIR]...
 ```
 
-On macOS it refuses, since the timer is Linux only (run `moxi-dev timed` by hand there),
-and on Windows too. On a git clone the run tree is a worktree of it, made with `git
-worktree add --detach` (a run tree removed by hand is made again, its stale entry in the
-clone removed first), and the record goes to the clone's git directory unless
-`--record-dir` says otherwise. On a tree with no git (a synced copy, below) the run tree
-is a verified copy, `--record-dir` is required and `--stamp` refused. The run directory,
-`<user cache>/moxi-dev/timed/<12 hex of the source's path>` (`~/.cache` unless
-`XDG_CACHE_HOME` says otherwise), holds the run tree (`tree/`), the machine's settings
-(`schedule.json`) and the tick script (`tick.py`). `--slack` is the machine's set factor,
-1 by default, which every scheduled run passes as `MOXI_TEST_TIMED_SLACK`; `--idle-line`
-is passed to each run.
+On macOS it refuses (run `moxi-dev timed` by hand there). On a git clone the run tree is
+a worktree of it, made with `git worktree add --detach` (a run tree removed by hand is
+made again, its stale entry in the clone removed first), and the record goes to the
+clone's git directory unless `--record-dir` says otherwise. On a tree with no git (a
+synced copy, below) the run tree is a verified copy, `--record-dir` is required and
+`--stamp` refused. The run directory, `<user cache>/moxi-dev/timed/<12 hex of the source's
+path>` (`~/.cache` unless `XDG_CACHE_HOME` says otherwise; on Windows `<LocalAppData>`
+in place of the user cache), holds the run tree (`tree/`), the machine's settings
+(`schedule.json`) and the tick script (`tick.py`, with `tick_win.py` beside it on
+Windows). `--slack` is the machine's set factor, 1 by default, which every scheduled run
+passes as `MOXI_TEST_TIMED_SLACK`; `--idle-line` is passed to each run.
+
+On Windows `schedule` registers the task `\moxi-dev-timed-<account SID>` through the
+core's task call, at normal priority, firing at 08:00, 09:00, 10:00 and 11:00 local time
+and stopped after 40 minutes; it runs `pythonw.exe -I <run dir>/tick.py`, so no window
+opens, and the tick's lines go to `<run dir>/tick.log`. The task fires only while the
+account is signed in; `schedule` says so when automatic sign-in is not set for it. With
+`--stamp` the stamp is written at each tick only. On Windows the tick holds the run lock
+for the whole tick and the run proves it with a token, since a Windows byte-range lock
+belongs to the process that took it. When the interpreter the task names is gone, the
+tick never runs: read the task's last result with `schtasks /query /tn <task> /v /fo
+list`, then run `schedule` again. A one-tick test is `schtasks /run /tn <task>`, then the
+tick's lines in `tick.log`.
 
 It writes `moxi-dev-timed.timer`, which fires at 08:00, 09:00, 10:00 and 11:00 local time
 and never runs a missed tick later, and `moxi-dev-timed.service`, which runs one tick (at
@@ -629,7 +645,8 @@ uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-tim
 ```
 
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
-repositories), and linger, so its timer fires while no one is logged in.
+repositories), and linger on Linux, so its timer fires while no one is logged in; a
+Windows host is set up the same way, with automatic sign-in in place of linger.
 
 ## The memory cap
 

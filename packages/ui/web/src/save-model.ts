@@ -9,7 +9,7 @@
 // `POST /api/settings/save`; each result's outcome decides whether its change is dropped
 // (it is written) or kept with words beside the row.
 
-import { clock } from "./health-model.ts";
+import type { Times } from "./client.ts";
 import { defaultOf, joined, labelOf, valueOf, valueWords } from "./settings-model.ts";
 import type { Setting } from "./settings-model.ts";
 
@@ -473,9 +473,9 @@ function markPhrase(mark: string | null): [string, string] {
   return [plain, plural];
 }
 
-/** The time a save was answered, as ui writes a clock time (Home's `clock`). */
-export function clockOf(epochSeconds: number): string {
-  return clock(new Date(epochSeconds * 1000).toISOString());
+/** The time a save was answered, as the time of day in the zone and clock on the page. */
+export function clockOf(epochSeconds: number, times: Times): string {
+  return times.clock(epochSeconds);
 }
 
 /**

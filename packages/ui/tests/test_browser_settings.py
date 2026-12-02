@@ -24,8 +24,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
@@ -42,8 +45,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
 LOCKED = "Locked for this run of the shell."
 TOKENS = Path(__file__).resolve().parents[1] / "web" / "tokens.json"
-# A clock time as the Save line words it, in the browser's own form.
-CLOCK = r"\d{1,2}:\d{2}(?:\s?[AP]M)?"
+# A clock time as the Save line words it, by the clock on the shell's root.
+CLOCKS = {"12-hour": r"\d{1,2}:\d{2} [AP]M", "24-hour": r"\d{2}:\d{2}"}
+PHONE_AT = datetime.now(UTC).replace(hour=13, minute=12, second=30, microsecond=0).timestamp()
 
 
 def _kept_in(*parts):
@@ -97,10 +101,34 @@ def _saves(page) -> list:
     return sent
 
 
-def _save(view, words):
-    """Saves the module shown and waits for the Save line to say `words` (a pattern)."""
+def _clock(times):
+    """The pattern of a clock time under `times`' clock (a `ui_times` arrangement)."""
+    return CLOCKS[times.clock]
+
+
+def _shown_clock(times, at):
+    """`at` (epoch seconds) as the clock form writes it in `times`' zone and clock."""
+    when = datetime.fromtimestamp(at, ZoneInfo(times.zone))
+    if times.clock == "24-hour":
+        return f"{when.hour:02d}:{when.minute:02d}"
+    return f"{when.hour % 12 or 12}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'}"
+
+
+def _check_times(times, target):
+    """`times.check(target)`, but for the Clock setting's two choices, which show a time in
+    each clock on purpose."""
+    text = times.text(target)
+    for choice in ("12-hour (7:12 PM)", "24-hour (19:12)"):
+        text = text.replace(choice, "")
+    no_raw_times(text, times.clock)
+
+
+def _save(times, view, words):
+    """Saves the module shown and waits for the Save line to say `words` (a pattern); its
+    time is checked against `times`' clock."""
     _save_line(view).get_by_role("button", name="Save", exact=True).click()
     expect(_save_line(view).locator("[data-line=save]")).to_have_text(re.compile(words))
+    times.check(_save_line(view))
 
 
 def test_each_type_is_drawn_with_its_own_control(ui_page):
@@ -290,9 +318,9 @@ def test_a_click_on_a_key_copies_it(ui_page):
     expect(_row(view, "limit").locator("[data-line=copied]")).to_have_count(0, timeout=4000)
 
 
-def test_a_change_is_held_until_save_and_reset_holds_the_default(ui_shells, ui_contexts, fixture_site):
+def test_a_change_is_held_until_save_and_reset_holds_the_default(ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     sent = _saves(page)
     view = _settings(page)
     box = view.locator("input[data-control=limit]")
@@ -319,7 +347,7 @@ def test_a_change_is_held_until_save_and_reset_holds_the_default(ui_shells, ui_c
     expect(view.locator("[data-part=list] [data-line=unsaved]")).to_have_count(0)
     # Saved: the file holds it, the row reads it back with its default.
     box.fill("12")
-    _save(view, rf"^Saved {CLOCK} · limit applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · limit applies now$")
     assert _file(shell)["limit"] == 12
     expect(box).to_have_value("12")
     expect(_row(view, "limit").locator("[data-line=default]")).to_have_text(re.compile(r"^default 10\s*·\s*Reset$"))
@@ -327,48 +355,53 @@ def test_a_change_is_held_until_save_and_reset_holds_the_default(ui_shells, ui_c
     _row(view, "limit").get_by_role("button", name="Reset").click()
     expect(box).to_have_value("10")
     expect(_held(view, "limit")).to_have_text(re.compile(r"^not saved · was 12\s*·\s*Undo$"))
-    _save(view, rf"^Saved {CLOCK} · limit applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · limit applies now$")
     assert "limit" not in _file(shell)
     expect(_row(view, "limit").locator("[data-line=default]")).to_have_count(0)
     assert [(body["keys"], body["values"], body["resets"], body["was"]) for body in sent] == [
         (["limit"], ["12"], [False], ["10"]), (["limit"], [""], [True], ["12"])]
 
 
-def test_a_start_key_is_saved_with_its_mark(ui_shells, ui_contexts, fixture_site):
+def test_a_start_key_is_saved_with_its_mark(ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    view = _settings(ui_contexts(shell).pages[0])
+    view = _settings(ui_times.context(shell).pages[0])
     view.locator("input[data-control=workers]").fill("3")
-    _save(view, rf"^Saved {CLOCK} · workers applies at the next start$")
+    start = time.time()
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · workers applies at the next start$")
+    # The time is the save's own, in the zone on the shell's root, not the browser's.
+    said = _save_line(view).locator("[data-line=save]").text_content().split(" · ")[0]
+    shown = {_shown_clock(ui_times, at) for at in range(int(start), int(time.time()) + 1)}
+    assert said.removeprefix("Saved ") in shown, (said, shown)
     assert _file(shell)["workers"] == 3
 
 
-def test_the_entry_only_the_timer_names_is_off_and_turning_it_on_saves_it(ui_shells, ui_contexts, fixture_site):
+def test_the_entry_only_the_timer_names_is_off_and_turning_it_on_saves_it(ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    view = _settings(ui_contexts(shell).pages[0])
+    view = _settings(ui_times.context(shell).pages[0])
     switch = view.locator("[role=switch][data-control='rows.backup']")
     entry = view.locator(".entry[data-entry='rows.backup']")
     expect(switch).to_have_attribute("aria-checked", "false")
     switch.click()
     expect(switch).to_have_attribute("aria-checked", "true")
     expect(entry.locator("[data-line=held]")).to_have_text(re.compile(r"^not saved · was off\s*·\s*Undo$"))
-    _save(view, rf"^Saved {CLOCK} · rows backup applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · rows backup applies now$")
     assert _file(shell)["rows"] == {"backup": True}
     expect(switch).to_have_attribute("aria-checked", "true")
     expect(entry.locator("[data-line=held]")).to_have_count(0)
     switch.click()
-    _save(view, rf"^Saved {CLOCK}")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)}")
     assert _file(shell)["rows"] == {"backup": False}
 
 
 def test_a_value_the_server_refuses_says_why_beside_its_row_and_the_rest_is_saved(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    view = _settings(ui_contexts(shell).pages[0])
+    view = _settings(ui_times.context(shell).pages[0])
     extra = _row(view, "extra")
     extra.get_by_role("button", name="Edit").click()
     extra.locator("textarea").fill("not = [valid")
     view.locator("input[data-control=workers]").fill("3")
-    _save(view, rf"^1 of 2 saved at {CLOCK} · extra was refused: it says why beside the field$")
+    _save(ui_times, view, rf"^1 of 2 saved at {_clock(ui_times)} · extra was refused: it says why beside the field$")
     note = extra.locator("[data-line=note]")
     expect(note).to_have_text(re.compile(r"^Not saved\. .+"))
     # The refused row keeps what was typed, and says what the file still holds.
@@ -379,24 +412,24 @@ def test_a_value_the_server_refuses_says_why_beside_its_row_and_the_rest_is_save
     expect(view.locator("[data-part=list] [data-line=unsaved]")).to_have_text("1 not saved")
     # A table's TOML as one value is saved.
     extra.locator("textarea").fill("{colour = \"red\"}")
-    _save(view, rf"^Saved {CLOCK} · extra applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · extra applies now$")
     assert _file(shell)["extra"] == {"colour": "red"}
 
 
-def test_a_list_takes_an_item_and_gives_it_back(ui_shells, ui_contexts, fixture_site):
+def test_a_list_takes_an_item_and_gives_it_back(ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    view = _settings(ui_contexts(shell).pages[0])
+    view = _settings(ui_times.context(shell).pages[0])
     tags = _row(view, "tags")
     tags.get_by_role("button", name="Add").click()
     tags.get_by_role("textbox", name="Add to tags").fill("sky")
     tags.get_by_role("textbox", name="Add to tags").press("Enter")
     expect(tags.locator("[data-item]")).to_have_text(["sky×"])
     expect(_held(view, "tags")).to_have_text(re.compile(r"^not saved · was none\s*·\s*Undo$"))
-    _save(view, rf"^Saved {CLOCK} · tags applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · tags applies now$")
     assert _file(shell)["tags"] == ["sky"]
     tags.get_by_role("button", name="Remove sky").click()
     expect(tags.locator("[data-line=none]")).to_have_text("none")
-    _save(view, rf"^Saved {CLOCK} · tags applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · tags applies now$")
     assert _file(shell).get("tags", []) == []
 
 
@@ -409,11 +442,11 @@ def _set_background(mode: str, theme: str = "plain") -> str:
 
 
 def test_theme_mode_picks_the_colour_set_on_the_root_and_inside_a_shadow_root(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
     light, dark = _set_background("light"), _set_background("dark")
     assert (light, dark) == ("rgb(250, 250, 248)", "rgb(21, 21, 21)")
-    page = ui_contexts(shell, color_scheme="light").pages[0]
+    page = ui_times.context(shell, color_scheme="light").pages[0]
     html = page.locator("html")
     view = _settings(page, "settings/ui")
     # The Save line sits in the page's shadow root, on --moxi-bg.
@@ -437,7 +470,7 @@ def test_theme_mode_picks_the_colour_set_on_the_root_and_inside_a_shadow_root(
     # changes nothing.
     pick("dark")
     expect(html).to_have_attribute("data-theme", "system")
-    _save(view, rf"^Saved {CLOCK} · Light or dark applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · Light or dark applies now$")
     expect(html).to_have_attribute("data-theme", "dark")
     shows(dark)
     assert _file(shell, "ui")["theme"] == {"mode": "dark"}
@@ -449,7 +482,7 @@ def test_theme_mode_picks_the_colour_set_on_the_root_and_inside_a_shadow_root(
     # light fixes the light set on a dark browser, at once and after a reload.
     page.emulate_media(color_scheme="dark")
     pick("light")
-    _save(view, rf"^Saved {CLOCK}")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)}")
     expect(html).to_have_attribute("data-theme", "light")
     shows(light)
     page.reload()
@@ -460,12 +493,12 @@ def test_theme_mode_picks_the_colour_set_on_the_root_and_inside_a_shadow_root(
 
 
 def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
     plain = {mode: _set_background(mode) for mode in ("light", "dark")}
     neon = {mode: _set_background(mode, "midnight-neon") for mode in ("light", "dark")}
     assert neon == {"light": "rgb(246, 244, 241)", "dark": "rgb(10, 9, 24)"}
-    page = ui_contexts(shell, color_scheme="light").pages[0]
+    page = ui_times.context(shell, color_scheme="light").pages[0]
     html = page.locator("html")
     view = _settings(page, "settings/ui")
     name = view.locator("select[data-control='theme.palette']")
@@ -481,7 +514,7 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
     shows(plain["light"])
     # The other theme shows once saved, in the browser's scheme, both ways.
     name.select_option("midnight-neon")
-    _save(view, rf"^Saved {CLOCK} · Look applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · Look applies now$")
     expect(html).to_have_attribute("data-theme-name", "midnight-neon")
     shows(neon["light"])
     page.emulate_media(color_scheme="dark")
@@ -494,13 +527,13 @@ def test_theme_palette_switches_the_colours_on_the_root_and_inside_a_shadow_root
     name = view.locator("select[data-control='theme.palette']")
     shows(neon["dark"])
     view.locator("[data-control='theme.mode'] [role=radio][value=light]").click()
-    _save(view, rf"^Saved {CLOCK}")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)}")
     expect(html).to_have_attribute("data-theme", "light")
     expect(html).to_have_attribute("data-theme-name", "midnight-neon")
     shows(neon["light"])
     # Back to the default theme, the mode kept.
     name.select_option("plain")
-    _save(view, rf"^Saved {CLOCK}")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)}")
     expect(html).to_have_attribute("data-theme-name", "plain")
     expect(html).to_have_attribute("data-theme", "light")
     shows(plain["light"])
@@ -575,9 +608,9 @@ def _keys(rows) -> list:
 
 
 def test_find_groups_its_matches_by_module_and_a_change_there_has_its_own_save_line(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     page.locator("#moxi-settings").click()
     view = _view(page)
     _list(view).and_(page.locator("[data-list=fixture]")).click()
@@ -609,7 +642,7 @@ def test_find_groups_its_matches_by_module_and_a_change_there_has_its_own_save_l
     ask.get_by_role("button", name="Stay").click()
     expect(line).to_have_text("1 not saved in fixture · limit")
     group.locator("[data-part=save]").get_by_role("button", name="Save").click()
-    expect(line).to_have_text(re.compile(rf"^Saved {CLOCK} · limit applies now$"))
+    expect(line).to_have_text(re.compile(rf"^Saved {_clock(ui_times)} · limit applies now$"))
     assert _file(shell)["limit"] == 13
     expect(_row(view, "limit").locator("[data-line=default]")).to_have_text(re.compile(r"^default 10\s*·\s*Reset$"))
     # Four rows a module, then the rest behind `Show them`.
@@ -651,23 +684,24 @@ def test_a_search_that_matches_nothing_says_so_beside_the_list(ui_shell, ui_page
 
 
 def test_the_changed_view_lists_each_changed_setting_by_module_and_resets_one_there(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
     for args in (("fixture", "limit", "12"), ("fixture", "workers", "3"), ("ui", "idle_s", "1200")):
         assert shell.moxi("config", "set", *args).returncode == 0
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     page.locator("#moxi-settings").click()
     view = _view(page)
     _list(view).and_(page.locator("[data-list=fixture]")).click()
     changed = view.locator("[data-part=list] [data-line=changed]")
-    expect(changed).to_have_text("3 changed", timeout=30_000)
+    # The core's zone and clock, set for the times on the page, count among them.
+    expect(changed).to_have_text("5 changed", timeout=30_000)
     changed.click()
     expect(page).to_have_url(shell.url + "/m/ui/settings/changed")
     head = view.locator("[data-part=found-head]")
     count = head.locator("[data-line=count]")
-    expect(count).to_have_text("3 settings changed from the default, in 2 modules")
+    expect(count).to_have_text("5 settings changed from the default, in 3 modules")
     expect(head.get_by_role("link")).to_have_text("Back to fixture")
-    expect(view.locator("[data-part=changed] [data-group-of] a")).to_have_text(["ui", "fixture"])
+    expect(view.locator("[data-part=changed] [data-group-of] a")).to_have_text(["moxi", "ui", "fixture"])
     expect(view.locator("[data-group-of=fixture] [data-line=tally]")).to_have_text(re.compile(r"^2 of \d+$"))
     group = _group(view, "fixture")
     expect(group.locator(".set")).to_have_count(2)
@@ -678,10 +712,10 @@ def test_the_changed_view_lists_each_changed_setting_by_module_and_resets_one_th
     line = group.locator("[data-part=save] [data-line=save]")
     expect(line).to_have_text("1 not saved in fixture · limit")
     group.locator("[data-part=save]").get_by_role("button", name="Save").click()
-    expect(line).to_have_text(re.compile(rf"^Saved {CLOCK} · limit applies now$"))
+    expect(line).to_have_text(re.compile(rf"^Saved {_clock(ui_times)} · limit applies now$"))
     assert "limit" not in _file(shell)
     expect(group.locator(".set")).to_have_count(1)
-    expect(count).to_have_text("2 settings changed from the default, in 2 modules")
+    expect(count).to_have_text("4 settings changed from the default, in 3 modules")
     head.get_by_role("link", name="Back to fixture").click()
     expect(page).to_have_url(shell.url + "/m/ui/settings/fixture")
     expect(view.locator("[data-part=pane][data-module=fixture]")).to_be_visible()
@@ -704,9 +738,9 @@ def _all_read(view):
 # --- the questions a person brings ------------------------------------------------------------
 
 
-def test_switching_the_pages_to_light_is_found_under_ui_and_applies_now(ui_shells, ui_contexts, fixture_site):
+def test_switching_the_pages_to_light_is_found_under_ui_and_applies_now(ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    page = ui_contexts(shell, color_scheme="dark").pages[0]
+    page = ui_times.context(shell, color_scheme="dark").pages[0]
     view = _settings(page)
     _all_read(view)
     _find(view, "light")
@@ -722,7 +756,7 @@ def test_switching_the_pages_to_light_is_found_under_ui_and_applies_now(ui_shell
     line = _group(view, "ui").locator("[data-part=save] [data-line=save]")
     expect(line).to_have_text("1 not saved in ui · Light or dark")
     _group(view, "ui").locator("[data-part=save]").get_by_role("button", name="Save").click()
-    expect(line).to_have_text(re.compile(rf"^Saved {CLOCK} · Light or dark applies now$"))
+    expect(line).to_have_text(re.compile(rf"^Saved {_clock(ui_times)} · Light or dark applies now$"))
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
     assert _file(shell, "ui")["theme"] == {"mode": "light"}
 
@@ -836,12 +870,12 @@ def test_page_fields_name_each_row_and_more_names_the_rest(ui_shells, ui_context
 
 
 def test_a_change_that_can_hurt_asks_before_it_is_saved_and_go_back_keeps_it(
-        ui_shells, ui_contexts, paged_site):
+        ui_shells, ui_contexts, ui_times, paged_site):
     shell = ui_shells(site=[paged_site])
     path = shell.config_file("fixture")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('tags = ["sky"]\n')
-    view = _settings(ui_contexts(shell).pages[0])
+    view = _settings(ui_times.context(shell).pages[0])
     line = _save_line(view)
     loud = _row(view, "loud")
     view.locator("[role=switch][data-control=loud]").click()
@@ -868,27 +902,27 @@ def test_a_change_that_can_hurt_asks_before_it_is_saved_and_go_back_keeps_it(
         "Remove sky from Tags? From its next read, the page no longer marks a row with this tag. "
         "Nothing else in this save can hurt.")
     line.get_by_role("button", name="Save anyway").click()
-    expect(line.locator("[data-line=save]")).to_have_text(re.compile(rf"^Saved {CLOCK} · "))
+    expect(line.locator("[data-line=save]")).to_have_text(re.compile(rf"^Saved {_clock(ui_times)} · "))
     assert _file(shell) == {"loud": True, "tags": []}
     expect(_held(view, "loud")).to_have_count(0)
 
 
 def test_a_value_changed_in_the_file_behind_the_page_is_not_overwritten_until_saved_again(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    view = _settings(ui_contexts(shell).pages[0])
+    view = _settings(ui_times.context(shell).pages[0])
     box = view.locator("input[data-control=limit]")
     box.fill("12")
     expect(_held(view, "limit")).to_have_text(re.compile(r"^not saved · was 10\s*·\s*Undo$"))
     assert shell.moxi("config", "set", "fixture", "limit", "14").returncode == 0
-    _save(view, rf"^0 of 1 saved at {CLOCK} · limit was not saved: it says why beside the field$")
+    _save(ui_times, view, rf"^0 of 1 saved at {_clock(ui_times)} · limit was not saved: it says why beside the field$")
     expect(_row(view, "limit").locator("[data-line=note]")).to_have_text(
         "Not saved: it changed since this page read it, to 14. Save again to write yours.")
     # The row keeps what was typed; its `was` follows the file.
     expect(box).to_have_value("12")
     expect(_held(view, "limit")).to_have_text(re.compile(r"^not saved · was 14\s*·\s*Undo$"))
     assert _file(shell)["limit"] == 14
-    _save(view, rf"^Saved {CLOCK} · limit applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · limit applies now$")
     assert _file(shell)["limit"] == 12
 
 
@@ -902,10 +936,10 @@ _MODULES_SEEN = """async () => {
 
 
 def test_a_change_held_when_the_shell_sends_the_modules_again_stays_and_the_page_is_kept(
-        ui_shells, ui_contexts, tmp_path_factory):
+        ui_shells, ui_contexts, ui_times, tmp_path_factory):
     site = fixture_kit.install(tmp_path_factory.mktemp("modules-site"))
     shell = ui_shells(site=[site])
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     view = _settings(page)
     _all_read(view)
     box = view.locator("input[data-control=limit]")
@@ -929,7 +963,7 @@ def test_a_change_held_when_the_shell_sends_the_modules_again_stays_and_the_page
     expect(box).to_have_value("12")
     expect(_held(view, "limit")).to_have_text(re.compile(r"^not saved · was 10\s*·\s*Undo$"))
     expect(_save_line(view).locator("[data-line=save]")).to_have_text("1 not saved · limit")
-    _save(view, rf"^Saved {CLOCK} · limit applies now$")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · limit applies now$")
     assert _file(shell)["limit"] == 12
 
 
@@ -950,9 +984,10 @@ def _phone_shell(tmp_path_factory, fixture_site):
 
     shell = gateway_shell(tmp_path_factory.mktemp("gw"), [fixture_site])
     state = shell.state_dir("ui")
-    device = Devices.of(state).add(name="Test phone", credential=None, public_key=None, sign_count=0,
-                                   host="gw.moxi.test", provider="cloudflare", change="r1.1")
-    writer = Audit(state)
+    device = Devices.of(state, clock=lambda: PHONE_AT).add(
+        name="Test phone", credential=None, public_key=None, sign_count=0,
+        host="gw.moxi.test", provider="cloudflare", change="r1.1")
+    writer = Audit(state, clock=lambda: PHONE_AT)
     writer("signin", {"device": device.id, "session": "a" * 12})
     writer.request({"id": "r1", "method": "GET", "path": "/m/fixture/api/read", "status": 200,
                     "device": device.id}, signed_in=True)
@@ -961,13 +996,13 @@ def _phone_shell(tmp_path_factory, fixture_site):
 
 
 def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_one(
-        ui_contexts, tmp_path_factory, fixture_site):
+        ui_contexts, ui_times, tmp_path_factory, fixture_site):
     shell, device = _phone_shell(tmp_path_factory, fixture_site)
     try:
         status, state = shell.session().get("/m/ui/api/gateway/state")
         assert status == 200 and state["installed"] and state["switch"] and state["on"], state
         assert state["exposure"] == "internet", state
-        page = ui_contexts(shell).pages[0]
+        page = ui_times.context(shell).pages[0]
         # The modules view holds no Gateway section: pairing is on Settings › ui.
         page.goto("/m/ui/modules")
         expect(page.locator("#moxi-panel moxi-ui-page .card[data-module=ui]")).to_be_visible()
@@ -997,8 +1032,9 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         expect(port.locator("[data-line=line]")).to_have_text(["Applies at the next start."])
         phone = view.locator(f".dev[data-device='{device.id}']")
         expect(phone.locator("[data-line=name]")).to_have_text("Test phone")
+        clock = "6:42 PM" if ui_times.clock == "12-hour" else "18:42"
         expect(phone.locator("[data-line=device]")).to_have_text(
-            re.compile(rf"^paired (today|yesterday) · last sign-in \1 {CLOCK} · no passkey$"))
+            re.compile(rf"^paired .+ · last sign-in .+ {re.escape(clock)} · no passkey$"))
         # ui's count holds its phone keys while the group shows.
         expect(_list(view).and_(page.locator("[data-list=ui]"))).to_have_text(re.compile(r"^ui\s*2$"))
         # Activity, tucked: the audit rows and the phone's sign-ins.
@@ -1006,9 +1042,13 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         expect(activity).to_contain_text("Activity")
         activity.get_by_role("button", name="Show").click()
         log = view.locator("[data-part=log]")
-        expect(log.locator("[data-line=signins]")).to_have_text(re.compile(r"^Test phone signed in .+\.$"))
-        expect(log.locator("[data-line=row]").first).to_contain_text("path=/m/fixture/api/read")
+        day = datetime.fromtimestamp(PHONE_AT, ZoneInfo(ui_times.zone)).date().isoformat()
+        moment = f"{day} {clock.replace(':42', ':42:30')}"
+        expect(log.locator("[data-line=signins]")).to_have_text(f"Test phone signed in {moment}.")
+        expect(log.locator("[data-line=row]").first).to_have_text(
+            re.compile(rf"^{re.escape(moment)} request .*path=/m/fixture/api/read"))
         expect(log.locator("[data-line=row]").filter(has_text="signin")).to_have_count(1)
+        ui_times.check(view)
         # Revoke asks in place under the phone; Keep it leaves it paired.
         phone.get_by_role("button", name="Revoke").click()
         ask = view.locator("[data-part=revoke]")
@@ -1035,7 +1075,7 @@ def test_the_phone_group_shows_the_gateway_each_phone_its_activity_and_revokes_o
         expect(pairing.locator("svg[aria-label='Pairing code']")).to_be_visible()
         expect(page).to_have_url(re.compile(r"/m/ui/settings/ui/pair$"))
         expect(pairing.locator("[data-line=scan]")).to_have_text(
-            re.compile(rf"^Scan this with the phone's camera\. It works once, until {CLOCK}\.$"))
+            re.compile(rf"^Scan this with the phone's camera\. It works once, until {_clock(ui_times)}\.$"))
         expect(pairing.locator("[data-line=then]")).to_have_text(
             "The phone then asks for a name and a passkey. It will read Moxi's pages; it cannot launch, "
             "send or change a setting.")
@@ -1069,9 +1109,9 @@ def test_more_stays_open_when_the_shell_draws_the_page_again(ui_shell, ui_page):
 
 
 def test_the_saved_line_and_more_stay_when_the_shell_draws_the_page_after_a_save(
-        ui_shells, ui_contexts, fixture_site):
+        ui_shells, ui_contexts, ui_times, fixture_site):
     shell = ui_shells(site=[fixture_site])
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     view = _settings(page, "settings/ui")
     expect(view.locator("[data-part=list]:not([data-reading])")).to_be_attached(timeout=30_000)
     view.locator("[data-part=more]").get_by_role("button", name="Show").click()
@@ -1086,9 +1126,9 @@ def test_the_saved_line_and_more_stay_when_the_shell_draws_the_page_after_a_save
     expect(page.locator("#moxi-notice")).to_be_hidden()
     expect(page.locator("#moxi-panel > moxi-ui-page[data-placed=first]")).to_be_attached()
     # Saved, the page lets go: the shell draws it again, and the new one says what was saved.
-    _save(view, rf"^Saved {CLOCK} · Idle shutdown ")
+    _save(ui_times, view, rf"^Saved {_clock(ui_times)} · Idle shutdown ")
     expect(page.locator("#moxi-panel > moxi-ui-page[data-placed=first]")).to_have_count(0)
-    expect(_save_line(view).locator("[data-line=save]")).to_have_text(re.compile(rf"^Saved {CLOCK} · Idle shutdown "))
+    expect(_save_line(view).locator("[data-line=save]")).to_have_text(re.compile(rf"^Saved {_clock(ui_times)} · Idle shutdown "))
     expect(page).to_have_url(shell.url + "/m/ui/settings/ui/more")
     expect(view.locator("[data-part=more]").get_by_role("button", name="Hide")).to_be_visible()
     expect(view.locator("input[data-control=idle_s]")).to_have_value("1200")
@@ -1109,7 +1149,7 @@ FORCED = """async (sent) => {
 
 
 def test_a_phone_paired_with_the_pages_code_closes_it_and_a_stale_phone_says_to_pair_again(
-        ui_contexts, tmp_path_factory, fixture_site):
+        ui_contexts, ui_times, tmp_path_factory, fixture_site):
     from urllib.parse import urlsplit
 
     from moxi_ui.gateway.devices import Devices
@@ -1122,7 +1162,7 @@ def test_a_phone_paired_with_the_pages_code_closes_it_and_a_stale_phone_says_to_
             name="Old phone", credential=None, public_key=None, sign_count=0, host="old.moxi.test",
             provider="cloudflare", change="r0.1")
         Devices.of(shell.state_dir("ui")).mark_stale(lambda device: device.id == old.id)
-        page = ui_contexts(shell).pages[0]
+        page = ui_times.context(shell).pages[0]
         ready_copying(page.context)
         view = _settings(page, "settings/ui")
         stale = view.locator(f".dev[data-device='{old.id}'] [data-line=device]")
@@ -1154,11 +1194,11 @@ def test_a_phone_paired_with_the_pages_code_closes_it_and_a_stale_phone_says_to_
 
 
 def test_phone_access_is_read_only_and_a_post_to_it_sent_past_the_page_is_refused(
-        ui_contexts, tmp_path_factory, fixture_site):
+        ui_contexts, ui_times, tmp_path_factory, fixture_site):
     shell, _ = _phone_shell(tmp_path_factory, fixture_site)
     try:
         before = _file(shell, "ui")
-        page = ui_contexts(shell).pages[0]
+        page = ui_times.context(shell).pages[0]
         view = _settings(page, "settings/ui")
         access = _row(view, "gateway.enabled")
         expect(access.locator("[data-line=word]")).to_have_text("on")
@@ -1453,10 +1493,10 @@ def _hold_rows(shell, rows) -> None:
 
 
 def test_a_modules_table_is_one_open_block_after_more_and_saves_its_rows(
-        ui_shells, ui_contexts, tabled_site):
+        ui_shells, ui_contexts, ui_times, tabled_site):
     shell = ui_shells(site=[tabled_site])
     _hold_rows(shell, {"mode": "wild", "stray": 3})
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     view = _settings(page)
     # After More, closed, and never behind it.
     block = view.locator("[data-part=more] ~ [data-part=table]")
@@ -1487,17 +1527,17 @@ def test_a_modules_table_is_one_open_block_after_more_and_saves_its_rows(
     expect(_held(view, "defaults.mode")).to_have_count(0)
     radios.and_(page.locator("[value=fast]")).click()
     stray.get_by_role("button", name="Reset").click()
-    _save(view, "^Saved")
+    _save(ui_times, view, "^Saved")
     assert json.loads(_rows_file(shell).read_text()) == {"mode": "fast"}
     expect(_row(view, "defaults.stray")).to_have_count(0)
     expect(mode.locator("[data-line=warning]")).to_have_count(0)
 
 
 def test_one_file_that_cant_be_read_never_locks_the_other_files_keys(
-        ui_shells, ui_contexts, tabled_site):
+        ui_shells, ui_contexts, ui_times, tabled_site):
     shell = ui_shells(site=[tabled_site])
     _hold_rows(shell, "broken")
-    page = ui_contexts(shell).pages[0]
+    page = ui_times.context(shell).pages[0]
     view = _settings(page)
     # The table's block says why and draws no row; the module's own keys still save.
     block = view.locator("[data-part=table]")
@@ -1506,7 +1546,7 @@ def test_one_file_that_cant_be_read_never_locks_the_other_files_keys(
     expect(block.locator("[data-line=table-fix]")).to_contain_text("correct the file")
     expect(block.locator(".set")).to_have_count(0)
     view.locator("input[data-control=limit]").fill("12")
-    _save(view, "^Saved")
+    _save(ui_times, view, "^Saved")
     assert _file(shell)["limit"] == 12
     # The module's own file broken: its keys go, the table's rows stay editable and save.
     _hold_rows(shell, {})
@@ -1519,7 +1559,7 @@ def test_one_file_that_cant_be_read_never_locks_the_other_files_keys(
     count = view.locator("input[data-control='defaults.count']")
     expect(count).to_be_editable()
     count.fill("4")
-    _save(view, "^Saved")
+    _save(ui_times, view, "^Saved")
     assert json.loads(_rows_file(shell).read_text()) == {"count": 4}
 
 
@@ -1860,6 +1900,13 @@ OFFLINE_KEEPS = """async ([zone, clock]) => {
   return false;
 }"""
 
+SEED_ANSWERED = """async () => {
+  const at = Date.now();
+  const cache = await caches.open("moxi-gateway");
+  await cache.put("/offline/answered", new Response(String(at)));
+  return at;
+}"""
+
 
 @pytest.mark.timeout(180, method="thread")
 def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_and_offline(
@@ -1888,15 +1935,21 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
         expect(view.locator("[data-part=pane][data-module=moxi] [data-part=foot]")).to_be_visible()
         view.locator("input[data-control='time.zone']").fill(ui_times.zone)
         view.locator(f"[data-control='time.clock'] [role=radio][value='{ui_times.clock}']").click()
-        _save(view, "^Saved")
+        _save_line(view).get_by_role("button", name="Save", exact=True).click()
         expect(html).to_have_attribute("data-time-zone", ui_times.zone)
         expect(html).to_have_attribute("data-clock", ui_times.clock)
         assert _file(shell, "moxi")["time"] == {"zone": ui_times.zone, "clock": ui_times.clock}
-        # The panel, placed again in the same document, draws its time in the new form.
+        # The Save line that saved them says its time in the new form, as does all of
+        # Settings; the panel held out of view keeps its old drawing until it is placed.
+        expect(_save_line(view).locator("[data-line=save]")).to_have_text(
+            re.compile(rf"^Saved {_clock(ui_times)} · "))
+        _check_times(ui_times, view)
+        # The panel, placed again in the same document, draws its time in the new form,
+        # and then the whole document holds no time in another.
         _list(view).and_(page.locator("[data-list=fixture]")).click()
         view.locator("[data-part=foot]").get_by_role("link", name="Fixture").click()
         expect(panel.get_by_test_id("made")).to_have_text(MADE[ui_times.zone, ui_times.clock])
-        ui_times.check(panel)
+        _check_times(ui_times, page)
         assert page.evaluate("() => window.kept") is True
         # A document served from now on carries them.
         page.reload()
@@ -1915,14 +1968,18 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
         phone.goto("/m/fixture/")
         phone_panel = phone.locator("#moxi-panel > moxi-fixture-page")
         expect(phone_panel.get_by_test_id("made")).to_have_text(MADE[ui_times.zone, ui_times.clock])
-        ui_times.check(phone_panel)
+        ui_times.check(phone)
         # The worker keeps them from a document it passes on, for the offline page.
         assert phone.evaluate(CONTROLLED) == ORIGIN + "/sw.js"
         phone.goto("/m/ui/")
         assert phone.evaluate(OFFLINE_KEEPS, [ui_times.zone, ui_times.clock]) is True
         shell.stop()
+        answered = phone.evaluate(SEED_ANSWERED)
         phone.goto("/m/ui/")
-        expect(phone.locator("main#moxi-offline")).to_contain_text(DOWN)
+        offline = phone.locator("main#moxi-offline")
+        expect(offline).to_contain_text(DOWN)
+        expect(offline).to_contain_text(f"Moxi last answered at {_shown_clock(ui_times, answered / 1000)}.")
+        ui_times.check(phone)
         expect(root).to_have_attribute("data-time-zone", ui_times.zone)
         expect(root).to_have_attribute("data-clock", ui_times.clock)
     finally:

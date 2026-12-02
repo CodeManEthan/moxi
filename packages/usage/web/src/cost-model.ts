@@ -3,7 +3,7 @@
 // days; a sum that is not whole reads `at least`, and one nothing in which could be
 // priced reads `no price`, never a zero.
 
-import { addDays, dateWord, daysFrom, isDay, LOCAL, whenWord } from "./days.ts";
+import { addDays, dateWord, daysFrom, isDay, whenWord } from "./days.ts";
 import type { Clock } from "./days.ts";
 import type { DayRow, Report } from "./feed.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
@@ -140,7 +140,7 @@ export const CAPTION = "Estimated from a local price table. Not billing data.";
 export const PRICES_LINK = "Prices";
 
 /** `sessions read 19:10`: the index's last pass; null when it has never run. */
-export function sessionsRead(lastPass: number | null, today: string | null, clock: Clock = LOCAL): string | null {
+export function sessionsRead(lastPass: number | null, today: string | null, clock: Clock ): string | null {
   return lastPass === null ? null : `sessions read ${whenWord(lastPass, today, clock)}`;
 }
 
@@ -174,20 +174,12 @@ export function rangeBy(range: Range, today: string): "day" | "month" {
 }
 
 /** The Range button's words: `last 30 days`, `today`, `all time`, `Oct 10 to Nov 1`.
- * A day of one's own range in another year than `today`'s carries its year, `Dec 28
- * 2025 to Jan 5`, `Feb 3 to Feb 5 2025`, since the date alone would read as this year's. */
-export function rangeLabel(range: Range, today: string | null = null): string {
+ * A day in another year is its ISO date, `2025-12-28 to Jan 5`. */
+export function rangeLabel(range: Range, today: string | null = null, clock: Clock): string {
   if (range.kind === "all") return "all time";
   if (range.kind !== "custom") return range.kind === "today" ? "today" : PRESET_LABELS[range.kind].toLowerCase();
-  const year = (day: string): string | null =>
-    (isDay(day) && isDay(today) && day.slice(0, 4) !== today.slice(0, 4) ? day.slice(0, 4) : null);
-  const word = (day: string, said: boolean): string => {
-    const own = year(day);
-    return own === null || !said ? dateWord(day) : `${dateWord(day)} ${own}`;
-  };
-  if (range.since === range.until) return word(range.since, true);
-  // Two days of one year say it once, after the second.
-  return `${word(range.since, year(range.since) !== year(range.until))} to ${word(range.until, true)}`;
+  if (range.since === range.until) return dateWord(range.since, clock);
+  return `${dateWord(range.since, clock)} to ${dateWord(range.until, clock)}`;
 }
 
 /** One row of the Range menu. */
