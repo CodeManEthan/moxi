@@ -125,8 +125,8 @@ named in a comment never is. Inside a block:
    brace list, and the import statements keep their order.
 
 To add to a marked list, write your entry as new lines at its sorted place and change no
-line already there. Add to an unmarked list as it is written. Two changes then meet only when their entries sort into the same
-gap.
+line already there. Two changes to a marked list then meet only when their entries sort
+into the same gap. Add to an unmarked list as it is written.
 
 A package with marked lists carries `tests/test_keep_sorted.py`, which asserts
 `moxi_dev.keep_sorted.check` of the package finds nothing. The check also refuses a
