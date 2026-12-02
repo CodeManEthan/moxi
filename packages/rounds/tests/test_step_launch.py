@@ -212,8 +212,7 @@ def test_step_launch_for_stage_steps_reuses_next_reads_tier_and_work_mapping(
     vb_report.write_text(
         f'# Report\n\n```toml rounds\nkind = "build"\nstage = "B1"\nhead = "{tip}"\n'
         'pass = "full"\nverdict = "fold-first"\nmodel = "claude-second"\n'
-        'by = "checker"\n[[finding]]\nid = "L1"\nseverity = "major"\n'
-        'state = "open"\ntext = "needs work"\n```\n', encoding="utf-8")
+        'by = "checker"\n```\n', encoding="utf-8")
     verdicts.record(ROUND, vb_report, by="checker")
 
     recheck_vb = api.step_launch(ROUND, "verify-build", "B1")
@@ -254,8 +253,7 @@ def test_step_launch_for_round_own_steps_uses_round_dir_and_tracks_design_rechec
     report.write_text(
         '# Report\n\n```toml rounds\nkind = "design"\ndesign = 1\npass = "full"\n'
         'verdict = "fold-first"\nmodel = "claude-second"\nby = "checker"\n'
-        '[[finding]]\nid = "L1"\nseverity = "major"\nstate = "open"\n'
-        'text = "fix it"\n```\n', encoding="utf-8")
+        '```\n', encoding="utf-8")
     verdicts.record(ROUND, report, by="checker")
     (round_dir / "design.md").write_text(
         '# Design v2\n\n```toml rounds\n[[stage]]\nid = "B1"\nrepo = "proj-a"\n'

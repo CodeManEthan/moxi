@@ -344,6 +344,9 @@ def history_of(event: dict, *, here: bool = False) -> str | None:
             of = f"{prefix}: worker {event['worker']}"
         else:
             of = f"{prefix}: none"
+    if event.get("type") == "step.claimed":
+        launch = f", launch {event['launch']}" if event.get("launch") else ""
+        of = f"{event.get('step')} as {event.get('role')}{launch}"
     if event.get("type") == "verdict.recorded" and event.get("design") is not None:
         of = f"{event.get('verdict')} for v{event.get('design')}"
     if event.get("type") == "verdict.recorded" and event.get("stage") is not None:
@@ -780,11 +783,20 @@ def worker_lines(one: dict) -> list[str]:
         start = one["started_in"]
         lines.append(f"started in: {agent_words(start)}, at {start['at']}")
     for worker in one.get("workers") or ():
-        line = f"worker {worker['role']}: {agent_words(worker)}, claimed at {worker['at']}"
+        launch = f", launch {worker['launch']}" if worker.get("launch") else ""
+        line = (f"worker {worker['role']}: {agent_words(worker)}, claimed at "
+                f"{worker['at']}{launch}")
         if worker["ended"] is not None:
             line += f"; ended: {worker['ended']['why']} at {worker['ended']['at']}"
         lines.append(line)
     return lines
+
+
+def step_claim_line(one: Mapping) -> str:
+    """One round-step claim in words."""
+    launch = f", launch {one['launch']}" if one.get("launch") else ""
+    return (f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at "
+            f"{one['at']}{launch}")
 
 
 def drop_lines(one: dict) -> list[str]:
@@ -956,6 +968,7 @@ def _head(found: Shown) -> dict:
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "skips": _skips(state), "stages": _stages(state),
             "step_workers": [one.data() for one in step_workers.of_round(state)],
+            "step_claims": workers.step_claims(state.history),
             "versions": _versions(state), "standing": str(versions.standing(state)),
             "trace": tracing.shown(state, found.register),
             "threads": _threads(state),
@@ -1207,6 +1220,8 @@ def as_text(found: Shown) -> str:
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
     lines += [f"step worker {step_worker_line(one)}"
               for one in shown_as["step_workers"]]
+    lines += [f"step claim {step_claim_line(one)}"
+              for one in shown_as["step_claims"]]
     if shown_as["parent"] is not None:
         lines.append(f"parent: {shown_as['parent']}")
     if shown_as["inherits"]:
@@ -1232,7 +1247,7 @@ def as_text(found: Shown) -> str:
 
 
 __all__ = ["ci_line", "Shown", "Section", "SECTIONS", "show", "data", "as_json", "as_text",
-           "ended_line", "lead_line", "agent_words", "worker_lines", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
+           "ended_line", "lead_line", "agent_words", "worker_lines", "step_claim_line", "skip_line", "marks_line", "stage_line", "build_line", "queued_line", "step_worker_line", "build_verdict_line",
            "finding_line", "drift_line", "step_lines", "version_lines", "thread_line",
            "verdict_lines", "history_of", "repair_of", "repair_line", "check_run",
            "ci_read", "build_verdict", "command_steps", "finish_actions_of", "kept_of",

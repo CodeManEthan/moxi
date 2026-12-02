@@ -204,7 +204,9 @@ def _flow(shown_as: dict) -> list[str]:
                                      shown_as["threads"], shown_as["trace"]),
                *(f"stage {showing.stage_line(one)}" for one in shown_as["stages"]),
                *(f"step worker {showing.step_worker_line(one)}"
-                 for one in shown_as.get("step_workers", ()))]
+                 for one in shown_as.get("step_workers", ())),
+               *(f"step claim {showing.step_claim_line(one)}"
+                 for one in shown_as.get("step_claims", ()))]
     if planned:
         lines.append("")
     for line in planned:

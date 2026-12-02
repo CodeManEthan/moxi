@@ -13,10 +13,11 @@ from moxi_rounds import module, paths, sweeping
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
-    found = modules.load("rounds", interface=1)
-    assert found.state == modules.PRESENT, found.reason
-    assert found.api is moxi_rounds.api
-    assert modules.load("rounds", interface=2).state != modules.PRESENT
+    for iface in (1, 2):
+        found = modules.load("rounds", interface=iface)
+        assert found.state == modules.PRESENT, found.reason
+        assert found.api is moxi_rounds.api
+    assert modules.load("rounds", interface=3).state != modules.PRESENT
 
 
 def test_the_announcement_names_the_command_the_settings_and_their_check():
@@ -29,11 +30,12 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
 
 def test_the_optional_modules_are_ui_notes_turns_comms_repo_and_the_connectors_three():
     found = modules.load("rounds")
-    assert sorted(dict(found.optional)) == ["comms", "connector", "notes", "repo",
-                                            "secrets", "sessions", "turns", "ui"]
+    assert sorted(dict(found.optional)) == ["comms", "connector", "launcher", "notes",
+                                            "repo", "secrets", "sessions", "turns", "ui"]
     assert dict(found.optional)["ui"] == (
         "The rounds page in the browser UI shell: every open round as a line of its "
         "steps.")
+    assert "request-id stamp" in dict(found.optional)["launcher"]
     assert dict(found.optional)["notes"] == (
         "Gives the default notes folder of a project that names none, for a relative "
         "rounds folder.")

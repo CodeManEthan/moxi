@@ -36,6 +36,9 @@ OPTIONAL = {
                 "session's own records, and cuts local paths before the startup section "
                 "shows them. Without it a build records the session only and the "
                 "startup section is off.",
+    "launcher": "Gives claims the name of the launcher's request-id stamp so each claim "
+                "records the launch that started its session. Without it claims record "
+                "no launch id.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.

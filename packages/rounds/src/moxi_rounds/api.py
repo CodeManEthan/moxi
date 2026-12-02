@@ -86,7 +86,7 @@ def rounds(project: str | None = None, status: str = _OPEN) -> dict:
 def round_data(name: str) -> dict:
     """The round `name`, `<project>/<slug>`: its head (`name`, `project`, `slug`,
     `folder`, `notice`, `status`, `ended`, `description`, `lead`, `parent`,
-    `inherits`, `flow`, `steps`, `step`, `close`, `skips`, `stages`, `step_workers`, `versions`,
+    `inherits`, `flow`, `steps`, `step`, `close`, `skips`, `stages`, `step_workers`, `step_claims`, `versions`,
     `standing`, `trace`, `threads`, `register_unreadable`) and its records (`builds`, `waits`, `decisions`,
     `questions`, `rulings`, `verdicts`, `history`). `close` is None for a round that has ended;
     for an open one it is `{"waits"}`, what its close waits for, a line each. The

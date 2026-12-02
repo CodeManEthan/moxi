@@ -819,6 +819,10 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
     ({"type": "wait.marked", "id": "B1.W1"}, ("close", None)),
     ({"type": "finish.done", "stage": "B1"}, ("finish", "B1")),
     ({"type": "finish.kept", "stage": "B1"}, ("finish", "B1")),
+    ({"type": "step.claimed", "step": "verify-design"}, ("verify-design", None)),
+    ({"type": "step.worker", "step": "build", "stage": "B1"}, ("build", "B1")),
+    ({"type": "step.worker", "step": "verify-design", "stage": None},
+     ("verify-design", None)),
     ({"type": "repair"}, (None, None)),
 ])
 def test_an_event_belongs_to_the_step_its_fields_say(event, expected):

@@ -1545,10 +1545,10 @@ def _commission(args, out) -> int:
 # -- claim -------------------------------------------------------------------------------
 
 def _declare_claim(verbs) -> None:
-    said = ("Record that you work on a build, in a role: run it first, from the build's "
-            "worktree. It records the session turns finds above the command and prints "
-            "the act's line last; with no session found it still records the claim, "
-            "and the build shows no session for it.")
+    said = ("Record yourself as working on a build (or a round's own step with --step) "
+            "in a role its flow gives: the session turns serves above this command, the "
+            "launcher request id when stamped, and the act's id printed last; with no "
+            "session found it still records the claim.")
     parser = verbs.add_parser("claim", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
                         help="the round, <project>/<slug>; left out in a build's "
@@ -1556,10 +1556,14 @@ def _declare_claim(verbs) -> None:
                              "checked out there")
     parser.add_argument("stage", metavar="STAGE", nargs="?",
                         help="the stage whose open build you work on, B<n>; given "
-                             "with ROUND")
+                             "with ROUND for a build claim, and left out with --step")
+    parser.add_argument("--step", metavar="STEP",
+                        help="a round's own step to claim (design, verify-design, "
+                             "retro, ...), with ROUND and no STAGE")
     parser.add_argument("--role", metavar="ROLE",
                         help="the role you work in, one the round's flow gives a "
-                             "stage's step from build on (default: builder)")
+                             "stage's step from build on (default: builder) or the "
+                             "round step's role with --step")
     _writes(parser)
 
 
@@ -1567,6 +1571,22 @@ def _claim(args, out) -> int:
     from . import acts, claiming
 
     name, stage = args.round, args.stage
+    if args.step is not None:
+        if name is None:
+            raise BadArgument("--step needs a round",
+                              f"{args.prog} claim ROUND --step {args.step}")
+        if stage is not None:
+            raise BadArgument("a round's own step takes no stage",
+                              f"{args.prog} claim {name} --step {args.step}"
+                              + (f" --role {args.role}" if args.role else ""))
+        claimed = claiming.claim_step(name, args.step, by=_actor(args),
+                                      role=args.role)
+        _warn_of(claimed.failed, args.prog, args.verb)
+        if not claimed.caller.has_session:
+            print(acts.no_session_line("claim", of="step"), file=out)
+        print(claimed.line, file=out, flush=True)
+        return codes.OK
+
     if name is None:
         from . import by_branch
 
