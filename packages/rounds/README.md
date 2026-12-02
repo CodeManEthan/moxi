@@ -1644,6 +1644,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
 | `check_lock.need_mib` | `0` | the free memory, in MiB, a run needs to start beside running ones; 0 sums their `memory_mib` |
+| `check_lock.stall_notice_minutes` | `120` | minutes a run may wait in the check line before its round's lead (a lander's run: the director) is told, once per wait; 10 to 1440 (see The machine's check lock) |
 | `lanes` | `{}` | other machines a check can be sent to, `[lanes.<name>]` (see Lanes) |
 
 ```toml
@@ -1929,6 +1930,18 @@ seconds per preflight line.
 Every held place counts, whatever `at_once` says now, so lowering it starts nothing
 beside a running check: setting it back to 1 is the way back, and nothing running is
 stopped.
+
+A run that has waited in the line for `check_lock.stall_notice_minutes` (120 by default,
+10 to 1440) tells its round's lead once per wait, through comms under the send-only name
+`rounds`: how long it has waited, how many wait ahead of it, what holds the lock's places
+(each holder's round and stage, since when, and its output's last write, or `may be
+hung` once it has written nothing for 30 minutes), and, for a wait that polls lanes, each
+lane it could not reach with the reason. A lander's `ci.local` run tells the project's
+director instead. With comms' heads-up (comms interface 6) a lead whose session is cold
+gets the heads-up name told as well. The same lines go to the run's own output, which is
+all there is without comms. A wait that ends sooner tells nothing, and none is told when
+it ends: the check's result follows. A lane that stops answering while no check waits on
+it is machines' watch's to tell, by the role its machine holds.
 
 ```toml
 [check_lock]

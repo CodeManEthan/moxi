@@ -2,6 +2,14 @@
 
 ## 0.1.6 (unreleased)
 
+- A run that waits in the machine's check line past the new
+  `check_lock.stall_notice_minutes` (120 by default, 10 to 1440) tells its round's lead
+  once, through comms' teller under `rounds`: how long it has waited, how many are ahead,
+  what runs (a holder quiet for 30 minutes reads `may be hung`) and each lane its wait
+  could not reach. A lander's `ci.local` wait tells the project's director. Against comms
+  interface 6 the alert passes a heads-up subject, so a cold lead's alert gets the
+  heads-up name told. Without comms the lines go to the run's output only.
+
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and

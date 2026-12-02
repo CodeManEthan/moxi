@@ -12,7 +12,8 @@ takes any object with the same methods, so a test gives it a stand-in.
   `local` is `none`. Its output goes to `local_log`. It holds a place of the machine's
   check lock for the run, as a check's run does (`check_line.slot`), its ticket first in
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
-  waiting lines go to `say`. The command runs with the place's tag, its first process
+  waiting lines go to `say`, and a wait calls the alert `new_alert` makes for it
+  (`check_wait.Alert`) at each poll. The command runs with the place's tag, its first process
   named in the holder record, and everything it started is ended before the place is
   let go. The `Local` it gives names the place it held (`Local.held`).
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
@@ -125,16 +126,19 @@ class QueueCi:
     """A queue project's candidate CI from its `ci` setting `found`, whose `local` output
     goes to `local_log`. Its `local` run takes the machine's check lock with `at_once`
     and `need_mib` (the `check_lock` settings), in rounds' folder of lock files as `env`
-    places it, and gives its waiting lines to `say`."""
+    places it, gives its waiting lines to `say`, and calls a new alert from `new_alert`
+    at each poll of a wait (none when it is None)."""
 
     def __init__(self, found: ci.Declared, *, local_log: Path, at_once: int = 1,
-                 need_mib: int = 0, env=None, say: Callable[[str], None] | None = None):
+                 need_mib: int = 0, env=None, say: Callable[[str], None] | None = None,
+                 new_alert: Callable[[], Callable[[Path], None]] | None = None):
         self.found = found
         self.local_log = local_log
         self.at_once = at_once
         self.need_mib = need_mib
         self.env = env
         self.say = say
+        self.new_alert = new_alert
 
     def push(self, place: Path, commit: str, ref: str) -> Said:
         return _said(["git", "push", str(self.found.remote), f"+{commit}:refs/heads/{ref}"],
@@ -156,6 +160,7 @@ class QueueCi:
         with check_line.slot(checking.lock_file(self.env), fields,
                              memory_mib=self.found.local_memory_mib, at_once=self.at_once,
                              need_mib=self.need_mib, first=True, say=self.say,
+                             on_poll=None if self.new_alert is None else self.new_alert(),
                              available=check_line.available_mib) as taken:
             check_line.update_holder(taken.path, output=str(self.local_log))
             began = time.monotonic()

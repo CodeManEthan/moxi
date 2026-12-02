@@ -87,7 +87,9 @@ while its command still runs. A run that must wait says once why, and again when
 reason changes, then where it got in; with `wait=False` (`--no-wait`) it takes a place
 only when no ticket waits and one can be taken now, and is refused at once otherwise,
 naming the holders, the number waiting and, when memory is short, the reading and the
-need, with nothing run or recorded. The record of a run names its place (`check_lock`)
+need, with nothing run or recorded. A run that waits past
+`check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
+of a run names its place (`check_lock`)
 and, for one started beside others, the reading and the need it met. A wait that a tip
 moved during is caught by step 3.
 
@@ -122,8 +124,8 @@ from pathlib import Path
 
 from moxi import proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
-               paths, places, proof_gate, report_block, write)
+from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
+               open_builds, paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -765,9 +767,16 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             looked[id(view)] = found
         return looked[id(view)]
 
+    at_once = lock_setting(settings, "at_once")
+    alert = None
+    if wait:
+        alert = check_wait.Alert(
+            lock_file(env), at_once=at_once, minutes=check_wait.minutes(settings),
+            recipient=lambda fields: check_wait.lead_name(name, settings, env),
+            say=say)
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
-                 at_once=lock_setting(settings, "at_once"),
-                 need_mib=lock_setting(settings, "need_mib"))
+                 at_once=at_once, need_mib=lock_setting(settings, "need_mib"),
+                 on_poll=alert)
 
     def act(view):
         found = look(view)
@@ -832,8 +841,9 @@ class _Held:
     gets the waiting lines, the command that runs the check `again`, the `env` the lock
     file's place is read from, the round (`name`) and `step` its ticket and holder
     record name, how many runs may hold it `at_once` and the free memory a run beside
-    others needs (`need_mib`, 0 for the sum), and the free-memory reader (`available`,
-    `check_line.available_mib` when None)."""
+    others needs (`need_mib`, 0 for the sum), the free-memory reader (`available`,
+    `check_line.available_mib` when None), and the waiting run's alert (`on_poll`, a
+    `check_wait.Alert`), called at each poll of a wait, None for none."""
 
     wait: bool = True
     say: object = None
@@ -844,6 +854,7 @@ class _Held:
     at_once: int = 1
     need_mib: int = 0
     available: object = None
+    on_poll: object = None
 
 
 @contextmanager
@@ -870,6 +881,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     try:
         with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
                              need_mib=held.need_mib, wait=held.wait, say=held.say,
+                             on_poll=held.on_poll,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
@@ -1017,8 +1029,16 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     next_try = {lane: 0.0 for lane in found.lanes}
     reconnect = {lane: 0.0 for lane in found.lanes}
     last_reason: dict[str, str] = {}
+    unreached: dict[str, str] = {}
     last_progress = time.monotonic()
     previous_state: tuple | None = None
+
+    def lane_failed(lane: str, exc: Exception) -> None:
+        if isinstance(exc, sending.Unreachable):
+            unreached[lane] = exc.reason
+        if last_reason.get(lane) != exc.reason:
+            say(f"{exc.reason}; still trying this machine")
+            last_reason[lane] = exc.reason
 
     def close_all(except_lane: str | None = None) -> None:
         for lane, poll in tuple(polls.items()):
@@ -1050,9 +1070,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         polls[lane] = sending.PollSession(lane, machine, request, say=say)
                     except sending.LaneError as exc:
                         reconnect[lane] = now + LANE_RECONNECT_S
-                        if last_reason.get(lane) != exc.reason:
-                            say(f"{exc.reason}; still trying this machine")
-                            last_reason[lane] = exc.reason
+                        lane_failed(lane, exc)
                         continue
                 poll = polls.get(lane)
                 if poll is not None and now >= next_try[lane] and poll.answer_by is None:
@@ -1062,9 +1080,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     except sending.LaneError as exc:
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
-                        if last_reason.get(lane) != exc.reason:
-                            say(f"{exc.reason}; still trying this machine")
-                            last_reason[lane] = exc.reason
+                        lane_failed(lane, exc)
             tick = time.monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
             for lane, poll in tuple(polls.items()):
@@ -1074,13 +1090,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     polls.pop(lane, None)
                     poll.close()
                     reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
-                    if last_reason.get(lane) != exc.reason:
-                        say(f"{exc.reason}; still trying this machine")
-                        last_reason[lane] = exc.reason
+                    lane_failed(lane, exc)
                     continue
                 if answer is None:
                     continue
                 kind, value = answer
+                unreached.pop(lane, None)
                 if kind == "busy":
                     reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
                     if last_reason.get(lane) != reason:
@@ -1106,6 +1121,9 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         f"check line stalled for {check_line.STALL_S:g} s while waiting "
                         "for this machine or an eligible lane",
                         f"run the check again: {held.again}")])
+                if held.on_poll is not None:
+                    held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
+                                          if lane in unreached})
                 remaining = tick - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)

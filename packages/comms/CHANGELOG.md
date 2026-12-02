@@ -2,6 +2,14 @@
 
 ## 0.3.2 (unreleased)
 
+- A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
+  interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
+  for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,
+  naming the recipient, the module and the subject and never the alert's text. It goes
+  once per alert and recipient, under the alert's key plus `heads-up`, is tried again
+  as any teller key, and is not sent to the recipient itself or to a name the alert
+  reached. `retry_told` sends the heads-up of a send it posts.
+
 - Every time comms shows follows the core's time zone and clock settings: the CLI's
   history and wrapper rows, the held and frame lines, the lowering and listener
   notices, mail status and the teller's words, and the page's times, which now go

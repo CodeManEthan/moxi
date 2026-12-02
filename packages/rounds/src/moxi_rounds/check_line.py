@@ -995,6 +995,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          at_once: int = 1, need_mib: int = 0, wait: bool = True, first: bool = False,
          stall_s: float = STALL_S,
          say: Callable[[str], None] | None = None,
+         on_poll: Callable[[Path], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
     the block, taken in the line's order (`first` for a lander), by the rules above.
@@ -1003,7 +1004,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     step and repo); `memory_mib` is what the run holds at most, None when it declares
     none. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
-    and again only when its reason changes. `available` reads the free memory, in MiB.
+    and again only when its reason changes. `on_poll` gets the run's ticket at each poll
+    of a wait, with no lock held. `available` reads the free memory, in MiB.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
     Progress restarts that clock, so a moving line has no total wait limit.
@@ -1026,7 +1028,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, at_once, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          stall_s=stall_s, options=options)
+                          stall_s=stall_s, options=options, on_poll=on_poll)
         try:
             yield taken
         finally:
@@ -1042,7 +1044,8 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
-          stall_s: float, options: dict) -> Taken:
+          stall_s: float, options: dict,
+          on_poll: Callable[[Path], None] | None = None) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
     or added), any lock place's holder (its pid or its since), or any run's start or end
@@ -1092,6 +1095,8 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
                                              stall_s), timed_out=True)
+            if on_poll is not None:
+                on_poll(ticket)
             time.sleep(LINE_POLL_S)
     finally:
         if taken is None:
@@ -1099,6 +1104,22 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     if said is not None:
         say(_got_words(taken, time.monotonic() - started))
     return taken
+
+
+def quiet(record: Mapping, now_s: float) -> bool:
+    """Whether a holder record's run has written no output for `QUIET_S` at `now_s`: an
+    output that is empty or not there counts from when its place was taken (`since`)."""
+    try:
+        seen = os.stat(record["output"])
+    except (KeyError, TypeError, OSError):
+        seen = None
+    if seen is not None and seen.st_size > 0:
+        last_s = seen.st_mtime
+    else:
+        last_s = seconds(record.get("since"))
+        if last_s is None:
+            return False
+    return now_s - last_s >= QUIET_S
 
 
 def seconds(since: object) -> int | None:
@@ -1137,4 +1158,5 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
            "place_away", "restore", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",
+           "quiet",
            "seconds", "age", "held_by"]
