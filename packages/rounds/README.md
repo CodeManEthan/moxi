@@ -1931,6 +1931,15 @@ Every held place counts, whatever `at_once` says now, so lowering it starts noth
 beside a running check: setting it back to 1 is the way back, and nothing running is
 stopped.
 
+A waiting run reads `check_lock.at_once`, `need_mib` and `reserve_growth` again at every
+poll, here and on a lane's machine, so lowering `need_mib` or raising `at_once` reaches
+runs already waiting, with no restart; its waiting line is said again when the figures
+in it change. rounds loads the file again only when it has changed. While the file
+can't be read (TOML that doesn't parse, or a value rounds refuses) a waiter keeps the
+figures it read last and says so once, and once again when the file reads; a run that
+starts while it can't be read is refused, as before. A run's own `memory_mib` is read
+when it starts.
+
 ```toml
 [check_lock]
 at_once = 2

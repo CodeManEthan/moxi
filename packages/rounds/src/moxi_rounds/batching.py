@@ -324,8 +324,7 @@ class _Pass:
         if self.ci is None and found is not None:
             self.ci = queue_ci.QueueCi(
                 found, local_log=queue_file.queue_dir(repo, env) / "local.log",
-                at_once=checking.lock_setting(settings, "at_once"),
-                need_mib=checking.lock_setting(settings, "need_mib"), env=env,
+                limits=checking.LockLimits(settings), env=env,
                 say=lambda line: say(f"lander of {repo}: {line}"))
         self.declared = found
         self.ref_template = None if found is None else found.ref

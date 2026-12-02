@@ -89,7 +89,11 @@ only when no ticket waits and one can be taken now, and is refused at once other
 naming the holders, the number waiting and, when memory is short, the reading and the
 need, with nothing run or recorded. The record of a run names its place (`check_lock`)
 and, for one started beside others, the reading and the need it met. A wait that a tip
-moved during is caught by step 3.
+moved during is caught by step 3. A waiting run reads `check_lock.at_once`, `need_mib`
+and `reserve_growth` again at every poll (`LockLimits`, which loads rounds' settings
+only when the file has changed), so an edit reaches runs already waiting; while the
+file can't be read, it keeps the figures read last and says so once. A run's own
+`memory_mib` is read once, when it starts.
 
 **Lanes.** A project may send its check to lanes, other machines its
 `[projects.<key>.lanes.<name>]` tables name (`sending`). Only a run of the repo's check
@@ -830,8 +834,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         return looked[id(view)]
 
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
-                 at_once=lock_setting(settings, "at_once"),
-                 need_mib=lock_setting(settings, "need_mib"))
+                 limits=LockLimits(settings))
 
     def act(view):
         found = look(view)
@@ -890,14 +893,19 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
+def _one_at_a_time() -> check_line.Limits:
+    """The check lock's default figures: one run at a time."""
+    return check_line.Limits(at_once=1, need_mib=0)
+
+
 @dataclass(frozen=True)
 class _Held:
     """How a run takes the machine's check lock: whether it `wait`s, the `say` that
     gets the waiting lines, the command that runs the check `again`, the `env` the lock
     file's place is read from, the round (`name`) and `step` its ticket and holder
-    record name, how many runs may hold it `at_once` and the free memory a run beside
-    others needs (`need_mib`, 0 for the sum), and the free-memory reader (`available`,
-    `check_line.available_mib` when None)."""
+    record name, the reader of the check lock's figures, called at every poll
+    (`limits`, a `LockLimits`; one run at a time when not given), and the free-memory
+    reader (`available`, `check_line.available_mib` when None)."""
 
     wait: bool = True
     say: object = None
@@ -905,8 +913,7 @@ class _Held:
     env: object = None
     name: str = ""
     step: str = ""
-    at_once: int = 1
-    need_mib: int = 0
+    limits: Callable[[], check_line.Limits] = _one_at_a_time
     available: object = None
 
 
@@ -926,14 +933,14 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
               "stage": None if build is None else build.stage, "step": held.step,
               "repo": None if build is None else build.repo}
     if now:
-        with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
-                             need_mib=held.need_mib, wait=False, say=held.say,
+        with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
+                             wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
         return
     try:
-        with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
-                             need_mib=held.need_mib, wait=held.wait, say=held.say,
+        with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
+                             wait=held.wait, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
@@ -1003,19 +1010,21 @@ def _coordinated_fields(found: _Look, held: _Held) -> dict:
 
 
 def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
-                       ticket: Path, output: Path | None,
+                       ticket: Path, output: Path | None, limits: check_line.Limits,
                        close: Callable[[], None],
-                       on_wait: Callable[[str, str], None],
+                       on_wait: Callable[[tuple, str], None],
                        on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
-    """Run locally when the coordinated ticket is first and a place is free now."""
+    """Run locally when the coordinated ticket is first and a place is free now, by the
+    check lock's figures `limits`. A wait gives `on_wait` its reason with those figures,
+    and its words."""
     try:
         taken = keep.enter_context(check_line.coordinated_place(
             lock_file(held.env), ticket, _coordinated_fields(found, held),
-            memory_mib=found.memory_mib, at_once=held.at_once,
-            need_mib=held.need_mib,
+            memory_mib=found.memory_mib, limits=lambda: limits,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
-        on_wait(exc.reason or exc.words, exc.words)
+        on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
+                 limits.reserve_growth), exc.words)
         return None
     close()
     on_taken(taken)
@@ -1053,9 +1062,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     output: Path | None = None
     why = list(initial_why)
     wait_started = time.monotonic()
-    local_reason: list[str | None] = [None]
+    local_reason: list[tuple | None] = [None]
+    figures = check_line.FiguresSaid()
 
-    def on_local_wait(reason: str, words: str) -> None:
+    def on_local_wait(reason: tuple, words: str) -> None:
         if one_cycle:
             return
         if local_reason[0] != reason:
@@ -1093,8 +1103,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     try:
         while True:
+            limits = held.limits()
+            for line in figures.note(limits):
+                say(line)
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, close=close_all,
+                                        output=output, limits=limits, close=close_all,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
@@ -1156,7 +1169,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             if placed is None:
                 active = frozenset(one.n for one in check_line.tickets(lock_path)
                                    if not one.dead)
-                state = (check_line._shared_state(lock_path, active, held.at_once),
+                state = (check_line._shared_state(lock_path, active, limits.at_once),
                          tuple(sorted((lane, owner["wait"], owner["turn"])
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
@@ -1176,7 +1189,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 continue
             lane, poll = placed
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, close=close_all,
+                                        output=output, limits=limits, close=close_all,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
@@ -1214,7 +1227,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
 def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                       settings, ticket: Path, output: Path | None, why: list[str],
-                      say, on_wait: Callable[[str, str], None],
+                      say, on_wait: Callable[[tuple, str], None],
                       on_taken: Callable[[check_line.Taken], None]) -> tuple:
     """One local-first, sequential no-wait cycle."""
     from . import sending
@@ -1222,7 +1235,8 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     lock_path = lock_file(held.env)
     for lane in found.lanes:
         local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                    output=output, close=lambda: None, on_wait=on_wait,
+                                    output=output, limits=held.limits(),
+                                    close=lambda: None, on_wait=on_wait,
                                     on_taken=on_taken)
         if local is not None:
             return local
@@ -1249,6 +1263,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if answer is None:
                     local = _local_coordinated(found, fix, held=held, keep=keep,
                                                 ticket=ticket, output=output,
+                                                limits=held.limits(),
                                                 close=poll.close, on_wait=on_wait,
                                                 on_taken=on_taken)
                     if local is not None:
@@ -1260,6 +1275,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     break
                 local = _local_coordinated(found, fix, held=held, keep=keep,
                                             ticket=ticket, output=output,
+                                            limits=held.limits(),
                                             close=poll.close, on_wait=on_wait,
                                             on_taken=on_taken)
                 if local is not None:

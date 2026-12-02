@@ -44,6 +44,13 @@ held the run takes the first at once and reads no memory. With some held, fewer 
 lowest free place from 1 to `at_once`. Every held place counts, whatever `at_once` says
 now, so lowering it starts nothing beside a running check. A lock file is never removed.
 
+A waiter whose caller gives a reader of the figures (`limits`, giving a `Limits`) calls
+it at every poll, and decides by what it gives then: a lowered `need_mib` or a raised
+`at_once` reaches a run already waiting. Its waiting line is said again when the figures
+in it change. While the reader names a problem (the settings can't be read) the waiter
+keeps the last good figures, says so once, and says once when they read again
+(`FiguresSaid`); neither line touches its stall clock.
+
 The run that holds a place writes its holder record (`write_holder`): the ticket's
 fields less `since`, `check_lock` (which place), its `memory_mib` when declared, the
 run's `run_tag`, then `since`, the time it took the place; it adds `output` (the run's
@@ -835,14 +842,14 @@ def _look(lock_path: Path, stack: ExitStack, *, at_once: int) -> tuple[list[Held
     return held, free
 
 
-def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, at_once: int,
-         need_mib: int, available: Callable[[], int]) -> Decision:
-    """Under the line's lock: read the places and decide; the place decided on is left
-    held in `stack`, every other free one let go."""
+def _try(lock_path: Path, stack: ExitStack, *, own_mib: int | None, limits: Limits,
+         available: Callable[[], int]) -> Decision:
+    """Under the line's lock: read the places and decide by the figures `limits`; the
+    place decided on is left held in `stack`, every other free one let go."""
     with ExitStack() as tried:
-        held, free = _look(lock_path, tried, at_once=at_once)
-        decision = decide(own_mib, held, sorted(free), at_once=at_once, need_mib=need_mib,
-                          available=available)
+        held, free = _look(lock_path, tried, at_once=limits.at_once)
+        decision = decide(own_mib, held, sorted(free), at_once=limits.at_once,
+                          need_mib=limits.need_mib, available=available)
         if decision.k is not None:
             stack.enter_context(free.pop(decision.k).pop_all())
     return decision
@@ -908,6 +915,34 @@ def _why_words(decision: Decision, *, at_once: int, own_mib: int | None = None) 
     return f"{place}, but this check declares no memory_mib, so it runs only alone"
 
 
+def _figures_words(limits: Limits) -> str:
+    """The check lock's figures in words: how many at once, and the need."""
+    need = (f"{gib(limits.need_mib)} needed" if limits.need_mib > 0
+            else "the runs' memory_mib summed")
+    return f"{limits.at_once} at once, {need}"
+
+
+class FiguresSaid:
+    """What a waiter has said of the settings it reads at each poll: `note(limits)`
+    gives the lines to say now. Once when the settings stop reading (`limits.problem`
+    set), again when the problem changes, and once when they read again."""
+
+    def __init__(self):
+        self._problem: str | None = None
+
+    def note(self, limits: Limits) -> list[str]:
+        if limits.problem is not None:
+            if limits.problem == self._problem:
+                return []
+            self._problem = limits.problem
+            return [f"rounds' settings can't be read now ({limits.problem}); waiting with "
+                    f"the check lock's figures read last: {_figures_words(limits)}"]
+        if self._problem is None:
+            return []
+        self._problem = None
+        return [f"rounds' settings read again: {_figures_words(limits)}"]
+
+
 def _orphan_words(one: Held) -> str:
     record = one.record or {}
     return (f"check lock {one.k}'s holder (pid {record.get('pid')}) is gone but its run "
@@ -969,12 +1004,17 @@ def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -
 @contextmanager
 def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
                       memory_mib: int | None = None, at_once: int = 1,
-                      need_mib: int = 0,
+                      need_mib: int = 0, reserve_growth: bool = False,
+                      limits: Callable[[], Limits] | None = None,
                       available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Take a local place for the active coordinated ticket `own`, only when it is
     first and a place is free now. The ticket and its lane ownership end in the same
-    line-lock hold. Raise `NotFree` without changing either when it cannot run now."""
+    line-lock hold. Raise `NotFree` without changing either when it cannot run now.
+    `limits`, when given, is called once and its figures stand for `at_once`, `need_mib`
+    and `reserve_growth`."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    now = (limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth)))()
+    at_once = now.at_once
     tag = new_tag()
     record = {**fields,
               **({} if memory_mib is None else {"memory_mib": memory_mib}),
@@ -984,8 +1024,7 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
             ahead = _remove_dead(lock_path, own=own)
             ticket = next((one for one in tickets(lock_path) if one.path == own), None)
             decision = None if ahead or ticket is None else _try(
-                lock_path, stack, own_mib=memory_mib, at_once=at_once,
-                need_mib=need_mib, available=available)
+                lock_path, stack, own_mib=memory_mib, limits=now, available=available)
             if decision is None or decision.k is None:
                 reason = "held" if decision is None else decision.reason
                 words = (_held_words(lock_path, at_once, len(ahead))
@@ -1006,8 +1045,9 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
 
 @contextmanager
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
-         at_once: int = 1, need_mib: int = 0, wait: bool = True, first: bool = False,
-         stall_s: float = STALL_S,
+         at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
+         limits: Callable[[], Limits] | None = None, wait: bool = True,
+         first: bool = False, stall_s: float = STALL_S,
          say: Callable[[str], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
@@ -1017,7 +1057,10 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     step and repo); `memory_mib` is what the run holds at most, None when it declares
     none. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
-    and again only when its reason changes. `available` reads the free memory, in MiB.
+    and again only when its reason or the figures in it change. `available` reads the
+    free memory, in MiB. `limits`, when given, is called at every poll of the wait (once
+    without `wait`) and its figures stand for `at_once`, `need_mib` and `reserve_growth`
+    at that poll; while its `problem` is set the waiter says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
     Progress restarts that clock, so a moving line has no total wait limit.
@@ -1028,19 +1071,21 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     tag = new_tag()
     record = {**{key: value for key, value in fields.items() if key != "first"},
               **({} if memory_mib is None else {"memory_mib": memory_mib}), "run_tag": tag}
-    options = dict(own_mib=memory_mib, at_once=at_once, need_mib=need_mib,
-                   available=available)
+    limits = limits or (lambda: Limits(at_once, need_mib, reserve_growth=reserve_growth))
     with ExitStack() as stack:
         if not wait:
+            now = limits()
             with changing(lock_path):
                 ahead = _remove_dead(lock_path)
-                decision = None if ahead else _try(lock_path, stack, **options)
+                decision = None if ahead else _try(lock_path, stack, own_mib=memory_mib,
+                                                   limits=now, available=available)
                 if decision is None or decision.k is None:
-                    raise NotFree(_refusal(lock_path, decision, len(ahead), at_once))
-                taken = _hold(lock_path, decision, record, at_once, tag)
+                    raise NotFree(_refusal(lock_path, decision, len(ahead), now.at_once))
+                taken = _hold(lock_path, decision, record, now.at_once, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          stall_s=stall_s, options=options)
+                          stall_s=stall_s, own_mib=memory_mib, limits=limits,
+                          available=available)
         try:
             yield taken
         finally:
@@ -1056,7 +1101,8 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, at_once: int,
 
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
-          stall_s: float, options: dict) -> Taken:
+          stall_s: float, own_mib: int | None, limits: Callable[[], Limits],
+          available: Callable[[], int]) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
     or added), any lock place's holder (its pid or its since), or any run's start or end
@@ -1065,26 +1111,33 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     changed for the stall limit. Waiting behind a moving line is never refused.
 
     Take a ticket and wait until it is first and a place can be taken, then take it into
-    `stack`. The ticket is removed however the wait ends; one a killed waiter leaves is
-    removed by the next poll of another.
+    `stack`. The check lock's figures are read at every poll (`limits`); what the waiter
+    says of a settings problem is said apart from its waiting line (`FiguresSaid`), and
+    touches no stall clock. The ticket is removed however the wait ends; one a killed
+    waiter leaves is removed by the next poll of another.
     """
-    at_once = options["at_once"]
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
     started = time.monotonic()
     last_progress = started
     previous_state: tuple | None = None
-    said: str | None = None
+    said: tuple | None = None
+    figures = FiguresSaid()
     orphans: set = set()
     taken = None
     try:
         while True:
             decision = None
+            read = limits()
+            at_once = read.at_once
+            for line in figures.note(read):
+                say(line)
             with changing(lock_path):
                 ahead = _remove_dead(lock_path, own=ticket)
                 live_tickets = frozenset(one.n for one in tickets(lock_path)
                                          if not one.dead)
                 if not ahead:
-                    decision = _try(lock_path, stack, **options)
+                    decision = _try(lock_path, stack, own_mib=own_mib, limits=read,
+                                    available=available)
                     if decision.k is not None:
                         taken = _hold(lock_path, decision, record, at_once, tag)
                         remove(ticket)
@@ -1099,10 +1152,11 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                     orphans.add((one.k, (one.record or {}).get("run_pid")))
                     say(_orphan_words(one))
             reason = "held" if decision is None else decision.reason
-            if reason != said:
+            key = (reason, at_once, read.need_mib, read.reserve_growth)
+            if key != said:
                 say(_held_words(lock_path, at_once, len(ahead)) if reason == "held"
-                    else _why_words(decision, at_once=at_once, own_mib=options["own_mib"]))
-                said = reason
+                    else _why_words(decision, at_once=at_once, own_mib=own_mib))
+                said = key
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
                                              stall_s), timed_out=True)
@@ -1146,7 +1200,7 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "TICKET_STALE_S", "QUIET_S", "STALL_S", "REMOVE_RETRY_S", "Ticket", "line_dir",
            "lane_owners_file", "holder_file", "slot_path", "places", "order", "me", "read_holder", "run_alive",
            "orphan", "new_tag", "available_mib", "Limits", "Held", "Decision", "decide", "Taken",
-           "NotFree", "slot", "coordinated_place", "gib",
+           "NotFree", "FiguresSaid", "slot", "coordinated_place", "gib",
            "changing", "tickets", "away_tickets", "records", "ticket_at", "lane_names",
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
            "place_away", "restore", "take", "prioritize", "remove", "leave", "remove_dead",
