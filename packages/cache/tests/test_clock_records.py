@@ -175,7 +175,7 @@ name = "before"
 at = -900
 until = 0
 every = 120
-run = ["{exe}", "--session", "{{session}}"]
+run = ['{exe}', "--session", "{{session}}"]
 """)
     time_settings("UTC", "24-hour")
     monkeypatch.setattr(cli.time, "time", lambda: NOW)
@@ -186,8 +186,10 @@ run = ["{exe}", "--session", "{{session}}"]
 def run_timers(capsys, frozen, *argv) -> str:
     assert cli.main(["timers", *argv], prog="moxi cache") == 0
     out = capsys.readouterr().out
-    log = str(cli._timer.log_path())
-    return out.replace(log, "<log>").replace(str(frozen), "<exe>")
+    for path, mark in ((str(cli._timer.log_path()), "<log>"), (str(frozen), "<exe>")):
+        # As printed, and as a JSON string holds it (a Windows path's \\ doubled).
+        out = out.replace(json.dumps(path)[1:-1], mark).replace(path, mark)
+    return out
 
 
 def test_timers_text_is_unchanged(fixture_records, frozen, capsys):

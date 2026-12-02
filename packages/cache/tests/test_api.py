@@ -137,9 +137,12 @@ def test_the_version_is_0_1_8():
 # --- asking -----------------------------------------------------------------------------------
 
 @pytest.fixture
-def subscribed(own_roots, tmp_path):
+def subscribed(own_roots, tmp_path, monkeypatch):
     """Four config subscriptions: one plain, one needing the request stamp, one needing a
-    value, and one `load` refuses, since its run[0] is not executable."""
+    value, and one `load` refuses, since its run[0] is not executable. The requires_env
+    rule is read as where an environment can be read; where it can't, see the test of
+    the unconditional names."""
+    monkeypatch.setattr(timer, "env_checkable", lambda: True)
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\nexit 0\n")
@@ -148,24 +151,24 @@ def subscribed(own_roots, tmp_path):
 [[timer.subscriber]]
 name = "plain"
 at = 0
-run = ["{exe}"]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "stamped"
 at = -900
 requires_env = {{ MOXI_LAUNCHER_REQUEST = "*" }}
-run = ["{exe}", "{{session}}"]
+run = ['{exe}', "{{session}}"]
 
 [[timer.subscriber]]
 name = "valued"
 at = 0
 requires_env = {{ V = "on" }}
-run = ["{exe}"]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "refused"
 at = 0
-run = ["{tmp_path / 'missing'}"]
+run = ['{tmp_path / "missing"}']
 """)
     return exe
 

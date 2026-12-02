@@ -44,6 +44,18 @@ def checked(raw) -> Subscription | Refusal:
     return timer.check(raw, source=timer.CONFIG, resolve=timer.resolve_config_argv0)
 
 
+#: Whether this system can read another process's environment, before the stand-in below.
+REAL_ENV_CHECKABLE = timer.env_checkable
+
+
+@pytest.fixture(autouse=True)
+def env_rule_everywhere(monkeypatch):
+    """Every test here that asks the requires_env rule hands the timer its own reader, so
+    the rule's logic runs on every system. Windows' refusal of requires_env at load has
+    its own tests below, which set `env_checkable` back to what Windows answers."""
+    monkeypatch.setattr(timer, "env_checkable", lambda: True)
+
+
 #: The start time every recorded process has, unless a test says otherwise.
 STARTED = T0 - 600.0
 
@@ -76,7 +88,7 @@ def test_a_config_subscription_checks_and_fills_its_slots(exe):
     ({"run": ["~/bin/verb"]}, "starts with ~"),
     ({"run": ["bin/verb"]}, "not an absolute path"),
     ({"run": ["verb"]}, "not an absolute path"),
-    ({"run": ["/nonexistent/verb"]}, "not an executable file"),
+    ({"run": ["<missing>"]}, "not an executable file"),
     ({"run": []}, "run is not a list"),
     ({"run": "/bin/true"}, "run is not a list"),
     ({"run": ["/bin/true", 3]}, "run is not a list"),
@@ -94,6 +106,8 @@ def test_a_config_subscription_checks_and_fills_its_slots(exe):
     ({"bogus": 1}, "fields a subscription does not take (bogus)"),
 ])
 def test_a_config_subscription_is_refused(exe, change, words):
+    if change.get("run") == ["<missing>"]:
+        change = {"run": [str(exe.parent / "nonexistent" / "verb")]}
     s = checked(sub(exe, **change))
     assert isinstance(s, Refusal), s
     assert words in s.reason and s.source == "config"
@@ -109,9 +123,10 @@ def test_missing_fields_and_a_non_table_are_refused(exe):
 
 
 def test_a_file_that_is_not_executable_is_refused(exe):
-    exe.chmod(0o644)
-    s = checked(sub(exe))
-    assert isinstance(s, Refusal) and "not an executable file" in s.reason
+    if os.name == "posix":   # the execute bit is POSIX's; Windows runs a file by its name
+        exe.chmod(0o644)
+        s = checked(sub(exe))
+        assert isinstance(s, Refusal) and "not an executable file" in s.reason
     s = checked(sub(exe, run=[str(exe.parent)]))
     assert isinstance(s, Refusal) and "not an executable file" in s.reason
 
@@ -194,7 +209,9 @@ def test_a_modules_subscription_resolves_its_own_script(scripts):
     ("bin/moxi-lc-clear", ["moxi-lc-clear"], "not a console script's bare name"),
     ("moxi-other", ["moxi-lc-clear"], "not one of the module's own console scripts"),
     ("moxi-lc-gone", ["moxi-lc-gone"], "is not installed in this environment"),
-    ("moxi-lc-plain", ["moxi-lc-plain"], "not an executable file"),
+    pytest.param("moxi-lc-plain", ["moxi-lc-plain"], "not an executable file",
+                 marks=pytest.mark.skipif(os.name != "posix",
+                                          reason="the execute bit is POSIX's own")),
 ])
 def test_a_modules_run0_is_refused(scripts, argv0, scripts_of, words):
     make, find = scripts
@@ -241,7 +258,7 @@ def test_discovery_reads_the_entry_point_group_from_installed_metadata(tmp_path,
     make("moxi-cache-watch")
     probe, stranger = timer.from_modules(eps, find)
     assert isinstance(probe, Subscription) and probe.source == "module sample"
-    assert probe.argv0.endswith("/scripts/moxi-sample-timers-run")
+    assert Path(probe.argv0).parts[-2:] == ("scripts", "moxi-sample-timers-run")
     assert isinstance(stranger, Refusal)
     assert "not one of the module's own console scripts (moxi-sample-timers-run)" in \
         stranger.reason
@@ -566,7 +583,7 @@ def test_env_checkable_asks_the_platform_and_reads_no_process(monkeypatch, platf
     monkeypatch.setattr(proc, "process_env", refuse)
     monkeypatch.setattr(timer, "read_process_env", refuse)
     monkeypatch.setattr(sys, "platform", platform)
-    assert timer.env_checkable() is expected
+    assert REAL_ENV_CHECKABLE() is expected
 
 
 def test_a_subscription_needing_env_never_asks_where_env_cannot_be_read(tmp_path, exe):
@@ -636,6 +653,8 @@ def test_the_log_is_under_caches_state_dir(own_roots):
 
 # --- a real start -------------------------------------------------------------------------------
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="the probe reads its fds through /proc, which is Linux's own")
 def test_the_run_starts_detached_with_no_shell(tmp_path):
     out = tmp_path / "out.json"
     probe = tmp_path / "probe"
@@ -783,7 +802,7 @@ def test_a_windows_asks_file_keeps_its_last_256_kib(tmp_path, as_windows):
     t = Timer(alive=ALIVE, config_entries=lambda: [], log_file=tmp_path / "timer.jsonl",
               modules=[py_sub("loud", "import sys\n"
                                       f"for i in range({lines}): "
-                                      "sys.stdout.write('%07d\\n' % i)")])
+                                      "sys.stdout.buffer.write(b'%07d\\n' % i)")])
     t.tick({A: record(pid=31)}, T0 + TTL)
     reap_all(t)
     (line,) = logged(t)
@@ -951,7 +970,7 @@ def test_a_refusal_lasts_only_while_its_cause_does(tmp_path, caplog):
     late.chmod(0o755)
     assert asks(t, live, T0 + TTL + 2) == [("late", A)]
     assert [s.name for s in t.loaded.subscriptions] == ["late"] and not t.loaded.refused
-    late.chmod(0o644)
+    late.unlink()
     assert asks(t, live, T0 + TTL + 100) == [] and asks(t, live, T0 + TTL + 101) == []
     assert [r.name for r in t.loaded.refused] == ["late"]
     refusals = [m for m in caplog.messages if "refused subscription late" in m]
@@ -983,7 +1002,7 @@ def test_the_watcher_and_timers_judge_by_the_same_check(own_roots, tmp_path):
 [[timer.subscriber]]
 name = "late"
 at = 0
-run = ["{late}", "{{session}}"]
+run = ['{late}', "{{session}}"]
 """)
     t = Timer(alive=ALIVE, config_entries=lambda: cli._config_entries()[0], spawn=Spawner(),
               log_file=tmp_path / "timer.jsonl")
@@ -1013,7 +1032,7 @@ name = "on-expiry"
 at = 0
 every = 120
 requires_env = {{ RECYCLE_ON_EXPIRY = "on" }}
-run = ["{exe}", "clear-expired", "--session", "{{session}}"]
+run = ['{exe}', "clear-expired", "--session", "{{session}}"]
 """)
     (entry,) = current()["timer.subscriber"]
     s = checked(entry)
@@ -1132,21 +1151,25 @@ def put_record(rec):
     watch.write_record(records_dir, rec)
 
 
-def test_timers_lists_subscriptions_refusals_sessions_and_next_asks(own_roots, exe, capsys):
+def test_timers_lists_subscriptions_refusals_sessions_and_next_asks(own_roots, exe, capsys,
+                                                                    monkeypatch):
+    # The sessions are this test's own process; its environment, read as the timer reads
+    # one where it can (the real reader has its own test).
+    monkeypatch.setattr(timer, "read_process_env", lambda pid: dict(os.environ))
     write_cache_config(own_roots, f"""
 [[timer.subscriber]]
 name = "on-expiry"
 at = 0
 every = 120
 requires_env = {{ MOXI_TEST_UNSET_VAR = "on" }}
-run = ["{exe}", "clear-expired", "--session", "{{session}}"]
+run = ['{exe}', "clear-expired", "--session", "{{session}}"]
 
 [[timer.subscriber]]
 name = "before-expiry"
 at = -900
 until = 0
 every = 120
-run = ["{exe}", "refresh", "--session", "{{session}}"]
+run = ['{exe}', "refresh", "--session", "{{session}}"]
 
 [[timer.subscriber]]
 name = "tilde"
@@ -1216,7 +1239,7 @@ def test_doctor_lists_the_subscriptions_and_the_refused(own_roots, exe, capsys):
 [[timer.subscriber]]
 name = "ok"
 at = 0
-run = ["{exe}"]
+run = ['{exe}']
 
 [[timer.subscriber]]
 name = "rel"
@@ -1238,13 +1261,13 @@ def test_on_windows_a_requires_env_subscription_is_refused_everywhere_it_shows(
 [[timer.subscriber]]
 name = "warm"
 at = 0
-run = ["{exe}"]
+run = ['{exe}']
 requires_env = {{ V = "on" }}
 
 [[timer.subscriber]]
 name = "plain"
 at = 0
-run = ["{exe}"]
+run = ['{exe}']
 """)
     monkeypatch.setattr(timer, "from_modules", lambda *a, **kw: [])
     monkeypatch.setattr(timer, "env_checkable", lambda: False)

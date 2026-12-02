@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import stat
 import time
 
 import pytest
+from conftest import deny_reading
 
 from moxi_cache import api, opencode, table
 from moxi_sessions.api import opencode as reader
@@ -101,6 +103,24 @@ def test_anthropic_counts_5_minutes(tmp_path):
     s2 = oc_db(tmp_path / "b", request(NOW - 300, "anthropic", "claude-sonnet-4"),
                model=("anthropic", "claude-sonnet-4"))
     assert oc_read(s2).kind == "cold"
+
+
+@pytest.mark.parametrize("wal", [True, False])
+def test_a_read_only_database_reads_the_same_and_is_left_as_it_was(tmp_path, wal):
+    """OpenCode's database is opened read only: a file the reader may not write reads
+    as a writable one does, and the read leaves the database as it found it."""
+    s = oc_db(tmp_path, request(NOW - 299, "anthropic", "claude-sonnet-4"), wal=wal,
+              model=("anthropic", "claude-sonnet-4"))
+    path = s.db.write()
+    path.chmod(stat.S_IREAD)
+    before = (path.read_bytes(), path.stat().st_mtime_ns)
+    try:
+        clock = oc_read(s, source=str(path))
+        after = (path.read_bytes(), path.stat().st_mtime_ns)
+    finally:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+    assert (clock.kind, clock.ttl_s, clock.code) == ("warm", 300, None)
+    assert after == before
 
 
 @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-6-astra", "gpt-5.6-terra",
@@ -192,7 +212,7 @@ WITNESS_CODES = {
 
 
 @pytest.mark.parametrize("case", list(WITNESS_CODES))
-def test_each_witness_that_fails_is_unknown(tmp_path, case):
+def test_each_witness_that_fails_is_unknown(tmp_path, monkeypatch, case):
     if case == "missing-column":
         s = oc_db(tmp_path)
         change(s, "ALTER TABLE session DROP COLUMN tokens_cache_write")
@@ -225,28 +245,24 @@ def test_each_witness_that_fails_is_unknown(tmp_path, case):
     elif case == "missing-db":
         source = str(tmp_path / "nowhere.db")
     elif case == "unreadable-db":
-        path.chmod(0)
+        deny_reading(monkeypatch, path)
     elif case == "not-a-database":
         source = str(tmp_path / "not-a.db")
         (tmp_path / "not-a.db").write_bytes(b"this is not a database at all" * 100)
     elif case == "no-source":
         source = None
-    try:
-        if case == "locked-db":
-            conn = sqlite3.connect(path)
-            conn.execute("BEGIN EXCLUSIVE")
-            try:
-                start = time.monotonic()
-                clock = oc_read(s, turned=False, source=source)
-                assert time.monotonic() - start < 2
-            finally:
-                conn.rollback()
-                conn.close()
-        else:
+    if case == "locked-db":
+        conn = sqlite3.connect(path)
+        conn.execute("BEGIN EXCLUSIVE")
+        try:
+            start = time.monotonic()
             clock = oc_read(s, turned=False, source=source)
-    finally:
-        if case == "unreadable-db":
-            path.chmod(0o600)
+            assert time.monotonic() - start < 2
+        finally:
+            conn.rollback()
+            conn.close()
+    else:
+        clock = oc_read(s, turned=False, source=source)
     assert clock.kind == "unknown", (case, clock)
     assert clock.code == WITNESS_CODES[case], (case, clock)
     if case == "assistant-no-step":

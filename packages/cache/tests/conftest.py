@@ -12,6 +12,9 @@ the shipped one.
 
 from __future__ import annotations
 
+import builtins
+import errno
+import io
 import json
 import os
 import time
@@ -182,3 +185,37 @@ def write_transcript(session_id: str, age: float | None = 0, *, root: Path,
 
 CodexRollout = testing.CodexRollout
 token_usage = testing.token_usage
+
+
+def deny_reading(monkeypatch, path) -> None:
+    """Make `path` unreadable to this process, as a mode of 0 does on POSIX, by a failure
+    fake that works on every system: opening it, listing it, or asking for read access to
+    it is refused with the error the system gives."""
+    target = os.path.normcase(os.path.abspath(path))
+    real_open, real_scandir, real_access = builtins.open, os.scandir, os.access
+
+    def denied(name) -> bool:
+        if isinstance(name, int):
+            return False
+        return os.path.normcase(os.path.abspath(os.fspath(name))) == target
+
+    def refuse(name):
+        raise PermissionError(errno.EACCES, "Permission denied", os.fspath(name))
+
+    def fake_open(file, *args, **kwargs):
+        if denied(file):
+            refuse(file)
+        return real_open(file, *args, **kwargs)
+
+    def fake_scandir(name="."):
+        if denied(name):
+            refuse(name)
+        return real_scandir(name)
+
+    def fake_access(name, mode, *args, **kwargs):
+        return False if denied(name) else real_access(name, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.setattr(io, "open", fake_open)
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    monkeypatch.setattr(os, "access", fake_access)

@@ -270,6 +270,11 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # cache's browser tests run its naming rules under Node, which these runners may
+      # lack at the version the rules need.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}

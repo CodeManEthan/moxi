@@ -8,7 +8,7 @@ is the reader beneath it.
 from __future__ import annotations
 
 import pytest
-from conftest import (HOUR, assistant_line, claude_config, stamp, transcript, user_line,
+from conftest import (HOUR, deny_reading, assistant_line, claude_config, stamp, transcript, user_line,
                       write_cache_config, write_sessions_config, write_transcript)
 
 from moxi_cache import api, claude, clock
@@ -70,37 +70,36 @@ def test_new_session_with_an_id_reads_the_transcript(tmp_path):
 def test_an_id_from_someones_record_is_read_from_its_transcript(tmp_path, age, kind):
     """An id taken from a kind's evidence (a record of a session someone ran) is passed
     with `projects_root=None` and `turned=True`: read under the reader's root."""
-    write_sessions_config(tmp_path, f'[claude]\nprojects = "{tmp_path}"\n')
+    write_sessions_config(tmp_path, f"[claude]\nprojects = '{tmp_path}'\n")
     write_transcript(SESS_B, age, root=tmp_path)
     clock = api.read("claude", SESS_B, projects_root=None, turned=True)
     assert clock.kind == kind and clock.age_s >= age - 1
 
 
 def test_an_id_from_someones_record_with_no_transcript_is_unknown(tmp_path):
-    write_sessions_config(tmp_path, f'[claude]\nprojects = "{tmp_path}"\n')
+    write_sessions_config(tmp_path, f"[claude]\nprojects = '{tmp_path}'\n")
     clock = api.read("claude", SESS_B, projects_root=None, turned=True)
     assert (clock.kind, clock.code) == ("unknown", "no-record")
 
 
 @pytest.mark.parametrize("case", ["no root reported", "root missing", "root unreadable",
                                   "turned"])
-def test_no_transcript_without_the_sessions_own_evidence_is_unknown(tmp_path, case):
+def test_no_transcript_without_the_sessions_own_evidence_is_unknown(tmp_path, monkeypatch,
+                                                                     case):
     root = tmp_path / "projects"
     root.mkdir()
     kw = dict(projects_root=str(root), turned=False)
     if case == "no root reported":
-        write_sessions_config(tmp_path, f'[claude]\nprojects = "{root}"\n')
+        write_sessions_config(tmp_path, f"[claude]\nprojects = '{root}'\n")
         kw = dict(turned=False)
     elif case == "root missing":
         kw["projects_root"] = str(tmp_path / "nowhere")
-    elif case == "root unreadable":
-        root.chmod(0)
     elif case == "turned":
         kw["turned"] = True
-    try:
+    with monkeypatch.context() as fake:
+        if case == "root unreadable":
+            deny_reading(fake, root)
         clock = api.read("claude", SESS_B, **kw)
-    finally:
-        root.chmod(0o700)
     assert (clock.kind, clock.code) == ("unknown", "no-record"), case
     assert f"no transcript for session {SESS_B} under" in clock.reason
     assert "nothing shows it has made no request" in clock.reason
@@ -119,7 +118,7 @@ def test_a_session_that_stated_no_root_reads_under_sessions_root(tmp_path):
     assert api.read("claude", SESS_A).kind == "warm"
     other = tmp_path / "elsewhere"
     write_transcript(SESS_A, 2 * HOUR, root=other)
-    write_sessions_config(tmp_path, f'[claude]\nprojects = "{other}"\n')
+    write_sessions_config(tmp_path, f"[claude]\nprojects = '{other}'\n")
     assert api.read("claude", SESS_A).kind == "cold"
 
 
@@ -233,13 +232,11 @@ def test_a_session_id_that_cannot_be_looked_up_is_unknown(tmp_path, sid):
     assert reported.kind == "unknown", "and never fresh on the session's own word"
 
 
-def test_an_unreadable_file_is_unknown(tmp_path):
+def test_an_unreadable_file_is_unknown(tmp_path, monkeypatch):
     path = write_transcript(SESS_A, 30, root=tmp_path)
-    path.chmod(0)
-    try:
+    with monkeypatch.context() as fake:
+        deny_reading(fake, path)
         got = read(SESS_A, tmp_path)
-    finally:
-        path.chmod(0o600)
     assert (got.kind, got.code) == ("unknown", "unreadable")
     assert "could not be read" in got.reason
 

@@ -80,7 +80,8 @@ def test_a_learning_read_writes_the_lowering_before_it_returns(tmp_path, learner
                                                                      "gpt-5.6-sol")
     row = table.load_table().lookup("codex", "openai", "gpt-5.6-sol")
     assert (entry["row_seconds"], entry["row_checked"]) == (row.seconds, row.checked)
-    assert oct(drift.record_path().stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":   # a file mode is POSIX's; Windows keeps the user's own ACL
+        assert oct(drift.record_path().stat().st_mode & 0o777) == "0o600"
 
 
 def test_the_judged_turn_lives_in_the_store(tmp_path, learner):
@@ -117,18 +118,20 @@ def test_a_read_only_store_reads_what_the_learner_wrote(tmp_path, learner):
     assert "lowered from" in clock.key
 
 
-def test_a_lowering_that_cannot_be_written_reads_unknown_until_one_is(tmp_path, learner):
-    state = drift.record_path().parent
+def test_a_lowering_that_cannot_be_written_reads_unknown_until_one_is(tmp_path, learner,
+                                                                    monkeypatch):
     root, now = write_rollout(tmp_path, drifting(measured_seconds() - 1200))
-    state.chmod(0o500)
-    try:
+
+    def refuse(path, data, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    with monkeypatch.context() as fake:
+        fake.setattr(drift, "atomic_write", refuse)
         clock = read(root, now, learner)
         assert (clock.kind, clock.code) == ("unknown", "drift-held")
         assert clock.reason == drift.UNWRITTEN
         held = api.read("codex", TID, cache_source=str(root), now=now, store=learner)
         assert held.code == "drift-held", "the model is held while the write fails"
-    finally:
-        state.chmod(0o700)
     retried = api.read("codex", TID, cache_source=str(root), now=now, store=learner)
     assert retried.kind in ("warm", "cold") and retried.code is None
     assert drift.record_path().is_file(), "the next read retried the write"
@@ -178,20 +181,23 @@ def test_the_store_lives_under_cache_state(own_roots):
 def test_a_killed_learner_frees_the_lock_and_names_itself_while_it_holds_it(caplog):
     """The core lock is freed by the system when its process dies, however it dies; while
     it lives, a second learner names its pid."""
-    code = ("import sys, time\n"
+    code = ("import os, sys, time\n"
             "from moxi_cache import api\n"
             "s = api.open_store(learn=True)\n"
-            "print('learning' if s.learning else 'reading', flush=True)\n"
+            "print('learning' if s.learning else 'reading', os.getpid(), flush=True)\n"
             "time.sleep(60)\n")
     held = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
                             env=dict(os.environ))
     try:
-        assert held.stdout.readline().strip() == "learning"
+        # The interpreter's own pid, which on Windows is not Popen's: a venv's python is
+        # a launcher that starts the real one.
+        state, pid = held.stdout.readline().split()
+        assert state == "learning"
         assert drift.learner_holds_lock() is True
         with caplog.at_level(logging.WARNING, logger="moxi.cache"):
             second = api.open_store(learn=True)
         assert not second.learning
-        assert any(f"process {held.pid} holds its lock" in r.message for r in caplog.records)
+        assert any(f"process {pid} holds its lock" in r.message for r in caplog.records)
     finally:
         held.kill()
         held.wait(timeout=30)

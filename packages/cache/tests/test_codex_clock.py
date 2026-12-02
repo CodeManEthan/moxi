@@ -19,7 +19,7 @@ from moxi_cache import api, codex, drift, opencode, table
 from moxi_cache import clock as _clock
 from moxi_sessions.api import codex as rollouts
 from moxi_sessions.api import opencode as oc_reader
-from conftest import CodexRollout, token_usage
+from conftest import CodexRollout, deny_reading, token_usage
 
 NOW = 1_791_300_000.0                    # a fixed "now" for the pure reads
 TID = "0190c000-0000-7000-8000-00000000000a"
@@ -553,7 +553,7 @@ def test_the_lists_are_pinned():
     assert not hasattr(opencode, "CHECKED_VERSIONS") and not hasattr(opencode, "TOTALS")
 
 
-def test_no_rollout_file(tmp_path):
+def test_no_rollout_file(tmp_path, monkeypatch):
     root = sessions_root(tmp_path)
     assert codex_read(root, turned=False).kind == "fresh"
     assert codex_read(root, turned=True).kind == "unknown"
@@ -561,11 +561,9 @@ def test_no_rollout_file(tmp_path):
     assert codex_read(None, turned=False).reason == codex.NO_ROOT
     locked = tmp_path / "locked"
     locked.mkdir()
-    locked.chmod(0)
-    try:
+    with monkeypatch.context() as fake:
+        deny_reading(fake, locked)
         assert codex_read(locked, turned=False).kind == "unknown"
-    finally:
-        locked.chmod(0o700)
 
 
 def test_finding_the_rollout(tmp_path):
@@ -621,12 +619,10 @@ def test_a_lone_zst_is_cold_with_no_age(tmp_path):
 def test_unreadable_and_scan_limit_and_no_stamp(tmp_path, monkeypatch):
     root = sessions_root(tmp_path)
     path = one_turn(60).write(root)
-    path.chmod(0)
-    try:
+    with monkeypatch.context() as fake:
+        deny_reading(fake, path)
         clock = codex_read(root)
         assert clock.kind == "unknown" and "could not be read" in clock.reason
-    finally:
-        path.chmod(0o600)
     r = Rollout().start("t1", NOW - 100)
     for _n in range(300):
         r.item("reasoning", NOW - 99, summary=["y" * 200])
