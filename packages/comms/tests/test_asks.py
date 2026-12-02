@@ -39,11 +39,16 @@ class Stub:
         self.recorded = {"lines": ["recorded as moxi P7"], "failed": None, "commands": []}
         self.marked = {"lines": ["marked answered: moxi P7"], "failed": None,
                        "commands": []}
+        #: Whether its answer says it read the request's `see`; None leaves the key out.
+        self.see = None
 
     def prepare(self, request):
         self.calls.append(("prepare", request))
-        return {"refusal": self.refusal, "uses_rounds": self.uses_rounds,
-                "block": self.block, "notes": list(self.notes), "plan": {"n": 1}}
+        answer = {"refusal": self.refusal, "uses_rounds": self.uses_rounds,
+                  "block": self.block, "notes": list(self.notes), "plan": {"n": 1}}
+        if self.see is not None:
+            answer["see"] = self.see
+        return answer
 
     def record(self, plan, message_id):
         self.calls.append(("record", plan, message_id))
@@ -313,6 +318,80 @@ def test_the_providers_notes_are_said(rig, stub, planner):
     stub.notes = ["not checked against 2 round logs that couldn't be read"]
     code, out = send(rig, "operator", "--ask", "Which branch?")
     assert code == 0 and "not checked against 2 round logs" in out, out
+
+
+# --------------------------------------------------------------------------- references
+
+def test_see_without_ask_is_refused_before_anything_is_asked(rig, stub, planner):
+    before = len(posted(rig))
+    code, out = send(rig, "operator", "--asks", "moxi:P3", "--see", "comms:41")
+    assert code == 2, out
+    assert "--see gives references to the questions this message asks with --ask" in out
+    assert "moxi rounds ask <round> Q<n> --see PTR" in out
+    assert out.rstrip().endswith("Nothing was sent.")
+    assert stub.calls == [] and len(posted(rig)) == before
+
+
+def test_see_goes_to_the_provider_with_the_questions(rig, stub, planner):
+    stub.see = True
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--see",
+                     "file:design.md#branch", "--see", " comms:41 ")
+    assert code == 0, out
+    (prep,) = stub.of("prepare")
+    assert prep[1]["see"] == ["file:design.md#branch", "comms:41"]
+    assert len(stub.of("record")) == 1
+
+
+def test_a_send_without_see_sends_the_provider_no_see_key(rig, stub, planner):
+    code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
+    (prep,) = stub.of("prepare")
+    assert "see" not in prep[1]
+
+
+@pytest.mark.parametrize("answered", [None, False, "yes"])
+def test_a_provider_that_doesnt_read_see_refuses_the_send(rig, stub, planner, answered):
+    stub.see = answered
+    before = len(posted(rig))
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--see", "comms:41")
+    assert code == 3, out
+    assert "the module that records questions doesn't take references yet" in out
+    assert out.rstrip().endswith("Nothing was sent.")
+    assert len(posted(rig)) == before and stub.of("record") == []
+
+
+def test_with_no_target_the_references_go_as_one_see_line(rig, stub, planner):
+    stub.uses_rounds = False
+    code, out = send(rig, "operator", "--ask", "Which branch?", "--ask", "And when?",
+                     "--see", "file:design.md#branch", "--see", "comms:41")
+    assert code == 0, out
+    assert body_of(posted(rig)[-1]).endswith(
+        "\n\nQuestion: Which branch?\nQuestion: And when?\n"
+        "See: file:design.md#branch comms:41")
+
+
+def test_the_api_and_the_tools_take_see(rig, stub, planner):
+    stub.see = True
+    with rig.session_holding(sending.SenderIdentity(qualified="planner", scope="global",
+                                                    name="planner")) as path:
+        got = api.send(api.Sender.socket(path), "operator", "x", posture="once",
+                       ask="Which branch?", see="comms:41")
+        refused = api.check(api.Sender.socket(path), "operator", "x", posture="once",
+                            see=["comms:41"])
+    assert got.outcome == "sent", got.lines()
+    assert stub.of("prepare")[0][1]["see"] == ["comms:41"]
+    assert refused.outcome == "refused" and refused.refusal.code == "ask-shape"
+    with pytest.raises(TypeError):
+        api.check(api.Sender.socket("x"), "operator", "x", posture="once", see=[1])
+    for tool in ("send", "reply"):
+        props = mcp_tools.INPUTS[tool]["properties"]
+        assert props["see"] == {"type": "array", "items": {"type": "string"}, **(
+            {"description": props["see"]["description"]} if tool == "send" else {})}
+    args = mcp_tools._args({"text": "x", "ask": ["Which?"], "see": ["comms:41"]},
+                           message_id="1")
+    assert args.see == ["comms:41"]
+    assert mcp_tools._args({"text": "x"}, message_id="1").see == []
+    assert "ask, asks, see and on work as in send" in mcp_tools.descriptions()["reply"]
 
 
 # --------------------------------------------------------------------------- persons

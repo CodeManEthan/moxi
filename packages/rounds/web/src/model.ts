@@ -1057,6 +1057,12 @@ export function holdsWords(item: { blocks?: string[]; blocks_word?: string | nul
   return "";
 }
 
+/** A question's references, in words: `See: file:design.md#rule, comms:12.`; empty when
+ * it has none. */
+export function seeWords(see: string[] | null | undefined): string {
+  return see?.length ? `See: ${see.map(pointerWord).join(", ")}.` : "";
+}
+
 /** The rulings made since a question was asked, in words: `Ruled since it was asked:
  * ui-pages C36, C38 (and 4 more).`, a holder named once for rulings of it in a row;
  * empty when none was. */
@@ -1102,6 +1108,8 @@ export function itemView(record: RecordValue, ctx: Context): ItemView {
     if (since) lines.push(since);
     options = (item.options ?? []).map((one) => ({ key: one.key, text: one.text }));
     if (record.passage && item.from) passage = { from: `From ${pointerPath(item.from)}`, text: passageText(record.passage) };
+    const see = seeWords(item.see);
+    if (see) lines.push(see);
   } else if (kind === "decision") {
     lines.push(DECISION_IS);
     const from = [item.from ? `From ${item.from}` : "", item.by ? `found by ${item.by}` : "",

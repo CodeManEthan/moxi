@@ -8,7 +8,8 @@ import {
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
-  recentMotion, recordQuery, revealing, roundSession, rulingQuery, sessionRoute, sinceWords, sheetMarks, sheetQuestions,
+  recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
+  sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
@@ -421,6 +422,20 @@ test("a question's popover says the reply not yet paired and the rulings made si
   assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
                                 "Ruled since it was asked: a C9, C8, kestrel S4 (and 2 more)."]);
   assert.equal(sinceWords({ count: 0, newest: [] }), "");
+});
+
+test("a question's popover lists its references after the rest", () => {
+  const view = itemView({
+    what: "question", answer: "x", passage: "1. Compare with main.",
+    item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
+            from: "file:design.md#landing", replied: { record: "comms:12" },
+            see: ["file:design.md#rule", "comms:41", "0a1b2c3d@2026-01-02T03:04Z"] },
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
+                                "See: file:design.md#rule, comms:41, 0a1b2c3d@2026-01-02T03:04Z."]);
+  assert.equal(view.passage?.from, "From design.md");
+  assert.equal(seeWords([]), "");
+  assert.equal(seeWords(undefined), "");
 });
 
 test("a decision's, a job's and a ruling's popover words", () => {
