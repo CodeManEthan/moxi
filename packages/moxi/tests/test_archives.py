@@ -91,7 +91,7 @@ def test_a_dir_that_cant_be_listed_is_offline(dirs):
 def test_a_windows_dir_denied_to_its_user_is_offline(dirs):
     target = str(dirs["one"])
     user = os.environ.get("USERNAME", "")
-    subprocess.run(["icacls", target, "/deny", f"{user}:(RX)"], check=True,
+    subprocess.run(["icacls", target, "/deny", f"{user}:(RD)"], check=True,
                    capture_output=True)
     try:
         said = answer(target)
@@ -99,6 +99,27 @@ def test_a_windows_dir_denied_to_its_user_is_offline(dirs):
         subprocess.run(["icacls", target, "/remove:d", user], check=True,
                        capture_output=True)
     assert not said.ok and said.reason
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive letters and UNC shares")
+def test_a_drive_with_no_disk_and_an_unreachable_share_are_offline_in_one_wait(dirs):
+    import string
+
+    letter = next((each for each in reversed(string.ascii_uppercase[3:])
+                   if not os.path.exists(f"{each}:\\")), None)
+    if letter is None:
+        pytest.skip("every drive letter has a disk")
+    no_disk, share = f"{letter}:\\old", "\\\\moxi-no-such-host.invalid\\old"
+    (dirs["one"] / "item").write_text("x")
+    began = time.monotonic()
+    said = archives.archive_answers([no_disk, share, str(dirs["one"]),
+                                     dirs["two"].as_posix()], wait_s=WAIT_S)
+    took = time.monotonic() - began
+    assert took < WAIT_S + SLACK_S
+    assert not said[no_disk].ok and said[no_disk].reason != archives.NOT_ABSOLUTE
+    assert not said[share].ok and said[share].reason != archives.NOT_ABSOLUTE
+    assert said[str(dirs["one"])].ok and not said[str(dirs["one"])].empty
+    assert said[dirs["two"].as_posix()].ok and said[dirs["two"].as_posix()].empty
 
 
 def test_a_relative_dir_is_offline_without_a_test(spawned):
