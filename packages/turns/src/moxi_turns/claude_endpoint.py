@@ -109,8 +109,9 @@ ahead of that turn's end, and the core opens one more turn for it, once
 (`on_steer_held`); that submit carries `note` too, so the runner reads again where the
 note stands.
 
-A fork goes to the runner on a `fork` line, and a fork's further round
-(`fork.continue`) on a `fork.continue` line naming the fork's agent id; neither holds a
+A fork goes to the runner on a `fork` line, a fork's further round (`fork.continue`) on
+a `fork.continue` line, and an ended invocation on a `fork.cancel` line naming the
+fork's agent id; none holds a
 window. It reads `Started`, with
 the fork's agent id, at the runner's `fork.started`; `Ended`, with the answer of the
 fork's task round, at `fork.done`; and `Lost` at `fork.lost`, its reason starting
@@ -180,6 +181,8 @@ LIVE_WAIT_S = 1.0
 PARENT_POLL_S = 0.5
 #: How many closed windows the endpoint remembers, to name a late entry's delivery.
 CLOSED_KEPT = 64
+#: How many ordered report answers are replayed when the runner lost an HTTP response.
+REPORT_REPLIES_KEPT = 128
 #: One long context ask waits this many milliseconds per HTTP request. Claude Code caps
 #: one mod HTTP request at 30 seconds, so the runner polls before that cap.
 CONTEXT_WAIT_MS = 20_000
@@ -254,6 +257,7 @@ class ClaudeHarness(Harness):
         self._window: _Window | None = None
         self._pending: list[Delivery] = []
         self._last_seq = 0
+        self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._asks = itertools.count(1)
         self._live: dict[int, list] = {}
         self._context_ids = itertools.count(1)
@@ -309,9 +313,8 @@ class ClaudeHarness(Harness):
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_REPORT:
-            self.report(body)
-            return {}
-        if path in (leg.PATH_LIVE, leg.PATH_AGENTS):
+            return self.report(body)
+        if path in (leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
@@ -375,6 +378,16 @@ class ClaudeHarness(Harness):
         answer = self._ask_runner(leg.LINE_AGENTS, "agents")
         return self._judged(answer.get("entries"))
 
+    def recent_turns(self, count: int) -> tuple:
+        """The session's last `count` turns from the runner's messages, each a
+        `(prompt, answer)` pair, oldest first; none when it gives none."""
+        answer = self._ask_runner(leg.LINE_RECENT, "recent turns", count=int(count))
+        turns = answer.get("turns")
+        if not isinstance(turns, list):
+            return ()
+        return tuple((str(t[0]), str(t[1])) for t in turns
+                     if isinstance(t, (list, tuple)) and len(t) >= 2)
+
     def _busy_agents(self, agents: Any) -> bool:
         """What the gate read of the subagents keeps the session busy: its entries, judged,
         hold one pending, running or waiting, or could not be read whole; an older gate's
@@ -423,7 +436,7 @@ class ClaudeHarness(Harness):
         """The core read a floor that changed: the runner gets the whole map."""
         self._lines.write({"op": leg.LINE_FLOORS, "rows": values})
 
-    def _ask_runner(self, op: str, what: str) -> dict:
+    def _ask_runner(self, op: str, what: str, **extra: Any) -> dict:
         """Send the runner a line that asks for a live read and wait `LIVE_WAIT_S` for its
         answer. Raises when the line is closed, the answer is late or it names an error."""
         ask = next(self._asks)
@@ -431,7 +444,7 @@ class ClaudeHarness(Harness):
         with self._lock:
             self._live[ask] = slot
         try:
-            if not self._lines.write({"op": op, "ask": ask}):
+            if not self._lines.write({"op": op, "ask": ask, **extra}):
                 raise OSError("the runner's line is closed")
             if not slot[0].wait(LIVE_WAIT_S):
                 raise TimeoutError(f"the runner did not answer {what} within {LIVE_WAIT_S} s")
@@ -474,11 +487,30 @@ class ClaudeHarness(Harness):
         else:
             line = {"op": leg.LINE_FORK_CONTINUE, "delivery": delivery.id,
                     "agent_id": delivery.agent_id, "text": delivery.text}
+        if delivery.name:
+            line["name"] = delivery.name
+        if delivery.fresh:
+            line["fresh"] = True
+        if delivery.report is not None:
+            line["drop_notice"] = True
+        if delivery.tools:
+            line["tool_list"] = list(delivery.tools)
+        if delivery.model:
+            line["model"] = delivery.model
         if delivery.round_timeout_s is not None:
             line["round_timeout_ms"] = max(1, round(delivery.round_timeout_s * 1000))
         if not self._lines.write(line):
             with self._lock:
                 self._forks.discard(delivery.id)
+            raise OSError("the runner's line is closed")
+
+    def cancel_fork(self, delivery: Delivery) -> None:
+        """Tell the runner to stop a fork whose invocation ended."""
+        if delivery.agent_id is None:
+            return
+        if not self._lines.write({"op": leg.LINE_FORK_CANCEL,
+                                  "delivery": delivery.id,
+                                  "agent_id": delivery.agent_id}):
             raise OSError("the runner's line is closed")
 
     def command(self, request: CommandRequest) -> None:
@@ -564,7 +596,7 @@ class ClaudeHarness(Harness):
 
     # -- reports ------------------------------------------------------------------------
 
-    def report(self, body: dict[str, Any]) -> None:
+    def report(self, body: dict[str, Any]) -> dict[str, Any]:
         kind = body.get("kind")
         if kind not in leg.REPORTS:
             raise leg.BadRequest(f"unknown report kind {kind!r}")
@@ -572,16 +604,22 @@ class ClaudeHarness(Harness):
         with self._lock:
             if isinstance(seq, int) and not isinstance(seq, bool):
                 if seq <= self._last_seq:
-                    return                      # applied already: a resend
+                    return dict(self._report_replies.get(seq, {}))
                 if seq > self._last_seq + 1 and self._window is not None:
                     log.warning("reports %d to %d from the runner were lost; the open "
                                 "submit window fails", self._last_seq + 1, seq - 1)
                     self._close(leg.END_FAIL, "a report from the runner was lost")
                 self._last_seq = seq
-            self._apply(kind, body)
+            answer = self._apply(kind, body) or {}
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                self._report_replies[seq] = answer
+                self._report_replies.move_to_end(seq)
+                while len(self._report_replies) > REPORT_REPLIES_KEPT:
+                    self._report_replies.popitem(last=False)
         self._hand_next()                       # a report may have closed the window
+        return dict(answer)
 
-    def _apply(self, kind: str, body: dict[str, Any]) -> None:
+    def _apply(self, kind: str, body: dict[str, Any]) -> dict[str, Any] | None:
         ep = self.endpoint
         if kind == leg.R_SESSION:
             version = body.get("mod_version")
@@ -641,31 +679,44 @@ class ClaudeHarness(Harness):
                 ep.on_steer_held(delivery)
         elif kind == leg.R_COMMAND_DONE:
             self._command_done(body)
-        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_LOST):
-            self._fork_report(kind, body)
+        elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
+                      leg.R_FORK_LOST):
+            return self._fork_report(kind, body)
 
-    def _fork_report(self, kind: str, body: dict[str, Any]) -> None:
+    def _fork_report(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Under the lock: a `fork.*` report settles the fork delivery it names."""
         ep, delivery = self.endpoint, body.get("delivery")
+        if kind == leg.R_FORK_RELEASED:
+            if isinstance(delivery, str):
+                ep.fork_released(delivery)
+            return {}
         if not isinstance(delivery, str) or delivery not in self._forks:
+            if kind == leg.R_FORK_LOST:
+                agent_id = body.get("agent_id")
+                if isinstance(agent_id, str) and agent_id:
+                    ep.fork_agent_ended(agent_id)
+                    return {}
             log.info("%s for %r, which is no open fork; it changes nothing", kind, delivery)
-            return
+            return ({"fork": {"delivery": delivery, "decision": "retired"}}
+                    if kind == leg.R_FORK_DONE else {})
         if kind == leg.R_FORK_STARTED:
             agent_id = body.get("agent_id")
             if not isinstance(agent_id, str) or not agent_id:
                 raise leg.BadRequest('fork.started needs "agent_id", a non-empty string')
             ep.fork_started(delivery, agent_id)
-            return
+            return {}
         self._forks.discard(delivery)
         if kind == leg.R_FORK_DONE:
             answer = body.get("answer")
-            ep.fork_ended(delivery, answer if isinstance(answer, str) and answer else None,
-                          outcome=_outcome(body))
-            return
+            decision = ep.fork_ended(
+                delivery, answer if isinstance(answer, str) and answer else None,
+                outcome=_outcome(body), defer_retry=True)
+            return {"fork": {"delivery": delivery, "decision": decision}}
         reason = _opt_str(body, "reason") or "the runner gave no reason"
         if not reason.startswith((LOST_DENIED, LOST_GONE)):
             reason = f"{LOST_GONE}: {reason}"
         ep.lost(delivery, reason)
+        return {}
 
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
@@ -797,7 +848,8 @@ class ClaudeHarness(Harness):
         ep = self.endpoint
         tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                   record_path=self.record_path, env=ep.env,
-                                  launch_cwd=self.cwd)
+                                  launch_cwd=self.cwd,
+                                  turn_started_at=ep.turn_started_at())
         return self.guards.ask(tc, ids, step).to_leg()
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
@@ -952,7 +1004,8 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
 
 
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
-              env: dict[str, str], launch_cwd: str) -> tuple[ToolCall, list[str], str]:
+              env: dict[str, str], launch_cwd: str,
+              turn_started_at: float | None = None) -> tuple[ToolCall, list[str], str]:
     """An `/ask/guard` body as the call to judge, the guard ids named, and the step.
     The call's `transcript_path` is its record path, else `record_path`. The call runs in
     its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd` moves the
@@ -975,7 +1028,8 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
     tc = ToolCall(ClaudeHarness.name, session_id, _opt_str(call, "agentId"), call["tool"],
                   _opt_str(call, "tool_use_id"), dict(given or {}),
                   cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
-                  record_path, env, prompts_of(call.get("prompts")), mode)
+                  record_path, env, prompts_of(call.get("prompts")), mode,
+                  turn_started_at)
     return tc, ids, step
 
 
@@ -1103,9 +1157,10 @@ class GuardsOnly:
     """The endpoint of a session nobody attends: the guards' half alone (`--guards-only`).
 
     It loads the guards that are on once, at its first line, with nobody watching, and
-    answers `/ask/guard` on `mod.sock`. A `/report` is answered and changes nothing but the
-    session id a `session` report names, which the guards' calls carry; every other path
-    but the leg's own `/hook-times` is refused. With no `guards` given it makes its runner
+    answers `/ask/guard` on `mod.sock`. A `/report` is answered in sequence order and
+    records the session id from `session` and the open main turn's id and start time from
+    `turn.start` and `turn.complete`, which the guards' calls carry; every other path but
+    the leg's own `/hook-times` is refused. With no `guards` given it makes its runner
     with `watched` false."""
 
     name = ClaudeHarness.name
@@ -1123,6 +1178,12 @@ class GuardsOnly:
             self.guards.seen_path = guards_seen.record_path(self.env)
         #: The session's id, once a `session` report names it.
         self.session_id: str | None = None
+        #: The open main turn's id, while one was reported.
+        self.turn_id: str | None = None
+        #: The wall-clock start of the open main turn, while one was reported.
+        self.turn_started_at: float | None = None
+        self._lock = threading.Lock()
+        self._last_seq = 0
         self.server: leg.LegServer | None = None
         #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
         self.endpoint_dir: Path | None = None
@@ -1163,12 +1224,34 @@ class GuardsOnly:
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_GUARD:
-            tc, ids, step = guard_ask(body, session_id=self.session_id, record_path=None,
-                                      env=self.env, launch_cwd=self.cwd)
+            with self._lock:
+                session_id = self.session_id
+                turn_started_at = self.turn_started_at
+            tc, ids, step = guard_ask(body, session_id=session_id, record_path=None,
+                                      env=self.env, launch_cwd=self.cwd,
+                                      turn_started_at=turn_started_at)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_REPORT:
-            if body.get("kind") == leg.R_SESSION:
-                self.session_id = _opt_str(body, "session_id") or self.session_id
+            kind = body.get("kind")
+            seq = body.get("seq")
+            with self._lock:
+                if isinstance(seq, int) and not isinstance(seq, bool):
+                    if seq <= self._last_seq:
+                        return {}
+                    self._last_seq = seq
+                if kind == leg.R_SESSION:
+                    self.session_id = _opt_str(body, "session_id") or self.session_id
+                elif kind == leg.R_TURN_START:
+                    turn_id = _opt_str(body, "turn_id")
+                    if turn_id is None or turn_id != self.turn_id \
+                            or self.turn_started_at is None:
+                        self.turn_id = turn_id
+                        self.turn_started_at = time.time()
+                elif kind == leg.R_TURN_COMPLETE:
+                    turn_id = _opt_str(body, "turn_id")
+                    if turn_id is None or self.turn_id is None or turn_id == self.turn_id:
+                        self.turn_id = None
+                        self.turn_started_at = None
             return {}
         raise leg.BadRequest(f"{path} is not served by a guards-only endpoint")
 

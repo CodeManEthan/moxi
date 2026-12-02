@@ -28,9 +28,9 @@
 // one dialog, which `confirm` and `confirmRun` show, `<moxi-ui-row>`, the two-line row of
 // a list, `<moxi-ui-rail>` with its `<moxi-ui-mark>` cells, a line of step markers,
 // `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip of tabs, `<moxi-ui-meter>`,
-// a small bar with a tick, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`, a box that
-// hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>` children, a
-// segmented switch, `<moxi-ui-frame>`, a list with a pane beside it, and
+// a small bar with one or more ticks, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`,
+// a box that hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>`
+// children, a segmented switch, `<moxi-ui-frame>`, a list with a pane beside it, and
 // `<moxi-ui-markdown>`, the safe Markdown reader, so every page can use them.
 
 import { defineConfirm } from "./confirm.ts";
@@ -454,12 +454,13 @@ export interface TabEvent {
 }
 
 /**
- * `<moxi-ui-meter>`, a small bar with its used part, a tick and a label beside it, defined
- * by this script. It draws what its attributes carry:
+ * `<moxi-ui-meter>`, a small bar with its used part, one or more ticks and a label beside
+ * it, defined by this script. It draws what its attributes carry:
  *
  * - `value` of `max` (100 when unset) is the used part, held to the bar; unset, the bar is
- *   empty. `tick` is a mark across the bar on the same scale, such as how much of a
- *   window's time has passed, in `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
+ *   empty. `tick` is one or more numbers, separated by commas or spaces, each a mark
+ *   across the bar on the same scale, such as how much of a window's time has passed, in
+ *   `--moxi-text` edged in `--moxi-bg`; unset, none is drawn.
  * - `tone`: `warn`, `error` or `faint` draws the used part in `--moxi-warn`,
  *   `--moxi-error` or `--moxi-text-faint`; unset, it is `--moxi-text-dim`.
  * - its own children are the label, drawn after the bar, dim and small, cut with an
@@ -653,7 +654,7 @@ function heard(next: Reach): void {
   reach = next;
   const band = document.getElementById("moxi-band");
   if (band === null) return;
-  const text = bandText(reach, location.hostname, lastAnswered);
+  const text = bandText(reach, location.hostname, lastAnswered, times);
   band.textContent = text;
   band.hidden = text === "";
 }

@@ -14,10 +14,10 @@ import type { ElementPart, PartInfo } from "lit/directive.js";
 
 import type { Cell, Column, Line, Round } from "./feed.ts";
 import {
-  foldKey, foldsOf, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode, phraseParts,
-  stageOf, stateTimes,
+  foldKey, foldsOf, headingWorker, lineAge, lineBreak, linesShown, markAttributes, markKey, moreLabel, partCode,
+  phraseParts, sessionRoute, stageOf, stateTimes,
 } from "./model.ts";
-import type { Duration, Lengths } from "./model.ts";
+import type { Duration, Lengths, Motion, SessionLink } from "./model.ts";
 import type { PhrasePart } from "./feed.ts";
 
 /** Sets each attribute of a map on the element it is bound to, and removes each one whose
@@ -54,10 +54,18 @@ export interface LineHost {
   openKey(round: Round, line: Line): string | null;
   /** A mark on the round's rail was pressed (`moxi-rail-mark`). */
   onMark(event: Event, round: Round): void;
-  /** Whether the round's card is open, for its name's `aria-expanded`. */
+  /** Whether the round's card is open, for its where-it-is codes' `aria-expanded`. */
   isCardOpen(round: Round): boolean;
-  /** The round's name was pressed. */
-  onName(round: Round): void;
+  /** The round card's where-it-is codes were pressed. */
+  onCard(round: Round): void;
+  /** Opens a route on the Sessions page. */
+  onSession(route: string): void;
+  /** A round's lead session, or the session that started its newest build. */
+  roundSession(round: Round): SessionLink | null;
+  /** The live state of this build line's current worker. */
+  motion(line: Line): Motion;
+  /** Whether the Sessions page is installed. */
+  hasSessions: boolean;
   /** Whether the lines name their project beside the round. */
   many: boolean;
   /** The server's time now, in epoch seconds, for the lines' times; null before a read. */
@@ -68,10 +76,14 @@ export interface LineHost {
 
 /** A rail of small marks, quiet, one per cell, each named by its state and, with
  * `lengths`, its times; a null cell draws an empty place. */
-export function smallRail(cells: readonly (Cell | null)[], label: string, lengths?: Lengths): TemplateResult {
-  return html`<moxi-ui-rail size="small" aria-label=${label}>${cells.map((cell) => html`<moxi-ui-mark
-    ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateTimes(cell, lengths) }
-                      : { state: null, settled: null, quiet: "", label: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
+export function smallRail(cells: readonly (Cell | null)[], label: string,
+                          { lengths, motion = null as Motion, position = -1 }:
+                            { lengths?: Lengths; motion?: Motion; position?: number } = {}): TemplateResult {
+  return html`<moxi-ui-rail size="small" aria-label=${label}>${cells.map((cell, index) => html`<moxi-ui-mark
+    ${attributes(cell ? { state: cell.state, settled: cell.settled ? "" : null, quiet: "", label: stateTimes(cell, lengths),
+                          moving: motion === "moving" && index === position ? "" : null,
+                          stalled: motion === "stalled" && index === position ? "" : null }
+                      : { state: null, settled: null, quiet: "", label: null, moving: null, stalled: null })}></moxi-ui-mark>`)}</moxi-ui-rail>`;
 }
 
 /** A name or a branch, whole: on two lines when `lineBreak` breaks it. */
@@ -91,8 +103,14 @@ export function phraseView(phrase: readonly PhrasePart[], { roundLine = true } =
  * on the round line the `+N` that unfolds the round's other stages. */
 function stageCell(round: Round, line: Line, first: boolean, host: LineHost): TemplateResult {
   const more = first ? moreLabel(round, host.unfolded) : null;
-  return html`<span class="stagecell">${line.stage ? html`<span class="stage">${line.stage}</span>
-      <span class="branch">${broken(line.branch ?? "")}</span>` : nothing}${more ? html`<button type="button" class="more"
+  const route = host.hasSessions ? sessionRoute(headingWorker(line.workers)) : null;
+  const stage = line.stage ? html`<span class="stage">${line.stage}</span>
+    <span class="branch">${broken(line.branch ?? "")}</span>` : nothing;
+  return html`<span class="stagecell">${line.stage ? route ? html`<a class="buildlink" href=${`/m/sessions/${route}`}
+      title="Open the session working on this build" @click=${(event: Event) => {
+        event.preventDefault(); host.onSession(route);
+      }}>${stage}</a>` : html`<span class="buildplain"
+        title=${host.hasSessions ? "No session seen working on this build" : nothing}>${stage}</span>` : nothing}${more ? html`<button type="button" class="more"
       aria-label=${more.label} aria-expanded=${host.unfolded.has(foldKey(round.name, "more")) ? "true" : "false"}
       @click=${() => host.flip(foldKey(round.name, "more"))}>${more.text}</button>` : nothing}</span>`;
 }
@@ -100,14 +118,17 @@ function stageCell(round: Round, line: Line, first: boolean, host: LineHost): Te
 /** One line's rail: a mark per column and nothing else, so its line runs unbroken. */
 function rail(round: Round, line: Line, at: number, columns: readonly Column[], host: LineHost): TemplateResult {
   const openKey = host.openKey(round, line);
+  const motion = host.motion(line);
   return html`<moxi-ui-rail data-round=${round.name} data-line=${at}
       @moxi-rail-mark=${(event: Event) => host.onMark(event, round)}>${columns.map((column, i) => {
     const stage = stageOf(column, line);
     const cell = line.cells[i] ?? null;
     const key = markKey(column.id, stage);
     return html`<moxi-ui-mark ${attributes(
-      markAttributes(column, stage, round.slug, cell,
-                     { open: key === openKey, lengths: { now: host.now, duration: host.duration } }))}></moxi-ui-mark>`;
+      markAttributes(column, stage, round.slug, cell, {
+        open: key === openKey, lengths: { now: host.now, duration: host.duration },
+        motion: stage !== null && cell?.here && cell.state === "owed" ? motion : null,
+      }))}></moxi-ui-mark>`;
   })}</moxi-ui-rail>`;
 }
 
@@ -128,13 +149,17 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
     const at = round.lines.indexOf(line);
     const first = at === 0;
     const age = lineAge(round, line, columns, { now: host.now, duration: host.duration });
+    const lead = first ? host.roundSession(round) : null;
     return html`<div class="line ${host.isOpenLine(round, line) ? "open" : ""}">
-      <span class="name">${first ? html`<button type="button" class="link" data-name=${round.name}
-          aria-label=${round.slug} aria-expanded=${host.isCardOpen(round) ? "true" : "false"}
-          @click=${() => host.onName(round)}>${broken(round.slug)}</button>${host.many
+      <span class="name">${first ? html`${lead ? html`<a class="link" href=${`/m/sessions/${lead.route}`}
+          title=${lead.title} @click=${(event: Event) => { event.preventDefault(); host.onSession(lead.route); }}
+          >${broken(round.slug)}</a>` : broken(round.slug)}${host.many
           ? html`<span class="project">${round.project}</span>` : nothing}` : nothing}</span>
       ${stageCell(round, line, first, host)}${rail(round, line, at, columns, host)}
-      <span class="phrase">${phraseView(first ? round.phrase : line.phrase, { roundLine: first })}</span>
+      <span class="phrase">${first ? html`<button type="button" class="cardlink" data-name=${round.name}
+          aria-label=${`Open ${round.slug}'s round card`} aria-expanded=${host.isCardOpen(round) ? "true" : "false"}
+          @click=${() => host.onCard(round)}>${phraseView(round.phrase)}</button>`
+        : phraseView(line.phrase, { roundLine: false })}</span>
       <span class="age" title=${age.title || nothing}>${age.text}</span>
     </div>`;
   };
@@ -191,7 +216,10 @@ export const LINE_STYLES = css`
   .line .project { color: var(--moxi-text-dim); margin-left: 6px; }
   moxi-ui-rail { flex: none; }
   .line .stagecell { font-size: 13px; }
+  .buildlink, .buildplain { display: inline-flex; gap: 6px; align-items: center; color: inherit; }
+  .buildlink { text-decoration: underline; text-decoration-color: var(--moxi-text-dim); text-underline-offset: 2px; }
   .stagecell .stage { color: var(--moxi-text-dim); }
+  .cardlink { border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: pointer; }
   .more { background: none; border: 0; padding: 0 2px; cursor: pointer; color: var(--moxi-text-dim); }
   .w-yours { font-weight: 600; }
   .w-bad { font-weight: 600; color: var(--moxi-state-failed); }

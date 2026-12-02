@@ -37,13 +37,14 @@ def found(g: Guard) -> Found:
 
 # -- the declarations --------------------------------------------------------------------
 
-def test_turns_declares_its_guards_three_off_by_a_switch_and_the_tool_list_by_a_stamp():
+def test_turns_declares_three_guards_by_switch_and_two_by_stamp():
     assert [g.name for g in GUARDS] == ["removal", "no-nested-agents", "question-mode",
-                                        "tool-list"]
+                                        "tool-list", "run-limit"]
     schema = config.schema()
     from moxi.units import switch_problem
 
     assert BY_NAME["tool-list"].sessions == "moxi_turns.tool_list:stamped"
+    assert BY_NAME["run-limit"].sessions == "moxi_turns.run_limit:stamped"
     for g in GUARDS[:3]:
         assert g.problems() == [], g.name
         assert g.switch in guards_switches()

@@ -24,6 +24,22 @@ export interface Cell {
   done_at?: string | null;
 }
 
+/** Where a build was started. `agent` is null for the main loop and while `known` is
+ * false. */
+export interface StartedIn {
+  harness: string | null;
+  session: string | null;
+  agent: string | null;
+  known: boolean;
+  at: string | null;
+}
+
+/** One claim to work on a build. */
+export interface Worker extends StartedIn {
+  role: string;
+  ended: { why: string; at: string | null } | null;
+}
+
 export interface Column {
   id: string;
   label: string;
@@ -153,6 +169,8 @@ export interface Recent {
   on?: { step: string; state: string } | null;
   builder: string | null;
   branch: string | null;
+  /** The workers of this exact build, newest first. */
+  workers: Worker[];
   /** The stage's step ids, parallel to `cells`. */
   steps: string[];
   cells: (Cell | null)[];
@@ -168,6 +186,8 @@ export interface Line {
   phrase: PhrasePart[];
   /** One per column, in the columns' order. */
   cells: (Cell | null)[];
+  workers: Worker[];
+  started_in: StartedIn | null;
 }
 
 export interface Folds {
@@ -195,6 +215,8 @@ export interface Round {
   rev: string;
   lines: Line[];
   folds: Folds;
+  /** Where the newest build of the round was started. */
+  started_in: StartedIn | null;
 }
 
 export interface Closed {
@@ -314,6 +336,9 @@ export interface RecordValue {
   fixes?: { id: string; since: string | null }[];
   events?: Happened[];
   rev?: string | null;
+  // a stage build's workers and where it was started
+  workers?: Worker[];
+  started_in?: StartedIn | null;
   // a round's card
   name?: string;
   project?: string;

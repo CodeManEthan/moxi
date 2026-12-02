@@ -3,9 +3,11 @@ import test from "node:test";
 
 import {
   addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
-  isShown, itemMarker, itemsOf, itemView, linesShown, markAttributes, markKey, moreLabel, noLongerOpen,
+  currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
+  markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
-  recordQuery, revealing, rulingQuery, sessionAt, sinceWords, sheetMarks, sheetQuestions, stepHead, stepSections, stripCard, stripKey, stripStep,
+  recentMotion, recordQuery, revealing, roundSession, rulingQuery, sessionRoute, sinceWords, sheetMarks, sheetQuestions,
+  stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 import { duration, timesFor } from "../../../ui/web/src/times.ts";
@@ -32,7 +34,7 @@ const COLUMNS = [
 const cell = (state, more = {}) => ({ state, word: null, count: null, settled: state === "done" || state === "none",
                                       here: false, step_state: null, by: null, who: null, ...more });
 const line = (kind, stage, cells, more = {}) => ({ kind, stage, branch: stage ? `${stage}-branch` : null, fold: null,
-                                                   phrase: [], cells, ...more });
+                                                   phrase: [], cells, workers: [], started_in: null, ...more });
 const stageCells = (states) => [null, null, null, ...states.map((one) => (one ? cell(one) : null)), null, null, null];
 
 function round(name, group, more = {}) {
@@ -44,7 +46,7 @@ function round(name, group, more = {}) {
     lines: [line("round", "B1", [cell("done", { word: "v2" }), cell("done", { word: "pub" }),
                                  cell("yours", { count: 2, here: true }), ...stageCells(["waiting", "todo", "todo", "todo", "todo"]).slice(3, 8),
                                  cell("todo"), cell("todo"), cell("todo")])],
-    folds: { more: 0, landed: 0, not_started: { n: 0, ready: 0, held: 0, child: 0 } }, ...more,
+    folds: { more: 0, landed: 0, not_started: { n: 0, ready: 0, held: 0, child: 0 } }, started_in: null, ...more,
   };
 }
 
@@ -84,7 +86,8 @@ test("a marker's accessible name says the step, stage, round and state", () => {
 test("a mark's attributes: flags set or left off, the key with its stage, nothing for a null cell", () => {
   const made = markAttributes(COLUMNS[5], "B1", "ledger", cell("done", { word: "green", here: true }), { open: true });
   assert.deepEqual(made, { state: "done", word: "green", count: null, label: "check of B1, ledger: done, green",
-                           key: "check|B1", settled: "", here: "", open: "", quiet: null, wide: null });
+                           key: "check|B1", settled: "", here: "", open: "", quiet: null, wide: null,
+                           moving: null, stalled: null });
   assert.equal(markAttributes(COLUMNS[2], null, "ledger", cell("yours", { count: 4 })).count, "4");
   assert.equal(markAttributes(COLUMNS[2], null, "ledger", null).state, null);
   assert.equal(markKey("docket", null), "docket");
@@ -312,24 +315,36 @@ test("a step record's sections in order, with CI red first and green folded", ()
             then: ["moxi rounds check kestrel/a B1"], reads: [], write: null, questions: [] },
     events: [1, 2, 3, 4, 5, 6].map((n) => ({ n, at: "2026-11-21T10:0" + n + ":00Z", by: "lead", type: "check.ran", words: "check ran", of: `B1 #${n}` })),
   };
-  const ctx = { today: "2026-11-21", home: "/home/u", now: NOW, clock: UTC, ...FORMS, sessionAt: (w) => (w === "/home/u/w/a" ? "claude-1" : null) };
+  record.started_in = { harness: "claude", session: "lead-1", agent: null, known: true, at: "2026-11-21T08:00:00Z" };
+  record.workers = [
+    { role: "builder", harness: "claude", session: "lead-1", agent: "agent-1", known: true,
+      at: "2026-11-21T08:01:00Z", ended: null },
+    { role: "checker", harness: "codex", session: "host-1", agent: "thread-1", known: true,
+      at: "2026-11-21T08:02:00Z", ended: { why: "moved", at: "2026-11-21T09:00:00Z" } },
+  ];
+  const ctx = { today: "2026-11-21", home: "/home/u", now: NOW, clock: UTC, ...FORMS, hasSessions: true };
   const sections = stepSections(record, ctx);
   assert.deepEqual(sections.map((one) => one.head),
-                   [null, "CI at 0123456, read 11:00: red", "Checks run", "Next: check of B1, ready, owed by builder (builder-1)",
+                   ["Started in", "Worked on in", null, "CI at 0123456, read 11:00: red", "Checks run", "Next: check of B1, ready, owed by builder (builder-1)",
                     "What happened"]);
-  assert.equal(sections[0].rows[0][1].session, "claude-1");
-  assert.equal(sections[0].rows[1][1].text, "~/w/a");
-  assert.deepEqual(sections[1].rows.map((row) => row.map((one) => one.text).join("")),
+  assert.equal(sections[0].rows[0][0].session, "claude/lead-1");
+  assert.equal(sections[1].rows[0][1].session, "claude/lead-1/agent-1");
+  assert.equal(sections[1].rows[1].map((one) => one.text).join(""), "checker codex/thread-1; ended: moved");
+  const plain = stepSections(record, { ...ctx, hasSessions: false });
+  assert.equal(plain[0].rows[0][0].session, undefined);
+  assert.equal(plain[1].rows[0][1].session, undefined);
+  assert.equal(sections[2].rows[1][1].text, "~/w/a");
+  assert.deepEqual(sections[3].rows.map((row) => row.map((one) => one.text).join("")),
                    ["red linux  run 446 job 135", "pending mac"]);
-  assert.deepEqual(sections[1].folds.map((one) => one.label), ["1 green job"]);
-  assert.equal(sections[2].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in <1m at 0123456, 11:00");
-  assert.equal(sections[2].rows[1][0].text, "~/.cache/check-1.log");
-  assert.equal(sections[2].rows[2].map((one) => one.text).join(""), "check passed in <1m at 0123456 on lane far, 10:00");
-  assert.deepEqual(sections[2].folds.map((one) => [one.label, one.rows.length]), [["1 earlier run", 1]]);
-  assert.deepEqual(sections[3].wells, ["moxi rounds check kestrel/a B1"]);
-  assert.equal(sections[4].rows.length, 4);
-  assert.equal(sections[4].rows[0][1].text, "check ran B1 #3");
-  assert.deepEqual(sections[4].folds.map((one) => [one.label, one.rows.length]), [["All 6 events", 2]]);
+  assert.deepEqual(sections[3].folds.map((one) => one.label), ["1 green job"]);
+  assert.equal(sections[4].rows[0].map((one) => one.text).join(""), "check failed (exit 1) in <1m at 0123456, 11:00");
+  assert.equal(sections[4].rows[1][0].text, "~/.cache/check-1.log");
+  assert.equal(sections[4].rows[2].map((one) => one.text).join(""), "check passed in <1m at 0123456 on lane far, 10:00");
+  assert.deepEqual(sections[4].folds.map((one) => [one.label, one.rows.length]), [["1 earlier run", 1]]);
+  assert.deepEqual(sections[5].wells, ["moxi rounds check kestrel/a B1"]);
+  assert.equal(sections[6].rows.length, 4);
+  assert.equal(sections[6].rows[0][1].text, "check ran B1 #3");
+  assert.deepEqual(sections[6].folds.map((one) => [one.label, one.rows.length]), [["All 6 events", 2]]);
   assert.deepEqual(stepHead(record, cell("failed", { word: "red" })), { title: "check of B1", sub: "kestrel/a, failed, red" });
 });
 
@@ -545,12 +560,82 @@ test("a question's or a decision's popover is wide, any other's is not", () => {
   assert.equal(popoverWidth({ kind: "step", round: "a/b", column: "check", stage: null }), 460);
 });
 
-test("the builder links to Live sessions only when exactly one session's folder is the worktree", () => {
-  const sessions = [{ key: "s1", cwd: "/home/u/w/a/" }, { key: "s2", cwd: "/home/u/w/b" }, { key: "s3", cwd: null }];
-  assert.equal(sessionAt("~/w/a", sessions, "/home/u"), "s1");
-  assert.equal(sessionAt("/home/u/w/b/", sessions, "/home/u"), "s2");
-  assert.equal(sessionAt("/home/u/w/c", sessions, "/home/u"), null);
-  assert.equal(sessionAt("/home/u/w/a", [...sessions, { key: "s4", cwd: "/home/u/w/a" }], "/home/u"), null);
+test("workers link by their recorded session and agent", () => {
+  assert.equal(sessionRoute({ harness: "claude", session: "s1", agent: "a1", known: true }), "claude/s1/a1");
+  assert.equal(sessionRoute({ harness: "codex", session: "host", agent: "thread", known: true }), "codex/thread");
+  assert.equal(sessionRoute({ harness: "opencode", session: "host", agent: "child", known: true }), "opencode/child");
+  assert.equal(sessionRoute({ harness: "codex", session: "host", agent: null, known: true }), "codex/host");
+  assert.equal(sessionRoute({ harness: "claude", session: "s1", agent: null, known: false }), "claude/s1");
+  assert.equal(sessionRoute({ harness: null, session: null, agent: null, known: false }), null);
+});
+
+test("moving and stalled read only the owing role's known current worker", () => {
+  const worker = (more = {}) => ({ role: "builder", harness: "codex", session: "host", agent: "thread", known: true,
+                                   at: null, ended: null, ...more });
+  const session = (more = {}) => ({ harness: "codex", session_id: "host", facts: { turn_open: false },
+    agents: { complete: true, entries: [{ id: "thread", kind: "teammate", state: "running", final: false }] },
+    read_error: null, ...more });
+  assert.equal(liveMotion(worker(), [session()]), "moving");
+  assert.equal(liveMotion(worker(), [session({ agents: { complete: true,
+    entries: [{ id: "thread", kind: "teammate", state: "idle", final: false }] } })]), "stalled");
+  assert.equal(liveMotion(worker(), [session({ agents: { complete: true,
+    entries: [{ id: "thread", kind: "teammate", state: "running", final: true }] } })]), "stalled");
+  assert.equal(liveMotion(worker(), [session({ agents: { complete: true, entries: [] } })]), "stalled");
+  assert.equal(liveMotion(worker(), [session({ agents: { complete: false, entries: [] } })]), null);
+  assert.equal(liveMotion(worker(), []), null);
+  assert.equal(liveMotion(worker(), [session({ session_id: "other" })]), null);
+  assert.equal(liveMotion(worker(), [session({ read_error: "watch-only" })]), null);
+  assert.equal(liveMotion(worker({ known: false }), [session()]), null);
+  assert.equal(liveMotion(worker({ ended: { why: "moved", at: null } }), [session()]), "moving");
+  assert.equal(currentWorker([worker({ ended: { why: "moved", at: null } })], "builder"), null);
+  assert.equal(headingWorker([worker({ ended: { why: "moved", at: null } })]).session, "host");
+
+  const main = worker({ agent: null });
+  assert.equal(liveMotion(main, [session({ facts: { turn_open: true } })]), "moving");
+  assert.equal(liveMotion(main, [session({ agents: { complete: true, entries: [] } })]), "stalled");
+  assert.equal(liveMotion(main, [session({ agents: { complete: true,
+    entries: [{ id: "sh-1", kind: "shell", state: "running", final: false }] } })]), null);
+  assert.equal(liveMotion(main, [session({ read_error: "watch-only", facts: { turn_open: true } })]), null);
+  assert.equal(liveMotion({ ...main, harness: "claude" }, [{ ...session(), harness: "claude",
+    facts: { turn_open: false }, agents: { complete: true, entries: [] } }]), null);
+
+  const owed = line("build", "B1", stageCells(["done", "done", "owed", "todo", "todo"]), {
+    workers: [worker()],
+  });
+  owed.cells[5] = cell("owed", { here: true, by: "builder" });
+  assert.equal(lineMotion(owed, COLUMNS, [session()]), "moving");
+  const otherRole = line("build", "B1", stageCells(["done", "done", "owed", "todo", "todo"]), {
+    workers: [worker({ role: "checker" })],
+  });
+  otherRole.cells[5] = cell("owed", { here: true, by: "builder" });
+  assert.equal(lineMotion(otherRole, COLUMNS, [session()]), null);
+  const notOwed = line("build", "B1", stageCells(["done", "done", "failed", "todo", "todo"]), {
+    workers: [worker()],
+  });
+  notOwed.cells[5] = cell("failed", { here: true, by: "builder" });
+  assert.equal(lineMotion(notOwed, COLUMNS, [session()]), null);
+  const waiting = line("build", "B1", stageCells(["done", "done", "waiting", "todo", "todo"]), {
+    workers: [worker()],
+  });
+  waiting.cells[5] = cell("waiting", { here: true, by: "builder" });
+  assert.equal(lineMotion(waiting, COLUMNS, [session()]), null);
+
+  const recent = (more = {}) => ({ round: "k/a", project: "k", stage: "B1", build: 1, closed: false,
+    act_at: null, act: "claimed", on: { step: "check", state: "ready" }, builder: null, branch: null,
+    workers: [worker()], steps: ["commission", "build", "check"],
+    cells: [cell("done"), cell("done"), cell("owed", { by: "builder" })], ...more });
+  assert.equal(recentMotion(recent(), [session()]), "moving");
+  assert.equal(recentMotion(recent({ workers: [worker({ role: "checker" })] }), [session()]), null);
+  assert.equal(recentMotion(recent({ cells: [cell("done"), cell("done"), cell("waiting", { by: "builder" })] }), [session()]), null);
+});
+
+test("a round links to its live lead, then its newest build's start", () => {
+  const one = round("kestrel/a", "moving", { lead: { name: "kestrel-lead", from: "round" },
+    started_in: { harness: "codex", session: "starter", agent: null, known: true, at: "2026-11-21T10:00:00Z" } });
+  one.lines[0].started_in = one.started_in;
+  assert.deepEqual(roundSession(one, [{ qualified: "kestrel-lead", live: true, harness: "claude", session: "lead" }]),
+                   { route: "claude/lead", title: "kestrel-lead's live session" });
+  assert.deepEqual(roundSession(one, []), { route: "codex/starter", title: "the session that started B1" });
 });
 
 test("the phone sheet: one vertical rail, here only at the round's step, and its questions as text", () => {

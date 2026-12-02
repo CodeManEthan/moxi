@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import { mailLine, namesWords, NAMED, parseMail, sinceWords, WAITS } from "../src/mail-model.ts";
 
 // A clock in UTC that writes the time as `HH:MM`, so the words are the same in any zone.
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const at = (iso) => Date.parse(iso) / 1000;
 // Thursday, 12 November 2026, 16:00 UTC.
 const NOW = at("2026-11-12T16:00:00Z");
@@ -64,7 +63,7 @@ test("a qualified name, when the route gives one, is shown as given", () => {
 
 test("the time: today alone, the weekday within six days back, else the date", () => {
   assert.equal(sinceWords(at("2026-11-12T00:05:00Z"), NOW, UTC), "00:05");
-  assert.equal(sinceWords(at("2026-11-11T23:10:00Z"), NOW, UTC), "Wed 23:10");
+  assert.equal(sinceWords(at("2026-11-11T23:10:00Z"), NOW, UTC), "yesterday 23:10");
   assert.equal(sinceWords(at("2026-11-06T07:45:00Z"), NOW, UTC), "Fri 07:45");
   assert.equal(sinceWords(at("2026-11-05T07:45:00Z"), NOW, UTC), "Nov 5 07:45");
   assert.equal(line(up(entry("curator", 1, at("2026-11-10T18:20:00Z")))).time, "since Tue 18:20");
@@ -72,12 +71,9 @@ test("the time: today alone, the weekday within six days back, else the date", (
 
 test("the day is the clock's own, not UTC's", () => {
   // At UTC-10, 03:00 UTC on the 12th is 17:00 on the 11th, and now is 06:00 on the 12th.
-  const minus10 = {
-    time: (t) => new Date((t - 36_000) * 1000).toISOString().slice(11, 16),
-    day: (t) => new Date((t - 36_000) * 1000).toISOString().slice(0, 10),
-  };
+  const minus10 = timesFor({ zone: "Etc/GMT+10", clock: "24-hour" });
   assert.equal(sinceWords(at("2026-11-12T03:00:00Z"), NOW, UTC), "03:00");
-  assert.equal(sinceWords(at("2026-11-12T03:00:00Z"), NOW, minus10), "Wed 17:00");
+  assert.equal(sinceWords(at("2026-11-12T03:00:00Z"), NOW, minus10), "yesterday 17:00");
 });
 
 test("no row when nothing waits, or the daemon is offline or erroring", () => {
