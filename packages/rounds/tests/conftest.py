@@ -25,6 +25,8 @@ import pytest
 
 from moxi_rounds import paths
 
+from lane_record import MachinesRecord
+
 
 #: The variables the fence points into the test's tmp that this file's fixtures rely on:
 #: rounds' home and the projects list's.
@@ -99,6 +101,20 @@ def write_config(config_file):
         return config_file
 
     return write
+
+
+@pytest.fixture
+def machines_record(fenced) -> MachinesRecord:
+    """The test's machines record, empty until a machine is added."""
+    return MachinesRecord()
+
+
+@pytest.fixture
+def machines_absent(fenced, monkeypatch):
+    """rounds reads machines as not installed."""
+    from moxi_rounds import settings
+
+    monkeypatch.setattr(settings, "machines_api", lambda: None)
 
 
 @pytest.fixture
