@@ -42,7 +42,7 @@ the catalog's own:
              row to be offered, by name (`CONDITIONS`): `cache-timer`, cache's timer
              asks about the harness's sessions and can read a session's environment here;
              `profile-dir`, the selected harness publishes a profile variable;
-             `slots-here`, tmux slots run here; `usage-state-home`, usage publishes its
+             `slots-here`, slots run here; `usage-state-home`, usage publishes its
              state-home variable
     retired_values
              on an `enum` row: a table from each value the row no longer takes to what
@@ -1623,7 +1623,7 @@ def _session_env_readable() -> bool:
 
 
 def slots_here() -> bool:
-    """Whether tmux slots run here: slots is installed and its `supported()` says so."""
+    """Whether slots run here: slots is installed and its `supported()` says so."""
     from . import slots
 
     api = slots.api()
@@ -1648,7 +1648,7 @@ def _cache_timer(harness: str | None) -> str | None:
 
 
 def _slots_here(harness: str | None) -> str | None:
-    return None if slots_here() else "needs tmux slots, which can't run here"
+    return None if slots_here() else "needs slots, which can't run here"
 
 
 #: usage's interface that publishes `STATE_HOME_ENV`, the usage state-home variable.

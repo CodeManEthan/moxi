@@ -375,7 +375,7 @@ def discover(conn: sqlite3.Connection, api: Any, *, by: str, write: bool = True,
              chain: str | None = None) -> list[Found]:
     """Crash discovery over every registered slot slots reads crashed. With
     `write=False` it writes nothing and says what it would do. Without slots, or with no
-    tmux server answering (nothing reads crashed), it finds nothing. `chain` is the launch
+    slots server answering (nothing reads crashed), it finds nothing. `chain` is the launch
     chain a relaunch repair brings back: a crashed slot whose last launch is of that chain
     is settled, not reserved, since the repair itself brings its session back."""
     if write:

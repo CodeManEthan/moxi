@@ -55,7 +55,7 @@ the wait it is given (slots waits that long for a screen to leave after Enter), 
 left is read from the clock after each one, and a watch may end up to 5 s past its bound. slots' `why` is words for a
 person, recorded beside the outcome with the keys slots sent; its leading `not-settled` is
 the one word the loop reads in it. Any slots error from a read or an answer (its server
-not answering, tmux failing, the slot gone from its registry) stops the watch, and the
+not answering, slots failing, the slot gone from its registry) stops the watch, and the
 ready wait decides.
 
 No Codex screen is declared, so a Codex slot launch watches none. Its folder's trust is

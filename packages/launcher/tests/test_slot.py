@@ -375,14 +375,21 @@ def test_without_slots_a_slot_launch_is_refused_naming_the_other_targets(work, h
 
 
 @pytest.mark.on_windows
-def test_on_native_windows_a_slot_launch_is_refused(work, harness, rig, monkeypatch):
+def test_on_native_windows_a_slot_launch_delegates_to_slots_supported(work, harness, rig,
+                                                                      monkeypatch):
     monkeypatch.setattr(targets, "WINDOWS", True)
+    rig.plan(supported={"ok": False, "why": "wezterm is not set up; run moxi install slots"})
     with pytest.raises(targets.SlotsUnsupported) as raised:
         api.launch(request(work))
     assert api.exit_code(raised.value) == exits.REFUSED
-    assert "Windows" in raised.value.problem
+    assert "wezterm is not set up" in raised.value.problem
     assert "terminal" in raised.value.hint and "headless" in raised.value.hint
     assert nothing_written() and rig.calls("start") == []
+
+    # When slots.supported() is ok on native Windows, the slot launch proceeds.
+    rig.plan(supported={"ok": True, "why": ""}, placed=2, pane_pid=6161)
+    got = api.launch(request(work))
+    assert (got.state, got.exit_code, got.slot) == ("started", 0, "2")
 
 
 def test_where_slots_is_not_supported_a_slot_launch_is_refused(work, harness, rig):
@@ -1462,3 +1469,44 @@ def test_not_settled_is_slots_word(real_slots):
     assert startup.GO_ON | startup.PANE_ENDED | {startup.MISMATCH} == set(
         model.ANSWER_OUTCOMES)
     assert {targets.STARTED, targets.UNCONFIRMED} < set(model.EXEC_OUTCOMES)
+
+
+def test_respawn_records_new_pane_id_when_slots_returns_different_pane(work, harness, rig):
+    rig.plan(placed=3, pane_pid=5151)
+    first_launch = api.launch(request(work, rid="r-first"))
+    assert first_launch.state == "started" and first_launch.slot == "3"
+    first_row = row("r-first")
+    assert first_row is not None and first_row.pane_id == "%7"
+
+    rig.plan(
+        slots={"3": {"state": "ended", "launchable": True, "pane_id": "%7"}},
+        respawn_pane_id="42",
+        pane_pid=7272,
+    )
+    got = api.launch(api.ReplayRequest(
+        row=first_row, request_id="r-respawn",
+        session_id="6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d", actor="ann",
+        relaunch_of="r-first", respawn=True,
+    ))
+    assert got.state == "started" and got.exit_code == 0 and got.slot == "3"
+    saved = row("r-respawn")
+    assert saved is not None and saved.pane_id == "42" and saved.pid == 7272
+    assert len(rig.calls("respawn")) == 1
+
+
+def test_slots_batch_argv_refusal_reports_batch_argv(work, harness, rig):
+    words = "tool.cmd can't take these words through a batch file safely"
+    rig.plan(start="refused", refused={"reason": "batch-argv", "words": words})
+    got = api.launch(request(work, rid="r-batch"))
+    assert (got.state, got.reason, got.exit_code) == ("failed", "batch-argv", exits.REFUSED)
+    assert words in got.line
+
+
+def test_batch_constants_match_slots(real_slots):
+    import importlib
+
+    from moxi_launcher import tick
+
+    worker = importlib.import_module("moxi_slots.worker")
+    assert targets.BATCH_ENDINGS == worker.BATCH_ENDINGS
+    assert tick.BATCH_ARGV_SPECIAL == worker.BATCH_ARGV_SPECIAL

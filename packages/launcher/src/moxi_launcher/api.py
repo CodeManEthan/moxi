@@ -13,7 +13,7 @@
     running() -> tuple[Running, ...]        # interface 2: the launches running now
     fork(session_id) -> LaunchResult        # interface 3: fork a session, live or not
     exit_session(session_id) -> Result      # interface 3: exit a quiet launched session
-    slots_here() -> bool                    # interface 3: whether tmux slots run here
+    slots_here() -> bool                    # interface 3: whether slots run here
     continue_headless(session_id, text, by=None)  # interface 4: a headless resume
     run_log(request_id) -> Path             # interface 4: a launch's run log
     end_headless(request_id) -> Ended       # interface 4: end a headless launch's tree
@@ -389,7 +389,7 @@ class LaunchResult:
     """What one launch did, as its row in the launch log says.
 
     `state` and `reason` are the row's; `exit_code` is what the command exits with. `pid`
-    is the process started, and `slot` the tmux slot it runs in for a slot launch.
+    is the process started, and `slot` the slot it runs in for a slot launch.
     `duplicate` is set when the request id was already in the
     launch log, so nothing was started and this is the stored row's outcome. `warnings`
     are one line each, `line` one line for the caller. `outcome` is the first turn's, when
@@ -1250,9 +1250,9 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 
 
 def slots_here() -> bool:
-    """Interface 3: whether tmux slots run here, as the launcher reads it for a slot
+    """Interface 3: whether slots run here, as the launcher reads it for a slot
     launch and for a launch row's `when.slot` condition: slots is installed and its
-    `supported()` says so. False on native Windows, where slots refuse to run. Never
+    `supported()` says so. Never
     raises."""
     from .catalog import slots_here as here
 

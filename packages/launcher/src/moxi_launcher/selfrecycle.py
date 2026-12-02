@@ -121,7 +121,7 @@ def _cannot(*, harness: str, target: str | None, in_slot: bool, cwd: str | None,
                              "is relaunched", "launch it in a slot (--target slot)")
     if not (slots_here or catalog.slots_here)():
         return Missing(SLOTS, "runs here, and slots does not run here",
-                       "relaunch runs where tmux slots run: Linux, macOS and WSL2")
+                       "relaunch runs where slots run")
     if values.get("scratch"):
         problem, hint = catalog.SCRATCH_RECYCLE
         return Missing(SCRATCH, f"works in a scratch folder, and {problem}", hint)

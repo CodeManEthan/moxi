@@ -9,7 +9,7 @@
 
 Internal, never typed. A relaunch and a repair are spawned as slots jobs
 (`relaunch-<run>`, `repair-<run>`) by `moxi launcher relaunch`. A slots job is a child of
-slots' own tmux server, so it runs outside every session from its first instant: it
+slots' own server, so it runs outside every session from its first instant: it
 outlives the session it exits, and comms takes its notices under the launcher's reserved
 name. Cache's timer starts an expiry ask (`recycle.ask_expiry`) and a keep-warm ask
 (`keepwarm.ask`); each records its own process as its run's job. The launcher no longer

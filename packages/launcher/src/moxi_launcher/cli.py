@@ -1197,7 +1197,7 @@ LAUNCH_EPILOG = ("Any flag of the launcher's or the harness's catalog may follow
                  "passed on to the harness, after one warning.")
 #: `run --help`'s own line: where a slot launch goes.
 RUN_EPILOG = (f"{LAUNCH_EPILOG} --target slot --slot N runs the session in slot N, making "
-              "its tmux session again when it is missing; a slot held by another holder, a "
+              "its session again when it is missing; a slot held by another holder, a "
               "park's reservation among them, is refused. Without --slot it takes the "
               "lowest slot with no session running and no hold, else a new one.")
 
