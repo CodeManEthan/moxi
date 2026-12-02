@@ -22,12 +22,11 @@ each part, the project's (`project_hits`) and the one beyond it (`beyond_hits`),
 for a part it had none of (a line written before the parts holds `widened`, whether that
 search went past the project, and no counts per part), the child's start-up
 time, whether the recall was hurried or ran past its limit, each round's text and when
-it came back (`rounds`), and when the line was first and last written. A chat recall's
-line (start `chat`, route `headless`) also holds its agent's Claude Code session id
-(`headless_session`, written before the agent starts), the number of the
-conversation's call that started it (`call`), and the launch request id of its current
-round (`request`, written before that round is launched); each of its rounds keeps the
-request id that ran it (`request`) and what it cost (`cost_usd`).
+it came back (`rounds`), and when the line was first and last written. A line an
+earlier chat recall wrote (start `chat`, route `headless`) also holds its agent's Claude
+Code session id (`headless_session`), the number of the conversation's call that started
+it (`call`), and the launch request id of its last round (`request`); chat recalls are
+the launcher's child presets now (`moxi_memory.recall_chat`) and write no line.
 
 A line's state says where the recall's answer is (`LINE_STATES`): `open` while its child
 runs a round and holds no answer for it yet, `back` once an answer came back, `lost`
@@ -66,14 +65,11 @@ OFF = "off"
 LINE_STATES = (OPEN, SENDING, BACK, LOST, DISCARDED, OFF)
 #: The states a person may discard a stored line in.
 DISCARDABLE: tuple[str, ...] = (SENDING,)
-#: How a recall started: a prompt, the agent's own request, or a chat's `recall` call.
+#: How a recall started: a prompt, the agent's own request, or (on a line an earlier
+#: chat recall wrote) a chat's `recall` call.
 PROMPT = "prompt"
 ASKED = "asked"
 CHAT = "chat"
-#: The route of a chat recall: a fresh headless launch of its own agent.
-HEADLESS = "headless"
-#: The reason on a chat recall the fence stopped: its probe failed on this machine.
-FENCE = "fence"
 #: How many characters of a prompt or topic a line keeps as its head.
 HEAD_CHARS = 80
 #: The fields of a recall's line.
@@ -181,9 +177,9 @@ def fork_ids() -> frozenset[tuple[str, str]]:
 
 
 def headless_sessions() -> frozenset[tuple[str, str]]:
-    """The `(harness, headless_session)` of every chat recall the log names: the main
-    sessions of the chat recalls' agents, whose transcripts memory's index leaves out.
-    Each id is on its line before the agent starts. The log is never swept, as
+    """The `(harness, headless_session)` of every earlier chat recall the log names: the
+    main sessions of those recalls' agents, whose transcripts memory's index leaves out
+    (a chat recall now is a launcher child, left out of search by its launch kind). The log is never swept, as
     `fork_ids` says."""
     return frozenset((str(line.get("harness") or ""), str(line["headless_session"]))
                      for line in all_lines() if line.get("headless_session"))
@@ -253,7 +249,7 @@ def head(text: str) -> str:
 
 
 __all__ = ["DIR_NAME", "LOG", "LOCKS", "OPEN", "SENDING", "BACK", "LOST", "DISCARDED", "OFF",
-           "LINE_STATES", "DISCARDABLE", "PROMPT", "ASKED", "CHAT", "HEADLESS", "FENCE", "HEAD_CHARS",
+           "LINE_STATES", "DISCARDABLE", "PROMPT", "ASKED", "CHAT", "HEAD_CHARS",
            "LINE_FIELDS", "is_safe", "headless_sessions",
            "subconscious_dir", "log_path", "session_lock", "read_lines", "logged_sessions",
            "all_lines", "fork_ids", "find_line", "put_line", "note_off", "head"]

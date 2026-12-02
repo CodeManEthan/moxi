@@ -20,7 +20,8 @@ OPTIONAL = {
     "launcher": "Each session's launch kind, so scratch and fork launches stay out of "
                 "default search and out of the start lists; the launcher's "
                 "subconscious rows, which turn the subconscious on for a launch and "
-                "pick its route; and the headless launches used by chat recalls.",
+                "pick its route; and the chat-recall child preset the recall tool "
+                "launches.",
     "connector": "search_memory in the Claude apps, through the connector's MCP host, "
                  "each hit redacted for a chat.",
     "notes": "The notes a recall of the subconscious reads beside past sessions: the "
