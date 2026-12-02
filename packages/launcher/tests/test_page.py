@@ -522,7 +522,7 @@ def test_the_form_names_the_command_a_launch_composes_in_each_target():
 def test_the_forms_modes_follow_turns_host_for_codex(monkeypatch):
     installed(monkeypatch, "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    assert form_modes("harness=codex") == {"terminal": "host", "headless": "exec",
+    assert form_modes("harness=codex") == {"terminal": "host", "headless": "host",
                                            "slot": "host"}
     assert form_modes("harness=claude")["terminal"] == "interactive"
 
