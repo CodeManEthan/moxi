@@ -93,9 +93,10 @@ TRUST_ROW = "trust_cwd"
 #: The value a Codex launch records its folder's trust under: the case and the level.
 TRUST = "trust"
 #: The warning a headless launch with turns gets where turns' Codex host can't start.
-HOST_MISSING = ("turns' Codex host can't start here (it is not installed, or turns lacks "
-                "its codex extra), so this headless Codex launch runs as codex exec: turns "
-                "can't reach it, and no steer goes into its turn")
+HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns lacks "
+                "its codex extra, or this system has no Unix sockets for it), so this "
+                "headless Codex launch runs as codex exec: turns can't reach it, and no "
+                "steer goes into its turn")
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -121,7 +122,9 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
                          "yet", "leave the identity out, or launch in this terminal or a "
                          "slot")
         if not identity:
-            if "turns" in ctx.modules and ctx.host:
+            from ..presets import unix_sockets
+
+            if "turns" in ctx.modules and ctx.host and unix_sockets():
                 return "host", ()
             if "turns" in ctx.modules:
                 return "exec", (HOST_MISSING,)

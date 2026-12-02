@@ -2929,7 +2929,8 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
     Claude: `interactive` in a terminal or slot, `print` headless. Codex: `host` with
     turns, in a terminal, a slot or headless (with no window); without turns
     `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
-    installed runs as one without turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
+    installed, or headless where Python has no Unix sockets (Windows), runs as one without
+    turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
@@ -2967,6 +2968,11 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
             "or turns lacks its codex extra: launching codex without turns"
             + (", so no steer reaches its turn" if headless else "")]
+    if headless and not unix_sockets():
+        return "exec", False, [
+            f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
+            "system has no Unix sockets for it: launching codex exec without turns, so no "
+            "steer reaches its turn"]
     return "host", True, []
 
 
@@ -3063,6 +3069,15 @@ def codex_host() -> str | None:
 
 def _host_installed() -> bool:
     return codex_host() is not None
+
+
+def unix_sockets() -> bool:
+    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
+    app-server. Python has none on Windows, so there the host can't run a headless launch,
+    and a headless Codex launch stays `codex exec`."""
+    import socket
+
+    return hasattr(socket, "AF_UNIX")
 
 
 def _named(request, found: Presets) -> Preset | None:

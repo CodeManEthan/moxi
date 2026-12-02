@@ -818,6 +818,21 @@ def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_i
     assert "no steer reaches its turn" in warned[0]
 
 
+def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
+    """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
+    app-server by, so a headless launch stays codex exec; a terminal one is left as it
+    was."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
+    assert (mode, turns) == ("exec", False)
+    assert "Unix sockets" in warned[0] and "no steer reaches its turn" in warned[0]
+    assert presets.mode_of("codex", "terminal", available=only("turns"))[:2] == (
+        "host", True)
+
+
 def test_the_defaults_refuse_the_policy_opt_out_by_name_with_comms_installed():
     # One line there would opt every seat out; a seat opts out on its own.
     found = errors('[defaults]\ntakes_policy_directors = true\n', available=only("comms"))

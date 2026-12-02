@@ -561,6 +561,17 @@ def test_a_headless_codex_launch_where_the_host_cant_start_is_exec_and_says_so()
     assert plain.mode == "exec" and plain.warnings == ()
 
 
+def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
+    """turns' Codex host reaches Codex's app-server by a Unix socket, which Python has
+    none of on Windows."""
+    import socket
+
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    got = codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX, brief="b"))
+    assert got.mode == "exec" and got.argv[:2] == ("codex", "exec")
+    assert got.warnings == (codex.HOST_MISSING,)
+
+
 def test_a_headless_codex_launch_under_the_host_needs_a_first_turn():
     with pytest.raises(common.NoBrief):
         codex.compose(codex_values(target="headless"), ctx(**HEADLESS_CODEX))

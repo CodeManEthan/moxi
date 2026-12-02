@@ -292,7 +292,7 @@ def steer_unreachable(harness: str, target: str, *,
     """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
     when turns can reach it: turns reaches no plain harness's session; without turns
     nothing is reached; and a headless Codex run is reached only under turns' Codex host,
-    which needs turns' codex extra."""
+    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
     if catalog.plain(harness):
         return f"turns reaches no {harness} session"
     if not presets._avail(available)("turns"):
@@ -301,6 +301,9 @@ def steer_unreachable(harness: str, target: str, *,
         return ("turns' Codex host can't start here (turns lacks its codex extra), so a "
                 + ("headless Codex run is codex exec" if target == "headless"
                    else "Codex run is not under turns"))
+    if harness == "codex" and target == "headless" and not presets.unix_sockets():
+        return ("turns' Codex host can't run a headless launch here (this system has no "
+                "Unix sockets for it), so a headless Codex run is codex exec")
     return None
 
 

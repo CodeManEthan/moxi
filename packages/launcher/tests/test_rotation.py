@@ -278,3 +278,15 @@ def test_wrap_marks_no_steer_can_reach_are_warned_of(monkeypatch):
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
     assert "wrap-unreachable" not in codes_of("codex", {"turns"})
     assert "wrap-unreachable" in codes_of("codex", set())
+
+
+def test_a_headless_codex_run_where_python_has_no_unix_sockets_is_unreachable(monkeypatch):
+    """On Windows Python has no Unix sockets, so turns' Codex host can't run a headless
+    launch and the run is codex exec, which no steer reaches."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    said = rotation.steer_unreachable("codex", "headless", available=lambda m: True)
+    assert said is not None and "Unix sockets" in said
+    assert rotation.steer_unreachable("codex", "slot", available=lambda m: True) is None
