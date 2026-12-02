@@ -138,8 +138,9 @@
   `.moxi-dev/run/<package>.stacks/`, which the line names.
 - The test kit writes each process's stacks at a set time when `MOXI_TEST_STACKS` and
   `MOXI_TEST_STACKS_AT` name a directory and a time (`arm_stacks`), a process that
-  saw a failed or errored test too: the kit arms the dump again after pytest's
-  faulthandler plugin cancels it.
+  saw a failed or errored test too. A thread of the kit's own writes them holding the
+  GIL: faulthandler's own timer read the frames without it and, on CPython 3.12, could
+  crash the run's processes with SIGSEGV at the stacks time.
 - The run ends with the check: a check stopped by SIGTERM or SIGHUP (Ctrl-Break on
   Windows) ends the run's tree as Ctrl-C does, and exits 128 plus the signal's number
   (a signal the check was started ignoring, as `nohup` leaves SIGHUP, stays ignored);
