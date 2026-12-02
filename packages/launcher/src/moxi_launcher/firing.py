@@ -824,11 +824,12 @@ def fire_one(name: str, *, prompt: str = "",
 
 
 def end(request_id: str) -> int:
-    """`moxi launcher end-child REQUEST_ID`: end one child launch (`end_child`). 0 when
-    it ended or had nothing to end; 1 when no child launch has the id."""
+    """`moxi launcher end-child REQUEST_ID`: end one child launch (`end_child`), a
+    caller's child with no parent among them. 0 when it ended or had nothing to end; 1
+    when no child launch has the id."""
     with contextlib.closing(store.connect(create=False)) as conn:
         row = store.get(conn, request_id)
-    if row is None or not row.child_of:
+    if row is None or not (row.child_of or row.child):
         log.error("firing.not-a-child launch=%s", request_id)
         return 1
     log.info("firing.end-child launch=%s outcome=%s", request_id, end_child(row))

@@ -17,8 +17,8 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
 - `wait_ms`, the `prompt` row's own bound, read once at the session's start: the longest
   hold among its children that fire at prompts, in milliseconds (a `timed` child's
   `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
-- `turn`, in a child with `lifetime = "until-report"`: its turn ended, so the child ends
-  (`firing.start_end`).
+- `turn`, in a child with `lifetime = "until-report"`, a parent's or a caller's with no
+  parent: its turn ended, so the child ends (`firing.start_end`).
 - `invocation`, in a parent: an invocation ended; under `until-report` its child ends.
 - `gone`, in a parent: each of its children still running ends.
 
@@ -257,7 +257,8 @@ def _end(row, event) -> None:
 
 
 def turn(event) -> None:
-    """The `turn` row: a child that lives until its report ends with its turn."""
+    """The `turn` row: a child that lives until its report ends with its turn, a caller's
+    child with no parent among them."""
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -265,7 +266,7 @@ def turn(event) -> None:
         row = listeners.claim(event, conn)
     finally:
         conn.close()
-    if row is not None and row.child_of and row.lifetime == UNTIL_REPORT:
+    if row is not None and (row.child_of or row.child) and row.lifetime == UNTIL_REPORT:
         _end(row, event)
     return None
 

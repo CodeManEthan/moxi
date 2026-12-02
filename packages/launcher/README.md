@@ -600,7 +600,8 @@ refused when it sets another catalog row, which a subagent has no launch of its 
 to set on.
 
 An `until-report` child ends when its first turn ends, when its invocation ends, and
-when its parent's session ends; every child ends with its parent. Each end runs `moxi
+when its parent's session ends; every child ends with its parent. A caller's child with
+no parent ends with its first turn under `until-report` too. Each end runs `moxi
 launcher end-child`: the child's granted sender is revoked, then the session exits
 without waiting for an active turn to end (a headless child's process tree is ended
 with the core's `moxi.proc.end_tree`), and a child already ended is left as it is. A

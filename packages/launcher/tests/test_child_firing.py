@@ -271,6 +271,19 @@ def test_a_childs_turn_ends_an_until_report_child(conn, started):
     assert started["ends"] == ["c1"]
 
 
+def test_a_caller_child_with_no_parent_ends_with_its_turn_through_end_child(
+        conn, started, monkeypatch):
+    child_launch(conn, "c1", parent_sid=None)
+    child_launch(conn, "c2", parent_sid=None, lifetime="with-parent", session_id="other")
+    for rid in ("c1", "c2"):
+        listen_children.turn(Event("turn", "claude", CHILD_SID,
+                                   {listeners.REQUEST_ENV: rid}))
+    assert started["ends"] == ["c1"]
+    ended = []
+    monkeypatch.setattr(firing, "end_child", lambda row: ended.append(row.request_id))
+    assert firing.end("c1") == 0 and ended == ["c1"]
+
+
 def test_an_invocation_end_ends_its_until_report_child(conn, started, alive):
     parent(conn)
     child_launch(conn, "c1", invocation="inv-1")
