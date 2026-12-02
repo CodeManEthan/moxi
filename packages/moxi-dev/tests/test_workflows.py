@@ -183,8 +183,8 @@ def test_the_browser_install_retries_only_an_apt_failure():
         fonts = browser.split("- name: the fallback fonts")[1].split("- name:")[0]
         assert ('if command -v fc-match >/dev/null && command -v fc-list >/dev/null && '
                 'fc-list : family | grep -q "DejaVu Sans"; then') in fonts
-        assert ("until sudo apt-get update && sudo apt-get install -y fontconfig "
-                "fonts-dejavu-core; do") in fonts
+        step = "until sudo apt-get update && sudo apt-get install -y fontconfig"  # noqa: MX6 -- the Ubuntu runner's step
+        assert f"{step} fonts-dejavu-core; do" in fonts
         assert 'left_s="$((started + 720 - $(date +%s)))"' in fonts
 
 
