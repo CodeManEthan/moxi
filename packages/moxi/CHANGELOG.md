@@ -4,14 +4,16 @@
 
 - `moxi.proc.run` and `spawn` take `cap=`, a memory cap: a `Cap` (MemoryMax,
   MemorySwapMax, a MemoryHigh for a run only, its group, its kind, run or job, and its
-  unit's name) or a `CapPlan`. `cap_plan` picks the backend: a `systemd-run --user
+  unit's name, the kind's own when not given) or a `CapPlan`. `cap_plan` picks the backend: a `systemd-run --user
   --scope` in `moxi-<group>.slice` where a user manager delegates memory, a job object
   with a memory limit on Windows, and elsewhere the watch, `moxi.capwatch`, which ends a
   run's tree past its figure. The command keeps its own pid, and with `cap=None` nothing
   changes. A cap that can't be made raises `CapError` and starts nothing.
 - A scope or watch is bound to the process that started it: a binder in the scope
   (`moxi._bind`) ends the scope through `cgroup.kill` when that process ends, by any
-  death, and on Windows the capped job is kill-on-close. `reap()` ends any Moxi scope
+  death, and on Windows the capped job is kill-on-close. Where the user manager is older
+  than 253 and takes no `OOMPolicy=kill`, the binder sets a run scope's
+  `memory.oom.group`, so a run past its MemoryMax still ends whole. `reap()` ends any Moxi scope
   whose starter is gone, before each capped start and from `moxi doctor --fix`.
 - `capped_here()` says which cap can end this process: a cgroup's `memory.max`, a job's
   memory limit or a live watch. `capped_argv()` is a capped command line for a caller

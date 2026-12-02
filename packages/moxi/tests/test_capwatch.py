@@ -101,7 +101,7 @@ def test_use_mib_sums_the_tree_and_counts_a_gone_process_as_nothing():
     assert capwatch.use_mib([2 ** 22 + 1]) == 0
 
 
-# -- T6: a real tree --------------------------------------------------------------------------
+# -- a real tree --------------------------------------------------------------------------
 
 #: A root that starts a child, which starts a grandchild; each of the two holds 64 MiB it
 #: wrote to, and the grandchild touches `ready` once both hold it.

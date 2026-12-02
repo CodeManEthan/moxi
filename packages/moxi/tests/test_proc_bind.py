@@ -39,7 +39,8 @@ def waiter() -> tuple[subprocess.Popen, str]:
 def bound(waiter_pid: int, ticks: str, *command: str, unit: str = "moxi-test-none.scope",
           **kwargs) -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-I", "-c", _bind.BIND, "-", str(waiter_pid),
-                             ticks, unit, "--", *command], start_new_session=True, **kwargs)
+                             ticks, unit, "-", "--", *command], start_new_session=True,
+                            **kwargs)
 
 
 def gone(pid: int, seconds: float) -> bool:
@@ -51,7 +52,7 @@ def gone(pid: int, seconds: float) -> bool:
     return False
 
 
-# -- T7: the binder ------------------------------------------------------------------------
+# -- the binder ------------------------------------------------------------------------
 
 @linux_only
 def test_the_run_ends_within_two_seconds_of_its_waiters_kill():
@@ -121,7 +122,7 @@ def test_the_started_byte_comes_before_the_command():
     read_end, write_end = os.pipe()
     try:
         run = subprocess.Popen([sys.executable, "-I", "-c", _bind.BIND, str(write_end), "-",
-                                "-", "moxi-test-none.scope", "--", "true"],
+                                "-", "moxi-test-none.scope", "-", "--", "true"],
                                pass_fds=(write_end,))
         os.close(write_end)
         write_end = -1

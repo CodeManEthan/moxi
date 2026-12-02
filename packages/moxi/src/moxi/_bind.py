@@ -2,7 +2,7 @@
 
 `BIND` is a short standard-library program that `capped_argv` puts between
 `systemd-run --scope` and the command, run as `python -I -c BIND STARTED WAITER TICKS UNIT
--- ARGV...`:
+WHOLE -- ARGV...`:
 
 - `WAITER` and `TICKS` name the waiter by pid and kernel start time (`start_ticks`), or
   are both `-` for a scope with no waiter. With a waiter, the binder opens a pidfd on it
@@ -20,6 +20,11 @@
   the command left to its starter. A guard that finds itself in a cgroup other than
   `UNIT` (the binder run by hand, outside its scope) ends the command's process group
   instead, and never touches the cgroup it is in.
+- `WHOLE` is `1` to have the kernel end the scope's processes together when it kills one
+  for memory: the binder, in its scope `UNIT`, writes `1` to the scope's
+  `memory.oom.group`, as `OOMPolicy=kill` does where the user manager takes it (253 and
+  later). Where the write fails, the run goes on and such a kill ends one process. `-`
+  leaves the file alone, as does a binder outside `UNIT`.
 - `STARTED` is a descriptor to write one byte to just before the exec, or `-`.
 
 A command that can't be run exits 127 with the reason on stderr.
@@ -53,14 +58,18 @@ def pidfd(pid):
     except (OSError, AttributeError):
         return None
 
-def end(unit, run_pid, run_ticks):
+def scope_dir(unit):
     try:
         with open("/proc/self/cgroup") as fh:
             path = [line[3:].strip() for line in fh if line.startswith("0::")][0]
     except (OSError, IndexError):
-        path = ""
+        return None
     place = "/sys/fs/cgroup" + path
-    if path and os.path.basename(place) == unit:
+    return place if path and os.path.basename(place) == unit else None
+
+def end(unit, run_pid, run_ticks):
+    place = scope_dir(unit)
+    if place is not None:
         try:
             with open(os.path.join(place, "cgroup.kill"), "w") as fh:
                 fh.write("1")
@@ -112,11 +121,17 @@ def guard(waiter, waiter_ticks, run_pid, run_ticks, unit, fds):
         if run_fd in ready if run_fd is not None else ticks(run_pid) != run_ticks:
             os._exit(0)
 
-started, waiter, start, unit = sys.argv[1:5]
-if sys.argv[5:6] != ["--"] or len(sys.argv) < 7:
-    print("the binder takes STARTED WAITER TICKS UNIT -- ARGV", file=sys.stderr)
+started, waiter, start, unit, whole = sys.argv[1:6]
+if sys.argv[6:7] != ["--"] or len(sys.argv) < 8:
+    print("the binder takes STARTED WAITER TICKS UNIT WHOLE -- ARGV", file=sys.stderr)
     sys.exit(2)
-argv = sys.argv[6:]
+argv = sys.argv[7:]
+if whole == "1" and (place := scope_dir(unit)) is not None:
+    try:
+        with open(os.path.join(place, "memory.oom.group"), "w") as fh:
+            fh.write("1")
+    except OSError:
+        pass
 if waiter != "-":
     watch = pidfd(int(waiter))
     if ticks(int(waiter)) != start:

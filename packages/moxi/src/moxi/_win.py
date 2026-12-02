@@ -23,8 +23,9 @@ calls it needs when first called, so importing this module costs nothing anywher
   of every process the job has held.
 - `job_cpu_s(name)` is that CPU time for a named job the calling process is in.
 - `cap_job_name(kind, pid)` names the job a memory cap puts process `pid` in, and
-  `cap_job_limit(ancestors)` finds the nearest such job, or the calling process's own
-  job, that holds the calling process with a memory limit.
+  `cap_job_limit(ancestors)` finds the nearest job that holds the calling process with
+  a memory limit: a cap's job named for it, its own job, or a cap's job named for an
+  ancestor.
 - `is_below_normal()` says whether this process runs below the normal priority class.
 
 The module-level imports are the standard library only, and so is everything `Job` and
@@ -845,10 +846,11 @@ def cap_job_name(kind: str, pid: int) -> str:
 
 def cap_job_limit(ancestors) -> tuple[str, int] | None:
     """The nearest job holding the calling process that has a memory limit, as (kind,
-    bytes): the calling process's own job first (kind `""`, as nothing names it), then,
-    for each pid of `ancestors` nearest first, a cap's job named by `cap_job_name` that
-    holds the calling process. A job's limit is its job-wide one, else its per-process
-    one. None when no such job is found; `OSError` when the own job can't be read.
+    bytes): a cap's job named by `cap_job_name` for the calling process itself first (a
+    cap put it in that job), then its own job (kind `""`, as nothing names it), then, for
+    each pid of `ancestors` nearest first, a cap's job named for that pid that holds the
+    calling process. A job's limit is its job-wide one, else its per-process one. None
+    when no such job is found; `OSError` when the own job can't be read.
 
     The own job alone is not enough: Windows reads only the innermost job a process is
     in, and a launcher between the cap's job and the process (a virtual environment's
@@ -861,23 +863,36 @@ def cap_job_limit(ancestors) -> tuple[str, int] | None:
         raise _error("IsProcessInJob")
     if not inside.value:
         return None
+    found = _cap_job_holding(api, me, os.getpid())
+    if found is not None:
+        return found
     limit = _job_limit(None)
     if limit is not None:
         return "", limit
     for pid in ancestors:
-        for kind in CAP_KINDS:
-            handle = api.OpenJobObjectW(_JOB_OBJECT_QUERY, False, cap_job_name(kind, pid))  # noqa: FBT003 -- Win32 API arguments are positional
-            if not handle:
+        found = _cap_job_holding(api, me, pid)
+        if found is not None:
+            return found
+    return None
+
+
+def _cap_job_holding(api, me, pid: int) -> tuple[str, int] | None:
+    """(kind, bytes) for a cap's job named for `pid` that holds process `me` and has a
+    memory limit, or None."""
+    ctypes = api.ctypes
+    for kind in CAP_KINDS:
+        handle = api.OpenJobObjectW(_JOB_OBJECT_QUERY, False, cap_job_name(kind, pid))  # noqa: FBT003 -- Win32 API arguments are positional
+        if not handle:
+            continue
+        try:
+            held = api.w.BOOL()
+            if not (api.IsProcessInJob(me, handle, ctypes.byref(held)) and held.value):
                 continue
-            try:
-                held = api.w.BOOL()
-                if not (api.IsProcessInJob(me, handle, ctypes.byref(held)) and held.value):
-                    continue
-                limit = _job_limit(handle)
-                if limit is not None:
-                    return kind, limit
-            finally:
-                api.CloseHandle(handle)
+            limit = _job_limit(handle)
+            if limit is not None:
+                return kind, limit
+        finally:
+            api.CloseHandle(handle)
     return None
 
 

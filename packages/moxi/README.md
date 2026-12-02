@@ -213,8 +213,9 @@ run waiting until its timeout.
 
 A module that passes `moxi.proc.run` or `spawn` a memory cap (`cap=`) starts its command,
 on Linux with a systemd user manager, in a transient scope of that manager,
-`moxi-<name>-<12 hex>.scope` in `moxi-<group>.slice`, which ends when the process that
-started it ends; before each such start it ends any Moxi scope whose starter is gone and
+`moxi-<name>-<12 hex>.scope` in `moxi-<group>.slice` (the cap's kind, `run` or `job`,
+before the name where the name alone would read as the other kind), which ends when the
+process that started it ends; before each such start it ends any Moxi scope whose starter is gone and
 clears any that failed. A cap in the `tests` group sets that slice's MemoryMax to
 `memory_cap.tests_max_mib` as a runtime property, which a reboot clears. On Windows the
 command runs in a job object, and elsewhere under a watching process. Every cap ships

@@ -8,6 +8,7 @@ that slice when it ends. The figures are small: at most a few hundred MiB move.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import secrets
 import shutil
@@ -128,6 +129,27 @@ def test_two_runs_past_their_groups_figure_end_one_whole_run(user_manager, tmp_p
             child.lifeline.close()
             child.kill()
             child.wait()
+
+
+def test_below_253_a_run_past_its_cap_still_ends_whole(user_manager):
+    plan = _cap.cap_plan(_cap.Cap(128, name=f"test-{user_manager}"))
+    plan = dataclasses.replace(plan, host=dataclasses.replace(plan.host, manager=252))
+    argv = _cap.capped_argv(plan, ["sh", "-c", 'sleep 60 & echo $!; "$0" -c "$1" 16 512 0.01;'
+                                   " wait", sys.executable, ALLOC])
+    # A user manager below 253 takes no OOMPolicy, and its kernel kill ends one process.
+    cut = argv.index("--")
+    argv[cut:cut] = ["-p", "OOMPolicy=continue"]
+    run = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        sleeper = proc.identity(int(run.stdout.readline()))
+        assert run.wait(20) == -9
+        deadline = time.monotonic() + 2
+        while proc.alive(sleeper):
+            assert time.monotonic() < deadline, "the run's other process outlived the kill"
+            time.sleep(0.05)
+    finally:
+        run.kill()
+        run.wait()
 
 
 def test_a_capped_run_in_codexs_sandbox_says_which_backend_it_got(tmp_path):

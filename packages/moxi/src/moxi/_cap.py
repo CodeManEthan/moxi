@@ -43,7 +43,8 @@ KINDS = ("job", "run")
 #: The backends `cap_plan` picks from, in its order.
 BACKENDS = ("scope", "job", "watch")
 #: The names whose units are run scopes, `moxi-<name>-<12 hex>.scope`; a unit named
-#: `moxi-job-`, `moxi-session-`, `moxi-pane-` or anything else is a job scope.
+#: `moxi-job-`, `moxi-session-`, `moxi-pane-` or anything else is a job scope. A cap
+#: whose name would read as the other kind gets its kind first (`cap_plan`).
 RUN_NAMES = ("check", "dev", "run", "static", "test")
 #: The variable a watched run carries:
 #: `<watcher pid>:<watcher start>:<root pid>:<root start>:<max_mib>`.
@@ -85,9 +86,9 @@ class Cap:
     `max_mib` is the MemoryMax (None only for a job cap that has none); `swap_max_mib` the
     MemorySwapMax, 0 for a run; `high_mib` a MemoryHigh, kept only on a run, below its
     max, and set only where the user manager reports the figures it throttles on. `group`
-    is one of `GROUPS`, `kind` one of `KINDS`, and `name` the middle of the unit's name.
-    With `waiter`, given by keyword, the scope is bound to the process that starts it and
-    ends with it.
+    is one of `GROUPS`, `kind` one of `KINDS`, and `name` the middle of the unit's name,
+    the kind's own name when not given. With `waiter`, given by keyword, the scope is
+    bound to the process that starts it and ends with it.
     """
 
     max_mib: int | None
@@ -95,12 +96,14 @@ class Cap:
     high_mib: int | None = None
     group: str = "tests"
     kind: str = "run"
-    name: str = "run"
+    name: str | None = None
     waiter: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
             raise ValueError(f"a cap's kind is one of {', '.join(KINDS)}, not {self.kind!r}")
+        if self.name is None:
+            object.__setattr__(self, "name", self.kind)
         if self.group not in GROUPS:
             raise ValueError(f"a cap's group is one of {', '.join(GROUPS)}, "
                              f"not {self.group!r}")
@@ -123,6 +126,12 @@ class Cap:
             if self.high_mib >= self.max_mib:
                 raise ValueError(f"a cap's high_mib ({self.high_mib}) is below its "
                                  f"max_mib ({self.max_mib})")
+
+
+def _unit_kind(unit: str) -> str:
+    """The kind of cap a unit named `unit` holds, read from its name: `run` for
+    `moxi-<a RUN_NAMES name>-...`, else `job`."""
+    return "run" if re.match(rf"moxi-({'|'.join(RUN_NAMES)})-", unit) else "job"
 
 
 def slice_name(group: str) -> str:
@@ -284,15 +293,19 @@ def cap_plan(cap: Cap, env: Mapping[str, str] | None = None, *,
              system: System | None = None) -> CapPlan:
     """Which backend makes `cap` on this machine, and why; starts nothing.
 
-    `env` is the environment the host is read with (None: this process's); `system`
-    replaces the machine's calls (tests)."""
+    A scope's unit is `moxi-<name>-<12 hex>.scope`, or `moxi-<kind>-<name>-<12 hex>.scope`
+    where the name alone would read as the other kind (`_unit_kind`), so `capped_here`
+    inside reads the cap's own kind. `env` is the environment the host is read with
+    (None: this process's); `system` replaces the machine's calls (tests)."""
     if not isinstance(cap, Cap):
         raise TypeError(f"cap is a Cap, not {cap!r}")
     system = system or _system(env)
     host = find_host(system)
     if isinstance(host, Host):
+        middle = cap.name if _unit_kind(f"moxi-{cap.name}-") == cap.kind else (
+            f"{cap.kind}-{cap.name}")
         return CapPlan(cap, "scope", "a systemd user manager that delegates memory",
-                       unit=f"moxi-{cap.name}-{secrets.token_hex(6)}.scope",
+                       unit=f"moxi-{middle}-{secrets.token_hex(6)}.scope",
                        slice_name=slice_name(cap.group), host=host)
     if system.platform == "win32":
         return CapPlan(cap, "job", "Windows: a job object")
@@ -307,9 +320,12 @@ def capped_argv(plan: CapPlan, argv: Sequence[str | os.PathLike], *,
     plan; the command keeps its pid through each exec.
 
     A scope: `systemd-run --user --scope` with the cap's properties, then the binder,
-    then `argv`. A watch: `python -P -m moxi.capwatch`, which starts the watch and execs
-    `argv`. Either writes one byte to `started_fd`, when given, just before `argv` runs,
-    so a caller can tell a cap that failed from a command that did. The waiter, with
+    then `argv`; a run's scope where the user manager takes no `OOMPolicy=` (below 253)
+    has the binder set its `memory.oom.group`, so the kernel's kill there ends the whole
+    run, as `OOMPolicy=kill` does. A watch: `python -P -m moxi.capwatch`, which starts
+    the watch and execs `argv`. Either writes one byte to `started_fd`, when given, just
+    before `argv` runs, so a caller can tell a cap that failed from a command that did.
+    The waiter, with
     `cap.waiter`, is this process. A `job` plan is started by `run` or `spawn`, and has
     no command line: ValueError. A plan with no backend raises `CapError`.
     """
@@ -355,8 +371,9 @@ def capped_argv(plan: CapPlan, argv: Sequence[str | os.PathLike], *,
     if host.oom_policy:
         out += ["-p", f"OOMPolicy={'kill' if cap.kind == 'run' else 'continue'}"]
     waiter = [str(waiter_pid), ticks] if cap.waiter else ["-", "-"]
-    return [*out, "--", python, "-I", "-c", _bind.BIND, started, *waiter, plan.unit, "--",
-            *command]
+    whole = "1" if cap.kind == "run" and not host.oom_policy else "-"
+    return [*out, "--", python, "-I", "-c", _bind.BIND, started, *waiter, plan.unit, whole,
+            "--", *command]
 
 
 # -- the tests group's figure ----------------------------------------------------------
@@ -440,7 +457,7 @@ def _cgroup_caps(system: System) -> HeldCap | None:
     held = None
     for place in reversed(chain):
         unit = place.name
-        kind = "run" if re.match(rf"moxi-({'|'.join(RUN_NAMES)})-", unit) else "job"
+        kind = _unit_kind(unit)
         parent = place.parent.name
         prefix = f"{_SLICE_ROOT}-"
         group = parent[len(prefix):-len(".slice")] if (

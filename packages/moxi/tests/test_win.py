@@ -6,6 +6,7 @@ Off Windows the import is checked, and `Job.start`'s order with the Win32 calls 
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -343,6 +344,63 @@ def test_a_capped_runs_job_reads_its_limit_inside():
     code = ("from moxi import proc; held = proc.capped_here(); "
             "print(held.backend, held.kind, held.max_mib)")
     done = proc.run([sys.executable, "-c", code], timeout_s=60, cap=job_plan())
+    assert done.stdout.decode().split() == ["job", "run", "128"], done.stderr.decode()
+
+
+class _JobApi:
+    """The Win32 calls `cap_job_limit` makes, faked: the caller is in every job, and
+    `named` maps the job names that open to their handles."""
+
+    ctypes = ctypes
+
+    class w:  # noqa: N801 -- stands in for ctypes.wintypes
+        BOOL = ctypes.c_int
+
+    def __init__(self, named: dict[str, int]):
+        self.named = named
+
+    def GetCurrentProcess(self):  # noqa: N802 -- the Win32 name
+        return -1
+
+    def IsProcessInJob(self, process, handle, out):  # noqa: N802 -- the Win32 name
+        out._obj.value = 1
+        return 1
+
+    def OpenJobObjectW(self, access, inherit, name):  # noqa: N802 -- the Win32 name
+        return self.named.get(name, 0)
+
+    def CloseHandle(self, handle):  # noqa: N802 -- the Win32 name
+        return 1
+
+
+def test_a_process_a_run_cap_put_straight_in_its_job_reads_a_run(monkeypatch):
+    # No launcher between: the process's own job is the run cap's job named for it.
+    run_job = 11
+    api = _JobApi({_win.cap_job_name("run", os.getpid()): run_job})
+    monkeypatch.setattr(_win, "_bind", lambda: api)
+    limits = {None: 128 << 20, run_job: 128 << 20}
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: limits.get(handle))
+    assert _win.cap_job_limit([]) == ("run", 128 << 20)
+
+
+def test_a_process_under_a_launcher_reads_its_ancestors_cap_job(monkeypatch):
+    # A launcher's own job, with no limit, sits inside the cap's job named for the launcher.
+    job = 12
+    api = _JobApi({_win.cap_job_name("job", 4242): job})
+    monkeypatch.setattr(_win, "_bind", lambda: api)
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: {job: 256 << 20}.get(handle))
+    assert _win.cap_job_limit([4242]) == ("job", 256 << 20)
+    monkeypatch.setattr(_win, "_job_limit", lambda handle: 64 << 20 if handle is None else None)
+    assert _win.cap_job_limit([4242]) == ("", 64 << 20)
+
+
+@WINDOWS
+def test_a_capped_run_started_without_a_launcher_reads_its_kind_inside():
+    code = ("from moxi import proc; held = proc.capped_here(); "
+            "print(held.backend, held.kind, held.max_mib)")
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = proc.run([sys._base_executable, "-c", code], timeout_s=60, cap=job_plan(),
+                    env=env)
     assert done.stdout.decode().split() == ["job", "run", "128"], done.stderr.decode()
 
 

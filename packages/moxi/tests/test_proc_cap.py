@@ -79,7 +79,12 @@ def test_a_job_cap_may_have_no_max():
     assert JOB.max_mib is None and JOB.swap_max_mib == 2560
 
 
-# -- T1: the backend -----------------------------------------------------------------------
+def test_a_caps_name_is_its_kinds_when_not_given():
+    assert _cap.Cap(64).name == "run"
+    assert _cap.Cap(None, kind="job", group="jobs").name == "job"
+
+
+# -- the backend -----------------------------------------------------------------------
 
 def test_a_linux_host_with_a_delegating_user_manager_gets_a_scope(tmp_path):
     plan = _cap.cap_plan(RUN, system=fake_system(tmp_path))
@@ -120,12 +125,27 @@ def test_a_job_cap_where_neither_scope_nor_job_holds_has_no_backend(tmp_path):
         _cap.capped_argv(plan, ["true"])
 
 
+@pytest.mark.parametrize("cap, middle", [
+    (_cap.Cap(None, kind="job", group="jobs"), "moxi-job-"),
+    (_cap.Cap(None, kind="job", group="jobs", name="run"), "moxi-job-run-"),
+    (_cap.Cap(None, kind="job", group="sessions", name="pane"), "moxi-pane-"),
+    (_cap.Cap(64, name="pytest"), "moxi-run-pytest-"),
+    (_cap.Cap(64, name="test-x"), "moxi-test-x-"),
+])
+def test_a_scopes_unit_reads_as_its_caps_kind_inside(tmp_path, cap, middle):
+    plan = _cap.cap_plan(cap, system=fake_system(tmp_path))
+    assert plan.unit.startswith(middle)
+    assert len(plan.unit) == len(middle) + 12 + len(".scope")
+    system = tree(tmp_path, {plan.unit: {"memory.max": str(64 << 20)}}, unit=plan.unit)
+    assert _cap.capped_here(system=system).kind == cap.kind
+
+
 def test_a_user_manager_without_the_stat_lines_still_gets_a_scope(tmp_path):
     plan = _cap.cap_plan(RUN, system=fake_system(tmp_path, stat_lines=False))
     assert plan.backend == "scope" and plan.host.line_figures is False
 
 
-# -- T2: the scope's command line ------------------------------------------------------------
+# -- the scope's command line ------------------------------------------------------------
 
 def scope_plan(cap: _cap.Cap, *, client: int = 259, manager: int = 259,
                line_figures: bool = True) -> _cap.CapPlan:
@@ -155,7 +175,7 @@ def test_a_run_scope_carries_its_figures_its_waiter_and_the_binder_before_argv()
                            "OOMPolicy=kill"]
     tail = argv[argv.index("--") + 1:]
     assert tail == ["/py", "-I", "-c", _bind.BIND, "9", str(os.getpid()), ticks,
-                    "moxi-test-0123456789ab.scope", "--", "pytest", "-q"]
+                    "moxi-test-0123456789ab.scope", "-", "--", "pytest", "-q"]
 
 
 @pytest.mark.skipif(not LINUX, reason="the binder names its waiter by Linux start ticks")
@@ -180,13 +200,29 @@ def test_the_host_decides_the_high_the_oom_policy_and_the_expansion_flag():
     assert props(edge)[-1] == "OOMPolicy=kill"
 
 
+def binder_whole(argv: list[str]) -> str:
+    """The binder's WHOLE argument in a scope's command line."""
+    tail = argv[argv.index("--") + 1:]
+    return tail[tail.index("--") - 1]
+
+
+@pytest.mark.skipif(not LINUX, reason="the binder names its waiter by Linux start ticks")
+def test_below_253_the_binder_ends_a_run_whole_and_leaves_a_job_scope_alone():
+    old_run = _cap.capped_argv(scope_plan(_cap.Cap(512), manager=252), ["x"])
+    assert binder_whole(old_run) == "1"
+    old_job = _cap.capped_argv(scope_plan(JOB, manager=252), ["x"])
+    assert binder_whole(old_job) == "-"
+    new_run = _cap.capped_argv(scope_plan(_cap.Cap(512), manager=253), ["x"])
+    assert binder_whole(new_run) == "-"
+
+
 def test_a_scope_with_no_waiter_has_no_waiter_in_its_description_or_binder():
     cap = _cap.Cap(None, swap_max_mib=64, group="sessions", kind="job", name="pane",
                    waiter=False)
     argv = _cap.capped_argv(scope_plan(cap), ["sh"], python="/py")
     assert "--description=moxi cap; no waiter" in argv
     tail = argv[argv.index("--") + 1:]
-    assert tail[4:] == ["-", "-", "-", "moxi-pane-0123456789ab.scope", "--", "sh"]
+    assert tail[4:] == ["-", "-", "-", "moxi-pane-0123456789ab.scope", "-", "--", "sh"]
 
 
 def test_a_watch_plan_runs_capwatch_and_a_job_plan_has_no_command_line():
@@ -199,7 +235,7 @@ def test_a_watch_plan_runs_capwatch_and_a_job_plan_has_no_command_line():
         _cap.capped_argv(_cap.CapPlan(RUN, "job", "test"), ["pytest"])
 
 
-# -- T3: run(cap=) with a stand-in backend ----------------------------------------------------
+# -- run(cap=) with a stand-in backend ----------------------------------------------------
 
 #: A stand-in for the binder: writes the started byte and execs the command, or, given
 #: `fail` first, says why on stderr and exits 1 without starting it.
@@ -314,23 +350,25 @@ def test_run_without_a_cap_starts_argv_as_given(monkeypatch):
     assert seen == [(argv, False)]
 
 
-# -- T4: capped_here on a cgroup tree ------------------------------------------------------
+# -- capped_here on a cgroup tree ------------------------------------------------------
 
 SCOPE_PATH = ("user.slice/user-1000.slice/user@1000.service/moxi.slice/moxi-tests.slice/"
               "moxi-test-0123456789ab.scope")
 
 
-def tree(tmp_path: Path, figures: dict[str, dict[str, str]]) -> _cap.System:
-    """A cgroup tree down to a run scope, each level's files `max` unless `figures` sets
-    them (by the level's name)."""
+def tree(tmp_path: Path, figures: dict[str, dict[str, str]],
+         unit: str = "moxi-test-0123456789ab.scope") -> _cap.System:
+    """A cgroup tree down to the scope `unit`, each level's files `max` unless `figures`
+    sets them (by the level's name)."""
     system = fake_system(tmp_path)
     place = system.cgroup_root
-    for part in SCOPE_PATH.split("/"):
+    path = SCOPE_PATH.rpartition("/")[0] + "/" + unit
+    for part in path.split("/"):
         place = place / part
         place.mkdir(exist_ok=True)
         for name in ("memory.max", "memory.high", "memory.swap.max"):
             (place / name).write_text(figures.get(part, {}).get(name, "max") + "\n")
-    system.proc_cgroup.write_text(f"0::/{SCOPE_PATH}\n")
+    system.proc_cgroup.write_text(f"0::/{path}\n")
     return system
 
 
@@ -364,7 +402,7 @@ def test_the_nearest_cap_is_a_run_in_its_group_with_the_next_above(tmp_path):
                                                                       12608, "job")
 
 
-# -- T5: the watch marker ------------------------------------------------------------------
+# -- the watch marker ------------------------------------------------------------------
 
 @pytest.fixture
 def sleeper():
@@ -419,7 +457,7 @@ def test_a_watch_marker_counts_only_while_true(sleeper, tmp_path):
     assert watch_here(marker(watcher, me), tmp_path) is None
 
 
-# -- T11: the policy ------------------------------------------------------------------------
+# -- the policy ------------------------------------------------------------------------
 
 def test_the_policy_ships_off_and_reads_a_change_at_the_next_call():
     assert _cap.cap_policy() == _cap.Policy()
