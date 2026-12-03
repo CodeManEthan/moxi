@@ -312,6 +312,8 @@ WINDOWS_CHILD = {
     "PATHEXT": ".COM;.EXE;.BAT", "USERPROFILE": "C:\\Users\\ann",
     "APPDATA": "C:\\Users\\ann\\AppData\\Roaming",
     "LOCALAPPDATA": "C:\\Users\\ann\\AppData\\Local", "TEMP": "C:\\Temp", "TMP": "C:\\Temp",
+    "WIN_PD_OVERRIDE_APPDATA": "C:\\Users\\ann\\AppData\\Roaming",
+    "WIN_PD_OVERRIDE_LOCAL_APPDATA": "C:\\Users\\ann\\AppData\\Local",
     "HOMEDRIVE": "C:", "HOMEPATH": "\\Users\\ann", "ProgramData": "C:\\ProgramData",
     "Path": "C:\\Windows\\system32", "SYSTEMDRIVE": "C:",
     "PROGRAMFILES": "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)",
@@ -621,11 +623,11 @@ def test_a_token_seats_director_relaunch_with_none_passed_says_no_credentials(
 
 
 def test_a_row_with_no_base_takes_only_the_short_list_from_the_replaying_process(
-        work, harness, no_exec, monkeypatch):
+        work, harness, no_exec, monkeypatch, tmp_path):
     api.launch(request(work))
     old = row("r1")
     monkeypatch.setenv("ARMED_IN_SHELL", "1")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/config/job")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config" / "job"))
     got = api.launch(ReplayRequest(dataclasses.replace(old, base_env_json=None),
                                    relaunch_of="r1", request_id="r2", actor="ann"))
     env = no_exec[-1]["env"]

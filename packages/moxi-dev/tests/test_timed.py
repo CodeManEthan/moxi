@@ -30,7 +30,7 @@ SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \|
 
 
 
-def hold(fd: int) -> None:
+def hold_lock(fd: int) -> None:
     """Lock `fd` as the run lock is locked on this system (`moxi_dev.timed.lock_run`)."""
     if fcntl is not None:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -112,6 +112,13 @@ PLAN = {"moxi": (0, {"tests/test_a.py::test_a": entry()}),
                       "tests/test_c.py::test_c": entry("skipped")})}
 
 
+@pytest.fixture(autouse=True)
+def stand_in_windows_jobs(monkeypatch):
+    """Unit rows use `Stand`; real Windows jobs run in `test_timed_windows.py`."""
+    if os.name == "nt":
+        monkeypatch.setattr(timed, "WINDOWS", False)
+
+
 # --- the verb --------------------------------------------------------------------------
 
 def test_every_test_passing_or_skipping_exits_0_and_keeps_the_record(repo):
@@ -188,7 +195,7 @@ def test_the_run_lock_comes_first_and_a_second_run_exits_2_without_syncing(repo,
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    hold(fd)
+    hold_lock(fd)
     try:
         stand = Stand(PLAN)
         assert go(repo, stand).code == 2
@@ -205,7 +212,7 @@ def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    hold(fd)
+    hold_lock(fd)
     other = os.open(tmp_path / "other", os.O_RDWR | os.O_CREAT)
     try:
         assert go(repo, Stand(PLAN), env={TIMED_LOCK_FD_ENV: str(fd)}).code == 0
@@ -347,9 +354,10 @@ def tick_lock(repo):
         lock.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(lock, os.O_RDWR | os.O_CREAT)
         opened.append(fd)
-        os.pwrite(fd, b"\0" + f"{line}\n".encode(), 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, b"\0" + f"{line}\n".encode())
         if token is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            hold_lock(fd)
         return fd
 
     yield hold
@@ -360,11 +368,21 @@ def tick_lock(repo):
 def lock_is_free(repo):
     fd = os.open(record_dir(repo) / ".run-lock", os.O_RDWR)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         return True
-    except BlockingIOError:
+    except OSError:
         return False
     finally:
+        if fcntl is None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
         os.close(fd)
 
 
@@ -469,7 +487,7 @@ def test_outside_git_the_commit_file_and_record_dir_place_the_record(synced, tmp
     assert go(synced, Stand(PLAN), record_dir=results).code == 0
     assert json.loads((results / "box" / f"{'a' * 40}.json").read_text())["commit"] == "a" * 40
     fd = os.open(synced / ".moxi-dev/timed/.run-lock", os.O_RDWR)
-    hold(fd)
+    hold_lock(fd)
     try:
         assert go(synced, Stand(PLAN), record_dir=results).code == 2
     finally:
@@ -703,7 +721,7 @@ def test_take_merges_while_its_parent_holds_the_run_lock(repo, host):
     lock = record_dir(repo) / ".run-lock"
     lock.parent.mkdir(parents=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT)
-    hold(fd)
+    hold_lock(fd)
     try:
         code, _ = timed_record.take(host, record_dir(repo), "host-b", own="alpha")
     finally:

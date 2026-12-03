@@ -50,8 +50,8 @@ def env(tmp_path) -> dict:
     """A launch's environment: its own home, and Claude Code's config folder in it."""
     home = tmp_path / "h"
     home.mkdir()
-    return {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / "cc"), "PATH":
-            os.environ["PATH"]}
+    return {"HOME": str(home), "USERPROFILE": str(home),
+            "CLAUDE_CONFIG_DIR": str(home / "cc"), "PATH": os.environ["PATH"]}
 
 
 def config_of(env) -> Path:

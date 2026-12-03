@@ -1223,6 +1223,7 @@ def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session
     assert runner.post(leg.PATH_STOP, {"stop_hook_active": False})["ok"] is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
     from moxi_turns import run_limit
 

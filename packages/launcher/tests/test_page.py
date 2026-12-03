@@ -971,12 +971,12 @@ def notes_inbox():
 
 
 def test_places_list_notes_inbox_one_offs(notes_inbox, modules_there):
-    modules_there["notes"] = [notes_inbox("2026-11-26-tax-forms",
-                                          Path("/notes/inbox/2026-11-26-tax-forms"),
+    inbox = Path(os.path.abspath("/notes/inbox/2026-11-26-tax-forms"))
+    modules_there["notes"] = [notes_inbox("2026-11-26-tax-forms", inbox,
                                           "2026-11-26T10:00:00Z")]
     said = get("/api/places")[1]
     assert said["inbox"] == [{"slug": "2026-11-26-tax-forms",
-                              "path": "/notes/inbox/2026-11-26-tax-forms",
+                              "path": str(inbox),
                               "modified": "2026-11-26T10:00:00Z"}]
 
 

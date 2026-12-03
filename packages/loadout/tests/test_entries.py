@@ -457,7 +457,6 @@ def test_no_lock_file_lands_in_a_harness_home(lo):
 
 def test_a_tilde_in_claude_config_dir_puts_settings_and_mcp_file_under_the_home(
         lo, monkeypatch, tmp_path):
-    monkeypatch.setattr(core_paths, "_WINDOWS", False)
     home = Path(os.environ["HOME"])
     work = tmp_path / "work"
     work.mkdir()

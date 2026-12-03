@@ -2,6 +2,8 @@
 
 ## 0.1.13 (unreleased)
 
+- Named-zone time conversion no longer depends on the C library's timestamp range on
+  Windows, so years 0001 through 9999 read there as they do elsewhere.
 - `moxi.proc.last_interrupt()` reads the record `run` keeps when a
   `KeyboardInterrupt` ends its wait (the command, the child's pid and when):
   a caller that catches the interrupt can say which run was under way. The

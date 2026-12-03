@@ -79,9 +79,9 @@ def test_served_serves_and_stops_within_its_poll(kind):
         where = None
         if kind is _Unix:
             where = Path(server.server_address).parent
-            # The test's short dir sits in its process's short process dir:
-            # /var/tmp/mx-<6>/<1>, 20 characters, and a short_dir inside it.
-            assert len(server.server_address) < 44
+            # macOS resolves /tmp to /private/tmp: 26 bytes for
+            # /private/tmp/mx-<6>/<1>/<1>, plus 18 for /mxs-<8>/sock.
+            assert len(server.server_address) <= 44
             assert where.is_dir()
         began = time.monotonic()
     stopped = time.monotonic() - began

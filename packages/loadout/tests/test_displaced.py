@@ -61,18 +61,26 @@ def copies() -> list[Path]:
 
 
 #: How the way back moves a copy, as this system's shell spells it.
-MOVE = "move /y" if os.name == "nt" else "mv"
+MOVE = "Move-Item -Force" if os.name == "nt" else "mv"
 
 
 def quoted(path) -> str:
     """`path` quoted as the way back quotes it on this system."""
     text = os.fspath(path)
-    return '"' + text.replace('"', '""') + '"' if os.name == "nt" else shlex.quote(text)
+    return "'" + text.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(text)
+
+
+def move_line(copy, target) -> str:
+    """The move command without the shell comment."""
+    if os.name == "nt":
+        return f"{MOVE} -LiteralPath {quoted(copy)} -Destination {quoted(target)}"
+    return f"{MOVE} {quoted(copy)} {quoted(target)}"
 
 
 def spelled_mv(copy, target) -> str:
     """The move the way back names, as this system's shell spells it."""
-    return f"{MOVE} {quoted(copy)} {quoted(target)}"
+    line = move_line(copy, target)
+    return f"{line} # PowerShell" if os.name == "nt" else line
 
 
 def states(outcome) -> dict:
@@ -376,8 +384,13 @@ def test_an_occupant_moved_aside_is_named_replaced_with_its_way_back(lo):
     copy = Path(kept["copy"])
     assert (copy / "SKILL.md").read_text().endswith("mine\n")
     assert f"moved {target} to {copy}" in out.lines
-    assert kept["back"] == (f"moxi loadout disable {quoted('skill:review@claude')} --user && "
-                            f"{spelled_mv(copy, target)}")
+    if os.name == "nt":
+        assert kept["back"] == (
+            f"moxi loadout disable {quoted('skill:review@claude')} --user; if ($?) {{ "
+            f"{move_line(copy, target)} }} # PowerShell")
+    else:
+        assert kept["back"] == (f"moxi loadout disable {quoted('skill:review@claude')} "
+                                f"--user && {spelled_mv(copy, target)}")
 
 
 def test_a_file_saved_over_loadouts_link_is_moved_aside_on_replace(lo):
@@ -441,7 +454,8 @@ def test_moves_of_one_name_pair_with_their_own_targets(lo, tmp_path):
         kept = by_target[str(target)]
         copy = Path(kept["copy"])
         assert (copy / "SKILL.md" if copy.is_dir() else copy).read_text().endswith(words)
-        assert f" {section} && {MOVE} " in kept["back"]
+        join = "; if ($?) { " if os.name == "nt" else " && "
+        assert f" {section}{join}{MOVE} " in kept["back"]
     assert sorted(Path(k["copy"]).name for k in out.kept
                   if "claude" in Path(k["copy"]).parts) == ["review", "review-2"]
 
@@ -475,8 +489,12 @@ def test_back_run_as_given_puts_the_bytes_back(lo):
     before = path.read_bytes()
     out = install.install(replace=[ident])
     [kept] = out.kept
-    assert kept["back"].startswith("copy /y " if os.name == "nt" else "cp ")
-    subprocess.run(kept["back"], shell=True, check=True)
+    assert kept["back"].startswith("Copy-Item -Force " if os.name == "nt" else "cp ")
+    if os.name == "nt":
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        kept["back"]], check=True)
+    else:
+        subprocess.run(kept["back"], shell=True, check=True)
     assert path.read_bytes() == before
 
 
@@ -501,6 +519,7 @@ def test_back_quotes_its_paths_and_speaks_windows_there(monkeypatch):
 
 def test_back_makes_the_parent_it_names_first_on_either_platform(monkeypatch):
     copy, target = "/data/displaced/x/folder/a.md", "/lo/skills/s/my refs/a.md"
+    monkeypatch.setattr(displaced, "_windows", lambda: False)
     assert displaced.back("copied", copy, target, make="/lo/skills/s/my refs") == (
         "mkdir -p '/lo/skills/s/my refs' && "
         "cp /data/displaced/x/folder/a.md '/lo/skills/s/my refs/a.md'")

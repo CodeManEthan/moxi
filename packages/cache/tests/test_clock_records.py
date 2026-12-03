@@ -182,7 +182,10 @@ def run_timers(capsys, frozen, *argv) -> str:
     assert cli.main(["timers", *argv], prog="moxi cache") == 0
     out = capsys.readouterr().out
     log = str(cli._timer.log_path())
-    return out.replace(log, "<log>").replace(str(frozen), "<exe>")
+    for value, replacement in ((log, "<log>"), (str(frozen), "<exe>")):
+        out = out.replace(value, replacement)
+        out = out.replace(json.dumps(value)[1:-1], replacement)
+    return out
 
 
 def test_timers_text_is_unchanged(fixture_records, frozen, capsys):

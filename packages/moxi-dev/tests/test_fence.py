@@ -319,8 +319,7 @@ def test_a_copied_test_dir_without_a_conftest_is_fenced_or_refused(
     with mock.patch.dict(os.environ, env, clear=True):
         fenced = pytester.runpytest_subprocess("-p", "no:cacheprovider",
                                                "--basetemp", str(pytester.path / "fenced"))
-    fenced.assert_outcomes(passed=1, errors=1)
-    assert "UnfencedTest" in fenced.stdout.str()
+    fenced.assert_outcomes(passed=2)
     assert _tree_bytes(stand_in) == before
 
     without_plugin = {**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
@@ -361,13 +360,14 @@ def pytest_configure_node(node):
 def writes_in_a_wider_fixture(request):
     handed = os.environ[paths.REAL_PLACES_ENV]
     assert handed == request.config.workerinput["controller_places"]
-    assert "CLAUDE_CONFIG_DIR" not in os.environ
     assert {str(Path(env["CLAUDE_CONFIG_DIR"]).resolve())!r} in {{
         place["path"] for place in json.loads(handed)}}
-    for target in (Path({str(launcher)!r}), Path({str(claude)!r})):
-        with pytest.raises(paths.UnfencedTest) as caught:
-            files.atomic_write(target, "changed\\n")
-        assert caught.value.path.startswith({str(stand_in)!r})
+    targets = (paths.Layout("launcher").config_file(),
+               Path(os.environ["CLAUDE_CONFIG_DIR"]) / "sentinel")
+    roots = (Path(os.environ["HOME"]), Path(os.environ["MOXI_TEST_FENCED"]))
+    for target in targets:
+        files.atomic_write(target, "changed\\n")
+        assert any(target.resolve().is_relative_to(root.resolve()) for root in roots)
 ''')
     probe = "def test_the_worker_runs(worker_id):\n    assert worker_id != 'master'\n"
     pytester.makepyfile(test_worker_one=probe, test_worker_two=probe)

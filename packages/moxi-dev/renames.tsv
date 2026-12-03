@@ -1916,7 +1916,7 @@ launcher	packages/launcher/tests/test_seed.py	assert event.detail == {"folder": 
 launcher	packages/launcher/tests/test_seed.py	assert seed.settings_file(env) == Path(env["HOME"]) / ".claude" / "settings.json"	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	got = seed.seed(env["HOME"], env)	keep	HOME	HOME
 launcher	packages/launcher/tests/test_seed.py	path = write_config(Path(env["HOME"]) / ".claude.json")	keep	HOME	HOME
-launcher	packages/launcher/tests/test_seed.py	return {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / "cc"), "PATH":	keep	HOME	HOME
+launcher	packages/launcher/tests/test_seed.py	return {"HOME": str(home), "USERPROFILE": str(home),	keep	HOME	HOME
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_ships_in_the_skills_folder_with_its_name_and_description	test_the_skill_ships_in_the_skills_dir_with_its_name_and_description
 launcher	packages/launcher/tests/test_skill.py	-	name	test_the_skill_states_the_folder_and_the_file_name_rule	test_the_skill_states_the_dir_and_the_file_name_rule
 launcher	packages/launcher/tests/test_skill.py	skill_text	name	folder	skill_dir
@@ -8718,7 +8718,7 @@ sessions	packages/sessions/tests/test_claude.py	assert projects_root({"HOME": "/
 sessions	packages/sessions/tests/test_claude.py	monkeypatch.setenv("HOME", str(tmp_path / "home"))	keep	HOME	HOME
 sessions	packages/sessions/tests/test_claude.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 sessions	packages/sessions/tests/test_retention.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
-sessions	packages/sessions/tests/test_retention.py	assert by_harness({"HOME": str(other)})["claude"].value == 7	keep	HOME	HOME
+sessions	packages/sessions/tests/test_retention.py	env = {"HOME": str(other)}	keep	HOME	HOME
 sessions	packages/sessions/tests/test_source.py	assert codex_root({"HOME": "/h"}) == Path("/h/.codex/sessions")	keep	HOME	HOME
 sessions	packages/sessions/tests/test_source.py	assert codex_root({"HOME": "/h", "CODEX_HOME": "~/cx"}) == Path("/h/cx/sessions")	keep	HOME	HOME
 sessions	packages/sessions/tests/test_source.py	assert opencode_root({"HOME": "/h"}) == Path("/h/.local/share/opencode/opencode.db")	keep	HOME	HOME

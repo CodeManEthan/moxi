@@ -88,7 +88,10 @@ def test_claude_reads_under_claude_config_dir(home, monkeypatch, tmp_path):
 def test_claude_reads_the_env_handed_in(home, tmp_path):
     other = tmp_path / "other-home"
     claude_settings(other, {"cleanupPeriodDays": 7})
-    assert by_harness({"HOME": str(other)})["claude"].value == 7
+    env = {"HOME": str(other)}
+    if core_paths._WINDOWS:
+        env["USERPROFILE"] = str(other)
+    assert by_harness(env)["claude"].value == 7
     assert by_harness()["claude"].value is None
 
 

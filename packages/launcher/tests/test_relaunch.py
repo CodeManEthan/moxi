@@ -1195,7 +1195,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
 
         @staticmethod
         def projects_root(env):
-            return env["CLAUDE_CONFIG_DIR"] + "/projects"
+            return str(Path(env["CLAUDE_CONFIG_DIR"]) / "projects")
 
     conn = store.connect(tmp_path / "rooted.db")
     try:
@@ -1204,7 +1204,7 @@ def test_the_warm_check_reads_the_cache_under_the_launchs_own_config_dir(tmp_pat
         with pytest.raises(relaunch.Refused) as caught:
             call(conn, cache=cache, slots_api=FakeSlots())
         assert caught.value.code == "warm"
-        assert cache.roots == [{"projects_root": "/seat/projects"}]
+        assert cache.roots == [{"projects_root": str(Path("/seat") / "projects")}]
     finally:
         conn.close()
 

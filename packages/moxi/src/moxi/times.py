@@ -211,9 +211,10 @@ def _named(name: str) -> _Shown:
 
 def _zone_fields(tz):
     def fields(at):
-        from datetime import datetime
+        from datetime import datetime, timedelta, timezone
 
-        moment = datetime.fromtimestamp(at, tz)
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        moment = (epoch + timedelta(seconds=at)).astimezone(tz)
         return (moment.year, moment.month, moment.day, moment.weekday(), moment.hour,
                 moment.minute, moment.second)
 

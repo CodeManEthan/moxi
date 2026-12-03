@@ -199,7 +199,7 @@ def decide(call, *, roots: Iterable[tuple] | None = None,
                  for h, archive_dir in (*archives, *extra_archives)
                  if isinstance(archive_dir, str) and _isabs(archive_dir))
     cowork_kept = tuple((h, _normpath(croot)) for h, croot in extra_cowork
-                        if isinstance(croot, str) and croot.startswith("/"))
+                        if isinstance(croot, str) and _isabs(croot))
     if not known and not kept and not cowork_kept:
         return None
     for what, path, reaches_below in _named(tool, tool_input, cwd, home):
@@ -378,10 +378,10 @@ def _under_cowork(path: str, cowork_kept, *, reaches_below: bool) -> tuple[str, 
             if reaches_below:
                 return harness, root_dir
             continue
-        prefix = root_dir.rstrip("/") + "/"
+        prefix = root_dir.rstrip(_SEPS) + _SEP
         if not path.startswith(prefix):
             continue
-        parts = tuple(seg for seg in path[len(prefix):].split("/") if seg)
+        parts = tuple(seg for seg in path[len(prefix):].split(_SEP) if seg)
         session_idx = next(
             (idx for idx in range(min(len(parts), MAX_DEPTH))
              if LOCAL_SESSION_DIR.match(parts[idx]) is not None),

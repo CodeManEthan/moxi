@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import shlex
 from pathlib import Path
 
@@ -40,6 +41,8 @@ def home(tmp_path, monkeypatch) -> Path:
         (home / root).mkdir(parents=True)
     (home / ".local/share/opencode/opencode.db").write_bytes(b"")
     monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
     for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -47,6 +50,8 @@ def home(tmp_path, monkeypatch) -> Path:
 
 def call(tool, tool_input, *, harness="claude", cwd="/work/project", home=None):
     env = {"HOME": str(home)} if home is not None else {}
+    if os.name == "nt" and home is not None:
+        env["USERPROFILE"] = str(home)
     return turns.ToolCall(harness=harness, session_id=SESSION, agent_id=None, tool=tool,
                           tool_use_id="toolu_1", input=tool_input, cwd=cwd, env=env)
 

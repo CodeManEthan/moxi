@@ -10,7 +10,7 @@
   Shell words are still read by sh's rules, as Git Bash reads them, so a path in a command
   needs its quotes or forward slashes there as it does in Git Bash. Text after a
   substitution that starts with a drive (`$(x)C:/...`) is judged as a path there, as text
-  that starts with `/` is.
+  that starts with `/` is. Cowork roots use the same separator and absoluteness rules.
 - The path cut for text that leaves the machine cuts a path from any drive's root (`C:\`
   or `C:/`), on every system, and a path's last part is found at `/` or `\`. On Windows
   every local path left whole before, the user's name in it included.

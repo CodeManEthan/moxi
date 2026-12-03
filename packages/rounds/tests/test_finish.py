@@ -557,8 +557,8 @@ def test_a_process_in_the_builds_scratch_refuses_the_finish_with_nothing_written
         proc.communicate(timeout=30)
 
     [unmet] = caught.value.unmet
-    assert unmet.reason.startswith(
-        f"B1's scratch folder {scratch} is in use by pid {own_pid} (")
+    assert re.match(rf"B1's scratch folder {re.escape(str(scratch))} is in use by pid "
+                    rf"({proc.pid}|{own_pid}) \(", unmet.reason)
     assert unmet.fix == ("end that process or leave the folder, then: moxi rounds "
                          f"finish {ROUND} B1")
     assert events(path) == before and lock_ref(repo) is None

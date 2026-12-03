@@ -20,6 +20,8 @@ from moxi_dev.scope import (Figures, Host, Outer, Sample, ScopeError, System, Wa
                             MIB)
 
 HOST = Host(client=258, manager=258, line_figures=True)
+pytestmark = pytest.mark.skipif(sys.platform == "win32",
+                                reason="systemd scopes and cgroups run on Linux, not Windows")
 
 
 # --- a platform with fewer signals -----------------------------------------------------
@@ -760,7 +762,8 @@ def test_below_253_the_outer_finishes_an_oom_kill_itself(tmp_path):
     assert outcome.code == 1 and outcome.memory.startswith("killed ")
 
 
-@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, *([signal.SIGHUP]
+                                                       if hasattr(signal, "SIGHUP") else [])])
 def test_sigterm_and_sighup_say_the_state_and_queue_the_stop_at_once(tmp_path, signum):
     rig = Rig(tmp_path, child=Child(code=-signum, alive=100))
     rig.waiter.steps = [None,          # the wait for the started byte
