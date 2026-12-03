@@ -25,6 +25,8 @@
   its verb read at start until it was restarted. The settings are loaded again only
   when the file has changed; while it can't be read, a waiter keeps the last good
   figures and says so once.
+- The shipped `moxi-rounds` skill points to round and launcher configuration for step
+  routing instead of prescribing a tier or model.
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and
