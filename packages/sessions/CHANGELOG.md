@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
+  plugin kept for the session as Hooks items, each after its call or by its time, read
+  from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on
+  `Earlier turns`. Without turns, or where its read fails, none is drawn.
 - Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
   `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
   listings, list/opened/facts/connector rows and `read --json` headers, no resume command
