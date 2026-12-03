@@ -383,7 +383,8 @@ export class LauncherQueue extends LitElement {
       session_id: job.session_id,
       harness: job.run_harness ?? job.harness,
     }, sessions);
-    const kind = job.run_harness ?? jobKindText(job);
+    const kind = job.harness !== "command" && job.run_harness
+      ? job.run_harness : jobKindText(job);
     const since = shortStamp(job.since ?? job.updated_at);
     const boundLine = runBoundText(job);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}

@@ -132,6 +132,24 @@ max_running = 1
                    "started_at": "2026-12-01T10:00:00Z", "ends_by": "2026-12-01T14:00:00Z",
                    "bound_s": 14400, "bound_from": "entry"}],
         )
+        command_request = "req-browser-command"
+        store.insert(conn, request_id=command_request, by="queue", harness="command",
+                     target="headless", cwd=str(work_dir), argv=["python", "check.py"],
+                     env={}, posture="", values={})
+        command = queue_store.add(
+            conn, job_id="command-job", by="ann", work="command", harness="command",
+            chain="c-command", notify="lead", cwd=str(work_dir), brief="",
+            settings={"command": True, "argv": ["python", "check.py"],
+                      "cwd": str(work_dir)},
+        )
+        queue_store.update(
+            conn, command.seq, expect=("waiting",), state="running", entry="command",
+            request_id=command_request,
+            runs=[{"n": 1, "request_id": command_request, "entry": "command",
+                   "harness": "command", "started_at": "2026-12-01T10:05:00Z",
+                   "ends_by": "2026-12-01T11:05:00Z", "bound_s": 3600,
+                   "bound_from": "job"}],
+        )
         queue_store.add(
             conn, job_id="a-plain", by="ann", work="build", harness="claude,codex",
             chain="c-plain", notify="lead", cwd=str(work_dir), brief="Plain waiting brief.",
@@ -287,6 +305,10 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("from entry")
     expect(run_row.locator('[data-link="session"]')).to_be_visible()
     expect(run_row.locator('button[data-act]')).to_have_count(0)
+
+    # A running command keeps its command summary even though its active harness is command.
+    command_row = panel_queue.locator('[data-section="running"] li[data-job="command-job"]')
+    expect(command_row.locator(".kind")).to_have_text("command · python check.py")
 
     # Opening an ended job reveals settings, brief, runs, hand-offs and events.
     done_row = panel_queue.locator('[data-section="ended"] li[data-job="done-job"]')

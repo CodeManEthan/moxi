@@ -105,7 +105,7 @@ var V=globalThis,z=V.ShadowRoot&&(V.ShadyCSS===void 0||V.ShadyCSS.nativeShadow)&
     </li>`}#g(e){let i=te("sessions");return l`<section class="group" data-section="running">
       <h3>Running</h3>
       ${e.length===0?l`<p class="dim small" data-line="no-running">No running jobs.</p>`:l`<ul>${D(e,n=>n.seq,n=>this.#_(n,i))}</ul>`}
-    </section>`}#_(e,i){let n=this.openSeq===e.seq,r=ye({request_id:e.request_id,session_id:e.session_id,harness:e.run_harness??e.harness},i),o=e.run_harness??se(e),d=B(e.since??e.updated_at),a=et(e);return l`<li data-job=${e.job_id} data-seq=${String(e.seq)}
+    </section>`}#_(e,i){let n=this.openSeq===e.seq,r=ye({request_id:e.request_id,session_id:e.session_id,harness:e.run_harness??e.harness},i),o=e.harness!=="command"&&e.run_harness?e.run_harness:se(e),d=B(e.since??e.updated_at),a=et(e);return l`<li data-job=${e.job_id} data-seq=${String(e.seq)}
         data-harness=${e.harness} data-state=${e.state}>
       <button type="button" class="toggle" aria-expanded=${String(n)}
           @click=${()=>this.#l(e)}>

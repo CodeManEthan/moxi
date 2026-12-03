@@ -47,7 +47,6 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
 #: a queued job.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
               "values_json", "argv_json", "pid", "pid_started", "endpoint", "pane_id", "job"}
-NEVER_SENT.remove("brief")
 
 
 def loopback():
@@ -131,14 +130,33 @@ def keys(shape, out=None) -> dict[str, set]:
     return out
 
 
-def declared() -> dict[str, set]:
+def declared_by_route() -> dict[str, dict[str, set]]:
     lb = loopback()
-    found: dict[str, set] = {}
+    found: dict[str, dict[str, set]] = {}
     for route in page.PAGE.routes:
-        shapes = route.returns or {}
-        shapes = {**shapes, **(route.topics or {})}
-        keys(lb.Out("table", items=shapes), out=found)
+        if route.returns:
+            route_found: dict[str, set] = {}
+            keys(lb.Out("table", items=route.returns), out=route_found)
+            found[route.path] = route_found
+        for topic, shape in (route.topics or {}).items():
+            topic_found: dict[str, set] = {}
+            keys(shape, out=topic_found)
+            found[f"{route.path} topic {topic}"] = topic_found
     return found
+
+
+def declared() -> dict[str, set]:
+    found: dict[str, set] = {}
+    for route_found in declared_by_route().values():
+        for key, marks in route_found.items():
+            found.setdefault(key, set()).update(marks)
+    return found
+
+
+def assert_no_forbidden_answer_keys(found: dict[str, dict[str, set]]) -> None:
+    for route, route_found in found.items():
+        allowed = {"brief"} if route == "/api/queue-job" else set()
+        assert not (set(route_found) & (NEVER_SENT - allowed)), route
 
 
 # --- the table ------------------------------------------------------------------------------
@@ -177,8 +195,14 @@ def test_the_export_lists_the_built_assets():
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
-    found = declared()
-    assert not set(found) & NEVER_SENT
+    assert_no_forbidden_answer_keys(declared_by_route())
+
+
+def test_a_brief_on_another_route_fails_the_no_answer_guard():
+    found = declared_by_route()
+    found["/api/launches"]["brief"] = set()
+    with pytest.raises(AssertionError, match="/api/launches"):
+        assert_no_forbidden_answer_keys(found)
 
 
 def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
