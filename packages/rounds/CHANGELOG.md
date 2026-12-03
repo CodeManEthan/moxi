@@ -14,6 +14,15 @@
   --json` say what the trial read, and the doctor's git row warns of a git too old for
   it where a project sets the value.
 
+- A question can carry references: `moxi rounds ask ... --see PTR`, repeatable, up to 8
+  pointers of the shapes `--from` takes, each place once. `ask ROUND|PROJECT Q<n>|P<n>
+  --see PTR` adds more to an open or parked question, alone or with `--option` and
+  `--retire`; none is taken out. They show after the origin in `show`, `list
+  --questions`, `list --waiting --json`, the read API, `operator_items()`, the page and
+  the comms block, and adopt and move keep them. A comms send's `--see` gives them to
+  each new question it asks. The chat's `open_questions` items gain `see` (each a
+  `pointer` and a `note`) and `from_note`: the path `read_note` opens for a round
+  question's `file:` pointer under the notes root. The index re-derives each row once.
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and

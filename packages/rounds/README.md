@@ -78,10 +78,10 @@ lower-case letters, digits and `-`.
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
 | `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
-| `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none` |
+| `moxi rounds ask ROUND TEXT --from PTR [--blocks B<n>[,...]\|none] [--option K=TEXT ...] [--see PTR ...]` | put a question to the operator in a round, as `Q<n>`; it holds up every stage unless `--blocks` names the ones it holds up, or `none`; `--see` gives its references (see Questions) |
 | `moxi rounds ask ROUND TEXT --build B<n> [--blocks B<n>[,...]\|none]` | put a question that came up in the open build of a stage: a builder tells you, and you ask it; it comes from that build at its branch's tip, and is listed as asked by you for the builder |
-| `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
-| `moxi rounds ask ROUND\|PROJECT ID [--option K=TEXT ...] [--retire K ...]` | add options to a question on record, or retire them |
+| `moxi rounds ask PROJECT TEXT --from PTR [--option K=TEXT ...] [--see PTR ...]` | put a question on the project's list, as `P<n>`, where it holds up nothing |
+| `moxi rounds ask ROUND\|PROJECT ID [--option K=TEXT ...] [--retire K ...] [--see PTR ...]` | add options to a question on record, or retire them, or add references to it |
 | `moxi rounds ask ROUND\|PROJECT ID --prepared FILE` | record an answer prepared for a question on record, from the `answer` block in FILE (see Questions); anyone may, and no gate reads it |
 | `moxi rounds ask ROUND --adopt P<n> [--record PTR]` | bring a question of the project's list into the round |
 | `moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR]` | put a round's question on the project's list |
@@ -835,6 +835,17 @@ under a short key; a key keeps its line, and a retired key is never used again, 
 correct a line retire its key and add the right one under a new key. A question is open,
 parked, ruled, withdrawn or moved.
 
+A question may carry references: `--see PTR`, given once for each, pointers of the
+shapes `--from` takes to the files, design sections, messages and sessions that bear on
+it. It holds up to 8, each place once, in the order given. More are added to a
+question on record while it is open or parked, with `ask ROUND|PROJECT Q<n>|P<n> --see
+PTR`, alone or with `--option` and `--retire`; none is ever taken out, so a wrong one is
+answered by adding the right one. Only the shape is checked. References change what is
+shown and nothing else: wherever a question's origin is listed (`show`, `list
+--questions`, `list --waiting`, the read API, the page, the comms block, the chat's
+`open_questions`) its references follow it. Adopting and moving a question keep them. A
+design's `[[question]]` takes none: add them after the freeze.
+
 A round's question holds up every stage of the round, or the stages its `blocks`
 names, until the operator rules on it. One that holds up no stage still keeps the round
 from closing. Only the operator lets go of it: the operator's answer, `park:`, `narrow:` and
@@ -992,6 +1003,12 @@ options and the gate). rounds:
 - once the message is posted, records each new question from `comms:<message id>`,
   asked by the sender, holding no stage and with no options, and writes a `question.put`
   event with the same pointer on each question put by ref.
+
+A send's `--see PTR` gives each new question it asks those references: rounds checks
+their shapes and count before the post, as `ask` does, lists them once after the new
+sentences (`See: PTR PTR`), and records them with each question. A question put by ref
+shows the references it has under its line in the block. comms refuses `--see` on a
+send that asks no new question.
 
 When the operator replies in comms to such a message, rounds finds the questions it put.
 If it put one, still open and not marked answered, that question is marked answered,
@@ -2578,7 +2595,13 @@ seconds. Parked questions and builds are not in it, and the waits are only count
 `open_questions` lists questions, decisions and jobs from the same read, with their ids.
 Questions that hold stages come first, most stages first, then the other questions,
 decisions and jobs; each group is oldest first. A question carries its choices, current
-prepared lean, any unpaired reply, and the ids of rulings made since it was asked. The
+prepared lean, any unpaired reply, the ids of rulings made since it was asked, and its
+references (`see`), each a `pointer` and a `note`. `note`, and `from_note` for the item's
+origin, is the path notes' `read_note` takes for a `file:` pointer of a round's
+question: the file in the round's folder, relative to notes' root, written with `/`. It
+is null for any other pointer, for a project's question, when notes is not installed or
+gives no root, when the file is not under that root, or when the chat redaction would
+change the path. A session reference is opened with `read_session` around its time. The
 optional `project`, `round` and `message` inputs narrow the list; `limit` returns 8 items
 by default and at most 30, and the answer counts the rest. It never lists a ruling as an
 item. Its source line says the question text was written by agents, and the answer is at

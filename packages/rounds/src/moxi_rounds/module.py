@@ -16,7 +16,8 @@ OPTIONAL = {
     "ui": "The rounds page in the browser UI shell: every open round as a line of its "
           "steps.",
     "notes": "Gives the default notes folder of a project that names none, for a "
-             "relative rounds folder.",
+             "relative rounds folder, and the notes root the chat's open_questions "
+             "gives a question's file references from, so read_note opens them.",
     "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
              "and the watched-paths guard, when watched_paths_guard.enabled is on.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "

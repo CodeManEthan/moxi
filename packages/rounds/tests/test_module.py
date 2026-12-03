@@ -36,7 +36,8 @@ def test_the_optional_modules_are_ui_notes_turns_comms_repo_and_the_connectors_t
         "steps.")
     assert dict(found.optional)["notes"] == (
         "Gives the default notes folder of a project that names none, for a relative "
-        "rounds folder.")
+        "rounds folder, and the notes root the chat's open_questions gives a question's "
+        "file references from, so read_note opens them.")
     assert dict(found.optional)["turns"] == (
         "Runs the leftover sweep at a session's start, when sweep.at_start is on, and the "
         "watched-paths guard, when watched_paths_guard.enabled is on.")
