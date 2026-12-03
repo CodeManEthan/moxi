@@ -18,7 +18,7 @@ watched-paths guard, off until its switch is on, adds a line after a watched wri
 never refuses.
 
 A design that changes how builds land names the figure it expects to move in its block's
-`[[expect]]` rows (`metric` and `way`); `moxi rounds throughput --round` says, seven days
+`[[expect]]` rows (`metric` and `way`); `moxi rounds throughput` says, seven days
 after the round lands, whether it moved.
 
 ## The brake on design passes
