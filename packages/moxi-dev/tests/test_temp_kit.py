@@ -10,18 +10,16 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from moxi_dev import temp, testing
+from moxi_dev import temp
 from moxi_dev.temp import FENCED_ENV, TEMP_ENV, TEMPROOT_ENV
 from moxi_dev.testing import DURATIONS_ENV
 
@@ -45,15 +43,18 @@ def _playwright_browsers(env: Mapping[str, str], platform: str) -> str:
 BROWSERS = _playwright_browsers(os.environ, sys.platform)
 
 
-def _marked_work_ancestor(path: Path) -> Path | None:
-    """The nearest real ancestor with a regular work marker, if one exists."""
+def _marked_work_ancestor(path: Path, *, stop: Path | None = None) -> Path | None:
+    """The nearest real ancestor with a regular work marker before `stop`, if any."""
     current = Path(os.path.realpath(path))
+    boundary = Path(os.path.realpath(stop)) if stop is not None else None
     while True:
         try:
             if stat.S_ISREG(os.lstat(current / "moxi-work.marker").st_mode):
                 return current
         except OSError:
             pass
+        if current == boundary:
+            return None
         parent = current.parent
         if parent == current:
             return None
@@ -88,8 +89,26 @@ class FakeMachine:
 
     def conftest(self) -> str:
         where = {key: value for key, value in vars(self.places).items() if key != "statvfs"}
-        return (f"from moxi_dev import temp\n"
+        return (f"import os, stat\n"
+                f"from pathlib import Path\n"
+                f"from moxi_dev import temp, testing\n"
                 f"temp.use_places(temp.Places(**{where!r}))\n"
+                f"_FAKE_ROOT = Path({str(self.base)!r})\n"
+                f"def _inside_fake_machine_work(env):\n"
+                f"    name = 'TEMP' if os.name == 'nt' else 'TMPDIR'\n"
+                f"    value = env.get(name) or (env.get('TMP') if os.name == 'nt' else None)\n"
+                f"    if not value:\n"
+                f"        return False\n"
+                f"    current = Path(os.path.realpath(value))\n"
+                f"    while current.is_relative_to(_FAKE_ROOT):\n"
+                f"        try:\n"
+                f"            if stat.S_ISREG(os.lstat(current / 'moxi-work.marker').st_mode):\n"
+                f"                return True\n"
+                f"        except OSError:\n"
+                f"            pass\n"
+                f"        current = current.parent\n"
+                f"    return False\n"
+                f"testing._inside_marked_work = _inside_fake_machine_work\n"
                 f"pytest_plugins = ['moxi_dev.testing']\n")
 
     def leftover(self, root: Path, name: str = "mx-old000") -> Path:
@@ -107,30 +126,9 @@ class FakeMachine:
         return sorted(os.listdir(root))
 
 
-@pytest.fixture(scope="module")
-def unmarked_machine_root(tmp_path_factory: pytest.TempPathFactory):
-    marked = _marked_work_ancestor(tmp_path_factory.getbasetemp())
-    if marked is None:
-        yield None
-        return
-
-    root = Path(tempfile.mkdtemp(prefix="moxi-dev-machine-", dir=marked.parent))
-    real = os.path.realpath(root)
-    testing._SHORT_DIRS.add(real)
-    try:
-        assert _marked_work_ancestor(root) is None
-        yield root
-    finally:
-        shutil.rmtree(root)
-        testing._SHORT_DIRS.discard(real)
-
-
 @pytest.fixture
-def machine(tmp_path: Path, unmarked_machine_root: Path | None) -> FakeMachine:
-    base = tmp_path / "machine" if unmarked_machine_root is None \
-        else unmarked_machine_root / tmp_path.name
-    assert _marked_work_ancestor(base) is None
-    return FakeMachine(base)
+def machine(tmp_path: Path) -> FakeMachine:
+    return FakeMachine(tmp_path / "machine")
 
 
 @pytest.fixture
@@ -258,7 +256,7 @@ def _browser_fixture_tests(pytester: pytest.Pytester, *, moved: bool = True) -> 
      "C:/Users/ann/AppData/Local/ms-playwright"),
 ])
 def test_playwrights_default_browser_dir_is_platform_specific(platform, env, expected):
-    assert _playwright_browsers(env, platform) == expected
+    assert Path(_playwright_browsers(env, platform)) == Path(expected)
 
 
 @pytest.mark.parametrize("starting", ["set", "unset"])
@@ -295,6 +293,7 @@ def test_a_marked_work_temp_keeps_the_browser_inside_it(pytester, machine, top_l
     monkeypatch.setenv(primary, str(given))
     if os.name == "nt":
         monkeypatch.setenv("TMP", str(given))
+        monkeypatch.setenv("TMPDIR", str(given))
     _browser_fixture_tests(pytester, moved=False)
 
     result = top_level_run(setting="ram")
@@ -314,6 +313,7 @@ def test_the_wrapper_keeps_a_marked_runs_temp(pytester, machine, top_level_run,
     monkeypatch.setenv(primary, str(given))
     if os.name == "nt":
         monkeypatch.setenv("TMP", str(given))
+        monkeypatch.setenv("TMPDIR", str(given))
     _browser_fixture_tests(pytester, moved=False)
 
     result = top_level_run()
@@ -426,7 +426,10 @@ def test_a_killed_run_s_browser_dir_goes_at_the_next_sweep(
         "PRIMARY_NAME", repr(primary)))
     monkeypatch.delenv(FENCED_ENV, raising=False)
     monkeypatch.delenv(TEMPROOT_ENV, raising=False)
-    env = {**os.environ, TEMP_ENV: "ram"}
+    assert _marked_work_ancestor(machine.system, stop=machine.base) is None
+    env = {**os.environ, TEMP_ENV: "ram",
+           "TEMP": str(machine.system), "TMP": str(machine.system),
+           "TMPDIR": str(machine.system)}
     child = subprocess.Popen(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:randomly",
          "-s", str(pytester.path)], cwd=pytester.path, env=env, stdout=subprocess.PIPE,
