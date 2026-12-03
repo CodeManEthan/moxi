@@ -1061,6 +1061,9 @@ fleet = [
 loadout = [
     { name = "moxi-loadout" },
 ]
+machines = [
+    { name = "moxi-machines" },
+]
 notes = [
     { name = "moxi-notes" },
 ]
@@ -1106,6 +1109,7 @@ requires-dist = [
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
     { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
+    { name = "moxi-machines", marker = "extra == 'machines'", editable = "packages/machines" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-rounds", marker = "extra == 'rounds'", editable = "packages/rounds" },
@@ -1118,7 +1122,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout", "rounds"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout", "rounds", "machines"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1144,6 +1148,9 @@ projects = [
 repo = [
     { name = "moxi-repo" },
 ]
+secrets = [
+    { name = "moxi-secrets" },
+]
 ui = [
     { name = "moxi-ui" },
 ]
@@ -1161,10 +1168,11 @@ requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
+    { name = "moxi-secrets", marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
 ]
-provides-extras = ["projects", "repo", "ui"]
+provides-extras = ["projects", "repo", "secrets", "ui"]
 
 [package.metadata.requires-dev]
 dev = [

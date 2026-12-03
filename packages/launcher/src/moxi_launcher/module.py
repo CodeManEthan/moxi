@@ -78,6 +78,10 @@ OPTIONAL = {
     "rounds": "Round leads for the cold-lead alert: the watch reads the open rounds' "
               "leads and tells one whose launched session went cold with work out. "
               "Without it the watch tells no lead.",
+    "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
+                "handed to the launcher on that recorded machine over ssh, and log "
+                "--all-machines lists every machine's launches together. Without it "
+                "--machine and --all-machines are refused.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
