@@ -5,6 +5,7 @@ refusals of `presets check`."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1051,7 +1052,8 @@ def test_needed_reads_the_extra_from_the_launchers_own_requirement():
         (declared,) = extras[extra]
         name, _, specs = declared.partition(">")
         assert presets.needed(extra) == f"{name}>{specs}"
-    assert presets.needed("comms").startswith("moxi-comms>=0.3,")
+    # Lower bound first. A release raises the floor, so only the name and ceiling are pinned.
+    assert re.fullmatch(r"moxi-comms>=[0-9.]+,<0\.4", presets.needed("comms"))
     assert presets.needed("no-such-extra") == "moxi-no-such-extra"
 
 
