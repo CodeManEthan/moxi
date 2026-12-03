@@ -549,8 +549,9 @@ If `match` captures a group named `root`, an existing absolute folder in that gr
 extra hand-off root for the agent. The list starts empty, so existing installations keep
 the fixed token rule.
 Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lists the
-agents past the ceiling. The guard covers Claude and Codex subagents; turns runs no guard
-on OpenCode.
+agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
+own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
+rule. Turns runs no guard on OpenCode.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a

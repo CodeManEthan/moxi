@@ -227,7 +227,7 @@ class _Agent:
 
     __slots__ = ("source", "baseline", "latched", "warned", "cursor", "fold",
                  "open_ids", "context_window", "provider", "prompt", "scope",
-                 "scope_checked", "handoff_root", "lock")
+                 "scope_checked", "handoff_root", "history_start", "lock")
 
     def __init__(self):
         self.source = None
@@ -245,6 +245,7 @@ class _Agent:
         self.scope: Scope | None = None
         self.scope_checked = False
         self.handoff_root: str | None = None
+        self.history_start: int | None = None
         self.lock = _thread.allocate_lock()
 
 
@@ -408,9 +409,26 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         agent.scope = None
         agent.scope_checked = False
         agent.handoff_root = None
+        agent.history_start = None
     hard_crossed = False
-    compacted: list[int] = []
+    compacted_past_warn = False
+
+    def point_for(scope: Scope):
+        point = thresholds.point(agent.fold, marks=(scope.warn_at, scope.stop_at), env=env)
+        bound_thresholds(point, hard_mark=scope.stop_at,
+                         reported_window=agent.context_window,
+                         provider=agent.provider, env=env)
+        return point
+
     for record in batch.records:
+        if record.kind == "marker" and record.marker == "session_meta":
+            start = getattr(record, "extra", {}).get("subagent_history_start_ordinal")
+            if _count(start) and start >= 0:
+                agent.history_start = start
+        ordinal = getattr(record, "extra", {}).get("ordinal")
+        if (agent.history_start is not None and _count(ordinal)
+                and ordinal < agent.history_start):
+            continue
         if record.kind == "message" and agent.prompt is None:
             if (record.role == "user" and record.synthetic is not True
                     and isinstance(record.text, str) and record.text):
@@ -421,8 +439,11 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
             before = getattr(record, "pre_tokens", None)
             if not _count(before):
                 before = agent.fold.last_context or None
-            if before is not None:
-                compacted.append(before)
+            if before is not None and agent.scope is not None and agent.fold.calls:
+                point = point_for(agent.scope)
+                warn = point.marks[agent.scope.warn_at].tokens
+                compacted_past_warn = (compacted_past_warn
+                                       or warn is not None and before >= warn)
             continue
         if record.kind != "request" or record.synthetic is True:
             continue
@@ -445,12 +466,7 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         if isinstance(provider, str) and provider:
             agent.provider = provider
         if agent.scope is not None:
-            point = thresholds.point(agent.fold,
-                                     marks=(agent.scope.warn_at, agent.scope.stop_at),
-                                     env=env)
-            bound_thresholds(point, hard_mark=agent.scope.stop_at,
-                             reported_window=agent.context_window,
-                             provider=agent.provider, env=env)
+            point = point_for(agent.scope)
             hard = point.marks[agent.scope.stop_at].tokens
             hard_crossed = hard_crossed or hard is not None and folded.context >= hard
     for request_id in batch.closed:
@@ -458,15 +474,14 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     agent.cursor = batch.cursor
     if agent.prompt is not None and not agent.scope_checked:
         _select_scope(agent, r)
+    elif agent.prompt is None and agent.fold.calls:
+        agent.scope_checked = True
     scope = agent.scope
     if scope is None or not agent.fold.calls:
         return None
-    point = thresholds.point(agent.fold, marks=(scope.warn_at, scope.stop_at), env=env)
-    bound_thresholds(point, hard_mark=scope.stop_at,
-                     reported_window=agent.context_window, provider=agent.provider, env=env)
+    point = point_for(scope)
     warn = point.marks[scope.warn_at].tokens
     hard = point.marks[scope.stop_at].tokens
-    compacted_past_warn = warn is not None and any(tokens >= warn for tokens in compacted)
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
             "model": point.model}
