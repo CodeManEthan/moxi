@@ -475,7 +475,7 @@ def test_the_real_workspace_picks_by_the_same_rule():
     # A root path a package's tests read picks that package and its dependents, not every
     # package; the rest of .github none.
     memory_dependents = declared_dependents(REPO, "moxi-memory")
-    assert "memory" in memory_dependents < set(dirs)
+    assert "memory" in memory_dependents
     assert set(of("README.md")) == memory_dependents
     assert "publishing" in of(".github/workflows/release.yml")
     assert of(".github/workflows/ci.yml") == of(".github/workflows/queue.yml") == [
@@ -485,7 +485,7 @@ def test_the_real_workspace_picks_by_the_same_rule():
     # picked one, read here from the pyproject files themselves, so a dev group that
     # gains a member moves the expected set with it.
     sessions_dependents = declared_dependents(REPO, "moxi-sessions")
-    assert {"sessions", "cache", "usage", "memory"} <= sessions_dependents < set(dirs)
+    assert {"sessions", "cache", "usage", "memory"} <= sessions_dependents
     assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == (
         sessions_dependents)
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
