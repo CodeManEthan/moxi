@@ -2,6 +2,16 @@
 
 ## 0.2.2 (unreleased)
 
+- The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
+  forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
+  refused the rest.
+- A stopped session may also write its `.md` notes in the round folder its launch stamps
+  as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
+  `stop.allow_commands` lists (none by default). A listed command's new word
+  `<work-paths>` stands for one or more paths under the folder the command runs in.
+- Module interface 9 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+  shows with each step's own limit, and `stop_state`, whether a run has passed its stop
+  mark.
 - Every time usage shows follows the core's time zone and clock settings: the limits
   reset and fill words, the marks and doctor moments, the requests clock, the day
   reports are cut in, and every time on the page, through the shared formatter. Days

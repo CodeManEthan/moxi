@@ -470,7 +470,8 @@ a multiple `<k>x`, k a decimal of at most two places and at least 1, such as `2.
 `3x`, on the same equation as the named marks: the mark `<k>x` is where the read cost per
 call has grown to k times the least it can be, so `1x`, `1.5x` and `2x` are the multiples
 1, 1.5 and 2. The launcher stamps it as `MOXI_USAGE_STOP_AT`, with the launch's handoff
-folder as `MOXI_USAGE_STOP_HANDOFFS`.
+folder as `MOXI_USAGE_STOP_HANDOFFS` and, for a run whose launch names one, its round
+folder as `MOXI_USAGE_STOP_ROOT`.
 
 The first time the main session's context is at or above the stop mark, the stop fires:
 usage writes a latch, `STATE/usage/stop/<harness>-<session>.json`, and tells the model in
@@ -480,7 +481,9 @@ row deletes latches older than `marks.max_age_days`.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's status, diff, add and commit forms in its working directory;
-writing, editing and reading (with a `limit`) `.md` files under the handoff folder;
+writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
+under the round folder (when it names an existing folder), and Codex's `apply_patch` of
+such files;
 `moxi repo rules`; comms' tools and `moxi comms send`, `reply`, `agents`, `whoami`,
 `history` and `remove` on the shell; `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
@@ -494,10 +497,39 @@ forks; any other, Claude Code's own bundled skills among them, is refused. A plu
 skill, `<plugin>:<name>`, is looked for only in the plugin's installed copies, as Claude
 Code lists them, never among other skills of the same bare name, and is refused when
 the plugin isn't found.
+
+`stop.allow_commands` (none by default) lists more commands a stopped session may run,
+each as a whole command's words, in the worker ceiling's word lists: `<handoff>` stands
+for a `.md` file under the handoff or round folder, any other `<...>` word for one name
+word, and `<work-paths>` for one or more paths, each under the folder the command runs in
+and none starting with `-`. A command with a word more or fewer is refused, so a listed
+test command's `timeout` words bound every run of it:
+
+```toml
+[stop]
+allow_commands = [
+  ["timeout", "-s", "INT", "-k", "30", "170", "uv", "run", "pytest", "<work-paths>"],
+  ["moxi", "rounds", "check"],
+]
+```
+
 A refusal gives `stop.deny_text`, its `{mark}` and `{folder}` filled in, and the reason
-in brackets. The guard runs only in a session whose launch set a stop mark, and
-only on Claude; a subagent's calls are not stopped, since only the main session's calls
-grow the context the stop measures.
+in brackets. The guard runs only in a session whose launch set a stop mark, on Claude
+and on Codex (its shell calls, `apply_patch`, and comms' tools by their `mcp__comms__`
+names; Codex has no `Skill` or `ToolSearch`); a subagent's calls are not stopped, since
+only the main session's calls grow the context the stop measures.
+
+Two reads serve a caller outside the session, such as a queue that ends a stopped run
+once it stops handing in. `hand_in` reads a run's record for its hand-in steps: each call
+the stop would let it make once stopped (a write of its notes, a git form, a comms call, a
+listed command), judged with the run's own stamps and `stop.allow_commands`, with its
+start, its end once the record holds its result, and its own limit when its words name
+one (a `timeout` duration, `moxi rounds check`'s `--timeout-s`, else 3600 s for the
+check). A `Read` and a refused call are no step. On a harness whose tool names usage
+doesn't know, in a record with no tool calls, or one none of whose calls it knows by name
+(a Codex rollout of code-mode `exec` calls among them), it answers that it can't see.
+`stop_state` says whether a run has passed its stop mark: its latch is written, or its
+record holds a request at or past its warn-at mark in tokens at its own restart point.
 
 ## The worker ceiling
 
@@ -1245,7 +1277,7 @@ api.mark(session_id, session_roots=roots)
 api.session_restart_point(session_id, session_roots=roots)
 ```
 
-usage offers interfaces 1 to 8. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 9. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1257,7 +1289,9 @@ Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's st
 root. Interface 8 lets `context`, `mark`, and `session_restart_point` take
 `session_roots`, a mapping from harness name to transcript root. This lets a caller read
 a session under the profile recorded by its launch instead of the caller's current
-profile.
+profile. Interface 9 adds the stop's hand-in: `STOP_ROOT_ENV`, the stamp of the round
+folder a stopped session may write in, `hand_in` (`HandIn`, `HandInStep`) and
+`stop_state` (`StopState`), each described under The stop.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

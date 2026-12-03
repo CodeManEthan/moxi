@@ -2,8 +2,9 @@
 session to wrap-up.
 
 A launch with a stop mark stamps `MOXI_USAGE_STOP_AT`, the mark (a multiple `<k>x`,
-`moxi_usage.thresholds.cost_multiple`), and `MOXI_USAGE_STOP_HANDOFFS`, the launch's
-handoff folder. usage's warn-at listener (`moxi_usage.mark`) measures the main session
+`moxi_usage.thresholds.cost_multiple`), `MOXI_USAGE_STOP_HANDOFFS`, the launch's
+handoff folder, and may stamp `MOXI_USAGE_STOP_ROOT`, the one round folder its run may
+also write its notes in. usage's warn-at listener (`moxi_usage.mark`) measures the main session
 against the mark's threshold, and the first reading at or above it fires the stop: it
 writes the latch, `STATE/usage/stop/<harness>-<session_id>.json`, and adds one line for
 the model, the stop text. A fired stop never re-arms: a compaction that shrinks the context
@@ -11,19 +12,25 @@ leaves it latched, the endpoint's `gone` leaves the file in place, so a resume o
 session stays stopped, and only the doctor's `marks` sweep removes it, after
 `marks.max_age_days`.
 
-**The guard** `usage.stop` covers every tool call of the main loop on Claude, and runs
-only in a session whose launch stamped a stop mark (`on_for`), so it costs nothing on any
-other. Its judge reads the latch: one `stat` per call until the file is there, then held
-in memory. With no latch it allows. Latched, it allows only:
+**The guard** `usage.stop` covers every tool call of the main loop on Claude and Codex,
+and runs only in a session whose launch stamped a stop mark (`on_for`), so it costs
+nothing on any other. Its judge reads the latch: one `stat` per call until the file is
+there, then held in memory. With no latch it allows. Latched, it allows only:
 
-* what the allowlist (`moxi_usage.allowlist`) allows with the stamped handoff folder as
-  its one hand-off root and no work root: git's wrap-up forms in the session's working
-  directory, `Write`, `Edit` and bounded `Read` of `.md` files under the folder, and the
-  commands `COMMANDS`, where `<handoff>` is a path under the folder by the hand-off rule;
-* comms' MCP tools (server `comms`), and `moxi comms <verb> ...` on the shell for the
-  message verbs `COMMS_VERBS`, written bare and passing the allowlist's lexer;
-* the tools `WRAP_UP_TOOLS`: `Skill`, so a handoff skill can be loaded, and `ToolSearch`,
-  so comms' MCP tools can be loaded where Claude Code holds them back. Neither acts on its
+* what the allowlist (`moxi_usage.allowlist`) allows with the run's hand-in roots
+  (`hand_in_roots`: the stamped handoff folder, and the stamped round folder when it is
+  an existing absolute folder) and no work root: git's wrap-up forms in the session's
+  working directory, `Write`, `Edit` and bounded `Read` of `.md` files under a root,
+  Codex's `apply_patch` of such files, and the commands `COMMANDS` and those
+  `stop.allow_commands` lists (default none), where `<handoff>` is a path under a root
+  by the hand-off rule and `<work-paths>` one or more paths under the folder the command
+  runs in;
+* comms' MCP tools (server `comms`, `mcp__comms__<tool>` on Claude and in Codex's
+  hooks alike), and `moxi comms <verb> ...` on the shell for the message verbs
+  `COMMS_VERBS`, written bare and passing the allowlist's lexer;
+* the tools `WRAP_UP_TOOLS` (Claude's; Codex has neither): `Skill`, so a handoff skill
+  can be loaded, and `ToolSearch`, so comms' MCP tools can be loaded where Claude Code
+  holds them back. Neither acts on its
   own: a tool `ToolSearch` loads is judged by this guard when it is called. A skill acts
   on its own when it runs forked in a subagent (`context: fork` in its frontmatter), and
   a subagent's calls are not this guard's, so `Skill` is allowed only for a skill that
@@ -34,6 +41,15 @@ in memory. With no latch it allows. Latched, it allows only:
 Everything else is refused with `stop.deny_text`, its `{mark}` and `{folder}` filled in,
 and the allowlist's reason in brackets. A subagent's calls are not the guard's: the stop
 measures the main context, which only the main loop's calls grow.
+
+With no round folder stamped and no commands listed, the allowance is the handoff
+folder's and `COMMANDS` alone.
+
+**The hand-in a caller reads.** `hand_in` reads a run's record for its hand-in steps,
+the calls this guard would let it make once stopped, judged by the same allowlist with
+the run's own roots and commands, so a waiter outside the run can tell whether it is
+still handing in. `stop_state` says whether a run has passed its stop mark: latched, or
+a request at or past its notice mark (`MOXI_USAGE_WARN_AT`) in its record.
 
 **Fail open.** A latch that can't be read is no latch, and the guard's breaks let the call
 run; each is logged once per kind.
@@ -49,11 +65,15 @@ import os
 
 from .mark import STOP_AT_ENV, STOP_HANDOFFS_ENV, safe_id
 
+#: The launcher's stamp of the one round folder a stopped run may also write notes in.
+STOP_ROOT_ENV = "MOXI_USAGE_STOP_ROOT"
+
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
 NAME = "stop"
-#: The setting that holds the refusal's words.
+#: The setting that holds the refusal's words, and the one that lists more commands.
 DENY_TEXT_KEY = "stop.deny_text"
+ALLOW_COMMANDS_KEY = "stop.allow_commands"
 #: The latches' directory under usage's state directory, and a latch's schema.
 STATE_DIR = "stop"
 SCHEMA = 1
@@ -213,9 +233,10 @@ def reset() -> None:
 _text_cache: list = [None, None]
 
 
-def deny_text(env=None) -> str:
-    """`stop.deny_text` now, read again only when usage's config file changes; the
-    shipped default when the config can't be read (logged once)."""
+def _settings(env=None) -> tuple[str, tuple[tuple[str, ...], ...]]:
+    """(`stop.deny_text`, `stop.allow_commands`) now, read again only when usage's config
+    file changes; the shipped defaults when the config can't be read (logged once). An
+    entry of the commands that is not a list of words is left out."""
     from moxi.paths import Layout
 
     path = Layout("usage").config_file(env)
@@ -228,13 +249,41 @@ def deny_text(env=None) -> str:
         from .settings import current, schema
 
         try:
-            text = current(env)[DENY_TEXT_KEY]
+            settings = current(env)
+            text, listed = settings[DENY_TEXT_KEY], settings[ALLOW_COMMANDS_KEY]
         except Exception:  # noqa: BLE001 - an unreadable config keeps the shipped words
             _warn("config", "usage's config could not be read; the stop uses its shipped "
                             "words", exc_info=True)
-            text = schema().keys[DENY_TEXT_KEY].default
-        _text_cache[:] = [key, text]
+            keys = schema().keys
+            text, listed = keys[DENY_TEXT_KEY].default, keys[ALLOW_COMMANDS_KEY].default
+        commands = tuple(tuple(c) for c in listed if isinstance(c, list) and c
+                         and all(isinstance(w, str) and w and not w.isspace() for w in c))
+        _text_cache[:] = [key, (text, commands)]
     return _text_cache[1]
+
+
+def deny_text(env=None) -> str:
+    """`stop.deny_text` now (`_settings`)."""
+    return _settings(env)[0]
+
+
+def commands(env=None) -> tuple[tuple[str, ...], ...]:
+    """The commands a stopped session may run: `COMMANDS`, then `stop.allow_commands`."""
+    return COMMANDS + _settings(env)[1]
+
+
+def hand_in_roots(session_env) -> tuple[str, ...]:
+    """The folders a stopped session may write its `.md` notes in: the stamped handoff
+    folder when absolute, and the stamped round folder when it is an existing absolute
+    folder."""
+    roots = []
+    handoffs = session_env.get(STOP_HANDOFFS_ENV)
+    if isinstance(handoffs, str) and os.path.isabs(handoffs):
+        roots.append(handoffs)
+    root = session_env.get(STOP_ROOT_ENV)
+    if isinstance(root, str) and os.path.isabs(root) and os.path.isdir(root):
+        roots.append(root)
+    return tuple(roots)
 
 
 def stop_text(session_env, env=None) -> str:
@@ -297,14 +346,13 @@ def decide(call, *, env=None) -> str | None:
     if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
                                   or tool in WRAP_UP_TOOLS):
         return None
-    handoff_dir = session_env.get(STOP_HANDOFFS_ENV) or ""
     home = session_env.get("HOME")
     tool_input = getattr(call, "input", None)
     from .allowlist import allowed
 
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
-                      handoff_roots=(handoff_dir,) if os.path.isabs(handoff_dir) else (),
-                      work_roots=(), commands=COMMANDS, home=home)
+                      handoff_roots=hand_in_roots(session_env), work_roots=(),
+                      commands=commands(env), home=home)
     if ok:
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
@@ -457,6 +505,360 @@ def skill_forks(path) -> bool | None:
     return False
 
 
+# --- the hand-in a caller reads ---------------------------------------------------------
+
+#: rounds' default run limit for `moxi rounds check`, in seconds, for a check whose words
+#: name no `--timeout-s`.
+CHECK_LIMIT_S = 3600.0
+#: The harnesses whose tool names the allowlist knows.
+SEEN_HARNESSES = ("claude", "codex")
+#: The tools the allowlist judges, by the names Claude and Codex's hooks give them.
+KNOWN_TOOLS = ("Bash", "Edit", "Read", "Write", "apply_patch")
+#: Codex's shell tools as its rollouts name them; each is read as `Bash`.
+CODEX_SHELLS = ("exec_command", "local_shell", "shell", "shell_command")
+#: A hand-in step's kinds.
+STEP_KINDS = ("check", "comms", "command", "commit", "git", "write")
+
+
+class HandInStep:
+    """One hand-in step of a run's record: `call_id`, `tool`, `kind` (one of
+    `STEP_KINDS`), `started_at` (epoch seconds, None when the record gives no time),
+    `ended_at` (the time of its result, None while the record holds none) and `limit_s`,
+    the seconds its own words allow it (None when they name none)."""
+
+    __slots__ = ("call_id", "tool", "kind", "started_at", "ended_at", "limit_s")
+
+    def __init__(self, call_id: str, tool: str, kind: str, started_at: float | None,
+                 ended_at: float | None, limit_s: float | None):
+        self.call_id, self.tool, self.kind = call_id, tool, kind
+        self.started_at, self.ended_at, self.limit_s = started_at, ended_at, limit_s
+
+    @property
+    def open(self) -> bool:
+        """True while the record holds no result for it."""
+        return self.ended_at is None
+
+    def as_dict(self) -> dict:
+        return {name: getattr(self, name) for name in self.__slots__}
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, HandInStep) and self.as_dict() == other.as_dict()
+
+    def __repr__(self) -> str:
+        return f"HandInStep({self.as_dict()!r})"
+
+
+class HandIn:
+    """What a run's record shows of its hand-in: `seen` (False, with `reason`, when the
+    record can't tell its hand-in steps apart), `steps` in record order, `open_steps`,
+    `last_end` (the latest end of a step, None for none) and `path`, the record read."""
+
+    __slots__ = ("session_id", "harness", "seen", "steps", "reason", "path")
+
+    def __init__(self, session_id: str, harness: str | None, *, seen: bool,
+                 steps: tuple[HandInStep, ...] = (), reason: str | None = None,
+                 path: str | None = None):
+        self.session_id, self.harness, self.seen = session_id, harness, seen
+        self.steps, self.reason, self.path = steps, reason, path
+
+    @property
+    def open_steps(self) -> tuple[HandInStep, ...]:
+        return tuple(step for step in self.steps if step.open)
+
+    @property
+    def last_end(self) -> float | None:
+        ends = [step.ended_at for step in self.steps if step.ended_at is not None]
+        return max(ends) if ends else None
+
+    def as_dict(self) -> dict:
+        return {"session_id": self.session_id, "harness": self.harness, "seen": self.seen,
+                "steps": [step.as_dict() for step in self.steps], "reason": self.reason,
+                "path": self.path, "last_end": self.last_end}
+
+
+class StopState:
+    """Whether a run has passed its stop mark: `latched`, `past_mark` (latched, or a
+    request at or past `threshold`), `mark` (the stamped notice mark, None for none),
+    `context` (the newest request's, None for none), `threshold` (the mark in tokens,
+    None when unknown) and `reason` when the record or the mark could not be read."""
+
+    __slots__ = ("session_id", "harness", "latched", "past_mark", "mark", "context",
+                 "threshold", "reason")
+
+    def __init__(self, session_id: str, harness: str | None, *, latched: bool,
+                 past_mark: bool, mark: str | None = None, context: int | None = None,
+                 threshold: int | None = None, reason: str | None = None):
+        self.session_id, self.harness = session_id, harness
+        self.latched, self.past_mark, self.mark = latched, past_mark, mark
+        self.context, self.threshold, self.reason = context, threshold, reason
+
+    def as_dict(self) -> dict:
+        return {name: getattr(self, name) for name in self.__slots__}
+
+
+def _record_source(session_id: str, harness: str, record_path, session_roots):
+    """(source, path, reason): the run's record, from `record_path` when given, else
+    found by id under `session_roots`."""
+    from moxi_sessions import api as sessions
+
+    if isinstance(record_path, str) and record_path:
+        return sessions.Source(harness, record_path, session_id), record_path, None
+    from .context import _source
+
+    source, _held, why = _source(sessions, session_id, harness, session_roots=session_roots)
+    path = getattr(source, "path", None)
+    return source, str(path) if path is not None else None, why
+
+
+def _time(value) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _decoded(value):
+    """A call's input, a JSON object written as text read as the object."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        import json
+
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _shell_text(args) -> str | None:
+    """The shell text of a Codex shell call's arguments."""
+    from collections.abc import Mapping
+
+    if not isinstance(args, Mapping):
+        return None
+    text = args.get("cmd", args.get("command"))
+    if isinstance(text, str):
+        return text
+    if isinstance(text, list) and text and all(isinstance(w, str) for w in text):
+        if len(text) == 3 and text[1] in ("-c", "-lc"):
+            return text[2]
+        import shlex
+
+        return shlex.join(text)
+    return None
+
+
+def call_view(harness: str, name, tool_input, server=None) -> tuple[str, object] | None:
+    """A recorded call as the allowlist reads it, `(tool, input)`, with `("comms", None)`
+    for comms' tools; None for a name it doesn't know."""
+    from collections.abc import Mapping
+
+    if not isinstance(name, str):
+        return None
+    if name.startswith(COMMS_TOOL_PREFIX) or server == "comms":
+        return "comms", None
+    if harness == "codex":
+        if name == "apply_patch":
+            text = tool_input.get("input") if isinstance(tool_input, Mapping) else tool_input
+            return "apply_patch", {"command": text}
+        if name in CODEX_SHELLS:
+            args = _decoded(tool_input)
+            text = _shell_text(args)
+            if text is None:
+                return "Bash", {}
+            view = {"command": text}
+            workdir = args.get("workdir", args.get("working_directory"))
+            if isinstance(workdir, str) and workdir:
+                view["workdir"] = workdir
+            return "Bash", view
+    if name in KNOWN_TOOLS:
+        return name, tool_input
+    return None
+
+
+def _duration(word: str) -> float | None:
+    """The seconds a `timeout` duration names (`170`, `2.5m`, `1h`, `1d`)."""
+    import re
+
+    found = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", word)
+    if found is None:
+        return None
+    scale = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[found.group(2)]
+    seconds = float(found.group(1)) * scale
+    return seconds if seconds > 0 else None
+
+
+#: `timeout`'s options that take a value as the next word.
+_TIMEOUT_VALUED = ("-k", "-s", "--kill-after", "--signal")
+
+
+def timeout_limit(words) -> float | None:
+    """The seconds the first `timeout` among `words` allows its command, None when no
+    `timeout` names a duration."""
+    for k, word in enumerate(words):
+        if word != "timeout":
+            continue
+        rest, j = words[k + 1:], 0
+        while j < len(rest) and isinstance(rest[j], str) and rest[j].startswith("-"):
+            j += 2 if rest[j] in _TIMEOUT_VALUED else 1
+        return _duration(rest[j]) if j < len(rest) and isinstance(rest[j], str) else None
+    return None
+
+
+def check_limit(words) -> float | None:
+    """For words that run `moxi rounds check`, the seconds its `--timeout-s` names, else
+    `CHECK_LIMIT_S`; None for any other command."""
+    words = [w for w in words if isinstance(w, str)]
+    at = next((k for k in range(len(words) - 2)
+               if words[k:k + 3] == ["moxi", "rounds", "check"]), None)
+    if at is None:
+        return None
+    for k, word in enumerate(words[at + 3:], start=at + 3):
+        value = None
+        if word == "--timeout-s" and k + 1 < len(words):
+            value = words[k + 1]
+        elif word.startswith("--timeout-s="):
+            value = word.partition("=")[2]
+        if value is not None:
+            try:
+                seconds = float(value)
+            except ValueError:
+                return CHECK_LIMIT_S
+            return seconds if seconds > 0 else CHECK_LIMIT_S
+    return CHECK_LIMIT_S
+
+
+def _step_kind(tool: str, tool_input, cwd, roots, listed, home) -> tuple[str, float | None] \
+        | None:
+    """(kind, limit) of a call the stop would let a stopped run make; None for one it
+    would refuse and for a `Read`."""
+    from collections.abc import Mapping
+
+    if tool == "comms":
+        return "comms", None
+    if tool == "Read":
+        return None
+    if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
+            tool_input.get("command"), home):
+        return "comms", None
+    from .allowlist import AND, allowed, lex
+
+    ok, _why = allowed(tool, tool_input, cwd, handoff_roots=roots, work_roots=(),
+                       commands=listed, home=home)
+    if not ok:
+        return None
+    if tool != "Bash":
+        return "write", None
+    words = lex(tool_input["command"], home or os.path.expanduser("~"))
+    if AND in words:
+        words = words[words.index(AND) + 1:]
+    limit = check_limit(words)
+    if limit is not None:
+        return "check", limit
+    if words[:1] == ["git"]:
+        return ("commit" if "commit" in words else "git"), None
+    return "command", timeout_limit(words)
+
+
+def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = None,
+            record_path: str | None = None, env=None, session_roots=None) -> HandIn:
+    """The hand-in steps the run's record shows (`HandIn`). `stamps` are the run's launch
+    stamps (its hand-in roots and its home); `cwd` the folder its commands run in, else each
+    call's own where the record gives one; `record_path` its record, else found by id."""
+    from collections.abc import Mapping
+
+    stamps = stamps if isinstance(stamps, Mapping) else {}
+    if harness not in SEEN_HARNESSES:
+        return HandIn(session_id, harness, seen=False,
+                      reason=f"usage can't tell {harness}'s tool calls apart")
+    source, path, why = _record_source(session_id, harness, record_path, session_roots)
+    if source is None:
+        return HandIn(session_id, harness, seen=False, reason=why or "no record found")
+    from moxi_sessions import api as sessions
+
+    session_env = stamps
+    home = session_env.get("HOME")
+    roots, listed = hand_in_roots(session_env), commands(env)
+    calls, ends = [], {}
+    try:
+        for record in sessions.records(source, kinds=("tool_call", "tool_result")):
+            if record.agent_id is not None:
+                continue
+            if record.kind == "tool_result":
+                ends.setdefault(record.call_id, _time(record.time))
+            else:
+                calls.append(record)
+    except (sessions.Unreadable, OSError) as exc:
+        return HandIn(session_id, harness, seen=False, path=path,
+                      reason=f"the record can't be read: {exc}")
+    if not calls:
+        return HandIn(session_id, harness, seen=False, path=path,
+                      reason="the record holds no tool calls")
+    steps, known = [], False
+    for record in calls:
+        view = call_view(harness, record.name, record.input, record.server)
+        if view is None:
+            continue
+        known = True
+        here = cwd
+        if here is None:
+            extra = record.extra.get("cwd") if isinstance(record.extra, Mapping) else None
+            here = extra if isinstance(extra, str) and os.path.isabs(extra) else None
+        found = _step_kind(view[0], view[1], here, roots, listed, home)
+        if found is None:
+            continue
+        start = _time(record.time)
+        call_id = record.call_id if isinstance(record.call_id, str) else ""
+        ended = None
+        if call_id in ends:
+            ended = ends[call_id] if ends[call_id] is not None else (start or 0.0)
+        steps.append(HandInStep(call_id, view[0], found[0], start, ended, found[1]))
+    if not known:
+        return HandIn(session_id, harness, seen=False, path=path,
+                      reason="none of the record's tool calls is one the stop's allowlist "
+                             "knows by name")
+    return HandIn(session_id, harness, seen=True, steps=tuple(steps), path=path)
+
+
+def stop_state(session_id: str, *, harness: str, stamps=None, record_path: str | None = None,
+               env=None, session_roots=None) -> StopState:
+    """Whether the run has passed its stop mark (`StopState`): its latch, else a request
+    in its record at or past the notice mark `stamps` give, in tokens at the session's
+    own restart point as it stood when that request was read, as the listener reads it.
+    `threshold` is the mark's tokens after the newest request."""
+    from collections.abc import Mapping
+
+    from .mark import selected
+
+    stamps = stamps if isinstance(stamps, Mapping) else {}
+    is_latched = latched(harness, session_id, env) is not None
+    wanted = selected(stamps)[0]
+    if wanted is None:
+        return StopState(session_id, harness, latched=is_latched, past_mark=is_latched,
+                         reason="no stop mark is stamped")
+    source, _path, why = _record_source(session_id, harness, record_path, session_roots)
+    if source is None:
+        return StopState(session_id, harness, latched=is_latched, past_mark=is_latched,
+                         mark=wanted, reason=why or "no record found")
+    from moxi_sessions import api as sessions
+
+    from . import thresholds
+    from .marks import _reader_calls
+
+    try:
+        calls = _reader_calls(sessions, source, own_chain_only=True)
+    except (sessions.Unreadable, OSError) as exc:
+        return StopState(session_id, harness, latched=is_latched, past_mark=is_latched,
+                         mark=wanted, reason=f"the record can't be read: {exc}")
+    fold, past, limit, why = thresholds.Fold(), False, None, "the record holds no request"
+    for one in calls:
+        fold.add(one)
+        found = thresholds.point(fold, marks=(wanted,), env=env).marks[wanted]
+        limit, why = found.tokens, found.reason
+        past = past or (limit is not None and one.context >= limit)
+    return StopState(session_id, harness, latched=is_latched, past_mark=is_latched or past,
+                     mark=wanted, context=calls[-1].context if calls else None,
+                     threshold=limit, reason=None if limit is not None else why)
+
+
 # --- logging ----------------------------------------------------------------------------
 
 _said: set[str] = set()
@@ -477,4 +879,21 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "COMMS_VERBS", "COMMANDS", "NO_HANDOFF_DIR", "state_dir", "latch_file",
            "read_latch", "latched", "latch", "sweep", "reset", "deny_text", "stop_text",
            "fill", "on_for", "judge", "decide", "comms_verb", "skill_refusal",
-           "skill_files", "skill_forks"]
+           "skill_files", "skill_forks",
+           "ALLOW_COMMANDS_KEY",
+           "CHECK_LIMIT_S",
+           "CODEX_SHELLS",
+           "HandIn",
+           "HandInStep",
+           "KNOWN_TOOLS",
+           "SEEN_HARNESSES",
+           "STEP_KINDS",
+           "STOP_ROOT_ENV",
+           "StopState",
+           "call_view",
+           "check_limit",
+           "commands",
+           "hand_in",
+           "hand_in_roots",
+           "stop_state",
+           "timeout_limit"]

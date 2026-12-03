@@ -371,15 +371,18 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_8_and_no_other():
+def test_usage_offers_interfaces_1_to_9_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=9).ok
+    assert not modules.load("usage", interface=10).ok
+    # what interface 9 adds is the stop's hand-in: the round folder's stamp and two reads
+    assert api.STOP_ROOT_ENV == "MOXI_USAGE_STOP_ROOT"
+    assert callable(api.hand_in) and callable(api.stop_state)
     # what interface 7 adds is usage's state-root variable
     assert api.STATE_HOME_ENV == "MOXI_USAGE_STATE_HOME"
     # what interface 6 adds is there to call: the room answer

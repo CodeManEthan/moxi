@@ -10,9 +10,11 @@
 #: `LimitMark` and `RuleError`. Interface 7 is 6 plus `STATE_HOME_ENV`, the name that
 #: moves usage's state root. Interface 8 adds `session_roots` to `context`, `mark` and
 #: `session_restart_point`, so a caller can read a launch under its recorded transcript
-#: root. A caller that needs a name asks for the interface that adds it or a later one;
-#: one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+#: root. Interface 9 is 8 plus the stop's hand-in: `STOP_ROOT_ENV`, the round folder a
+#: stopped session may still write in, `hand_in`, the hand-in steps a run's record shows,
+#: and `stop_state`, whether a run has passed its stop mark. A caller that needs a name
+#: asks for the interface that adds it or a later one; one written against 1 still loads.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
@@ -42,6 +44,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
 }
 #: Per-session variables a launcher stamps for usage, so it scrubs them from what a launch
 #: inherits.
@@ -52,6 +56,8 @@ SESSION_ENV = {
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
 }
 SETTINGS = "settings.toml"
 #: The send-only name the notice timer uses through comms' teller.
