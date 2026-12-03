@@ -34,6 +34,9 @@
   measures, `required` and the caps that are on; on the scope backend the `tests`
   group's figure and use, and any Moxi scope whose starter is gone. `moxi doctor --fix`
   ends those.
+- `moxi.units` starts a one-off job in the user's desktop session on launchd
+  (`start_in_session`) and says whether that session exists (`has_session`), through its
+  fence: a process started from ssh on macOS that needs the login keychain runs there.
 
 - `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
   descendant on every system, TERM first, then KILL after a grace, and signals nothing
