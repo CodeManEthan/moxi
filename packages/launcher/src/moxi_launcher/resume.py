@@ -39,7 +39,7 @@ It is refused, with nothing written, when:
 - its harness is no longer one the launcher launches (`not-catalogued`);
 - its harness's traits don't let the launcher resume its sessions (`catalog.traits`,
   `resume`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
-  `not-reached` for any other; the harness's own command resumes it;
+  `harness-not-reached` for any other; the harness's own command resumes it;
 - it is a Codex launch with a comms name, and comms' Codex wrapper here can't resume a
   thread (`not-yet`): an older comms starts a new thread at every launch; upgrading
   moxi-comms lets it resume. Whether comms can is read once per list, not once per entry;

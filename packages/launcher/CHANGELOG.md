@@ -12,7 +12,8 @@
   and relaunch read these traits (`catalog.traits`) in place of the harness's name or
   its being plain; Claude's and Codex's files declare the answers they had, so neither
   changes, and a plain harness's file takes no table. An act a harness's traits don't
-  allow is refused `not-reached`, or `plain-harness` as before for a plain harness.
+  allow is refused `harness-not-reached`, or `plain-harness` as before for a plain
+  harness.
   `catalog.refuse_plain` is removed: `catalog.not_reached` gives the refusal.
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi

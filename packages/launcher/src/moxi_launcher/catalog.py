@@ -472,12 +472,12 @@ class NoPassthrough(Refused):
                          + ")")
 
 
-class NotReached(Refused):
+class HarnessNotReached(Refused):
     """An act on a harness's launch that its traits don't allow (`traits`): the launcher
     doesn't reach that part of its sessions, so it can't, say, resume or fork one.
     `act` is the act's words, after "the launcher doesn't"."""
 
-    code = "not-reached"
+    code = "harness-not-reached"
 
     def __init__(self, harness: str, act: str):
         self.harness, self.act = harness, act
@@ -487,18 +487,19 @@ class NotReached(Refused):
                          "a terminal")
 
 
-class PlainHarness(NotReached):
+class PlainHarness(HarnessNotReached):
     """An act on a plain harness's launch (`plain`): the launcher knows no session of
     one, so it can't resume, fork, relaunch, continue, keep warm or recycle it."""
 
     code = "plain-harness"
 
 
-def not_reached(harness: str, act: str) -> NotReached:
+def not_reached(harness: str, act: str) -> HarnessNotReached:
     """The refusal of `act` on a `harness` launch, which its traits don't allow:
-    `PlainHarness` for a plain harness, else `NotReached`. `act` is the act's words
+    `PlainHarness` for a plain harness, else `HarnessNotReached`. `act` is the act's words
     ("resume", "keep warm")."""
-    return PlainHarness(harness, act) if plain(harness) else NotReached(harness, act)
+    return (PlainHarness(harness, act) if plain(harness)
+            else HarnessNotReached(harness, act))
 
 
 def refuse_wrapper_flags(harness: str, identity: object, tokens: Sequence[str]) -> None:

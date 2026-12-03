@@ -51,7 +51,7 @@ def test_the_refusal_names_the_harness_command_and_exits_refused():
     assert refused.exit_code == catalog.Refused.exit_code
     assert refused.hint == "a toy session is toy's own: use toy itself in a terminal"
     assert plain_refused(catalog.not_reached("toy", "resume"), "resume")
-    assert catalog.not_reached("claude", "resume").code == "not-reached"
+    assert catalog.not_reached("claude", "resume").code == "harness-not-reached"
 
 
 # -- the acts -------------------------------------------------------------------------------

@@ -249,7 +249,7 @@ COMPOSER_SITES = ("cli._catalog", "compose.compose", "presets.mode_of",
 def same(answer):
     """An answer with a refusal's code for an act a trait doesn't allow read as one, so a
     harness with its own composer and no traits answers as a plain one."""
-    return "plain-harness" if answer == "not-reached" else answer
+    return "plain-harness" if answer == "harness-not-reached" else answer
 
 
 def answer(site, harness, monkeypatch):
@@ -351,7 +351,7 @@ def test_no_launcher_site_reads_plain_but_the_composer_s_and_the_cache_and_name_
 
 
 def test_a_session_of_no_shipped_harness_is_read_as_one_with_every_trait_on():
-    assert catalog.traits(None) == catalog.UNSHIPPED_TRAITS == catalog.traits("opencode")
+    assert catalog.traits(None) == catalog.UNSHIPPED_TRAITS == catalog.traits("nonesuch")
     assert waits.works(SimpleNamespace(turn_open=False), None, subagent_list()) is True
     assert waits._lists(SimpleNamespace(turn_open=False), None) is True
 
@@ -362,11 +362,12 @@ def test_a_session_of_no_shipped_harness_is_read_as_one_with_every_trait_on():
 def test_an_act_a_trait_doesn_t_allow_is_refused_not_reached_worded_as_a_plain_one(fake):
     harness = fake(None)
     refused = catalog.not_reached(harness, "resume")
-    assert type(refused) is catalog.NotReached and refused.code == "not-reached"
+    assert (type(refused) is catalog.HarnessNotReached
+            and refused.code == "harness-not-reached")
     assert refused.problem == "the launcher doesn't resume fake sessions"
     assert refused.hint == "a fake session is fake's own: use fake itself in a terminal"
     plain = catalog.not_reached(PLAIN_HARNESSES[0], "fork")
-    assert isinstance(plain, catalog.NotReached) and plain.code == "plain-harness"
+    assert isinstance(plain, catalog.HarnessNotReached) and plain.code == "plain-harness"
 
 
 # -- the table ------------------------------------------------------------------------------

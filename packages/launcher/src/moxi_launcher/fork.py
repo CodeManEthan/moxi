@@ -47,7 +47,7 @@ It is refused, with nothing written, when:
 - its harness is no longer one the launcher launches (`not-catalogued`);
 - its harness's traits don't let the launcher fork its sessions (`catalog.traits`,
   `fork`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
-  `not-reached` for any other;
+  `harness-not-reached` for any other;
 - it is a Codex session and turns' Codex host can't start here (`not-yet`), or the host
   found has no `--fork` (`not-yet`, naming the turns version it needs);
 - a stamp is not one a module owns and lists, or is the launcher's or turns'
