@@ -387,6 +387,20 @@ def test_a_project_word_is_refused_in_the_tui_naming_why_dir_is_held(work, extra
     assert caught.value.hint == catalog.HELD_FLAGS[HARNESS]["--dir"]
 
 
+@pytest.mark.parametrize("group", ["-m5", "-vm5", "-m1e5"])
+def test_a_numeric_value_ends_a_short_group_before_the_project_word(work, group):
+    with pytest.raises(catalog.HeldPositional) as caught:
+        composed(work, target="terminal", extra=[group, "/some/other"])
+    assert caught.value.token == "/some/other"
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_a_negated_switch_takes_no_boolean_value_before_the_project_word(work, value):
+    with pytest.raises(catalog.HeldPositional) as caught:
+        composed(work, target="terminal", extra=["--no-mini", value])
+    assert caught.value.token == value
+
+
 @pytest.mark.parametrize(("word", "flag"), [("serve", "--port"), ("web", "--port"),
                                             ("attach", "--attach")])
 def test_a_command_that_serves_or_attaches_is_refused_naming_why_its_flags_are_held(

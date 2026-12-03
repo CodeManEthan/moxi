@@ -2334,10 +2334,15 @@ def _flag_value_state(harness: str, flag: str,
     if harness != "opencode":
         is_switch = flag in switches or flag.startswith("--no-")
         return not is_switch, is_switch
+    if flag.startswith("--no-"):
+        return False, False
     if flag.startswith("--"):
-        is_switch = flag in switches or flag.startswith("--no-")
+        is_switch = flag in switches
     else:
         body = flag[1:]
+        for position, char in enumerate(body):
+            if char.isdigit() and position and body[position - 1].isalpha():
+                return False, False
         last = body if "." in body else body[-1:]
         is_switch = f"-{last}" in switches
     return not is_switch, is_switch
