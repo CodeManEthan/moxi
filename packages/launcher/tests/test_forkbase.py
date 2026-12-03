@@ -77,9 +77,9 @@ class World:
             f"{k} = {_toml(v)}\n" for k, v in values.items())
 
     def write(self, *, table: str | None = None, max_running: int = 20,
-              extra: str = "") -> None:
+              accepts: tuple[str, ...] = ("check", "build"), extra: str = "") -> None:
         text = (f"[rotation.c1]\nharness = \"claude\"\nmax_running = {max_running}\n"
-                f"accepts = [\"check\", \"build\"]\n"
+                f"accepts = {_toml(list(accepts))}\n"
                 + (self.table() if table is None else table) + extra)
         file = presets.path()
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -828,6 +828,29 @@ def test_a_base_left_waiting_keeps_a_later_ask_from_a_second_build(world):
     finish(find(first.job_id))
     run(T0 + timedelta(seconds=90))
     assert [b.work for b in builds()] == ["check", "build"]
+    assert find(builds()[-1].job_id).state == "running" and asked() == []
+
+
+@pytest.mark.parametrize("lost", ["table", "work-and-table"])
+def test_a_waiting_base_its_entry_cannot_start_ends_and_another_is_made(world, lost):
+    world.write(max_running=2,
+                table=world.table(work="check") + world.table(work="build"),
+                extra='\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n')
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    tick.tick(room_api=NoRoom(), teller=None, launch=None, at=T0 + timedelta(seconds=30))
+    [stranded] = builds()
+    assert find(stranded.job_id).state == "waiting"
+    ask(world, "build", occupant, T0 + timedelta(seconds=40))
+    accepts = ("build",) if lost == "work-and-table" else ("check", "build")
+    world.write(max_running=2, accepts=accepts, table=world.table(work="build"))
+
+    run(T0 + timedelta(seconds=60))
+
+    ended = find(stranded.job_id)
+    assert (ended.state, ended.reason) == ("failed", "no-entry-accepts check")
+    assert [base.work for base in builds()] == ["check", "build"]
     assert find(builds()[-1].job_id).state == "running" and asked() == []
 
 

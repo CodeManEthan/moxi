@@ -36,7 +36,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    that entry has a fork-base table for the job's work (`forkbase.Bases.decide`, which
    first reads the builds whose base jobs ended), the job forks an eligible base or starts
    fresh naming why on its run (`fresh_because`); no job waits for a base. Base jobs are
-   not walked there: after every other job, the base-only pass makes the base jobs asked
+   not walked there: after every other job, the base-only pass ends a waiting base whose
+   entry no longer accepts its work or keeps its table, then makes the base jobs asked
    for and walks the waiting ones, each only on its own entry;
 6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
@@ -636,15 +637,24 @@ class _Tick:
 
     def _base_pass(self, bases: Any, running: dict[str, int],
                    held_places: dict[str, str]) -> None:
-        """After every other job: make a base job asked for only on an entry with a free
-        lane and no base job of its own already waiting, launching or running, whether
-        made this tick or earlier, and none whose base this tick displaced; then walk
-        each waiting base job on its own entry, starting it where a lane, room and its
-        place are free."""
+        """After every other job: end a waiting base its entry can no longer start; make
+        a base job asked for only on an entry with a free lane and no startable base job
+        already waiting, launching or running, whether made this tick or earlier, and
+        none whose base this tick displaced; then walk each waiting base job on its own
+        entry, starting it where a lane, room and its place are free."""
+        in_flight = [job for job in queue_store.jobs(
+            self.conn, ("waiting", "launching", "running"))
+            if job.settings.get("base")]
+        kept = []
+        for job in in_flight:
+            why = bases.start_refusal(job) if job.state == "waiting" else None
+            if why is not None:
+                self._fail(job, why, "its entry can no longer start its fork base",
+                           expect=("waiting",))
+            else:
+                kept.append(job)
         has_base = {(job.settings.get("base") or {}).get("entry") or job.entry
-                    for job in queue_store.jobs(self.conn, ("waiting", "launching",
-                                                            "running"))
-                    if job.settings.get("base")}
+                    for job in kept}
 
         def may(now: Any) -> bool:
             name = now.item.name

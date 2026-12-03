@@ -32,11 +32,12 @@ base, or it expired, is out of date, failed or was displaced, and J asks for one
 
 **Building one** (`Bases.make_demanded`). The tick builds bases only after every ordinary
 job was tried: one base job per key asked for, when no build of the key is waiting or
-running, no base job of its entry is waiting, launching or running, and the latch, the
-failure wait and the budget allow; it walks only its entry and waits behind ordinary
-work. A base holds its lane and place only until an ordinary job needs them: the tick's
-displacement pass ends it (`displaced`) and asks for it again. No count of waiting jobs
-decides.
+running, no startable base job of its entry is waiting, launching or running, and the
+latch, the failure wait and the budget allow; it walks only its entry and waits behind
+ordinary work. A waiting base whose entry no longer accepts its work or keeps its table
+ends `failed` (`no-entry-accepts <work>`) before it can block another table's base. A base
+holds its lane and place only until an ordinary job needs them: the tick's displacement
+pass ends it (`displaced`) and asks for it again. No count of waiting jobs decides.
 
 **Eligibility** (`Bases.eligible`): the build is `ready` and its session still resolves;
 the ref still names its commit; the inputs' digest and the resolved rows' digest are
@@ -296,6 +297,19 @@ class Bases:
             elif common is not None and same_dir(common, now.common):
                 return now
         return broken
+
+    def start_refusal(self, job: queue_store.Job) -> str | None:
+        """Why waiting base job `job`'s entry can no longer start it, or None while
+        the entry still accepts its work and keeps its table."""
+        built = job.settings.get("base") or {}
+        item = next((e for e in self.tick.entries if e.name == built.get("entry")), None)
+        if item is None or not item.takes(job.work):
+            return f"no-entry-accepts {job.work}"
+        base_id = built.get("id")
+        base = queue_store.get_base(self.conn, int(base_id)) if base_id else None
+        if base is not None and self.table_for(item, base.work, base.common_dir) is None:
+            return f"no-entry-accepts {job.work}"
+        return None
 
     def _read_table(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
         common = common_dir(table.repo)
