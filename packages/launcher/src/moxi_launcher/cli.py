@@ -3,12 +3,14 @@ launched.
 
     moxi launcher run [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                       [--child NAME ...] [--declaration ID] [catalog flags] [-- extra]
+    moxi launcher run --machine NAME [--request-id ID] [the launch's words]
     moxi launcher preview [--seat NAME | --project-preset NAME] [--leave-out ROW ...]
                           [--child NAME ...] [catalog flags] [--json]
     moxi launcher declare NAME --owner OWNER --kind lead|one-off [--approved POINTER]
                           [--json]
     moxi launcher log [--table runs|exits|holds|declarations|queue] [--limit N] [--before TIME]
                       [--json]
+    moxi launcher log --machine NAME | --all-machines [--limit N] [--before TIME] [--json]
     moxi launcher presets [list [child] | show NAME | show child.NAME | check] [--project KEY]
                           [--json]
     moxi launcher presets set seat|project|child NAME [ROW=VALUE ...] [--unset ROW ...]
@@ -41,6 +43,9 @@ launched.
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
     moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
+    moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
+    moxi launcher signins [--harness H]... [--machine NAME] [--json]
+    moxi launcher serve
     moxi launcher queue add [--brief-file FILE | --command -- ARGV...] [--id ID]
                       [--harness H[,H...]|any]
                       [--model M] [--effort E] [--cwd DIR] [--add-dir DIR ...] [--target T]
@@ -75,7 +80,17 @@ for their seat, a `--key` in the folder of that key's newest launch. `deliver` i
 the detached process that sends a terminal launch's
 first turn. `fire` and `end-child` are internal too: the detached process that launches a
 child a prompt fired, and the one that ends a child. `wait` is internal too: a headless
-launch's waiter, which runs its harness and writes its end.
+launch's waiter, which runs its harness and writes its end. `serve` is internal too: the
+far side of a launch or a read another machine's launcher asks over ssh, reading one JSON
+request on stdin.
+
+`run --machine NAME` hands the launch to the launcher on the recorded machine NAME (the
+machines module, an optional extra), its words sent as typed but for a `--brief-file`,
+read here; `--request-id ID` asks again under a launch's first id, which starts nothing
+twice. `show`, `log` and `signins` with `--machine NAME` read that machine's, and `log
+--all-machines` lists this machine's launches and every recorded machine's together, each
+row naming its machine and its run read where it runs. `signins` reads whether each
+harness is installed and signed in, with its own status command.
 
 The acts on a launched session: `relaunch` arms a relaunch of this session (`--self`), or
 relaunches another as one of its directors with a handoff for its new session, shows a
@@ -134,6 +149,10 @@ from pathlib import Path
 from moxi import exit as codes
 from moxi import store as core_store
 from moxi.config import ConfigError
+
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from . import store
 
 #: The tables `log --table` lists besides the launches.
 TABLES = ("runs", "exits", "holds", "declarations", "queue")
@@ -344,6 +363,8 @@ def _log(args: argparse.Namespace, prog: str) -> int:
     bad = _bad_bounds(args, prog, "log")
     if bad is not None:
         return bad
+    if args.machine is not None or args.all_machines:
+        return _log_machines(args)
     if args.table != "launches":
         return _log_table(args)
     if args.json:
@@ -357,6 +378,30 @@ def _log(args: argparse.Namespace, prog: str) -> int:
     after = store.stale_after_s()
     for row, end in rows:
         print(log_line(row, stale=row.stale(after), end=end))
+    return codes.OK
+
+
+def _log_machines(args: argparse.Namespace) -> int:
+    """`log --machine NAME` and `log --all-machines`: the rows of each machine asked,
+    named, newest first, and a line for each machine that didn't answer."""
+    from . import api, listing
+
+    items = api.machine_launches(limit=args.limit, before=args.before,
+                                 machine=args.machine)
+    if args.json:
+        for item in items:
+            print(json.dumps(item, ensure_ascii=False))
+        return codes.OK
+    if not items:
+        print("no launches", file=sys.stderr)
+    for item in items:
+        if item.get("answered") is False:
+            fix = f" ({item['fix']})" if item.get("fix") else ""
+            reason = item["reason"]
+            print(f"{item['machine']}  " + (reason if item["code"] == "not-reached"
+                                            else f"not answering: {reason}{fix}"))
+        else:
+            print(listing.line(item))
     return codes.OK
 
 
@@ -931,6 +976,12 @@ def _wait(args: argparse.Namespace, prog: str) -> int:
                       command=command, after=after)
 
 
+def _serve(args: argparse.Namespace, prog: str) -> int:
+    from . import serve
+
+    return serve.main()
+
+
 def _deliver(args: argparse.Namespace, prog: str) -> int:
     from . import first
 
@@ -1143,10 +1194,111 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     return _said(queue.remove(args.job, end=args.end), args)
 
 
+# -- signins ------------------------------------------------------------------------------
+
+
+def signins_report(harnesses: Sequence[str], *, remote: bool = False,
+                   where: str = "this machine") -> dict:
+    """Each harness's sign-in here, as `signins --json` prints it: the system and each
+    reading. `remote` adds each harness's search folders after `PATH`, for a read asked
+    from another machine."""
+    from . import signin, targets
+
+    env = dict(os.environ)
+    readings = [signin.read(h, env, remote=remote, where=where) for h in harnesses]
+    return {"system": targets.SYSTEM,
+            "harnesses": [dict(r.as_dict(), line=signin.line(r)) for r in readings]}
+
+
+def print_signins(report: Mapping, head: str) -> None:
+    """`signins`' lines: `head`, then each harness's line and, under it, its fix."""
+    print(f"{head}:")
+    for item in report.get("harnesses", ()):
+        print(f"  {item['line']}")
+        if item.get("fix"):
+            print(f"    {item['fix']}")
+
+
+SYSTEM_WORDS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
+
+
+def _signins(args: argparse.Namespace, prog: str, *, remote: bool = False) -> int:
+    from . import catalog
+
+    unknown = [h for h in args.harness or () if h not in catalog.HARNESSES]
+    if unknown:
+        print(f"{prog} signins: there is no harness {unknown[0]!r}; the harnesses are "
+              f"{', '.join(catalog.HARNESSES)}", file=sys.stderr)
+        return codes.USAGE
+    harnesses = tuple(dict.fromkeys(args.harness or catalog.HARNESSES))
+    if getattr(args, "machine", None) is not None:
+        return _signins_on(args, harnesses)
+    from . import api
+
+    report = signins_report(harnesses, remote=remote,
+                            where="this machine" if not remote else api.here_name())
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+        return codes.OK
+    print_signins(report, f"this machine ({SYSTEM_WORDS[report['system']]})")
+    return codes.OK
+
+
+def _signins_on(args: argparse.Namespace, harnesses: Sequence[str]) -> int:
+    from . import remote
+
+    found = remote.machine(args.machine)
+    words = [word for h in harnesses for word in ("--harness", h)]
+    answer = remote.exchange(found, "signins", words)
+    report = answer.result if isinstance(answer.result, Mapping) else None
+    if report is None:
+        _print_answer(answer.out, answer.err)
+        return answer.exit_code or codes.ERROR
+    if args.json:
+        print(json.dumps({**report, "machine": found.name}, ensure_ascii=False))
+        return answer.exit_code
+    system = SYSTEM_WORDS.get(str(report.get("system")), str(report.get("system")))
+    print_signins(report, f"{found.name} ({system})")
+    return answer.exit_code
+
+
 def _state(args: argparse.Namespace, prog: str) -> int:
     from . import state
 
+    if args.machine is not None:
+        words = [*([args.session_id] if args.session_id else []),
+                 *(["--json"] if args.json else [])]
+        return _asked(args.machine, "show", words)
     return _said(state.show(args.session_id), args)
+
+
+def _asked(name: str, verb: str, words: Sequence[str]) -> int:
+    """Ask machine `name` the read `verb` with `words`, print its lines, and exit with its
+    code."""
+    from . import remote
+
+    answer = remote.exchange(remote.machine(name), verb, words)
+    _print_answer(answer.out, answer.err)
+    return answer.exit_code
+
+
+def _print_answer(out: Sequence[str], err: Sequence[str]) -> None:
+    for line in err:
+        print(line, file=sys.stderr)
+    for line in out:
+        print(line)
+
+
+def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
+    """`run --machine NAME`: the launch handed to the launcher there."""
+    from . import api
+
+    try:
+        done = api.launch_on(name, words, request_id=request_id)
+    except _errors() as exc:
+        return _refuse(prog, "run", exc)
+    _print_answer(done.out, done.err)
+    return done.exit_code
 
 
 VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
@@ -1176,6 +1328,8 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "keep-warm": _keep_warm,
     "show": _state,
     "queue": _queue,
+    "signins": _signins,
+    "serve": _serve,
 }
 
 
@@ -1269,6 +1423,11 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
     log.add_argument("--before", metavar="TIME",
                      help="list launches made before TIME (UTC ISO 8601)")
     log.add_argument("--json", action="store_true", help="print one JSON object per line")
+    log.add_argument("--machine", metavar="NAME",
+                     help="list the launches of the recorded machine NAME, asked over ssh")
+    log.add_argument("--all-machines", action="store_true",
+                     help="list the launches of this machine and every recorded machine "
+                          "together, each row naming its machine")
 
     presets = verbs.add_parser("presets", help="list, show, check, set or remove the presets",
                                description="List, show or check seats, project presets "
@@ -1371,7 +1530,12 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                       help="the harness's command and its arguments, as a JSON list")
     wait.add_argument("--slot", action="store_true",
                       help="wait on a queued slot run's session instead")
+    verbs.add_parser("serve", help="internal: answer one request from another machine",
+                     allow_abbrev=False,
+                     description="Read one JSON request on stdin from another machine's "
+                                 "launcher, acknowledge it and answer it on stdout.")
     _act_parsers(verbs)
+    _signins_parser(verbs)
     return parser
 
 
@@ -1557,6 +1721,23 @@ def _act_parsers(verbs) -> None:
                             "launch with no session id, such as a Grok launch, is named by "
                             "its request id); this one when left out")
     state.add_argument("--json", action="store_true", help="print one JSON object")
+    state.add_argument("--machine", metavar="NAME",
+                       help="show a session launched on the recorded machine NAME, asked "
+                            "over ssh; give its session id or request id")
+
+
+def _signins_parser(verbs) -> None:
+    signins = verbs.add_parser(
+        "signins", help="show whether each harness is installed and signed in",
+        allow_abbrev=False,
+        description="Read each harness's sign-in with its own status command, which "
+                    "spends no model request: where its command was found, and whether "
+                    "it is signed in.")
+    signins.add_argument("--harness", action="append", metavar="H",
+                         help="read only harness H; give it once per harness")
+    signins.add_argument("--json", action="store_true", help="print one JSON object")
+    signins.add_argument("--machine", metavar="NAME",
+                         help="read the sign-ins of the recorded machine NAME, over ssh")
 
 
 def _queue_parsers(verbs) -> None:
@@ -1602,10 +1783,10 @@ def _queue_parsers(verbs) -> None:
                           "(repeatable); a conflict is left for the job")
     add.add_argument("--one-per", metavar="W", help="what one unfinished job holds: repo "
                      "(the default) or folder")
-    add.add_argument("--chain", metavar="C", help="the chain its end notices count in; "
+    add.add_argument("--chain", metavar="C", help="the chain name its notices carry; "
                      "default the job's id")
-    add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "
-                     "a cut-off and its chain's end; default queue.notify_default")
+    add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "
+                     "a cut-off; default queue.notify_default")
     add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
                      "rotation entry's")
     add.add_argument("--run-limit-s", metavar="N", type=int,
@@ -1739,12 +1920,31 @@ def parse(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher"
         _check_relaunch(parser, args)
     if args.verb == "keep-warm":
         _check_keep_warm(parser, args)
+    if args.verb == "log" and (args.machine is not None or args.all_machines):
+        if args.machine is not None and args.all_machines:
+            parser.error("log takes --machine NAME or --all-machines, not both")
+        if args.table != "launches":
+            parser.error("--machine and --all-machines go with no --table")
+    if args.verb == "show" and args.machine is not None and args.session_id is None:
+        parser.error(f"show --machine {args.machine} takes the session id or request id "
+                     f"of a launch there; moxi launcher log --machine {args.machine} lists "
+                     "them")
     args.rest = rest
     return args
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher") -> int:
-    args = parse(argv, prog=prog)
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] == ["run"]:
+        from . import remote
+
+        name, request_id, rest = remote.split_machine(words[1:])
+        if name is not None:
+            return _run_on(name, request_id, rest, prog)
+        if request_id is not None:
+            print(f"{prog} run: --request-id goes with --machine NAME", file=sys.stderr)
+            return codes.USAGE
+    args = parse(words, prog=prog)
     try:
         return VERBS[args.verb](args, prog)
     except _errors() as exc:

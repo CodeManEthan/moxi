@@ -89,6 +89,14 @@ and `COMMANDS` are read from them. Its other fields, each optional:
     env_remove   environment names taken out of the child's environment, after the scrub
     reads        the folders the harness reads skills, rules, hooks or settings from:
                  `~/...` for the account's, a bare relative path for a project's
+    search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
+                 the harness's own installers use, tried in order after `PATH` for a
+                 launch or a sign-in read asked from another machine (`targets.locate`)
+    signin       `[catalog.signin]`: how its sign-in is read (`signin`): `status`, the
+                 status command's arguments after the found command; `login`, what the
+                 user runs to sign in; `env`, the harness's own sign-in names in the
+                 environment; and `[catalog.signin.keychain]`, per system, the name of the
+                 keychain item that holds the sign-in there
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
@@ -793,6 +801,19 @@ class Mode:
 
 
 @dataclass(frozen=True)
+class Signin:
+    """A harness's sign-in check, from its `[catalog.signin]` table: `status`, the status
+    command's arguments after the found command; `login`, what the user runs to sign in;
+    `env`, the harness's own sign-in names in the environment; `keychain`, per system,
+    the keychain item that holds the sign-in there."""
+
+    status: tuple[str, ...]
+    login: str
+    env: tuple[str, ...] = ()
+    keychain: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Catalog:
     """One parsed catalog file: a harness's rows, or the launcher's (`harness` is
     `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
@@ -800,8 +821,10 @@ class Catalog:
     for the general composer or None for the harness's own; `command`, the program a plain
     launch runs; `launched_by`, `anyone` or `person`; `links`, the Moxi modules its
     launches use (None for every one); `passthrough`, whether unknown flags pass on;
-    `env_remove`, the names taken out of the child's environment; and `reads`, the folders
-    the harness reads skills, rules, hooks or settings from."""
+    `env_remove`, the names taken out of the child's environment; `reads`, the folders
+    the harness reads skills, rules, hooks or settings from; `search`, per system, the
+    folders its installers use; and `signin`, how its sign-in is read (None when its
+    file says nothing of it)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -816,6 +839,9 @@ class Catalog:
     passthrough: bool = True
     env_remove: tuple[str, ...] = ()
     reads: tuple[str, ...] = ()
+    search: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: MappingProxyType({}))
+    signin: Signin | None = None
 
     def __getitem__(self, name: str) -> Row:
         return self.rows[name]
@@ -995,7 +1021,11 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
-               "passthrough", "env_remove", "reads", "modes")
+               "passthrough", "env_remove", "reads", "modes", "search", "signin")
+#: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
+SYSTEMS = ("linux", "macos", "windows")
+#: The fields of `[catalog.signin]`.
+SIGNIN_FIELDS = ("status", "login", "env", "keychain")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
 #: takes `words` alone.
 MODE_FIELDS = ("words", "args", "targets", "target_values", "prompt", "prompt_flag")
@@ -1191,7 +1221,43 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
             "modes": MappingProxyType(tables), "composer": composer, "command": program,
             "launched_by": launched_by, "links": None if links is None else tuple(links),
             "passthrough": passthrough, "env_remove": tuple(env_remove),
-            "reads": tuple(reads)}
+            "reads": tuple(reads), "search": _search(meta.get("search"), bad),
+            "signin": _signin(meta.get("signin"), bad)}
+
+
+def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:
+    """`[catalog.search]`, checked: per system, a list of folders."""
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict) or set(raw) - set(SYSTEMS):
+        raise bad(f"[catalog.search] takes only {', '.join(SYSTEMS)}")
+    for system, search_dirs in raw.items():
+        if not _str_list(search_dirs) or not all(f.strip() for f in search_dirs):
+            raise bad(f"[catalog.search] {system} is not a list of folders")
+    return MappingProxyType({system: tuple(search_dirs) for system, search_dirs in raw.items()})
+
+
+def _signin(raw, bad) -> Signin | None:
+    """`[catalog.signin]`, checked, or None when the file has none."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - set(SIGNIN_FIELDS):
+        raise bad(f"[catalog.signin] takes only {', '.join(SIGNIN_FIELDS)}")
+    status, login = raw.get("status"), raw.get("login")
+    if not _str_list(status) or not status:
+        raise bad("[catalog.signin] status is not a list of the status command's "
+                  "arguments")
+    if not isinstance(login, str) or not login.strip():
+        raise bad("[catalog.signin] login is not the command the user runs to sign in")
+    env = raw.get("env", [])
+    if not _str_list(env) or not all(_ENV_NAME.fullmatch(n) for n in env):
+        raise bad("[catalog.signin] env is not a list of environment names")
+    keychain = raw.get("keychain", {})
+    if (not isinstance(keychain, dict) or set(keychain) - set(SYSTEMS)
+            or not all(isinstance(v, str) and v.strip() for v in keychain.values())):
+        raise bad("[catalog.signin.keychain] is not a table of systems, each a keychain "
+                  "item's name")
+    return Signin(tuple(status), login, tuple(env), MappingProxyType(dict(keychain)))
 
 
 @cache
