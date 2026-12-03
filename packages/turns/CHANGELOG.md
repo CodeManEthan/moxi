@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- A run-limit call count advances only after every guard admits the call, so a tool-list
+  refusal leaves the child's call budget unchanged. A listed report command accepts a
+  safe double-quoted argument, so a report may contain an apostrophe; the single-quoted
+  form still works. Claude's runner is 0.3.13.
 - Claude's runner labels a fork in the agent list with the name its request gives, and
   with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
   names none, where it said `subconscious`. The runner is 0.3.12.
