@@ -367,7 +367,7 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 import pytest
-from moxi import _harness_rows, writes
+from moxi import _harness_rows, modules, names, writes
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
                         publish_real_places, register_fence)
@@ -585,8 +585,6 @@ _P = TypeVar("_P", bound=PurePath)
 _UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
 
 _KEPT_PREFIXES = ("LC_",)
-_GROUP = "moxi.modules"
-_MODULE_NAME = re.compile(r"[a-z0-9]+")
 _REAL_FSYNC = os.fsync
 _REAL_FDATASYNC = getattr(os, "fdatasync", None)
 
@@ -822,11 +820,17 @@ def _make_test_short_dir(root: str) -> Path:
 
 
 def _modules() -> list[str]:
-    """The installed Moxi modules, by their `moxi.modules` entry points."""
-    from importlib import metadata
+    """The installed Moxi modules, by their `moxi.modules` entry points.
 
-    found = {ep.name for ep in metadata.entry_points(group=_GROUP)}
-    return sorted(name for name in found if _MODULE_NAME.fullmatch(name))
+    A declaring distribution whose metadata lacks its name or version still counts, as
+    in the raw entry-point read: Python warns (`DeprecationWarning`) on reading a missing
+    field, which a run that turns warnings into errors would raise at configure."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        found = modules.installed()
+    return sorted({entry.name for entry in found if names.is_module_name(entry.name)})
 
 
 def _spelled_long(path: _P) -> _P:
