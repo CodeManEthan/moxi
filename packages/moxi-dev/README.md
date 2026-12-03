@@ -660,6 +660,18 @@ The host needs uv with its Python 3.12, git on its PATH (some timed tests build 
 repositories), and linger on Linux, so its timer fires while no one is logged in; a
 Windows host is set up the same way, with automatic sign-in in place of linger.
 
+## The check's workers
+
+`moxi-dev check` runs each picked package's tests in a pytest session of its own, spread
+over `-n N` workers: N is the CPUs the check may run on, at most `MOXI_TEST_WORKERS` when
+that is set, and never less than one. The session hands its tests out by pytest-xdist's
+work stealing (`--dist worksteal`). Each worker starts with an even, contiguous share of
+the tests, and one that runs out takes half of what the busiest worker has left. Slow
+tests that sit in neighbouring files, such as a package's browser tests, are spread over
+every worker instead of queued on the one or two that drew them while the rest wait.
+A package whose browser tests run takes at most 6 workers, since each of its workers keeps
+a Chromium of its own until it exits.
+
 ## The memory cap
 
 `moxi-dev check` (any form but `--only`) runs its steps in a `systemd-run --user --scope`
