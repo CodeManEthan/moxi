@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_dev import temp
+from moxi_dev import temp, testing
 from moxi_dev.temp import FENCED_ENV, TEMP_ENV, TEMPROOT_ENV
 from moxi_dev.testing import DURATIONS_ENV
 
@@ -59,6 +59,49 @@ def _marked_work_ancestor(path: Path, *, stop: Path | None = None) -> Path | Non
         if parent == current:
             return None
         current = parent
+
+
+def _process_temp_env(path: Path) -> dict[str, str]:
+    return {"TEMP" if os.name == "nt" else "TMPDIR": str(path)}
+
+
+@pytest.mark.parametrize("depth", [0, 2])
+def test_the_marked_work_predicate_finds_a_regular_marker(tmp_path, depth):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "moxi-work.marker").write_text("marker")
+    given = work.joinpath(*(["one", "two"][:depth]))
+    given.mkdir(parents=True, exist_ok=True)
+
+    assert testing._inside_marked_work(_process_temp_env(given))
+
+
+@pytest.mark.parametrize("marker_kind", ["directory", "sibling"])
+def test_the_marked_work_predicate_ignores_a_non_file_marker(
+        tmp_path, marker_kind):
+    work = tmp_path / "work"
+    given = work / "tmp"
+    given.mkdir(parents=True)
+    marker_parent = work if marker_kind == "directory" else tmp_path / "sibling"
+    marker_parent.mkdir(exist_ok=True)
+    (marker_parent / "moxi-work.marker").mkdir()
+
+    assert not testing._inside_marked_work(_process_temp_env(given))
+
+
+def test_the_marked_work_predicate_ignores_a_link_marker(tmp_path, needs_symlinks):
+    work = tmp_path / "work"
+    given = work / "tmp"
+    given.mkdir(parents=True)
+    target = tmp_path / "marker-target"
+    target.write_text("marker")
+    (work / "moxi-work.marker").symlink_to(target)
+
+    assert not testing._inside_marked_work(_process_temp_env(given))
+
+
+def test_the_marked_work_predicate_rejects_an_unset_temp():
+    assert not testing._inside_marked_work({})
 
 
 class FakeMachine:
