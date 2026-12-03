@@ -476,9 +476,11 @@ A child preset may set `run_limit_s`, the most seconds one turn may run, and
 `run_limit_calls`, the most tool calls one turn may make. Each defaults to 0, which means
 no limit of that kind. The launcher stamps either nonzero limit for turns' run-limit
 guard; after the bound, the guard refuses further calls and tells the child to finish.
-Each new turn starts both counts again. A reporting child may still run its listed
-`moxi turns report` command after the bound. Run limits need turns and currently run on
-Claude Code; a nonzero limit on another harness is refused `not-yet`.
+Only calls admitted by every guard count toward `run_limit_calls`; refused calls do not.
+With `run_limit_s` set to 0, these limits therefore do not bound a child that keeps making
+refused calls. Each new turn starts both counts again. A reporting child may still run
+its listed `moxi turns report` command after the bound. Run limits need turns and
+currently run on Claude Code; a nonzero limit on another harness is refused `not-yet`.
 
 ### Child presets
 
