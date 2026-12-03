@@ -1149,45 +1149,47 @@ def test_read_record_takes_only_a_whole_record(turns_env, tmp_path):
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]
 
 
-# -- the guards-only endpoint ----------------------------------------------------------------
+# -- the headless endpoint ----------------------------------------------------------------
 
 SHIPPED_ON = ("[guards]\nremoval = true\nno_nested_agents = true\n"
               "question_mode = true\n")
 
 
 @pytest.fixture
-def guards_only(turns_env):
-    from moxi_turns.claude_endpoint import GuardsOnly
-
+def headless(turns_env):
+    """The full endpoint of a session nobody attends (`--headless`)."""
     made = []
 
-    def make(**kw):
+    def make(*, env=None, session="s-g"):
         rd, w = pipe_pair()
-        harness = GuardsOnly(w, cwd="/work", **kw)
-        endpoint_dir = harness.make_dir()
-        harness.serve(protocol.endpoint_socket(endpoint_dir, protocol.MOD_SOCK))
+        harness = ClaudeHarness(w, pid=os.getpid(), cwd="/work", watched=False)
+        ep = Endpoint(harness, registry=Registry(), env=env)
+        ep.prepare()
+        harness.serve(str(ep.dir / protocol.MOD_SOCK))
         runner = FakeRunner(rd)
         assert harness.first_line()
         runner.wait_first()
-        made.append((harness, w))
-        return harness, runner
+        if session:
+            runner.session(session)
+            ep.open()
+        made.append((ep, w))
+        return ep, runner
 
     yield make
-    for harness, w in made:
-        harness.close()
+    for ep, w in made:
+        ep.stop("the test ended")
         w.close()
 
 
-def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
-        turns_env, guards_only):
+def test_a_headless_endpoint_sends_the_unwatched_table_and_serves_as_any_session(
+        turns_env, headless):
     from moxi_turns.guards import seen
 
     write_config(turns_env, SHIPPED_ON)
-    harness, runner = guards_only()
+    _, runner = headless()
     first = runner.first
-    assert set(first) == {"op", "leg", "mod_sock", "endpoint_version", "pid", "guards",
-                          "guards_ok", "stand_in"}
     assert first["op"] == leg.LINE_HELLO and first["leg"] == leg.LEG
+    assert "prompt_wait_ms" in first and "floors" in first
     # Question mode is left out; the three guards' entries refuse when they can't check.
     assert [(e["id"], e["on_error"]) for e in first["guards"]] == [
         ("turns.removal", "deny"), ("turns.no-nested-agents", "deny")]
@@ -1195,24 +1197,32 @@ def test_a_guards_only_endpoint_sends_the_unwatched_table_and_writes_the_record(
     record = seen.read_record()
     assert {k: record[k] for k in seen.FACTS} == {
         "removal": True, "no_nested_agents": True, "ask_step": False}
-    # No caller finds the session, and nothing but the guards is served.
-    runner.session("s-g")
-    assert moxi_turns.find(session_id="s-g") is None
-    assert harness.session_id == "s-g"
+    # A caller finds the session, and its Stop and context are served.
+    assert moxi_turns.find(session_id="s-g") is not None
     answer = runner.post(leg.PATH_GUARD, {
         "call": {"tool": "Bash", "input": {"command": "cd /tmp/x && rm -rf *"}},
         "guards": ["turns.removal"]})
     assert answer["deny"]
-    assert runner.post(leg.PATH_GUARD, {"call": {"tool": "Bash",
-                                                 "input": {"command": "ls"}},
-                                        "guards": ["turns.removal"]}) == {
-        "ok": True, "lines": [], "broken": []}
-    for path in (leg.PATH_CONTEXT, leg.PATH_STOP, leg.PATH_AFTER_TOOL, leg.PATH_USAGE,
-                 leg.PATH_GATE_ENTRY):
-        status, _ = post(runner.mod_sock, path, {})
-        assert status == 400, path
-    with pytest.raises(queue.Empty):
-        runner.lines.get(timeout=0.2)
+    assert runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                          "session_id": "s-g"})["ok"] is True
+    assert runner.post(leg.PATH_STOP, {"stop_hook_active": False})["ok"] is True
+
+
+def test_a_headless_endpoint_counts_each_reported_turn(turns_env, headless):
+    from moxi_turns import run_limit
+
+    run_limit._reset()
+    env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(0, 1)}
+    _, runner = headless(env=env, session="s-limited")
+    assert [entry["id"] for entry in runner.first["guards"]
+            if entry["id"] == run_limit.GUARD_ID] == [run_limit.GUARD_ID]
+    runner.turn_start("t1")
+    body = {"call": {"tool": "Read"}, "guards": [run_limit.GUARD_ID]}
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"].startswith("run limit reached")
+    runner.turn_complete("t1")
+    runner.turn_start("t2")
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
 
 
 def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_env):
@@ -1233,42 +1243,3 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
     finally:
         ep.stop("the test ended")
         w.close()
-
-
-def test_a_guards_only_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
-        turns_env, guards_only):
-    from moxi_turns.guards import seen
-
-    seen.write_record({"removal": True}, now=5.0)
-    write_config(turns_env, "[guards\n")
-    harness, runner = guards_only()
-    assert runner.first["guards"] == [] and runner.first["guards_ok"] is False
-    assert runner.first["stand_in"] == ["removal"]
-    # Nothing is written over the record a config that reads left.
-    assert seen.read_record()["at"] == 5.0
-
-
-def test_closing_a_guards_only_endpoint_uses_the_socket_path_resolved_at_start(
-        tmp_path, monkeypatch):
-    from moxi_turns.claude_endpoint import GuardsOnly
-
-    endpoint_dir = tmp_path / "endpoint"
-    endpoint_dir.mkdir()
-    socket_path = tmp_path / "short.sock"
-    socket_path.write_bytes(b"")
-    closed = []
-    harness = GuardsOnly.__new__(GuardsOnly)
-    harness.guards = SimpleNamespace(close=lambda: closed.append("guards"))
-    harness.server = SimpleNamespace(close=lambda: closed.append("server"),
-                                     path=str(socket_path))
-    harness.endpoint_dir = endpoint_dir
-
-    def resolve_again(_endpoint_dir):
-        raise AssertionError("close resolved internal socket paths again")
-
-    monkeypatch.setattr(protocol, "remove_moved_sockets", resolve_again)
-    harness.close()
-
-    assert closed == ["guards", "server"]
-    assert not socket_path.exists()
-    assert not endpoint_dir.exists()

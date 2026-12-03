@@ -169,7 +169,7 @@ def preview(page, piece) -> dict:
     """`Preview` in the button's menu; returns the body it sent once the answer is drawn."""
     piece.locator(".more").click()
     with page.expect_request(lambda request: request.url.endswith(PREVIEW)) as sent:
-        piece.locator('[data-menu="run"] [data-act="preview"]').click()
+        piece.locator('[data-menu="run"] button[data-act="preview"]').click()
     expect(piece.locator('[data-part="preview"]')).to_be_visible()
     return json.loads(sent.value.post_data)
 
@@ -297,10 +297,10 @@ def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_i
     # The copy's base is the shipped child: its rows say where they come from.
     expect(sheet.get_by_label("Start from", exact=True)).to_have_value(CHILD)
     expect(sheet.locator('[data-source="lifetime"]')).to_have_text(f"from {CHILD}")
-    # A value this launcher can't run yet is offered, marked and can't be picked.
+    # Every lifetime runs: a child that lives with its parent is offered unmarked.
     later = sheet.get_by_label("Lifetime", exact=True).locator('option[value="with-parent"]')
-    expect(later).to_have_text("with-parent (not yet)")
-    expect(later).to_have_js_property("disabled", value=True)
+    expect(later).to_have_text("with-parent")
+    expect(later).to_have_js_property("disabled", value=False)
     sheet.get_by_label("Preset name").fill("mine")
     sheet.get_by_label("Lifetime", exact=True).select_option("until-report")
     sheet.get_by_role("button", name="Create child preset").click()

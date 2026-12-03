@@ -499,17 +499,17 @@ def _check_project_lanes(file, where, value, lanes) -> None:
             known = ", ".join(lanes) or "none"
             raise ConfigError(file, at, f"names the lane {name}, which [lanes] does not "
                               f"have (its lanes: {known})",
-                              f"add [lanes.{name}] with its host, or remove [{at}]")
+                              f"add [lanes.{name}] with its host, or remove [{at}]")  # noqa: MX7 -- at is a config path
         for key in ("command", "scoped"):
             if key in table:
-                _check_command_line(file, f"{at}.{key}", table[key])
-        flows.check_timeout(file, f"{at}.timeout_s", table.get("timeout_s"))
+                _check_command_line(file, f"{at}.{key}", table[key])  # noqa: MX7 -- at is a config path
+        flows.check_timeout(file, f"{at}.timeout_s", table.get("timeout_s"))  # noqa: MX7 -- at is a config path
         if "memory_mib" in table:
-            _check_memory_mib(file, f"{at}.memory_mib", table["memory_mib"])
+            _check_memory_mib(file, f"{at}.memory_mib", table["memory_mib"])  # noqa: MX7 -- at is a config path
         preflight = table.get("preflight", [])
         if (not isinstance(preflight, list)
                 or not all(isinstance(line, str) and line.strip() for line in preflight)):
-            raise ConfigError(file, f"{at}.preflight",
+            raise ConfigError(file, f"{at}.preflight",  # noqa: MX7 -- at is a config path
                               "is not a list of non-empty strings",
                               'give each command line to run there first as a string, '
                               'such as ["git --version"]')

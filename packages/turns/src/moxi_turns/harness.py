@@ -265,7 +265,7 @@ class Delivery:
     #: A fork's or a round's bound in seconds, as its asker set it; None for the
     #: adapter's default, and for every delivery that is no fork.
     round_timeout_s: float | None = None
-    #: A fork's name (its label in the agent list), or None for the runner's default.
+    #: A fork's name (its label in the agent list), or None to let the adapter label it.
     name: str | None = None
     #: A fresh subagent instead of a fork of the session: it starts with no context.
     fresh: bool = False

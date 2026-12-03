@@ -2,6 +2,26 @@
 
 ## 0.1.13 (unreleased)
 
+- `moxi.units` starts a one-off job in the user's desktop session on launchd
+  (`start_in_session`) and says whether that session exists (`has_session`), through its
+  fence: a process started from ssh on macOS that needs the login keychain runs there.
+
+- `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
+  descendant on every system, TERM first, then KILL after a grace, and signals nothing
+  when the pid no longer names that process. `spawn`'s own end of a watched child that
+  could not be watched uses it.
+- `paths.windows_dirs(env)` is public: the user's roaming and local application data
+  folders on Windows, as the core's own roots place them, for a module that looks for
+  another program's folders there.
+- The write guard lets a run write into its own checkout and that checkout's environment
+  wherever the checkout sits: a run started from a checkout under a module's cache, state
+  or data folder writes its bytecode, caches and build files there, as it would anywhere
+  else. The checkout is the nearest folder with a `.git` entry at or above the folder the
+  process started in (`moxi._mark.start_dir`); the environment is `sys.prefix` when it is
+  inside it. The rest of that real place is still guarded. A real place inside the
+  checkout or at its path is still guarded too, except inside the environment when the
+  environment sits in it: with a home kept in git, a venv under a real place in that home
+  is not guarded. `MOXI_REAL_PLACES` hands these places down in the group `own`.
 - A write relative to a directory descriptor is not seen. `open` and `os.open` given
   `dir_fd` report the relative path and not the folder the descriptor stands for, so the
   guard judges that path against the working directory. A write by an absolute path, or

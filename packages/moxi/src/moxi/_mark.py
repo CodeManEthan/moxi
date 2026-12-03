@@ -17,7 +17,8 @@ and the agent test stops at that run and nowhere else (`moxi.terminal._walk`).
 It also keeps the environment as a whole, as the process started with it (`start_env`),
 and whether a frame of pytest's own was on a thread's stack at that moment
 (`pytest_frame_at_start`): the core's write guard judges from them whether a test could
-have chosen this process's environment (`moxi.paths`, The write guard).
+have chosen this process's environment (`moxi.paths`, The write guard). It keeps the
+folder the process started in (`start_dir`), where the guard looks for the run's checkout.
 `pytest_frame()` answers the second question at any moment.
 
 Standard library only, and nothing imported beyond `os` and `sys`, since every import of
@@ -52,6 +53,8 @@ start_env: dict[str, str] | None = None
 #: Whether a pytest entry or session frame (`pytest_frame`) was on a thread's stack when
 #: `note()` ran.
 pytest_frame_at_start: bool = False
+#: The working directory when `note()` ran; None until it runs, or when it can't be read.
+start_dir: str | None = None
 #: The value this process gives the mark: its program's name.
 program: str = "python"
 _noted = False
@@ -59,16 +62,20 @@ _noted = False
 
 def note() -> None:
     """Keep whether this process started with the mark, the names of the environment it
-    started with, that environment, whether a pytest frame was on a stack, and the test
-    kit's run pid, then set the mark if it wasn't there. Only the first call does
-    anything, so reloading the package notes nothing new."""
+    started with, that environment, whether a pytest frame was on a stack, its working
+    directory and the test kit's run pid, then set the mark if it wasn't there. Only the
+    first call does anything, so reloading the package notes nothing new."""
     global started_by, start_names, test_run_pid, program, _noted, start_env
-    global pytest_frame_at_start
+    global pytest_frame_at_start, start_dir
     if _noted:
         return
     _noted = True
     start_env = dict(os.environ)
     pytest_frame_at_start = pytest_frame()
+    try:
+        start_dir = os.getcwd()
+    except OSError:
+        start_dir = None
     started_by = os.environ.get(STARTED_BY_ENV)
     start_names = frozenset(os.environ)
     test_run_pid = os.environ.get(TEST_RUN_PID_ENV)

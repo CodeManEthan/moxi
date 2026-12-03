@@ -17,7 +17,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `touches` mark names changed; `--full` runs every package and every tier but `live`,
   and stops at no static or lint failure; `--finding L<n>` runs only the tests marked
   with that finding (see "The tag check" below); `--static` runs only the
-  whole-tree static steps (see "The code checks" below); `--pick` prints the packages
+  whole-tree static steps (see "The code checks" below); `--only lint` runs only the
+  packages' import rules (see "The code checks" below); `--pick` prints the packages
   the change picks and runs nothing (see below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
@@ -90,12 +91,14 @@ to `<what>_dir`, database connections to `conn` or `<what>_conn`, open files to 
 connections, or stored `actor` fields as parameters.
 
 Ruff runs from the repository root as `ruff check --no-cache .`. The root
-`pyproject.toml` selects N, A and FBT, ignores N818, excludes the core's vendored code,
-and declares MX as an external code so MX marks are valid. Ruff reports PEP 8 naming,
-builtin shadowing and boolean traps in the same check summary as the other steps.
+`pyproject.toml` selects N, A, FBT and F821, ignores N818, excludes the core's vendored
+code, and declares MX as an external code so MX marks are valid. Ruff reports PEP 8
+naming, builtin shadowing, boolean traps and undefined names in the same check summary as
+the other steps. F821 catches a name a merge left without its import: fix it with the
+import, and mark a line only where the name is defined in a way Ruff can't see.
 
 A valid MX mark with a reason suppresses that naming rule on its line. The naming step
-refuses a bare `# noqa` and an MX, N, A or FBT mark without ` -- <why>`; put a parameter
+refuses a bare `# noqa` and an MX, N, A, FBT or F821 mark without ` -- <why>`; put a parameter
 exception on its function definition line and a settings exception on the key's table
 line.
 
@@ -186,6 +189,15 @@ Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only ruff [PATH...]`, `moxi-dev check --only renames [PATH...]`,
 `moxi-dev check --only pronouns [PATH...]` or `moxi-dev check --only machine [PATH...]`.
 Each step still reads the whole tree, but paths limit the findings it prints.
+
+`moxi-dev check --only lint [PATH...]` runs the import rules (import-linter and deptry)
+alone, as the check's lint step runs them: it syncs the check's environment as the
+check does, then lints the packages the paths are in, or every package when none is
+given, printing each tool's findings. Its last line names the packages, the sync and the
+lint; it exits 1 when the sync or a package's lint failed, and 2 when a path is in no
+package. Run it before you hand a change in, beside `moxi-dev check --static` and
+`moxi-dev stamp`: a full check reaches the lint only after the static steps, the stamps
+and the sync.
 
 `moxi-dev rename [--table PATH] [--dry-run] [--main REF] [ROOT]` reads tab-separated
 rows of `<package> TAB <path> TAB <scope> TAB <kind> TAB <old> TAB <new>` from
@@ -704,11 +716,13 @@ package and goes on with the rest. The summary line gives that package as
 Ten seconds before the bound (at most half of it), each process of the run still going
 (under xdist the controller and every worker) writes all its threads' stacks, as
 `faulthandler` prints them, to `.moxi-dev/run/<package>.stacks/<worker>-<pid>.txt` under
-the root, and the line names that folder. A failed or errored test earlier in the
-process doesn't stop it (pytest's faulthandler plugin cancels the timer then, and the
-kit arms it again); a test running under pytest's `faulthandler_timeout` holds the timer
-while it runs. A run that ends in time leaves no such folder, and the next check
-removes it. The test kit does the writing, so it works in any package that loads
+the root, and the line names that folder. A thread of the kit's own writes them holding
+the GIL, so the dump can't crash a process whose threads are running Python at that
+moment (faulthandler's own timer reads the frames without the GIL, which segfaults on
+CPython 3.12); a failed or errored test earlier in the process doesn't stop it, and a
+process stuck in C code that never lets go of the GIL writes nothing. A run that ends in
+time leaves no such folder, and the next check removes it. The test kit does the writing,
+so it works in any package that loads
 `moxi_dev.testing`: `MOXI_TEST_STACKS=<dir>` and `MOXI_TEST_STACKS_AT=<seconds since the
 epoch>` arm it in a run started by hand too.
 

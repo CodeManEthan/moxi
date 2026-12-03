@@ -85,6 +85,15 @@ label = "Park waits for each session to be quiet"
 group = "Waits"
 unit = "seconds"
 
+[child.end_grace_s]
+type = "int"
+default = 15
+doc = "How long a child session still in its turn gets to end after it is asked to, before its process tree is ended, in seconds."
+read = "use"
+label = "A child still in its turn gets"
+group = "Waits"
+unit = "seconds"
+
 [runs.keep_days]
 type = "int"
 default = 30
@@ -372,7 +381,7 @@ group = "Queue"
 [queue.notify_default]
 type = "string"
 default = ""
-doc = "The comms name told about a queued job added with no --notify: its failure, a cut-off, a missing dependency, its chain's end and a long stall."
+doc = "The comms name told about a queued job added with no --notify: its end, a cut-off, a missing dependency and a long stall."
 read = "use"
 needs = "comms"
 label = "Tell this agent about queued jobs"
