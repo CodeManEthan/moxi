@@ -516,6 +516,10 @@ SEEN_HARNESSES = ("claude", "codex")
 KNOWN_TOOLS = ("Bash", "Edit", "Read", "Write", "apply_patch")
 #: Codex's shell tools as its rollouts name them; each is read as `Bash`.
 CODEX_SHELLS = ("exec_command", "local_shell", "shell", "shell_command")
+#: Codex's code-mode tool: its script makes calls the rollout doesn't record one by one.
+CODEX_CODE_MODE = "exec"
+#: The Codex lines that name the folder a turn's calls run in, as `cwd`.
+CODEX_WHERE_KINDS = ("session_meta", "turn_context")
 #: A hand-in step's kinds.
 STEP_KINDS = ("check", "comms", "command", "commit", "git", "write")
 
@@ -608,6 +612,15 @@ def _record_source(session_id: str, harness: str, record_path, session_roots):
     source, _held, why = _source(sessions, session_id, harness, session_roots=session_roots)
     path = getattr(source, "path", None)
     return source, str(path) if path is not None else None, why
+
+
+def _cwd_of(record) -> str | None:
+    """The absolute folder a record's line names as its `cwd`, else None."""
+    from collections.abc import Mapping
+
+    extra = getattr(record, "extra", None)
+    found = extra.get("cwd") if isinstance(extra, Mapping) else None
+    return found if isinstance(found, str) and os.path.isabs(found) else None
 
 
 def _time(value) -> float | None:
@@ -762,7 +775,13 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
             record_path: str | None = None, env=None, session_roots=None) -> HandIn:
     """The hand-in steps the run's record shows (`HandIn`). `stamps` are the run's launch
     stamps (its hand-in roots and its home); `cwd` the folder its commands run in, else each
-    call's own where the record gives one; `record_path` its record, else found by id."""
+    call's own where the record gives one (a Claude line's `cwd`; on Codex the newest
+    `session_meta` or `turn_context` line's before the call); `record_path` its record,
+    else found by id.
+
+    The record reads as can't see when it holds no tool calls, none the allowlist knows by
+    name, a Codex code-mode `exec` call, or a known call (other than comms') with no folder
+    to run in."""
     from collections.abc import Mapping
 
     stamps = stamps if isinstance(stamps, Mapping) else {}
@@ -777,31 +796,38 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
     session_env = stamps
     home = session_env.get("HOME")
     roots, listed = hand_in_roots(session_env), commands(env)
-    calls, ends = [], {}
+    calls, ends, where = [], {}, None
+    kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ())
     try:
-        for record in sessions.records(source, kinds=("tool_call", "tool_result")):
+        for record in sessions.records(source, kinds=kinds):
             if record.agent_id is not None:
                 continue
-            if record.kind == "tool_result":
+            if record.kind == "marker":
+                said = _cwd_of(record) if record.raw_kind in CODEX_WHERE_KINDS else None
+                where = said or where
+            elif record.kind == "tool_result":
                 ends.setdefault(record.call_id, _time(record.time))
             else:
-                calls.append(record)
+                calls.append((record, where))
     except (sessions.Unreadable, OSError) as exc:
         return HandIn(session_id, harness, seen=False, path=path,
                       reason=f"the record can't be read: {exc}")
     if not calls:
         return HandIn(session_id, harness, seen=False, path=path,
                       reason="the record holds no tool calls")
+    if harness == "codex" and any(record.name == CODEX_CODE_MODE for record, _ in calls):
+        return HandIn(session_id, harness, seen=False, path=path,
+                      reason="a code-mode exec call runs calls the record doesn't show")
     steps, known = [], False
-    for record in calls:
+    for record, said in calls:
         view = call_view(harness, record.name, record.input, record.server)
         if view is None:
             continue
         known = True
-        here = cwd
-        if here is None:
-            extra = record.extra.get("cwd") if isinstance(record.extra, Mapping) else None
-            here = extra if isinstance(extra, str) and os.path.isabs(extra) else None
+        here = cwd if cwd is not None else (_cwd_of(record) or said)
+        if here is None and view[0] != "comms":
+            return HandIn(session_id, harness, seen=False, path=path,
+                          reason="the record names no folder a call runs in")
         found = _step_kind(view[0], view[1], here, roots, listed, home)
         if found is None:
             continue

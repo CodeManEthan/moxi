@@ -8,11 +8,13 @@ git call reaches it only through the work root. `make handoff` is the one comman
 the user added.
 """
 
+import ntpath
 import os
+import posixpath
 
 import pytest
 
-from moxi_usage.allowlist import allowed, patch_files
+from moxi_usage.allowlist import _under, allowed, patch_files
 
 COMMANDS = (("make", "handoff"), ("moxi", "repo", "rules"),
             ("make", "trailers", "<key>"))
@@ -665,3 +667,20 @@ def test_a_listed_command_with_two_work_paths_words_matches_nothing(tmp_path):
     p = build_tree(tmp_path)
     twice = ("cp", "<work-paths>", "<work-paths>")
     assert not run(p, "cp a b", commands=(twice,))[0]
+
+
+@pytest.mark.parametrize("flavour, path, root, under", [
+    (posixpath, "/home/you/notes/a.md", "/home/you/notes", True),
+    (posixpath, "/home/you/notes2/a.md", "/home/you/notes", False),
+    (posixpath, "/home/you/Notes/a.md", "/home/you/notes", False),
+    (posixpath, "/a.md", "/", True),
+    (ntpath, r"C:\Users\you\notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\Users\you\notes\sub\a.md", "C:\\Users\\you\\notes\\", True),
+    (ntpath, r"c:\users\YOU\Notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, "C:/Users/you/notes/a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\a.md", "C:\\", True),
+    (ntpath, r"C:\Users\you\notes2\a.md", r"C:\Users\you\notes", False),
+    (ntpath, r"D:\Users\you\notes\a.md", r"C:\Users\you\notes", False),
+])
+def test_a_path_is_under_a_root_by_its_own_oss_separator(flavour, path, root, under):
+    assert _under(path, root, flavour=flavour) is under

@@ -525,9 +525,13 @@ the stop would let it make once stopped (a write of its notes, a git form, a com
 listed command), judged with the run's own stamps and `stop.allow_commands`, with its
 start, its end once the record holds its result, and its own limit when its words name
 one (a `timeout` duration, `moxi rounds check`'s `--timeout-s`, else 3600 s for the
-check). A `Read` and a refused call are no step. On a harness whose tool names usage
-doesn't know, in a record with no tool calls, or one none of whose calls it knows by name
-(a Codex rollout of code-mode `exec` calls among them), it answers that it can't see.
+check). A `Read` and a refused call are no step. A call runs in the folder the caller
+names, else the one its record gives: a Claude line's own, on Codex the newest
+`session_meta` or `turn_context` line's before it. On a harness whose tool names usage
+doesn't know, in a record with no tool calls, one none of whose calls it knows by name,
+one with any code-mode `exec` call on Codex (the calls its script makes are not recorded
+one by one), or one with a call that has no folder to run in, it answers that it can't
+see.
 `stop_state` says whether a run has passed its stop mark: its latch is written, or its
 record holds a request at or past its warn-at mark in tokens at its own restart point.
 

@@ -177,9 +177,14 @@ def _real(path: str) -> str:
     return os.path.realpath(path)
 
 
-def _under(path: str, root: str) -> bool:
-    """True when `path` is `root` or lies under it."""
-    return path == root or path.startswith(root.rstrip("/") + "/")
+def _under(path: str, root: str, *, flavour=os.path) -> bool:
+    """True when `path` is `root` or lies under it, compared as `flavour` (the running
+    OS's path module) compares paths: by its own separator, and on Windows without case."""
+    path, root = flavour.normcase(path), flavour.normcase(root)
+    if path == root:
+        return True
+    seps = flavour.sep + (flavour.altsep or "")
+    return path.startswith(root.rstrip(seps) + flavour.sep)
 
 
 def _abs_roots(roots: object) -> list[str]:

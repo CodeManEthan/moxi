@@ -530,12 +530,12 @@ def test_a_latched_run_writes_notes_under_its_handoffs_and_its_round_dir(where, 
     r = rounds(where)
     env = with_root(where, r.mine)
     assert write(where, f"{where.handoffs}/handoff.md", env, harness=harness) is None
-    assert write(where, f"{r.mine}/b9-build.md", env, harness=harness) is None
+    assert write(where, f"{r.mine}/build-report.md", env, harness=harness) is None
     assert write(where, f"{r.mine}/sub/notes.md", env, harness=harness) is None
 
 
-@pytest.mark.parametrize("target", ["{parent}/b9-build.md", "{sibling}/b9-build.md",
-                                    "{mine}/../other-round/b9-build.md", "{mine}/a.py"])
+@pytest.mark.parametrize("target", ["{parent}/build-report.md", "{sibling}/build-report.md",
+                                    "{mine}/../other-round/build-report.md", "{mine}/a.py"])
 def test_a_latched_run_is_refused_notes_outside_its_round_dir(where, target):
     latch()
     r = rounds(where)
@@ -549,7 +549,7 @@ def test_a_round_dir_that_is_not_an_existing_absolute_path_is_no_root(where, roo
     missing = os.path.join(where.root, "no-such-round")
     env = with_root(where, root.format(missing=missing))
     assert stop.hand_in_roots(env) == (where.handoffs,)
-    assert write(where, f"{missing}/b9-build.md", env).endswith(
+    assert write(where, f"{missing}/build-report.md", env).endswith(
         "(the hand-off file is outside every hand-off root)")
 
 
@@ -650,9 +650,9 @@ def test_hand_in_reads_each_step_with_its_limit_and_its_end(where, tmp_path):
     run.use("Read", {"file_path": f"{where.work}/a.py"})
     run.use("Grep", {"pattern": "x"})
     run.use("Bash", {"command": "pytest -q"})
-    wrote = run.use("Write", {"file_path": f"{r.mine}/b9-build.md", "content": "x"})
-    committed = run.use("Bash", {"command": "git commit -m 'B9'"})
-    run.use("Read", {"file_path": f"{r.mine}/b9-build.md", "limit": 20})
+    wrote = run.use("Write", {"file_path": f"{r.mine}/build-report.md", "content": "x"})
+    committed = run.use("Bash", {"command": "git commit -m 'wrap up'"})
+    run.use("Read", {"file_path": f"{r.mine}/build-report.md", "limit": 20})
     run.use("mcp__comms__send", {"to": "lead", "text": "done"})
     checked = run.use("Bash", {"command": "moxi rounds check --timeout-s 5400"})
     bare = run.use("Bash", {"command": "moxi rounds check"})
@@ -703,9 +703,10 @@ def test_a_harness_whose_tool_names_it_doesnt_know_reads_as_cant_see(where, harn
 class Rollout:
     """A Codex rollout of one run."""
 
-    def __init__(self, root):
-        self.r = sessions.testing.CodexRollout(root, thread_id=SESSION)
-        self.r.turn()
+    def __init__(self, root, *, cwd="/work/project"):
+        self.r = sessions.testing.CodexRollout(root, thread_id=SESSION,
+                                               meta_fields={"cwd": cwd})
+        self.r.turn(cwd=cwd)
 
     def use(self, name, tool_input, *, kind="function_call", result=True):
         call_id = self.r.tool_call(name, tool_input, kind=kind)
@@ -720,7 +721,7 @@ class Rollout:
 def test_hand_in_reads_a_codex_rollouts_shell_and_patch_calls(where, tmp_path):
     allow(CAPPED)
     run = Rollout(tmp_path / "codex")
-    committed = run.use("exec_command", {"cmd": "git commit -m 'B9'", "workdir": where.work})
+    committed = run.use("exec_command", {"cmd": "git commit -m 'wrap up'", "workdir": where.work})
     patched = run.use("apply_patch", patch(f"{where.handoffs}/handoff.md"),
                       kind="custom_tool_call")
     run.use("shell", {"command": ["bash", "-lc", "pytest -q"]})
@@ -741,6 +742,44 @@ def test_a_codex_rollout_of_code_mode_calls_reads_as_cant_see(where, tmp_path):
             kind="custom_tool_call")
     got = read(where, run, harness="codex")
     assert got.seen is False
+
+
+def test_a_codex_rollout_that_mixes_code_mode_with_plain_calls_reads_as_cant_see(
+        where, tmp_path):
+    allow(*CHECK)
+    run = Rollout(tmp_path / "codex")
+    run.use("apply_patch", patch(f"{where.handoffs}/handoff.md"), kind="custom_tool_call")
+    run.use("exec", 'await tools.exec_command({cmd: "moxi rounds check"});',
+            kind="custom_tool_call", result=False)
+    got = read(where, run, harness="codex")
+    assert got.seen is False and got.steps == ()
+    assert got.reason == "a code-mode exec call runs calls the record doesn't show"
+
+
+def test_a_codex_call_runs_where_the_newest_meta_or_turn_before_it_says(where, tmp_path):
+    other = os.path.join(where.root, "elsewhere")
+    run = Rollout(tmp_path / "codex", cwd=where.work)
+    added = f"git add -- {where.work}/a.py"
+    first = run.use("exec_command", {"cmd": added})
+    committed = run.use("exec_command", {"cmd": "git commit -m 'wrap up'"})
+    run.r.turn(cwd=other)
+    run.use("exec_command", {"cmd": added})
+    run.r.turn(cwd=where.work)
+    last = run.use("exec_command", {"cmd": added})
+    got = stop.hand_in(SESSION, harness="codex", stamps=stamps(where),
+                       record_path=run.path())
+    assert got.seen is True
+    assert [(s.call_id, s.kind) for s in got.steps] == [
+        (first, "git"), (committed, "commit"), (last, "git")]
+
+
+def test_a_codex_rollout_that_names_nowhere_to_run_reads_as_cant_see(where, tmp_path):
+    run = Rollout(tmp_path / "codex", cwd=None)
+    run.use("exec_command", {"cmd": "git commit -m 'wrap up'"})
+    got = stop.hand_in(SESSION, harness="codex", stamps=stamps(where),
+                       record_path=run.path())
+    assert got.seen is False and got.steps == ()
+    assert got.reason == "the record names no folder a call runs in"
 
 
 @pytest.mark.parametrize("words,limit", [
