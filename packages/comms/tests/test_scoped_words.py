@@ -44,8 +44,7 @@ def entry(word, value, dist="moxi-pager"):
         if isinstance(value, Exception):
             raise value
         return value
-    return SimpleNamespace(name=word, load=load,
-                           dist=SimpleNamespace(metadata={"Name": dist}))
+    return SimpleNamespace(name=word, load=load, distribution=dist)
 
 
 def found(name, state=modules.PRESENT, dist=None):
@@ -91,6 +90,16 @@ def test_a_declaration_that_doesnt_load_keeps_its_word():
     got = scoped.load(entries=[entry("digest", ImportError("gone"))],
                       found=[found("pager", state=modules.BROKEN)])
     assert got.words == {} and got.kept == {"digest"}
+
+
+def test_a_declaration_whose_module_is_missing_keeps_its_word_and_says_why():
+    missing = modules.Extension(module="digest", name="digest",
+                                target="moxi_no_such_words:DIGEST", distribution="moxi-pager")
+    got = scoped.load(entries=[missing], found=[found("pager")])
+    assert got.words == {} and got.kept == {"digest"}
+    assert got.broken == [scoped.Broken("digest", "pager", "its declaration does not load: "
+                                                           "ModuleNotFoundError: No module "
+                                                           "named 'moxi_no_such_words'")]
 
 
 def test_the_gone_module_declares_nothing():
