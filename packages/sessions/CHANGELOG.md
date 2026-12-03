@@ -2,6 +2,11 @@
 
 ## 0.2.11 (unreleased)
 
+- `claude.account_dirs` names every Claude Code account folder on the machine. Reads,
+  listings, memory's corpus walk and the transcript-read guard use the reading process's
+  own account first, then the other accounts in configured order, before archive folders.
+  An earlier account wins when two hold the same session; empty keeps the prior one-account
+  behaviour.
 - Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
   `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
   listings, list/opened/facts/connector rows and `read --json` headers, no resume command
