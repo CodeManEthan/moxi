@@ -43,10 +43,13 @@ def test_media_is_there_with_no_file_and_ships_its_settings():
 def test_config_show_lists_every_setting_of_media_as_a_kinds_row():
     code, out, err = moxi_cmd("config", "directories", "show", "--json")
     assert code == 0, err
-    names = [item["name"] for item in json.loads(out)]
+    items = json.loads(out)
+    names = [item["name"] for item in items]
     assert [n for n in names if n.startswith("kinds.media.")] == [
         f"kinds.media.{s}" for s in kinds.SETTINGS]
     assert "backup.session_end" in names and "backup.timer" in names
+    root = next(item for item in items if item["name"] == "kinds.media.root")
+    assert root["value"] == str(home() / "media") and root["default"] == "~/media"
 
 
 def test_a_set_overrides_one_setting_of_a_shipped_kind():

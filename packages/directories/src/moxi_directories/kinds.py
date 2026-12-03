@@ -602,13 +602,14 @@ def _rows(name: str, held: Mapping[str, object], file: Path, env) -> list[dict]:
                 checked(name, setting, value, file=file, env=env)
             except ConfigError as exc:
                 refused = f"{exc.problem}; {exc.fix}"
+        shown = expand(value, env) if rule.type == "path" and refused is None else value
         row = {"name": f"{name}.{setting}",
                "type": "list" if rule.type == "list" else rule.type,
                "default": base[setting], "doc": rule.doc,
                "label": f"{name}: {rule.label}", "line": rule.doc, "group": name,
                "unit": rule.unit, "values": list(rule.values) if rule.values else None,
                "items": "str" if rule.type == "list" else None,
-               "value": value, "source": "file" if setting in held else "default",
+               "value": shown, "source": "file" if setting in held else "default",
                "refused": refused, "warning": None}
         if refused_name is not None:
             row["clear_only"] = True
