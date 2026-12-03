@@ -75,6 +75,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds queue [--repo KEY] [--resume \| --drop-undelivered]` | show each queue project's queue, its lander, a pause, the running batch and the members in the order they are taken; start a lander where a member waits and none runs; with `--resume`, lift a pause; with `--drop-undelivered`, append dropped records for stale notices without deleting the log |
 | `moxi rounds line --first ROUND STAGE [--as NAME]` | raise a waiting check ticket's priority above its peers and record who set it |
 | `moxi rounds land --repo KEY` | run a queue project's lander; `finish`, `next` and `queue` start it, and it exits at once when another holds the repo's lock |
+| `moxi rounds throughput [--repo KEY] [--days N] [--round ROUND \| --since WHEN] [--json]` | a queue project's build throughput per UTC day and over 7 days, the last 24 hours against the 7 days before, and the expected effects of recent rounds; `--round` gives one round's expected effects, `--since` every figure before and after a time or a standing ruling (see Throughput) |
 | `moxi rounds next --schema design\|build\|step\|majors\|retro\|answer` | the empty data block of a report of that kind, or with `answer` of a prepared answer, a comment on each key |
 | `moxi rounds fold ROUND [--records-only --record PTR]` | freeze `design.md` as the next version and record what its data block declares |
 | `moxi rounds verdict ROUND REPORT.md` | record the verdict of a report on the design, on a build or on a build for a report step of your own, or a majors or retro report, run by whoever wrote the report |
@@ -1389,6 +1390,46 @@ name received, each send named, with a fix for a name comms has never seen bound
 a refused credential. Only notices after the lander's last successful send are shown;
 a notice held for a cold session is not undelivered. `--resume` lifts a pause, and
 `--drop-undelivered` appends dropped records for stale notices without deleting the log.
+
+### Throughput
+
+`moxi rounds throughput [--repo KEY]` prints five figures for each queue project, per UTC
+day (`--days N`, 14 by default) and for the 7 days to now against the 7 before, worked
+out each time from records the project already keeps:
+
+- **landed**: the stages the queue landed;
+- **check-to-land**: the median time from a landed tip's newest passing check to its
+  landing, with the landings that had no such check counted `no check`;
+- **red/judged**: the batches whose CI or local run read red, of those judged, and each
+  red's cause: `own` (a member was ejected as CI red), `flake` (a rerun or every member
+  later landed), `main` (the failures were the target's own), `open` or `unknown`;
+- **runner wait**: the median wait of a CI job for a runner;
+- **run length**: the median wall time of a CI run's attempt.
+
+The two CI figures come from GitHub, `gh api` reading each run's jobs once; completed
+runs are kept in a cache (the `ci_times` store), so the first run reads every run the
+queue named and says how many, and later runs read only the new ones. A run GitHub
+could not give is named on the last line.
+
+**The alert.** The lander checks, on its first pass and then at most once an hour, the
+last 24 hours against the 7 days before. A figure is worse when it is at least 1.5 times
+the baseline and past it by a floor: 30 minutes of check-to-land, 15 points of red rate,
+5 minutes of runner wait, 10 minutes of run length; for landed, when the day's landings
+are at most two thirds of the baseline's day, at least 3 fewer, and a build waits. Each
+needs enough data: 10 in the baseline and 5 in the window, and for the CI figures 90 % of
+the runs read. In the window, a build still waiting counts in check-to-land at its age so
+far, so a stall shows before its builds land. The project's `director` is told once per
+figure per UTC day, with the standing rulings and the landings of the 48 hours before;
+`throughput` prints the same comparison, and those lists in full when a figure is worse.
+These are constants: nothing sets or switches them.
+
+**An expected effect.** A design that changes how builds land names the figure it
+expects to move in its data block, one `[[expect]]` row each (`metric` one of `landed`,
+`check-to-land`, `red-rate`, `runner-wait`, `run-length`, and `way` `up` or `down`).
+Seven days after the round's newest landing, the director gets its before/after lines
+once, and `moxi rounds throughput --round ROUND` prints them at any time (too soon
+before then). A ruling that changes the process with no build is checked with `--since
+S<n>`, every figure the 7 days before the ruling against the 7 after.
 
 ## Generated files
 
