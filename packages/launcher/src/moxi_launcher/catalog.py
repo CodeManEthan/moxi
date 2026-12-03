@@ -263,19 +263,31 @@ HELD_FLAGS = {
 }
 #: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
 HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode"}
-#: Harnesses whose command reads a long flag with a hyphen in its name by its camelCase
-#: spelling too, as yargs's camel-case expansion does: OpenCode reads `--printLogs` and
-#: `--print-Logs` as `--print-logs`. A flag passed on to one is compared by `_flag_key`.
-CAMEL_CASE_FLAGS = frozenset({"opencode"})
+#: OpenCode 1.19.5's yargs aliases across the root, TUI and `run` commands. Its parser
+#: enables boolean negation, camel-case expansion, dot notation, short-option groups and
+#: number parsing, and the command enables `populate--`; every other parser setting is
+#: the yargs default. `_flag_keys` handles the four settings and aliases that can add or
+#: change keys. `_first_word` handles option types, number parsing and `populate--`.
+OPENCODE_YARGS_ALIASES = {
+    "c": "continue",
+    "f": "file",
+    "h": "help",
+    "i": "interactive",
+    "m": "model",
+    "p": "password",
+    "s": "session",
+    "u": "username",
+    "v": "version",
+}
 
 
 @dataclass(frozen=True)
 class Positionals:
     """What a mode's command reads its first word that is no flag and no flag's value
     as: a subcommand when the word names one, else the project folder it starts in.
-    `switches` are the flags that take no value, compared by `_flag_key`: the word after
-    any other flag is that flag's value, as is `true` or `false` after a switch, and a
-    `--no-` flag takes none. The command reads no word after a `--`.
+    `switches` are the exact flags yargs knows are boolean: the word after any other flag
+    is that flag's value, as is `true` or `false` after a switch, and a `--no-` flag takes
+    none. The command reads no word after a `--`.
     `commands` are the subcommands a launch passes on; `held` the ones it never passes
     on, each with what to do instead; `project` what to do instead of any other word."""
 
@@ -294,9 +306,10 @@ HELD_POSITIONALS = {
     "opencode": {
         "interactive": Positionals(
             switches=frozenset({
-                "--auto", "--continue", "--dangerously-skip-permissions", "--fork",
-                "--help", "--mdns", "--mini", "--print-logs", "--pure", "--version",
-                "--yolo", "-c", "-h", "-v",
+                "--auto", "--continue", "--dangerously-skip-permissions",
+                "--dangerouslySkipPermissions", "--demo", "--fork", "--help", "--mdns",
+                "--mini", "--no-replay", "--noReplay", "--print-logs", "--printLogs",
+                "--pure", "--replay", "--version", "--yolo", "-c", "-h", "-v",
             }),
             commands=frozenset({
                 "acp", "agent", "auth", "completion", "db", "debug", "export", "github",
@@ -476,6 +489,16 @@ class HeldFlag(Owned):
         self.token = token
         Refused.__init__(self, None, f"{token} is a flag of {HELD_OWNERS[harness]} that a "
                                      "launch does not pass on", hint)
+
+
+class UnclassifiedFlag(Owned):
+    """An OpenCode flag form whose yargs keys the launcher cannot classify safely."""
+
+    def __init__(self, token: str):
+        self.token = token
+        Refused.__init__(self, None,
+                         f"{token} uses an OpenCode flag form the launcher cannot classify",
+                         "spell the option as a long flag or one short letter")
 
 
 class HeldPositional(Owned):
@@ -2061,48 +2084,66 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
     and `PostureKey` when it is a config override or a settings string whose key does
     (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
-    check_for_update_on_startup=false`) matches only when the value's key does. A flag
-    is compared by `_flag_key`, so a harness that reads camelCase spellings
-    (`CAMEL_CASE_FLAGS`) refuses each of them as it refuses the listed flag. `mode`
-    is the launch's mode when it is known, for the refusal's hint; a mode that reads its
-    first word as a subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional`
-    when that word is a held subcommand or no subcommand. A harness that passes nothing
-    on (`passes_on`) refuses any token, `NoPassthrough`."""
+    check_for_update_on_startup=false`) matches only when the value's key does. For
+    OpenCode, every key yargs derives from an argument is compared: aliases, short
+    groups, negation, dotted keys, and camelCase or kebab-case expansion. A form that
+    cannot be classified safely raises `UnclassifiedFlag`. `mode` is the launch's mode
+    when it is known, for the refusal's hint; a mode that reads its first word as a
+    subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
+    a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
+    refuses any token, `NoPassthrough`."""
     tokens = list(tokens)
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]
 
     def keyed(table):
-        return {_flag_key(harness, flag): entry for flag, entry in table.items()}
+        found = {}
+        for flag, entry in table.items():
+            for key in _flag_keys(harness, flag):
+                found.setdefault(key, entry)
+        return found
 
-    standing_in = keyed(POSTURE_FLAGS.get(harness, {}))
-    held = keyed(HELD_FLAGS.get(harness, {}))
+    posture_flags = POSTURE_FLAGS.get(harness, {})
+    held_flags = HELD_FLAGS.get(harness, {})
+    standing_in = keyed(posture_flags)
+    held = keyed(held_flags)
     held_values = keyed(HELD_VALUES.get(harness, {}))
-    held_key_flags = {_flag_key(harness, flag)
-                      for flag in HELD_KEYS.get(harness, ((), ()))[0]}
-    key_flags = {_flag_key(harness, flag) for flag in POSTURE_KEYS.get(harness, ((), {}))[0]}
-    tokens = list(tokens)
+    held_key_flags = {key for flag in HELD_KEYS.get(harness, ((), ()))[0]
+                      for key in _flag_keys(harness, flag)}
+    key_flags = {key for flag in POSTURE_KEYS.get(harness, ((), {}))[0]
+                 for key in _flag_keys(harness, flag)}
     for i, token in enumerate(tokens):
-        flag, attached = _split_flag(token)
+        if harness == "opencode" and token == "--":
+            break
+        flag, attached = _split_passed_flag(harness, token)
         if flag is None:
             continue
-        name = _flag_key(harness, flag)
-        if name in standing_in:
-            raise PostureFlag(standing_in[name], flag, harness, mode)
-        if name in held:
-            raise HeldFlag(flag, held[name], harness)
+        keys = _flag_keys(harness, flag)
+        if harness == "opencode" and not keys:
+            raise UnclassifiedFlag(flag)
+        if flag in posture_flags:
+            raise PostureFlag(posture_flags[flag], flag, harness, mode)
+        if flag in held_flags:
+            raise HeldFlag(flag, held_flags[flag], harness)
+        for key in keys:
+            if key in standing_in:
+                raise PostureFlag(standing_in[key], flag, harness, mode)
+        for key in keys:
+            if key in held:
+                raise HeldFlag(flag, held[key], harness)
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
-        if (value is not None and name in held_values
-                and value.strip().casefold() in held_values[name]):
-            raise HeldValue(harness, f"{flag} {value}")
-        if value is not None and name in held_key_flags:
+        for key in keys:
+            if (value is not None and key in held_values
+                    and value.strip().casefold() in held_values[key]):
+                raise HeldValue(harness, f"{flag} {value}")
+        if value is not None and any(key in held_key_flags for key in keys):
             refuse_held_keys(harness, [value])
         for row_ in rows:
             if _spells(harness, row_, flag, value):
                 raise Owned(row_, flag, mode)
-        if value is not None and name in key_flags:
+        if value is not None and any(key in key_flags for key in keys):
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
             refuse_posture_settings(harness, value, mode)
@@ -2117,19 +2158,21 @@ def _first_word(harness: str, tokens: Sequence[str],
                 switches: frozenset[str]) -> str | None:
     """The first of `tokens` that is no flag and no flag's value, read as `Positionals`
     says, or None. A `--` ends the words: none after it is read."""
-    switch_keys = {_flag_key(harness, switch) for switch in switches}
     takes_value = after_switch = False
     for token in tokens:
+        if takes_value and (not token.startswith("-") or _YARGS_NUMBER.fullmatch(token)):
+            takes_value = after_switch = False
+            continue
+        if after_switch and token in ("true", "false"):
+            takes_value = after_switch = False
+            continue
+        takes_value = after_switch = False
         if token == "--":
             return None
-        flag, attached = _split_flag(token)
+        flag, attached = _split_passed_flag(harness, token)
         if flag is not None:
-            is_switch = _flag_key(harness, flag) in switch_keys or flag.startswith("--no-")
-            takes_value = attached is None and not is_switch
-            after_switch = attached is None and is_switch
-            continue
-        if takes_value or (after_switch and token in ("true", "false")):
-            takes_value = after_switch = False
+            if attached is None:
+                takes_value, after_switch = _flag_value_state(harness, flag, switches)
             continue
         return token
     return None
@@ -2190,6 +2233,9 @@ def refuse_posture_settings(harness: str, value: str, mode: str | None = None) -
             raise PostureKey(row_name, f"permissions.{entry}", harness, mode)
 
 
+_YARGS_NUMBER = re.compile(r"-(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?", re.IGNORECASE)
+
+
 def _split_flag(token: str) -> tuple:
     if token.startswith("--") and len(token) > 2:
         flag, eq, rest = token.partition("=")
@@ -2199,19 +2245,102 @@ def _split_flag(token: str) -> tuple:
     return None, None
 
 
-def _flag_key(harness: str, flag: str) -> str:
-    """The name `harness`'s command reads `flag` by. For a harness that reads camelCase
-    spellings (`CAMEL_CASE_FLAGS`), a long flag with a hyphen in its name is camelCased
-    as yargs does it, after lowercasing a name that has no mixed case, so
-    `--print-logs`, `--printLogs`, `--print-Logs` and `--PRINT-LOGS` all read
-    `--printLogs`. Any other flag is itself."""
-    name = flag.removeprefix("--")
-    if harness not in CAMEL_CASE_FLAGS or name == flag or "-" not in name:
-        return flag
+def _split_passed_flag(harness: str, token: str) -> tuple[str | None, str | None]:
+    """Split one passed-on flag from its attached `=value`. OpenCode's yargs reads a
+    short token as a group, so its full spelling stays intact for `_flag_keys`."""
+    if harness != "opencode":
+        return _split_flag(token)
+    if _YARGS_NUMBER.fullmatch(token):
+        return None, None
+    if ((token.startswith("--") and len(token) > 2)
+            or (token.startswith("-") and len(token) >= 2 and token[1] != "-")):
+        flag, eq, rest = token.partition("=")
+        return flag, (rest if eq else None)
+    return None, None
+
+
+def _camel_key(name: str) -> str:
+    """A yargs key after camel-case expansion."""
     if name in (name.lower(), name.upper()):
         name = name.lower()
     head, *rest = re.split(r"[-_]", name)
-    return "--" + head + "".join(part[:1].upper() + part[1:] for part in rest)
+    return head + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+def _kebab_key(name: str) -> str:
+    """A camelCase yargs key in its dashed form."""
+    return re.sub(r"(?<!^)([A-Z])", r"-\1", name).lower()
+
+
+def _flag_keys(harness: str, flag: str) -> tuple[str, ...]:
+    """Every key `harness` can set from `flag`, in parser order.
+
+    Other harnesses compare the flag as spelled. OpenCode's yargs strips the dashes and
+    an attached value, takes the part before a dot, applies boolean negation and
+    camel-case expansion, expands aliases, and treats each letter of a short group as a
+    key. An empty tuple means the OpenCode spelling is not one of the forms classified
+    here.
+    """
+    if harness != "opencode":
+        return (flag,)
+    if flag.startswith("---"):
+        return ()
+    if flag.startswith("--"):
+        names = [flag[2:].split("=", 1)[0].split(".", 1)[0]]
+    elif flag.startswith("-"):
+        name = flag[1:].split("=", 1)[0]
+        if "." in name:
+            head = name.split(".", 1)[0]
+            if len(head) != 1:
+                return ()
+            names = [head]
+        elif name.isalnum():
+            names = list(name)
+        else:
+            return ()
+    else:
+        return ()
+
+    found: list[str] = []
+
+    def add(key: str) -> None:
+        if key and key not in found:
+            found.append(key)
+
+    for name in names:
+        if name.startswith("no-"):
+            name = name[3:]
+        add(name)
+        if "-" in name:
+            camel = _camel_key(name)
+            add(camel)
+            add(_kebab_key(camel))
+        elif name != name.lower() and name != name.upper():
+            add(_kebab_key(name))
+    for key in tuple(found):
+        alias = OPENCODE_YARGS_ALIASES.get(key)
+        if alias is not None:
+            add(alias)
+        for short, long in OPENCODE_YARGS_ALIASES.items():
+            if key == long:
+                add(short)
+    return tuple(found)
+
+
+def _flag_value_state(harness: str, flag: str,
+                      switches: frozenset[str]) -> tuple[bool, bool]:
+    """Whether yargs takes the next word as `flag`'s value, or takes an optional
+    `true` or `false` after a known boolean."""
+    if harness != "opencode":
+        is_switch = flag in switches or flag.startswith("--no-")
+        return not is_switch, is_switch
+    if flag.startswith("--"):
+        is_switch = flag in switches or flag.startswith("--no-")
+    else:
+        body = flag[1:]
+        last = body if "." in body else body[-1:]
+        is_switch = f"-{last}" in switches
+    return not is_switch, is_switch
 
 
 def _spells(harness: str, row_: Row, flag: str, value: str | None) -> bool:
@@ -2219,7 +2348,9 @@ def _spells(harness: str, row_: Row, flag: str, value: str | None) -> bool:
         names_ = {spelling.flag}
         if spelling.flag == row_.flag:
             names_.update(row_.aliases)
-        if _flag_key(harness, flag) not in {_flag_key(harness, name) for name in names_}:
+        passed = set(_flag_keys(harness, flag))
+        known = {key for name in names_ for key in _flag_keys(harness, name)}
+        if passed.isdisjoint(known):
             continue
         pattern = spelling.key_pattern()
         if pattern is None:

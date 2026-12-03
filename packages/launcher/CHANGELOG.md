@@ -9,11 +9,12 @@
   `title` and `output_format`. A launch refuses `--pure`, the server's flags,
   `--dir` (it runs in the launch's folder) and OpenCode's own resume and fork flags
   (`--continue`, `--session`, `--fork`), and refuses OpenCode's hidden `--yolo` and
-  `--dangerously-skip-permissions` like `auto_approve`, each also in the other spellings
-  OpenCode reads it by (`--dangerouslySkipPermissions`, `--mdnsDomain`). A TUI launch
-  also refuses a word passed on that OpenCode would read as its project folder, or as its
-  `serve`, `web` or `attach` command; a word after a `--` it reads as neither, and passes
-  on. A caller's
+  `--dangerously-skip-permissions` like `auto_approve`. The same refusal applies to every
+  key yargs derives from another spelling, including `--dangerouslySkipPermissions`,
+  `--mdnsDomain`, `--yolo.x`, `--continue.x`, negated flags, aliases and short groups. A
+  TUI launch also refuses a word passed on that OpenCode would read as its project folder,
+  or as its `serve`, `web` or `attach` command; a word after a `--` it reads as neither,
+  and passes on. A caller's
   `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`,
   `OPENCODE_PERMISSION` and `OPENCODE_PURE` never reach the child.
 - The launch defaults' lines and the check's warnings name each harness as its

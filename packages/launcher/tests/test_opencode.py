@@ -108,22 +108,48 @@ def in_mode(work: Path, mode: str, **typed):
                     **typed)
 
 
-def camel(flag: str) -> str:
-    """`flag` as yargs's camel-case expansion spells it: `--print-logs` is `--printLogs`."""
-    return "--" + re.sub(r"-(.)", lambda found: found[1].upper(), flag[2:])
+def camel(name: str) -> str:
+    """A dashed yargs key in its camelCase form."""
+    return re.sub(r"-(.)", lambda found: found[1].upper(), name)
 
 
-def spellings(flag: str) -> list[str]:
-    """The other spellings of `flag` that OpenCode's yargs reads as it: camelCase, all
-    capitals (`--PRINT-LOGS`) and a capital after each hyphen (`--print-Logs`)."""
-    return [camel(flag), flag.upper(),
-            "--" + re.sub(r"-(.)", lambda found: "-" + found[1].upper(), flag[2:])]
+def kebab(name: str) -> str:
+    """A camelCase yargs key in its dashed form."""
+    return re.sub(r"(?<!^)([A-Z])", r"-\1", name).lower()
 
 
-def hyphenated(flags) -> list[str]:
-    """The long flags of `flags` with a hyphen in their name, which have a camelCase
-    spelling."""
-    return sorted(flag for flag in flags if flag.startswith("--") and "-" in flag[2:])
+def long_key(flag: str) -> str:
+    """The long key for a source-table flag, expanding a short alias."""
+    key = flag.lstrip("-")
+    return catalog.OPENCODE_YARGS_ALIASES.get(key, key)
+
+
+def expansion_forms(flag: str) -> list[tuple[str, str]]:
+    """Every yargs key expansion form that applies to a held, posture or owned key."""
+    key = kebab(long_key(flag))
+    forms = [
+        ("long", f"--{key}"),
+        ("attached", f"--{key}=x"),
+        ("dotted", f"--{key}.x"),
+        ("negated", f"--no-{key}"),
+    ]
+    if "-" in key:
+        forms += [
+            ("camel", f"--{camel(key)}"),
+            ("upper", f"--{key.upper()}"),
+            ("mixed-hyphen", "--" + re.sub(
+                r"-(.)", lambda found: "-" + found[1].upper(), key)),
+        ]
+    short = next((short for short, long in catalog.OPENCODE_YARGS_ALIASES.items()
+                  if long == key), None)
+    if short is not None:
+        forms += [
+            ("short-alias", f"-{short}"),
+            ("short-attached", f"-{short}=x"),
+            ("short-dotted", f"-{short}.x"),
+            ("short-group", f"-z{short}q"),
+        ]
+    return forms
 
 
 def sample(row: catalog.Row) -> object:
@@ -261,17 +287,6 @@ def test_every_held_flag_is_refused_with_what_to_do_instead(work, flag):
                       available=NONE)
 
 
-@pytest.mark.parametrize("flag", hyphenated(HELD))
-def test_a_held_flags_camelcase_spelling_is_refused_as_the_flag(work, flag):
-    for spelled in spellings(flag):
-        with pytest.raises(catalog.HeldFlag) as caught:
-            composed(work, target="terminal", extra=[spelled, "x"])
-        assert caught.value.token == spelled
-        assert caught.value.hint == catalog.HELD_FLAGS[HARNESS][flag]
-        with pytest.raises(catalog.HeldFlag):
-            catalog.parse(["--", f"{spelled}=x"], HARNESS, available=NONE)
-
-
 def test_every_held_flag_is_one_opencodes_help_lists():
     others = {flag for help_ in catalog.load(HARNESS).helps for flag in help_.others}
     assert set(HELD) <= others
@@ -291,17 +306,47 @@ def test_a_flag_that_approves_every_ask_is_refused_naming_auto_approve(work, fla
     assert caught.value.row == "auto_approve" and caught.value.code == "owned"
 
 
-POSTURE_SPELLINGS = [spelled for flag in hyphenated(catalog.POSTURE_FLAGS[HARNESS])
-                     for spelled in spellings(flag)]
+REFUSED_KEYS = [
+    *(("held", flag, catalog.HeldFlag) for flag in catalog.HELD_FLAGS[HARNESS]),
+    *(("posture", flag, catalog.PostureFlag) for flag in catalog.POSTURE_FLAGS[HARNESS]),
+    *(("owned", spelling.flag, catalog.Owned)
+      for row in catalog.load(HARNESS) if row.owned or row.posture
+      for spelling in row.modes.values()),
+]
+REFUSED_EXPANSIONS = [
+    (kind, flag, form, token, error)
+    for kind, flag, error in REFUSED_KEYS
+    for form, token in expansion_forms(flag)
+]
 
 
-@pytest.mark.parametrize("flag", POSTURE_SPELLINGS)
-def test_a_camelcase_spelling_of_a_flag_that_approves_every_ask_is_refused(work, flag):
-    with pytest.raises(catalog.PostureFlag) as caught:
-        composed(work, target="terminal", extra=[flag])
-    assert caught.value.row == "auto_approve" and caught.value.token == flag
-    with pytest.raises(catalog.PostureFlag):
-        catalog.parse(["--", flag], HARNESS, available=NONE)
+@pytest.mark.parametrize(("kind", "flag", "form", "token", "error"), REFUSED_EXPANSIONS,
+                         ids=[f"{kind}-{flag}-{form}"
+                              for kind, flag, form, _, _ in REFUSED_EXPANSIONS])
+def test_every_held_posture_and_owned_key_is_refused_in_every_yargs_expansion(
+        kind, flag, form, token, error):
+    del kind, flag, form
+    with pytest.raises(error):
+        catalog.refuse_passthrough(HARNESS, [token], "interactive")
+
+
+def test_opencodes_yargs_alias_table_is_the_one_in_the_binary():
+    assert catalog.OPENCODE_YARGS_ALIASES == {
+        "c": "continue",
+        "f": "file",
+        "h": "help",
+        "i": "interactive",
+        "m": "model",
+        "p": "password",
+        "s": "session",
+        "u": "username",
+        "v": "version",
+    }
+
+
+def test_an_opencode_flag_form_the_classifier_does_not_cover_is_refused():
+    with pytest.raises(catalog.UnclassifiedFlag):
+        catalog.refuse_passthrough(HARNESS, ["---future-flag"])
 
 
 def test_a_harness_whose_command_reads_no_camelcase_compares_flags_as_spelled():
@@ -323,18 +368,14 @@ COMMANDS = {"completion", "acp", "mcp", "attach", "run", "debug", "providers", "
             "agent", "upgrade", "uninstall", "serve", "web", "models", "stats", "export",
             "import", "github", "pr", "session", "plugin", "plug", "db"}
 WORDS = catalog.HELD_POSITIONALS[HARNESS]["interactive"]
-#: The TUI's switches with another spelling that a launch passes on: not held, and not a
-#: posture flag.
-SPELLED_SWITCHES = hyphenated(WORDS.switches - set(HELD)
-                              - set(catalog.POSTURE_FLAGS[HARNESS]))
 
 
 @pytest.mark.parametrize("extra", [
     ["/some/other"], ["other"], ["--mini", "/some/other"], ["--mini", "true", "/some/other"],
     ["--no-replay", "/some/other"], ["--log-level", "INFO", "/some/other"],
-    ["--log-level=INFO", "/some/other"],
-    *[[spelled, "/some/other"] for switch in SPELLED_SWITCHES
-      for spelled in spellings(switch)],
+    ["--log-level=INFO", "/some/other"], ["--printLogs", "/some/other"],
+    ["--noReplay", "/some/other"], ["--demo", "/some/other"],
+    ["--replay", "/some/other"], ["-mv", "/some/other"],
 ])
 def test_a_project_word_is_refused_in_the_tui_naming_why_dir_is_held(work, extra):
     word = extra[-1]
@@ -358,9 +399,8 @@ def test_a_command_that_serves_or_attaches_is_refused_naming_why_its_flags_are_h
     assert caught.value.hint == f"{reason}; leave {word} out"
 
 
-@pytest.mark.parametrize("spelled", [spelled for switch in SPELLED_SWITCHES
-                                     for spelled in spellings(switch)])
-def test_a_command_after_a_switchs_other_spelling_is_still_refused(work, spelled):
+@pytest.mark.parametrize("spelled", ["--print-logs", "--printLogs", "--replay", "--demo"])
+def test_a_command_after_a_known_switch_is_still_refused(work, spelled):
     with pytest.raises(catalog.HeldPositional) as caught:
         composed(work, target="terminal", extra=[spelled, "serve"])
     assert caught.value.token == "serve"
@@ -369,12 +409,18 @@ def test_a_command_after_a_switchs_other_spelling_is_still_refused(work, spelled
 @pytest.mark.parametrize("extra", [
     ["--log-level", "DEBUG"], ["--prompt", "fix the build"], ["--mini", "false"],
     ["--replay-limit", "5", "--mini"], ["models"], ["pr", "12"], ["--", "/some/other"],
-    ["--mini", "--", "serve"],
+    ["--mini", "--", "serve"], ["--PRINT-LOGS", "/some/other"],
+    ["--print-Logs", "serve"], ["-vm", "/some/other"],
 ])
 def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_the_tui(
         work, extra):
     got = composed(work, target="terminal", extra=extra)
     assert list(got.argv) == ["opencode", *extra]
+
+
+def test_a_held_flag_after_dash_dash_sets_no_yargs_key_and_passes_on(work):
+    got = composed(work, target="terminal", extra=["--", "--yolo"])
+    assert list(got.argv) == ["opencode", "--", "--yolo"]
 
 
 @pytest.mark.parametrize("word", ["/some/other", "serve", "web", "attach"])
