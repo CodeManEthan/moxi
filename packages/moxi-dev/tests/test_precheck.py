@@ -105,6 +105,27 @@ def test_duration_planning_uses_a_power_of_two_and_a_cut_shard_splits(repo, monk
                                               "tests:sessions:3/4"]
 
 
+def test_a_plan_with_only_empty_shards_owes_the_package_with_or_without_a_bound(
+        repo, monkeypatch):
+    commit_file(repo, "packages/sessions/src/moxi_sessions/change.py")
+    run = durations.PackageRun(tiers="plain", tests={"a": {"call": 100.0}})
+    monkeypatch.setattr(precheck, "_latest_duration", lambda root, package: run)
+    monkeypatch.setenv(scope.WORKERS_ENV, "2")
+    given = handed(repo, ("sessions",))
+    for k in (1, 2):
+        given.append(part(repo, f"tests:sessions:{k}/2",
+                          {"browser": "none", "kind": "tests", "ok": True,
+                           "package": "sessions", "selected": 0, "shard": f"{k}/2"}))
+    fallback = precheck.Part("tests:sessions:1/1", "tests", "sessions", "1/1")
+    assert precheck.plan(repo, "main", given, bound_s=100).owed == (fallback,)
+
+    given = handed(repo, ("sessions",))
+    given.append(part(repo, "tests:sessions:1/1",
+                      {"browser": "none", "kind": "tests", "ok": True,
+                       "package": "sessions", "selected": 0, "shard": "1/1"}))
+    assert precheck.plan(repo, "main", given).owed == (fallback,)
+
+
 @pytest.mark.parametrize("selected", [1, 0, None, "missing"])
 def test_a_cut_shard_that_cannot_split_and_an_unsplittable_cut_run_detached(repo, selected):
     commit_file(repo, "packages/sessions/src/moxi_sessions/change.py")

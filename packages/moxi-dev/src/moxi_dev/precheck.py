@@ -222,12 +222,15 @@ def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
     for package in chosen:
         if passes.tests_passed(entries, package.dir, base):
             continue
+        package_owed = len(owed)
         initial = _shard_count(root, package.dir, workers, bound_s)
         for k, n, detached in _test_leaves(entries, package.dir, initial):
             part = f"tests:{package.dir}:{k}/{n}"
             if not passes.passed(entries, part):
                 owed.append(Part(part, "tests", package.dir, f"{k}/{n}",
                                  detached=detached))
+        if len(owed) == package_owed:
+            owed.append(Part(f"tests:{package.dir}:1/1", "tests", package.dir, "1/1"))
     return Plan(tip=tip, base=base, packages=names, owed=tuple(owed))
 
 
