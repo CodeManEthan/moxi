@@ -179,7 +179,7 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         "the session's tools may reach; may be given more than once. Antigravity: Another "
         "directory the session's tools may reach; may be given more than once.")
     assert listed["model"]["line"].startswith(
-        defaults.read_by(["claude", "codex", "grok", "muse", "antigravity"])
+        defaults.read_by(["claude", "codex", "grok", "muse", "antigravity", "opencode"])
         + " Claude: The model: ")
     # A name only Claude and Codex have keeps the line both read.
     assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
@@ -429,11 +429,11 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
     assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; a Codex one can't.
-    assert row["warning"] == ("recycle_at_limit relaunch does nothing on a Codex launch "
-                              "with no preset: it is a codex launch, and only a Claude "
-                              "session can be exited and relaunched; launch the seat on "
-                              "Claude.")
+    # A Claude launch with no preset relaunches itself; a Codex or an OpenCode one can't.
+    assert row["warning"] == " ".join(
+        f"recycle_at_limit relaunch does nothing on a {harness.capitalize()} launch with "
+        f"no preset: it is a {harness} launch, and only a Claude session can be exited "
+        "and relaunched; launch the seat on Claude." for harness in ("codex", "opencode"))
 
 
 def test_clearing_a_slot_target_answers_the_relaunch_line_it_brings_back(conditions):

@@ -2,6 +2,16 @@
 
 ## 0.1.5 (unreleased)
 
+- The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
+  TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
+  headless, with the first turn as its message. Its rows are `model`, `agent`,
+  `auto_approve` (`--auto`, the permission posture) and, headless only, `variant`,
+  `title` and `output_format`. A launch refuses `--pure`, the server's flags,
+  `--dir` (it runs in the launch's folder) and OpenCode's own resume and fork flags
+  (`--continue`, `--session`, `--fork`), and refuses OpenCode's hidden `--yolo` and
+  `--dangerously-skip-permissions` like `auto_approve`. A caller's
+  `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`,
+  `OPENCODE_PERMISSION` and `OPENCODE_PURE` never reach the child.
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and

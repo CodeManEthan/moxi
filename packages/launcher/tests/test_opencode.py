@@ -1,0 +1,283 @@
+"""OpenCode's entry as a plain harness: its catalog file, read by the general composer;
+each row composed in the modes it names and refused in the others; the flags a launch
+never passes on; and the environment names a launch takes out of the child's."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from moxi_launcher import catalog, compose, presets, store
+from moxi_launcher.compose import Context, common, plain
+from moxi_launcher.presets import Request
+
+from test_presets import NONE, write
+
+HARNESS = "opencode"
+#: The target each mode composes in.
+TARGET = {"interactive": "terminal", "run": "headless"}
+#: The OpenCode names a caller's copy of which would set what a row, the permission
+#: posture or the plugin load owns: a whole config object, more config files, more
+#: permission keys, or no plugin at all.
+OWNED_ENV = ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+             "OPENCODE_PERMISSION", "OPENCODE_PURE")
+#: The option lists of OpenCode 1.19.5's two `--help` commands the catalog is checked
+#: against, as it prints them.
+HELP = """\
+Options:
+  -h, --help          show help                                                            [boolean]
+  -v, --version       show version number                                                  [boolean]
+      --print-logs    print logs to stderr                                                 [boolean]
+      --log-level     log level                 [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
+      --pure          run without external plugins                                         [boolean]
+      --port          port to listen on                                        [number] [default: 0]
+      --hostname      hostname to listen on                          [string] [default: "127.0.0.1"]
+      --mdns          enable mDNS service discovery (defaults hostname to 0.0.0.0)
+                                                                          [boolean] [default: false]
+      --mdns-domain   custom domain name for mDNS service (default: opencode.local)
+                                                                [string] [default: "opencode.local"]
+      --cors          additional domains to allow for CORS                     [array] [default: []]
+  -m, --model         model to use in the format of provider/model                          [string]
+  -c, --continue      continue the last session                                            [boolean]
+  -s, --session       session id to continue                                                [string]
+      --fork          fork the session when continuing (use with --continue or --session)  [boolean]
+      --prompt        prompt to use                                                         [string]
+      --agent         agent to use                                                          [string]
+      --auto          auto-approve permissions that are not explicitly denied (dangerous!)
+                                                                          [boolean] [default: false]
+      --mini          start the minimal interactive interface             [boolean] [default: false]
+      --no-replay     disable mini session history replay on resume and after resize       [boolean]
+      --replay-limit  cap visible mini replay to the newest N messages                      [number]
+"""
+RUN_HELP = """\
+Options:
+  -h, --help         show help                                                             [boolean]
+  -v, --version      show version number                                                   [boolean]
+      --print-logs   print logs to stderr                                                  [boolean]
+      --log-level    log level                  [string] [choices: "DEBUG", "INFO", "WARN", "ERROR"]
+      --pure         run without external plugins                                          [boolean]
+      --command      the command to run, use message for args                               [string]
+  -c, --continue     continue the last session                                             [boolean]
+  -s, --session      session id to continue                                                 [string]
+      --fork         fork the session before continuing (requires --continue or --session) [boolean]
+  -m, --model        model to use in the format of provider/model                           [string]
+      --agent        agent to use                                                           [string]
+      --format       format: default (formatted) or json (raw JSON events)
+                                          [string] [choices: "default", "json"] [default: "default"]
+  -f, --file         file(s) to attach to message                                            [array]
+      --title        title for the session (uses truncated prompt if no value provided)     [string]
+      --attach       attach to a running opencode server (e.g., http://localhost:4096)      [string]
+  -p, --password     basic auth password (defaults to OPENCODE_SERVER_PASSWORD)             [string]
+  -u, --username     basic auth username (defaults to OPENCODE_SERVER_USERNAME or 'opencode')
+                                                                                            [string]
+      --dir          directory to run in, path on remote server if attaching                [string]
+      --port         port for the local server (defaults to random port if no value provided)
+                                                                                            [number]
+      --variant      model variant (provider-specific reasoning effort, e.g., high, max, minimal)
+                                                                                            [string]
+      --thinking     show thinking blocks                                                  [boolean]
+  -i, --interactive  run in direct interactive split-footer mode          [boolean] [default: false]
+      --auto         auto-approve permissions that are not explicitly denied (dangerous!)
+                                                                          [boolean] [default: false]
+"""
+
+
+@pytest.fixture
+def work(tmp_path) -> Path:
+    path = tmp_path / "work"
+    path.mkdir()
+    return path
+
+
+def composed(work: Path, brief: str | None = None, *, extra=(), resume: bool = False,
+             fork_of: str | None = None, **typed):
+    found = presets.read(write(""))
+    resolved = presets.resolve(
+        Request(typed={"harness": HARNESS, **typed}, cwd=str(work), off_posture=True,
+                extra=tuple(extra)), presets=found, available=NONE)
+    ctx = Context(request_id="r1", actor="ann", runs_dir="/state/runs", brief=brief,
+                  mode=resolved.mode, chosen=frozenset(resolved.chosen), resume=resume,
+                  fork_of=fork_of)
+    return compose.compose(resolved.values, ctx)
+
+
+def in_mode(work: Path, mode: str, **typed):
+    return composed(work, brief="hi" if mode == "run" else None, target=TARGET[mode],
+                    **typed)
+
+
+def sample(row: catalog.Row) -> object:
+    """A value of `row` other than its default."""
+    if row.type == "bool":
+        return not row.default
+    if row.type == "enum":
+        return next(value for value in row.values if value != row.default)
+    if row.type == "int":
+        return 3
+    return f"{row.name}-value"
+
+
+# -- the file -----------------------------------------------------------------------------
+
+def test_opencode_is_a_plain_harness_in_the_three_lists():
+    assert HARNESS in catalog.HARNESSES and HARNESS in store.HARNESSES
+    assert HARNESS in catalog.launcher()["harness"].values
+    cat = catalog.load(HARNESS)
+    assert catalog.plain(HARNESS) and cat.command == "opencode"
+    assert cat.links is None and cat.passthrough and cat.signin is None
+    assert cat.launched_by == "anyone"
+    assert list(cat.modes) == ["interactive", "run"]
+    assert cat.modes["interactive"].targets == ("terminal", "slot")
+    assert cat.modes["interactive"].prompt is None and cat.modes["interactive"].args == ()
+    assert cat.modes["run"].targets == ("headless",)
+    assert cat.modes["run"].prompt == "argv" and cat.modes["run"].args == ("run",)
+    assert [help_.name for help_ in cat.helps] == ["opencode", "run"]
+    # OpenCode reads Claude Code's folders too, as well as its own.
+    assert {"~/.config/opencode", ".opencode", "~/.claude", ".claude"} <= set(cat.reads)
+
+
+def test_each_system_searches_where_opencodes_installers_put_it():
+    search = catalog.load(HARNESS).search
+    assert set(search) == {"linux", "macos", "windows"}
+    assert all(paths and paths[0].endswith(".opencode/bin")
+               for name, paths in search.items() if name != "windows")
+    assert search["windows"][0] == "%USERPROFILE%\\.opencode\\bin"
+    assert "%APPDATA%\\npm" in search["windows"]
+
+
+def test_the_catalog_matches_opencodes_help():
+    read = {("opencode", "--help"): HELP, ("opencode", "run", "--help"): RUN_HELP,
+            ("opencode", "--version"): "1.19.5\n"}
+    found = catalog.diff(HARNESS, read=lambda argv: read[tuple(argv)])
+    for one in found.helps:
+        assert (one.removed, one.added, one.gone, one.error) == ((), (), (), None), one
+
+
+# -- rows and modes -------------------------------------------------------------------------
+
+ROW_MODES = [(row.name, mode) for row in catalog.load(HARNESS)
+             for mode in catalog.MODES[HARNESS]]
+
+
+@pytest.mark.parametrize(("name", "mode"), ROW_MODES)
+def test_every_row_composes_in_its_modes_and_is_refused_in_the_others(work, name, mode):
+    row = catalog.row(HARNESS, name)
+    value = sample(row)
+    if mode in row.modes:
+        got = in_mode(work, mode, **{name: value})
+        assert got.mode == mode
+        tokens = row.tokens(mode, value, cwd=str(work))
+        assert tokens and list(got.argv[-len(tokens):]) == list(tokens)
+    else:
+        with pytest.raises(catalog.NotTaken) as caught:
+            in_mode(work, mode, **{name: value})
+        assert caught.value.row == name and caught.value.mode == mode
+
+
+def test_a_bare_launch_runs_opencode_alone(work):
+    assert list(composed(work, target="terminal").argv) == ["opencode"]
+    assert list(composed(work, target="slot").argv) == ["opencode"]
+
+
+def test_a_headless_launch_takes_its_first_turn_as_the_message(work):
+    got = composed(work, brief="hi", target="headless", model="opencode/big-pickle",
+                   agent="build", variant="high", output_format="json")
+    text = common.first_turn("ann", brief="hi")
+    assert got.mode == "run" and got.prompt == text and got.brief_file is None
+    assert list(got.argv) == ["opencode", "run", text, "-m", "opencode/big-pickle",
+                              "--variant", "high", "--agent", "build", "--format", "json"]
+
+
+@pytest.mark.parametrize("kind", ["brief", "handoff"])
+def test_the_tui_takes_no_first_turn(work, kind):
+    typed = {}
+    if kind == "handoff":
+        handoff = work / "handoff.md"
+        handoff.write_text("continue")
+        typed["handoff"] = str(handoff)
+    with pytest.raises(plain.NoFirstTurn) as caught:
+        composed(work, brief="do it" if kind == "brief" else None, target="terminal",
+                 **typed)
+    assert caught.value.code == "no-first-turn"
+
+
+def test_a_headless_launch_needs_a_first_turn(work):
+    with pytest.raises(common.NoBrief):
+        composed(work, target="headless")
+
+
+def test_auto_approve_is_the_posture_and_needs_off_posture(work):
+    rows = catalog.load(HARNESS)
+    assert [row.name for row in rows if row.posture] == ["auto_approve"]
+    assert not any(row.owned for row in rows)
+    found = presets.read(write(""))
+    with pytest.raises(presets.OffPosture):
+        presets.resolve(Request(typed={"harness": HARNESS, "auto_approve": True},
+                                cwd=str(work)), presets=found, available=NONE)
+
+
+@pytest.mark.parametrize(("act", "kw"), [("resume", {"resume": True}),
+                                         ("fork", {"fork_of": "ses_1"})])
+def test_a_resume_or_a_fork_is_refused_naming_the_act(work, act, kw):
+    with pytest.raises(catalog.PlainHarness) as caught:
+        composed(work, target="terminal", **kw)
+    assert caught.value.code == "plain-harness" and caught.value.act == act
+
+
+# -- flags a launch never passes on ------------------------------------------------------------
+
+HELD = sorted(catalog.HELD_FLAGS[HARNESS])
+
+
+@pytest.mark.parametrize("flag", HELD)
+def test_every_held_flag_is_refused_with_what_to_do_instead(work, flag):
+    with pytest.raises(catalog.HeldFlag) as caught:
+        composed(work, target="terminal", extra=[flag, "x"])
+    assert caught.value.token == flag and caught.value.code == "owned"
+    assert caught.value.hint == catalog.HELD_FLAGS[HARNESS][flag]
+    assert "a flag of OpenCode" in caught.value.problem
+    with pytest.raises(catalog.HeldFlag):
+        catalog.parse(["--", f"{flag}=x" if flag.startswith("--") else flag], HARNESS,
+                      available=NONE)
+
+
+def test_every_held_flag_is_one_opencodes_help_lists():
+    others = {flag for help_ in catalog.load(HARNESS).helps for flag in help_.others}
+    assert set(HELD) <= others
+
+
+def test_a_resume_flag_names_the_launchers_resume_and_a_fork_flag_its_fork():
+    held = catalog.HELD_FLAGS[HARNESS]
+    for flag in ("--continue", "--session", "-c", "-s"):
+        assert "moxi launcher resume" in held[flag]
+    assert "moxi launcher fork" in held["--fork"]
+
+
+@pytest.mark.parametrize("flag", sorted(catalog.POSTURE_FLAGS[HARNESS]) + ["--auto"])
+def test_a_flag_that_approves_every_ask_is_refused_naming_auto_approve(work, flag):
+    with pytest.raises(catalog.Owned) as caught:
+        composed(work, target="terminal", extra=[flag])
+    assert caught.value.row == "auto_approve" and caught.value.code == "owned"
+
+
+def test_another_flag_passes_on_last(work):
+    got = composed(work, target="terminal", extra=["--mini"])
+    assert list(got.argv) == ["opencode", "--mini"]
+
+
+# -- the environment -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", list(TARGET))
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_callers_owned_opencode_names_never_reach_the_child(work, mode, windows):
+    got = in_mode(work, mode)
+    assert set(OWNED_ENV) <= set(got.unset_env)
+    assert got.unset_env == catalog.load(HARNESS).env_remove
+    caller = {"PATH": "/bin", **{name: "x" for name in OWNED_ENV}}
+    if windows:
+        caller = {name.lower() if name != "PATH" else name: value
+                  for name, value in caller.items()}
+    env = common.child_env(caller, got, is_windows=windows)
+    assert env["PATH"] == "/bin"
+    assert not {name.upper() for name in env} & set(OWNED_ENV)

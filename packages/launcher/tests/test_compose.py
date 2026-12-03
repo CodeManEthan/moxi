@@ -772,4 +772,4 @@ def test_the_dispatcher_picks_the_harness():
     assert compose.compose(claude_values(), ctx()).harness == "claude"
     assert compose.compose(codex_values(), ctx(session_id=None)).harness == "codex"
     with pytest.raises(ValueError):
-        compose.compose({"harness": "opencode", "cwd": "/work"}, ctx())
+        compose.compose({"harness": "kilo", "cwd": "/work"}, ctx())

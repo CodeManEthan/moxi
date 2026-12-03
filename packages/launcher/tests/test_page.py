@@ -187,7 +187,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
                                            catalog.load("codex"), catalog.load("grok"),
-                                           catalog.load("muse"), catalog.load("antigravity"))
+                                           catalog.load("muse"), catalog.load("antigravity"),
+                                           catalog.load("opencode"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -208,7 +209,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity"]
+    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -259,7 +260,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
     assert claude["harness"]["values"] == [
-        "claude", "codex", "grok", "muse", "antigravity"]
+        "claude", "codex", "grok", "muse", "antigravity", "opencode"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -571,6 +572,8 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
         "terminal": "interactive", "headless": "exec", "slot": "interactive"}
     assert form_modes("harness=antigravity") == {
         "terminal": "interactive", "headless": None, "slot": "interactive"}
+    assert form_modes("harness=opencode") == {
+        "terminal": "interactive", "headless": "run", "slot": "interactive"}
 
 
 def test_the_forms_modes_carry_target_fixed_values():

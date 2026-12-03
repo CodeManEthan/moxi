@@ -149,7 +149,7 @@ from moxi.config import Key
 
 MODULE = "launcher"
 #: The harnesses a catalog ships for. Each has its file, `catalog/<harness>.toml`.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
 
 
 class _FromFiles(Mapping):
@@ -198,7 +198,8 @@ TAKES_POLICY = "takes_policy_directors"
 #: (`--always-approve`, and its hidden `--yolo`) or add an allow rule (`--allow`, and the
 #: hidden `--allowedTools` and `--allowed-tools`), each what its permission mode sets.
 #: Muse's `--yolo` turns approval and the sandbox off and trusts the folder; it stands
-#: in for `disable_approval`.
+#: in for `disable_approval`. OpenCode reads its hidden `--yolo` and
+#: `--dangerously-skip-permissions` as `--auto`, which `auto_approve` spells.
 POSTURE_FLAGS = {
     "claude": {"--dangerously-skip-permissions": "permission_mode",
                "--allow-dangerously-skip-permissions": "permission_mode"},
@@ -213,13 +214,18 @@ POSTURE_FLAGS = {
              "--allowedTools": "permission_mode",
              "--allowed-tools": "permission_mode"},
     "muse": {"--yolo": "disable_approval"},
+    "opencode": {"--dangerously-skip-permissions": "auto_approve",
+                 "--yolo": "auto_approve"},
 }
-#: Flags of turns' Codex host that a launch never passes on, though the host takes them,
-#: each with what to do instead. A thread is resumed only through the launcher's own
-#: resume, which adds `--resume` itself, and forked only through its fork, which adds
-#: `--fork`; a launch always
-#: runs the Codex window; an options file can set the sandbox where the posture check
-#: can't see it; and the launcher gives the seat's instructions itself.
+#: Flags a launch never passes on, though the harness's command takes them, per harness,
+#: each with what to do instead; `HELD_OWNERS` names whose flags they are. Of turns'
+#: Codex host: a thread is resumed only through the launcher's own resume, which adds
+#: `--resume` itself, and forked only through its fork, which adds `--fork`; a launch
+#: always runs the Codex window; an options file can set the sandbox where the posture
+#: check can't see it; and the launcher gives the seat's instructions itself. Of
+#: OpenCode: `--pure` loads no plugin, so turns' guards would not run; where a server
+#: listens and who may reach it are turns' host's; a session is resumed and forked only
+#: through the launcher's resume and fork; and the launch's directory is the launcher's.
 HELD_FLAGS = {
     "codex": {
         "--resume": "resume a past session with moxi launcher resume",
@@ -231,7 +237,32 @@ HELD_FLAGS = {
         "--instructions-file": "give the seat's instructions with the launcher's own "
                                "--instructions-file, before any --",
     },
+    "opencode": {
+        "--attach": "a launch starts its own OpenCode; leave --attach out",
+        "--continue": "resume a past session with moxi launcher resume",
+        "--cors": "who may reach OpenCode's server is turns' host's; leave --cors out",
+        "--dir": "the launch's directory is the launcher's; launch with --cwd",
+        "--fork": "fork a session with moxi launcher fork",
+        "--hostname": "where OpenCode's server listens is turns' host's; leave --hostname "
+                      "out",
+        "--mdns": "where OpenCode's server listens is turns' host's; leave --mdns out",
+        "--mdns-domain": "where OpenCode's server listens is turns' host's; leave "
+                         "--mdns-domain out",
+        "--password": "who may reach OpenCode's server is turns' host's; leave --password "
+                      "out",
+        "--port": "where OpenCode's server listens is turns' host's; leave --port out",
+        "--pure": "it loads no plugin, so turns' guards would not run; leave --pure out",
+        "--session": "resume a past session with moxi launcher resume",
+        "--username": "who may reach OpenCode's server is turns' host's; leave --username "
+                      "out",
+        "-c": "resume a past session with moxi launcher resume",
+        "-p": "who may reach OpenCode's server is turns' host's; leave -p out",
+        "-s": "resume a past session with moxi launcher resume",
+        "-u": "who may reach OpenCode's server is turns' host's; leave -u out",
+    },
 }
+#: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
+HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode"}
 #: Values of a flag a launch never passes on, per harness, though the harness takes the
 #: flag with other values, compared case-blind. Muse's contributor mode is the person's
 #: own choice, so Moxi never turns it off.
@@ -388,12 +419,13 @@ class PostureFlag(Owned):
 
 
 class HeldFlag(Owned):
-    """A flag of turns' Codex host that a launch never passes on (`HELD_FLAGS`)."""
+    """A flag of a harness's command that a launch never passes on (`HELD_FLAGS`), named
+    as the harness's `HELD_OWNERS` entry names it."""
 
-    def __init__(self, token: str, hint: str):
+    def __init__(self, token: str, hint: str, harness: str = "codex"):
         self.token = token
-        Refused.__init__(self, None, f"{token} is a flag of turns' Codex host that a launch "
-                                     "does not pass on", hint)
+        Refused.__init__(self, None, f"{token} is a flag of {HELD_OWNERS[harness]} that a "
+                                     "launch does not pass on", hint)
 
 
 class HeldValue(Owned):
@@ -1957,7 +1989,7 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     """Raise `Owned` when a token of `tokens`, flags passed on to `harness`, spells an
     owned or a posture row in any of its modes, `PostureFlag` when it is a flag with
     no row that sets what a posture row sets (`POSTURE_FLAGS`), `HeldFlag` when it is a
-    host flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
+    flag no launch passes on (`HELD_FLAGS`), `HeldValue` when a token is a held
     value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
     and `PostureKey` when it is a config override or a settings string whose key does
     (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
@@ -1981,7 +2013,7 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
         if flag in standing_in:
             raise PostureFlag(standing_in[flag], flag, harness, mode)
         if flag in held:
-            raise HeldFlag(flag, held[flag])
+            raise HeldFlag(flag, held[flag], harness)
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
         if (value is not None and flag in held_values
