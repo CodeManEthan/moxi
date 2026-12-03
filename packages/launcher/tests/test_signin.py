@@ -176,7 +176,7 @@ def test_not_installed_there_names_the_dirs_tried(tmp_path, monkeypatch):
     with pytest.raises(api.NotInstalledThere) as raised:
         api.launch(remote_request(tmp_path, "rz3"))
     assert raised.value.code == "not-installed-there"
-    assert str(tmp_path / "home" / ".local" / "bin") in raised.value.problem
+    assert targets.expand("~/.local/bin", os.environ) in raised.value.problem
     assert not store.path().exists() or row("rz3")[0] is None
 
 

@@ -192,15 +192,19 @@ def test_no_ssh_client_here_is_refused(rig, capsys):
 def test_the_words_read_a_brief_file_here_and_warn_of_a_home_path(tmp_path):
     brief = tmp_path / "b.md"
     brief.write_text("do it", encoding="utf-8")
-    got = remote.run_words(["--cwd", "/home/you/w", "--brief-file", str(brief),
-                            "--add-dir=/home/you/x", "--", "--cwd", "/home/you/z"],
-                           "mac-c", home="/home/you")
-    assert got.words == ("--cwd", "/home/you/w", "--brief", "--add-dir=/home/you/x", "--",
-                         "--cwd", "/home/you/z")
+    home = tmp_path / "home"
+    work = home / "w"
+    added = home / "x"
+    later = home / "z"
+    got = remote.run_words(["--cwd", str(work), "--brief-file", str(brief),
+                            f"--add-dir={added}", "--", "--cwd", str(later)],
+                           "mac-c", home=str(home))
+    assert got.words == ("--cwd", str(work), "--brief", f"--add-dir={added}", "--",
+                         "--cwd", str(later))
     assert got.brief == "do it"
     assert got.warnings == tuple(
         f"{v} is a path under this machine's home folder; if you meant mac-c's home, "
-        "quote the ~ (--cwd '~/work')" for v in ("/home/you/w", "/home/you/x"))
+        "quote the ~ (--cwd '~/work')" for v in (work, added))
 
 
 def test_split_machine_takes_out_only_its_two_flags():

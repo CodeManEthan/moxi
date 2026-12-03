@@ -20,9 +20,6 @@
   terminal's environment under its own home, as it did before moxi-dev's test kit gave
   wider fixtures the run's environment; one a test starts still reads the test's.
   `TestShell` and `shell_env` take `anchor_at_home` for the same choice.
-- The band of pages takes room under the top line while it is open, and the page moves
-  down under it. It was a layer over the page, and its lower edge cut through whatever
-  the page showed first, such as the Rounds page's `Go through in order`.
 - The band of pages is shown by default wider than a phone (above 720 px), and stays
   shown across a pick, Escape, a click on the page and a focus moving away. The page's
   name in the top line hides it and shows it again, and the browser keeps that choice
