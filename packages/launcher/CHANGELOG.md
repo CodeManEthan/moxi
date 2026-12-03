@@ -2,6 +2,11 @@
 
 ## 0.1.5 (unreleased)
 
+- A Claude or Codex fork launch, fresh or replayed, carries its parent's session id in
+  turns' `FORK_OF_ENV` stamp. A turns without interface 3 gets no stamp, and a resume of
+  a fork's row is not stamped again.
+- A fork with no hand-off target no longer gets a hand-off paragraph in its first turn:
+  the empty `handoff_to` its row stores now reads as no target.
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and

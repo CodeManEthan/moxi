@@ -2,6 +2,9 @@
 
 ## 0.2.11 (unreleased)
 
+- turns offers interface 3, which exports `FORK_OF_ENV` (`MOXI_TURNS_FORK_OF`): the
+  session id a fork launch copies, stamped by the launcher for that one launch and never
+  passed on to a launch made from inside the fork. Interface 2 is unchanged.
 - Claude's runner labels a fork in the agent list with the name its request gives, and
   with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
   names none, where it said `subconscious`. The runner is 0.3.12.
