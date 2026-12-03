@@ -2,6 +2,16 @@
 
 ## 0.2.2 (unreleased)
 
+- Live warn and stop marks are capped at 90% of each session's reported context window,
+  or its model-table window when none is reported. A hard mark uses that bound even
+  before the calls give a restart point. The stop guard reads each Claude record forward
+  before every call and latches on a hard-mark request or a compaction past the warn
+  mark, without waiting for the after-tool listener.
+- The worker ceiling accepts empty-by-default `[[ceiling.scopes]]` rows. A row matches
+  from a line's start in an agent's first prompt and gives that agent live `<k>x` warn
+  and stop marks, its hand-in commands, and an optional existing absolute hand-off root
+  captured as `root`. Unmatched agents keep the fixed token-growth rule.
+
 - Every time usage shows follows the core's time zone and clock settings: the limits
   reset and fill words, the marks and doctor moments, the requests clock, the day
   reports are cut in, and every time on the page, through the shared formatter. Days

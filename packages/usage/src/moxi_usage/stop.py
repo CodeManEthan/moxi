@@ -13,8 +13,10 @@ session stays stopped, and only the doctor's `marks` sweep removes it, after
 
 **The guard** `usage.stop` covers every tool call of the main loop on Claude, and runs
 only in a session whose launch stamped a stop mark (`on_for`), so it costs nothing on any
-other. Its judge reads the latch: one `stat` per call until the file is there, then held
-in memory. With no latch it allows. Latched, it allows only:
+other. Before judging each call it reads what the session's record gained since the last
+call. A request at the hard mark, or a compaction after the warn mark, writes the latch;
+the after-tool listener remains a second writer. With no latch it allows. Latched, it
+allows only:
 
 * what the allowlist (`moxi_usage.allowlist`) allows with the stamped handoff folder as
   its one hand-off root and no work root: git's wrap-up forms in the session's working
@@ -47,7 +49,7 @@ from __future__ import annotations
 import _thread
 import os
 
-from .mark import STOP_AT_ENV, STOP_HANDOFFS_ENV, safe_id
+from .mark import STOP_AT_ENV, STOP_HANDOFFS_ENV, safe_id, stop_selected
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
@@ -113,6 +115,27 @@ def read_latch(path) -> dict | None:
 
 _latched: dict[tuple[str, str], dict] = {}
 _lock = _thread.allocate_lock()
+
+
+class _RecordReader:
+    """The forward read of one marked run's record."""
+
+    __slots__ = ("source", "cursor", "fold", "open_ids", "context_window", "provider",
+                 "lock")
+
+    def __init__(self):
+        from .thresholds import Fold
+
+        self.source = None
+        self.cursor: str | None = None
+        self.fold = Fold()
+        self.open_ids: set[str] = set()
+        self.context_window: int | None = None
+        self.provider: str | None = None
+        self.lock = _thread.allocate_lock()
+
+
+_record_readers: dict[tuple[str, str], _RecordReader] = {}
 
 
 def latched(harness: str, session_id: str, env=None) -> dict | None:
@@ -204,6 +227,7 @@ def reset() -> None:
     """Forget the latches held in memory and the cached text (tests)."""
     with _lock:
         _latched.clear()
+        _record_readers.clear()
     _text_cache[:] = [None, None]
     _said.clear()
 
@@ -283,7 +307,21 @@ def decide(call, *, env=None) -> str | None:
     harness, session_id = getattr(call, "harness", None), getattr(call, "session_id", None)
     if not isinstance(harness, str) or not isinstance(session_id, str):
         return None
-    if latched(harness, session_id, env) is None:
+    held = latched(harness, session_id, env)
+    if held is None:
+        session_env = getattr(call, "env", None)
+        from collections.abc import Mapping
+
+        session_env = session_env if isinstance(session_env, Mapping) else {}
+        hard_mark = stop_selected(session_env)
+        if hard_mark is not None:
+            cause = _read_cause(call, hard_mark, session_env, env)
+            if cause is not None:
+                mark_name, tokens, threshold, model, at = cause
+                latch(harness, session_id, mark=mark_name, tokens=tokens,
+                      threshold=threshold, model=model, at=at, env=env)
+                held = latched(harness, session_id, env)
+    if held is None:
         return None
     tool = getattr(call, "tool", None)
     from collections.abc import Mapping
@@ -312,6 +350,120 @@ def decide(call, *, env=None) -> str | None:
         return None
     text = stop_text(session_env, env)
     return f"{text} ({why})" if why else text
+
+
+def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
+    """The first hard request or post-warn compaction in the record gained by `call`."""
+    harness = call.harness
+    session_id = call.session_id
+    key = (harness, session_id)
+    with _lock:
+        reader = _record_readers.get(key)
+        if reader is None:
+            reader = _record_readers[key] = _RecordReader()
+    with reader.lock:
+        return _read_cause_locked(reader, call, hard_mark, session_env, env)
+
+
+def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
+                       env) -> tuple | None:
+    """`_read_cause` with the run's reader held."""
+    source = _record_source(reader, call)
+    if source is None:
+        return None
+    from moxi_sessions import api as sessions
+
+    from . import thresholds
+    from .mark import bound_thresholds, selected
+
+    batch = sessions.records_since(source, reader.cursor, kinds=("marker", "request"))
+    if batch.reset:
+        reader.cursor = None
+        reader.fold = thresholds.Fold()
+        reader.open_ids.clear()
+        reader.context_window = reader.provider = None
+    warn_mark = selected(session_env)[0]
+    cause = None
+    for record in batch.records:
+        if record.kind == "request":
+            if record.sidechain is True or record.synthetic is True:
+                continue
+            request_id = record.request_id
+            final = record.final is not False
+            if request_id in reader.open_ids:
+                if final:
+                    reader.open_ids.discard(request_id)
+                continue
+            folded = thresholds.call_of(record)
+            if folded is None or (folded.cache_read is None and not final):
+                continue
+            reader.fold.add(folded)
+            if not final:
+                reader.open_ids.add(request_id)
+            _record_facts(reader, record)
+            point = thresholds.point(reader.fold, marks=(hard_mark,), env=env)
+            bound_thresholds(point, hard_mark=hard_mark,
+                             reported_window=reader.context_window,
+                             provider=reader.provider, env=env)
+            limit = point.marks[hard_mark].tokens
+            if cause is None and limit is not None and folded.context >= limit:
+                cause = (hard_mark, folded.context, limit, point.model,
+                         _record_time(record))
+            continue
+        if record.kind == "marker" and record.marker == "compaction" and warn_mark:
+            point = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
+            bound_thresholds(point, hard_mark=None, reported_window=reader.context_window,
+                             provider=reader.provider, env=env)
+            limit = point.marks[warn_mark].tokens
+            before = getattr(record, "pre_tokens", None)
+            if not _positive_int(before):
+                before = reader.fold.last_context or None
+            if cause is None and limit is not None and before is not None and before >= limit:
+                cause = (warn_mark, before, limit, point.model, _record_time(record))
+    for request_id in batch.closed:
+        reader.open_ids.discard(request_id)
+    reader.cursor = batch.cursor
+    return cause
+
+
+def _record_source(reader: _RecordReader, call):
+    if reader.source is not None:
+        return reader.source
+    path = getattr(call, "record_path", None)
+    if isinstance(path, str) and path:
+        from moxi_sessions.api import Source
+
+        reader.source = Source(call.harness, path, call.session_id)
+        return reader.source
+    from moxi_sessions import api as sessions
+
+    from .context import _source
+
+    found, _held_by, _why = _source(sessions, call.session_id, call.harness)
+    reader.source = found
+    return found
+
+
+def _record_facts(reader: _RecordReader, record) -> None:
+    window = getattr(record, "context_window", None)
+    if _positive_int(window):
+        reader.context_window = window
+    provider = getattr(record, "provider", None)
+    if isinstance(provider, str) and provider:
+        reader.provider = provider
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _record_time(record) -> float:
+    value = getattr(record, "time", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    import time
+
+    return time.time()
 
 
 def comms_verb(command: object, home: str | None = None) -> bool:

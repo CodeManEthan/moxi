@@ -354,6 +354,10 @@ def mark(session_id: str, *, harness: str | None = None,
     live_point = (session_restart_point(session_id, harness=held_by, env=env,
                                         session_roots=session_roots,
                                         marks=wanted_marks) if wanted_marks else None)
+    if live_point is not None and live_point.point is not None:
+        reported = ctx.window if ctx.window is not UNKNOWN else None
+        listener.bound_thresholds(live_point.point, hard_mark=None,
+                                  reported_window=reported, env=env)
     purposes = []
     for name, wanted in ((listener.NOTICE, notice), (listener.CROSSING, crossing)):
         if wanted == OFF:

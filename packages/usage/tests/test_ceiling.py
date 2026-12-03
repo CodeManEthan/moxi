@@ -19,7 +19,7 @@ from moxi.config import ConfigError
 from moxi.paths import Layout
 from moxi.units import switch_problem
 from moxi_sessions import api as sessions
-from moxi_usage import ceiling, cli, doctor, settings
+from moxi_usage import ceiling, cli, doctor, settings, thresholds
 
 from conftest import write_config
 
@@ -60,16 +60,18 @@ def write_turns_config(text: str) -> None:
 class Agent:
     """A Claude session with one subagent whose context the test sets call by call."""
 
-    def __init__(self, agent_id=AGENT):
+    def __init__(self, agent_id=AGENT, *, first_prompt="look"):
         self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=SESSION)
         self.t.user("go")
         self.t.assistant("ok", usage=usage(input_tokens=10_000, cache_read=0, cache_write=0),
                          model=MODEL)
         self.agent_id = agent_id
         self.child = self.t.subagent(agent_id)
+        self.first_prompt = first_prompt
 
     def context(self, tokens):
-        self.child.user("look")
+        self.child.user(self.first_prompt or "look")
+        self.first_prompt = None
         self.child.assistant("found", usage=usage(input_tokens=tokens - 10, cache_read=10,
                                                   cache_write=0), model=MODEL)
         self.t.write()
@@ -175,6 +177,106 @@ def test_marks_reads_only_ceiling_on_when_turns_is_absent(monkeypatch):
     assert doctor.marks_row(now=NOW).state == "ok"
     write_config("[ceiling]\nenabled = true\n")
     assert doctor.marks_row(now=NOW).state == "warn"
+
+
+# --- first-prompt scopes ---------------------------------------------------------------
+
+def scope_config(*, default=False, window=None):
+    fixed = f"warn_tokens = 500000\nhard_tokens = 600000\n" if default else ""
+    model = "" if window is None else f'''\n[[model]]
+id = "{MODEL}"
+window = {window}
+'''
+    return f'''[ceiling]
+enabled = true
+{fixed}[[ceiling.scopes]]
+name = "build"
+match = "Brief for round .+, stage B8, role (?:build|fix); round folder (?P<root>\\\\S+)"
+warn_at = "1x"
+stop_at = "1.5x"
+allow_commands = [["make", "handoff"]]
+{model}'''
+
+
+def scoped(root, *, prompt=None):
+    line = prompt or f"Brief for round example, stage B8, role build; round folder {root}"
+    a = Agent(first_prompt=line)
+    for _ in range(4):
+        a.context(40_000)
+    assert ceiling.judge(a.call()) is None
+    return a
+
+
+def scope_at(mark_name):
+    agent = ceiling._agent("claude", SESSION, AGENT)
+    candidate = thresholds.point(agent.fold, marks=(mark_name,)).marks[mark_name].tokens
+    for _ in range(20):
+        future = agent.fold.copy()
+        future.add(thresholds.Call(candidate, cache_read=10, write_5m=0, write_1h=0,
+                                   model=MODEL))
+        limit = thresholds.point(future, marks=(mark_name,)).marks[mark_name].tokens
+        if candidate >= limit:
+            return candidate
+        candidate = limit
+    raise AssertionError("scope threshold did not settle")
+
+
+def test_a_matching_scope_takes_live_marks_commands_and_its_captured_root(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.context(scope_at("1x"))
+    assert isinstance(ceiling.judge(a.call(turns_call=True)), turns.Allow)
+    a.context(scope_at("1.5x"))
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert ceiling.judge(a.call("Write", {"file_path": str(root / "b8-build.md"),
+                                           "content": "state: left"})) is None
+    assert ceiling.judge(a.call("Bash", {"command": "make handoff"})) is None
+
+
+def test_a_scope_matches_only_from_a_lines_start_and_an_unmatched_agent_keeps_default(tmp_path):
+    write_config(scope_config(default=True))
+    quoted = f"Someone quoted Brief for round x, stage B8, role build; round folder {tmp_path}"
+    a = scoped(tmp_path, prompt=quoted)
+    a.context(200_000)
+    assert ceiling.judge(a.call()) is None
+    assert ceiling._agent("claude", SESSION, AGENT).scope is None
+
+
+def test_a_scope_bounds_both_marks_and_uses_the_bound_as_its_hard_mark(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(window=100_000))
+    a = scoped(root)
+    a.context(90_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert (ceiling.marker_dir(SESSION, AGENT) / "hard-90000").is_file()
+
+
+def test_a_scope_latches_on_a_compaction_past_its_warn_mark(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.child.compaction(pre_tokens=scope_at("1x"))
+    a.t.write()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+@pytest.mark.parametrize("row,said", [
+    ('name = "build"\nmatch = "["\nwarn_at = "1x"\nstop_at = "1.5x"',
+     "invalid match"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "soon"\nstop_at = "1.5x"',
+     "warn_at"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1.5x"\nstop_at = "1x"',
+     "stop_at"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1x"\nstop_at = "1.5x"\nextra = 1',
+     "unknown keys"),
+])
+def test_a_bad_scope_is_refused(row, said):
+    with pytest.raises(ConfigError, match=said):
+        settings.check(f"[[ceiling.scopes]]\n{row}\n")
 
 
 # --- the bands --------------------------------------------------------------------------
