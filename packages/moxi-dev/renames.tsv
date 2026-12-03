@@ -1244,6 +1244,7 @@ comms	packages/comms/tests/test_asks.py	assert prep[1]["on"] == "moxi" and prep[
 comms	packages/comms/tests/test_asks.py	client.notify("activity", {"folder": str(tmp_path / "elsewhere")})	keep	folder	folder
 comms	packages/comms/tests/test_asks.py	assert prep[1]["folder"] == str(tmp_path) != os.getcwd()	keep	folder	folder
 comms	packages/comms/tests/test_asks.py	assert stub.of("prepare")[-1][1]["folder"] == str(tmp_path)	keep	folder	folder
+comms	packages/comms/tests/test_asks.py	assert refused.outcome == "refused" and refused.refusal.code == "ask-shape"	keep	refused	refused
 connector	packages/connector/src/moxi_connector/app.py	"ms": round((time.monotonic() - self.started) * 1000, 1),	keep	round	round
 connector	packages/connector/src/moxi_connector/app.py	None, lambda: log_.write(row, durable=durable, collapse=collapse))	keep	durable	durable
 connector	packages/connector/src/moxi_connector/app.py	Tools.call_tool	name	e	exc
@@ -8391,6 +8392,7 @@ rounds	packages/rounds/src/moxi_rounds/api.py	return {"holder": entry["round"], 
 rounds	packages/rounds/src/moxi_rounds/connector.py	"round": {"type": "string", "minLength": 1,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/connector.py	else one.get("round") or one.get("project") or "")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/connector.py	round_name = args.get("round")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	holder = one.get("round")	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1", "text": "Choose a name", "at": T2},	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	{"round": C, "id": "B1.W2", "text": "Approve access", "at": T3},	keep	round	round
