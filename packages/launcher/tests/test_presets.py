@@ -1150,6 +1150,15 @@ def test_a_good_file_checks_clean(tmp_path):
     ('[seat.s]\nextra_flags = ["--dangerously-skip-permissions"]\n', "seat.s",
      "extra_flags", "owned"),
     ('[defaults]\nconfig = ["sandbox_mode=read-only"]\n', "defaults", "config", "owned"),
+    # Muse's config row is fenced as its passed-on -c is: posture keys and held keys.
+    ('[seat.m]\nharness = "muse"\nconfig = ["permissions.x=1"]\n', "seat.m", "config",
+     "owned"),
+    ('[seat.m]\nharness = "muse"\nconfig = ["contributor_mode=false"]\n', "seat.m",
+     "config", "owned"),
+    # A [defaults] config reaches Muse launches as well as Codex's.
+    ('[defaults]\nconfig = ["approval_x=1"]\n', "defaults", "config", "owned"),
+    ('[defaults]\nconfig = ["contributor.enabled=false"]\n', "defaults", "config",
+     "owned"),
     ('[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n', "defaults",
      "extra_flags", "owned"),
     ('[defaults]\nextra_flags = ["--approve-for-me"]\n', "defaults", "extra_flags",

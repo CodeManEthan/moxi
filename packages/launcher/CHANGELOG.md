@@ -2,6 +2,15 @@
 
 ## 0.1.5 (unreleased)
 
+- Muse, Grok and Antigravity take more per-launch rows, in presets as in flags. Muse's
+  `config` (`--config KEY=VALUE`, repeatable) sets one Muse setting for the run; a key
+  held or fenced as a posture row when passed on is refused in the row too, in a preset
+  and at launch. Grok takes `disallowed_tools` (`--disallowed-tools`, joined with
+  commas), `memory` (off composes `--no-memory`) and `minimal` (`--minimal`). Antigravity's
+  `settings` (`--settings`, inline JSON or a file) is a posture row. `config` and
+  `disallowed_tools` share their names with Codex's and Claude's rows, so a `[defaults]`
+  value for them now reaches Muse and Grok launches too.
+
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and
