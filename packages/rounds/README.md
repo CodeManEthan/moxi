@@ -500,12 +500,24 @@ id = "B1"
 repo = "alpha"
 branch = "search-index"
 after = []
+files = 6               # optional: the files it adds or changes, as the design counts them
+packages = ["search"]   # optional: the packages it changes, as the design names them
 
   [[stage.slice]]
   id = "1a"
   what = "the index and its reader"
   minutes = 40
 ```
+
+`files` and `packages` are the design's own count of the stage's size, by the
+project's own rule of what a file and a package are; rounds measures no diff. Where a
+project caps one stage (`stage_files`, `stage_packages`; 0, the default, is no cap),
+`fold` warns of each stage that declares more than a cap, as in `warning: stage B3
+declares 20 files; the project caps a stage at 15 (stage_files)`, and, while a cap is
+set, of each build stage that declares no count for it. `commission` repeats the
+warning for its stage, from the newest frozen version that declares it, with the caps
+as they are set then. Neither refuses anything: the design pass applies the cap. A
+stage declared by `commission --repo --branch` has no count and gets no warning.
 
 A stage's repo and branch never change: different work takes a new id. A stage leaves
 the plan by the operator's ruling, `unstage:B<n>`, or by a publishable verdict on a
@@ -1799,6 +1811,8 @@ ratification view puts to the operator. It also takes
 `defaults.check_on` (`merged`: a build's tip must hold the target to finish; `tip`:
 only where CI alone met the check), `defaults.slice_minutes` (45: over it, `fold` and
 `commission` warn of a slice and `mark --brief` refuses its brief),
+`defaults.stage_files` and `defaults.stage_packages` (0, no cap: over either, `fold`
+and `commission` warn of a stage, refusing nothing; below 0 is refused),
 `defaults.disposable` (the name globs of ignored paths a worktree's removal may lose;
 an entry that is empty, holds a `/`, or would match every name is refused), and in a
 project's table `finish`, the list of finish actions, `keep_branch`, which keeps a

@@ -34,6 +34,10 @@ a stage that declares no slices gives its one slice, whose id is None.
 
 `oversized_line` is the warning `fold` and `commission` print for a slice they record
 over the limit: both go ahead, and the slice's brief is then refused until it is cut.
+`over_cap_lines` are the warnings both print for a stage that declares more files or
+packages than the project caps one stage at, or no count while a cap is set; those
+refuse nothing at all, since the counts are the design's own and rounds measures no
+diff.
 """
 
 from __future__ import annotations
@@ -168,6 +172,38 @@ def oversized_line(one: dict, limit: int) -> str:
     return (f"warning: the slice {one['slice']} of {one['stage']} is given "
             f"{one['minutes']} minutes, over the {limit} of {LIMIT}: a worker gets one "
             "piece, well under an hour, and a brief for it is refused until it is cut")
+
+
+#: What each cap of one stage counts, in words.
+_CAPPED = {
+    "stage_files": "files",
+    "stage_packages": "packages",
+}
+
+
+def over_cap_lines(one: dict, caps: dict[str, int]) -> list[str]:
+    """The warnings for a stage over the project's caps, `one` as `{"stage", "over",
+    "missing"}` (`freezing.over_cap`) and `caps` each cap's value: a line for the caps
+    it is over, and a line for the caps it declares no count for."""
+    lines = []
+    over = one.get("over") or {}
+    if over:
+        said = " and ".join(f"{count} {_CAPPED[cap]}" for cap, count in over.items())
+        if len(over) == 1:
+            [cap] = over
+            capped = f"{caps[cap]} ({cap})"
+        else:
+            capped = " and ".join(f"{caps[cap]} {_CAPPED[cap]} ({cap})" for cap in over)
+        lines.append(f"warning: stage {one['stage']} declares {said}; the project caps "
+                     f"a stage at {capped}")
+    missing = one.get("missing") or ()
+    if missing:
+        keys = " or ".join(_CAPPED[cap] for cap in missing)
+        capped = " and ".join(f"{caps[cap]} {_CAPPED[cap]} ({cap})" for cap in missing)
+        lines.append(f"warning: stage {one['stage']} declares no {keys}, and the "
+                     f"project caps a stage at {capped}: give its [[stage]] the "
+                     "design's count")
+    return lines
 
 
 def _sized(event: dict) -> Sized | None:
@@ -412,6 +448,25 @@ def _same(state: states.State, stage_id: str, block: BriefBlock) -> Sized | None
     return found
 
 
-__all__ = ["WHAT", "SIZED", "PASSED", "VERIFIES", "LIMIT", "SCHEMA", "BriefBlock",
-           "ONE_SLICE", "Sized", "Sizing", "read", "piece_of", "oversized_line",
-           "of_build", "slices_of", "verifications_of", "unsized", "mark_line", "size"]
+__all__ = [
+    "BriefBlock",
+    "LIMIT",
+    "ONE_SLICE",
+    "PASSED",
+    "SCHEMA",
+    "SIZED",
+    "Sized",
+    "Sizing",
+    "VERIFIES",
+    "WHAT",
+    "mark_line",
+    "of_build",
+    "over_cap_lines",
+    "oversized_line",
+    "piece_of",
+    "read",
+    "size",
+    "slices_of",
+    "unsized",
+    "verifications_of",
+]
