@@ -1716,9 +1716,10 @@ it ran in. No count of waiting jobs decides anything.
 A base is built only in a lane no job needs. The queue keeps one ask per entry, work and
 repository: the first asking job and its notify name, and the latest cause (`first`,
 `expiry`, `generation`, `retry`). After every other job has been tried, the tick's
-base-only pass makes one base job for an ask when its entry has a free lane, no build of
-that base is waiting or running, the generation is not latched, the failure wait is over
-and the budget has room; otherwise the ask waits for a later tick. The base job is an
+base-only pass makes one base job for an ask when its entry has a free lane, no base job
+of that entry (for any of its tables) is waiting, launching or running, no build of that
+base is waiting or running, the generation is not latched, the failure wait is over and
+the budget has room; otherwise the ask waits for a later tick. The base job is an
 ordinary queue job: `work` the table's, folder `repo`, the base brief, actor `queue`, its
 notices to the asking job's notify name, and no preset, model, effort, folders, budget,
 declaration or bound of its own, so it resolves as a job of that work with no settings of

@@ -636,18 +636,22 @@ class _Tick:
 
     def _base_pass(self, bases: Any, running: dict[str, int],
                    held_places: dict[str, str]) -> None:
-        """After every other job: make the base jobs asked for whose entry has a free
-        lane, reserving that lane as each job is made, but none whose base this tick
-        displaced; then walk each waiting base job on its own entry, starting it where a
-        lane, room and its place are free."""
-        reserved: dict[str, int] = {}
+        """After every other job: make a base job asked for only on an entry with a free
+        lane and no base job of its own already waiting, launching or running, whether
+        made this tick or earlier, and none whose base this tick displaced; then walk
+        each waiting base job on its own entry, starting it where a lane, room and its
+        place are free."""
+        has_base = {(job.settings.get("base") or {}).get("entry") or job.entry
+                    for job in queue_store.jobs(self.conn, ("waiting", "launching",
+                                                            "running"))
+                    if job.settings.get("base")}
 
         def may(now: Any) -> bool:
             name = now.item.name
-            if now.key in self.displaced \
-                    or running.get(name, 0) + reserved.get(name, 0) >= now.item.max_running:
+            if now.key in self.displaced or name in has_base \
+                    or running.get(name, 0) >= now.item.max_running:
                 return False
-            reserved[name] = reserved.get(name, 0) + 1
+            has_base.add(name)
             return True
 
         for made, build in bases.make_demanded(may):

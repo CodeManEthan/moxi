@@ -793,6 +793,57 @@ def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
     assert {build.work, waiting.work} == {"check", "build"}
 
 
+class NoRoom(Room):
+    def room(self, harness, rule):
+        return {"has_room": False, "wrap": False, "reason": "at-mark", "why": "at mark"}
+
+
+def ask(world: World, work: str, job: queue_store.Job, at: datetime) -> None:
+    conn = store.connect()
+    try:
+        queue_store.demand(conn, ("c1", work, forkbase.common_dir(str(world.repo))),
+                           "first", job=job, at=store.stamp(at))
+    finally:
+        conn.close()
+
+
+def test_a_base_left_waiting_keeps_a_later_ask_from_a_second_build(world):
+    world.write(max_running=2,
+                table=world.table(work="check") + world.table(work="build"),
+                extra='\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n')
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    # No room: the check base is made on the free lane and waits.
+    tick.tick(room_api=NoRoom(), teller=None, launch=None, at=T0 + timedelta(seconds=30))
+    [first] = builds()
+    assert first.work == "check" and find(first.job_id).state == "waiting"
+    ask(world, "build", occupant, T0 + timedelta(seconds=40))
+
+    run(T0 + timedelta(seconds=60))
+
+    assert [b.id for b in builds()] == [first.id]
+    assert find(first.job_id).state == "running"
+    assert [d.work for d in asked()] == ["build"]
+    finish(find(first.job_id))
+    run(T0 + timedelta(seconds=90))
+    assert [b.work for b in builds()] == ["check", "build"]
+    assert find(builds()[-1].job_id).state == "running" and asked() == []
+
+
+def test_a_running_base_keeps_a_second_tables_ask_beside_free_lanes(world):
+    base = running_base(world, max_running=3)
+    world.write(max_running=3,
+                table=world.table(work="check") + world.table(work="build"))
+    ask(world, "build", find("asker"), T0 + timedelta(seconds=40))
+
+    run(T0 + timedelta(seconds=60))
+
+    assert [b.work for b in builds()] == ["check"]
+    assert find(base.job_id).state == "running"
+    assert [d.work for d in asked()] == ["build"]
+
+
 def test_with_one_lane_a_running_base_is_displaced_and_the_job_starts_that_tick(world):
     base = running_base(world)
     world.add("j", notify="lead-j")

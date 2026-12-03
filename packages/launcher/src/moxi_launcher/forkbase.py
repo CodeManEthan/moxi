@@ -32,10 +32,11 @@ base, or it expired, is out of date, failed or was displaced, and J asks for one
 
 **Building one** (`Bases.make_demanded`). The tick builds bases only after every ordinary
 job was tried: one base job per key asked for, when no build of the key is waiting or
-running and the latch, the failure wait and the budget allow; it walks only its entry and
-waits behind ordinary work. A base holds its lane and place only until an ordinary job
-needs them: the tick's displacement pass ends it (`displaced`) and asks for it again. No
-count of waiting jobs decides.
+running, no base job of its entry is waiting, launching or running, and the latch, the
+failure wait and the budget allow; it walks only its entry and waits behind ordinary
+work. A base holds its lane and place only until an ordinary job needs them: the tick's
+displacement pass ends it (`displaced`) and asks for it again. No count of waiting jobs
+decides.
 
 **Eligibility** (`Bases.eligible`): the build is `ready` and its session still resolves;
 the ref still names its commit; the inputs' digest and the resolved rows' digest are
@@ -461,10 +462,10 @@ class Bases:
     def make_demanded(self, may: Callable[[Table], bool] = lambda now: True
                       ) -> list[tuple[queue_store.Job, queue_store.Base]]:
         """Make one base job for each key a job asked a base for, oldest ask first, when
-        `may` allows it now (the tick: its entry has a free lane), no build of the key is
-        waiting or running, and the latch, the failure wait and the budget allow it. An
-        ask whose table is gone, or whose base is ready, is dropped; one that may not
-        build yet is kept."""
+        `may` allows it now (the tick: its entry has a free lane and no other base job),
+        no build of the key is waiting or running, and the latch, the failure wait and
+        the budget allow it. An ask whose table is gone, or whose base is ready, is
+        dropped; one that may not build yet is kept."""
         if self.unavailable():
             return []
         out = []
