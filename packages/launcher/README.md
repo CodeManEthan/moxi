@@ -166,8 +166,14 @@ writes the run's end to the launch log as an `ended` event (the exit status, or 
 signal on Linux and macOS, and the time). Ending the run (`moxi launcher queue remove
 --end`, or a child's end) ends the harness's tree with the core's tree ender
 (`moxi.proc.end_tree`), not the waiter, which then writes the end. `--max-budget-usd N` is
-Claude's own dollar stop, offered in its headless mode only. With a comms identity it
-runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
+Claude's own dollar stop, offered in its headless mode only. A headless Codex launch runs
+under turns' Codex host, with no window, wherever the host can start (turns' `codex`
+extra installed), so turns reaches it and a steer can go into its turn: the host takes no
+prompt, so the launch's deliverer sends the brief as its first turn, waits for that turn
+to end, records how it ended, and ends the host. Where the host can't start it is
+`codex exec`, and the launch says so in a warning line; `presets check` warns of a
+rotation entry whose `limit.wrap_marks` can't reach its runs (`wrap-unreachable`). With a
+comms identity it runs comms' wrapper instead (below). `--target slot` starts the session in a tmux slot, and needs
 the slots module (Linux and WSL2; macOS untested). `--slot` names the slot; a launch with
 any other target that names one is refused, exit 2. A named slot whose tmux session is
 gone (`missing`) is made again first; one held by another holder, a park's reservation
@@ -1548,7 +1554,8 @@ settings, each a flag of `queue add`:
 | `--notify NAME` | `queue.notify_default` | who is told of the job's end and a cut-off; where comms is installed one is required (`no-notify`) |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
-| `--keep-open` | off | a slot run stays open after its first turn; refused for now (`not-yet`) |
+| `--run-limit-s N`, `--run-limit-calls N` | the preset's | turns' run limit for each of the run's turns: past either, turns refuses the turn's further tool calls (0 is no limit); a harness turns can't hold to one is refused (`not-yet`) |
+| `--keep-open` | off | a slot run stays open after its first turn, where without it its waiter exits the session once that turn has ended |
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
@@ -1621,11 +1628,23 @@ old and new launcher code can run side by side and lose, ignore or copy a rank, 
 cannot lose or duplicate a run. Running `queue first` or `--clear` writes the intended
 order again.
 
-The run limit (`--run-limit-s`, `--run-limit-calls`) and `--keep-open`
-are refused for now (`not-yet`). A refusal writes nothing. A queued slot run stays open
-until someone ends it (the person or the agent in it, `moxi launcher exit-session`, or
-`queue remove --end`) or its wall-clock bound does; while it runs, its job holds its folder
-and a job `--after` it waits.
+A run's wall-clock bound is always above its run limit, so turns refuses a turn's tool
+calls before the waiter ends the run. Each side is the job's own where it sets it
+(`--wall-clock-s`; `--run-limit-s`, or its `--preset`'s `run_limit_s`), else the entry's
+(`wall_clock_s`; its preset's `run_limit_s`). A job that sets a side and fails the pair on
+an entry in rotation it may run on is refused at add, naming the entry
+(`wall-clock-under-run-limit`). An entry whose own pair fails is only warned of, by
+`presets check` and each tick: a job that sets no side of its own is passed over on it
+(`row-refused <entry>: run_limit_s`), and one with its own larger `--wall-clock-s` runs
+there.
+
+A queued slot run is exited by its waiter, with `moxi launcher exit-session`, once its
+first turn has ended and the session reads quiet; a held exit is tried again every 30
+seconds. With `--keep-open` it stays open until someone ends it (the person or the agent
+in it, `moxi launcher exit-session`, or `queue remove --end`), and so does a slot run
+turns can't reach. Its wall-clock bound ends it either way, and a kept-open run that wrote
+`state: done` settles `done` there. While it runs, its job holds its folder and a job
+`--after` it waits.
 
 Every queued run gets its own hand-off destination under the launcher's state directory,
 `queue/<job>/<run>.md`, and reads only what that run wrote there: the tick clears the
@@ -1720,9 +1739,10 @@ job gains or loses moves the base with it; once that job is not walked (started,
 ended) the base walks at its own place. It walks only its own entry and passes room, lane
 backoff, `max_running` and the folder gate (a job in `repo` itself makes it wait
 `folder-busy`; point `repo` at a worktree of its own to avoid that). It tells the jobs
-holding for it. It never continues: a run that would continue fails `base-not-done`. Its
-build is ready when it ends `done` and the base is eligible; any other end fails the
-build, and the jobs held for it start fresh.
+holding for it. Wrap marks and a switch-off never ask it to wrap up; it finishes its
+short run without a wrap steer. It never continues: a run that would continue fails
+`base-not-done`. Its build is ready when it ends `done` and the base is eligible; any
+other end fails the build, and the jobs held for it start fresh.
 
 A base is eligible while its session resolves, it ended less than `max_age_s` ago, the
 ref still names the commit it read, its brief and inputs are unchanged (SHA-256 over the
@@ -1806,9 +1826,19 @@ without waiting, so a slow tick never runs twice, then:
    `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
    by a fork base's build is not told a stall.
 
-Turning the switch off launches nothing more; a run already going runs to its end.
-`queue.on_switch_off` (`wrap` or `finish`) is kept for the wrap-up a later version asks
-of running jobs; today both let them finish.
+**Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
+when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks
+after it picks), and when the switch is turned off with `queue.on_switch_off = "wrap"`
+(the default; each run's waiter reads the switch every 30 seconds). The ask is one steer
+through turns into the turn now running: stop at a consistent point, commit what is done,
+write the hand-off to the run's file, and end the turn. Nothing is interrupted or ended.
+A run turns can't reach
+(a plain harness, a headless Codex run where turns' Codex host can't start) gets no steer
+and runs to its end or its wall-clock bound. Each ask is a `wrap` event on the job, with
+why and what came of it. A run asked that writes `state: left` continues with its
+hand-off and never counts toward `hand-off-loop`. With `finish` the switch-off asks
+nothing and running jobs run to their end. Either way the switch-off launches nothing
+more, and a wrapped-up job continues once the switch is on again.
 
 A queued run's waiter settles its own job when the run ends (a slot run gets a waiter of
 its own too), under the lock. The outcomes, first match wins: off its branch, or its

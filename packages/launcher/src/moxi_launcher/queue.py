@@ -10,12 +10,13 @@ every setting before it writes anything:
 - the brief: given and not empty (`no-brief`);
 - the harnesses: an ordered list of names the catalog has, none twice, or `any` alone;
   never one only a person may start (`person-only`);
-- each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`) by the catalog's own
-  check of that row, on every harness the job may run on: each of its list, or for `any`
-  each harness with an entry in rotation that takes the job's work (none checked when no
-  entry does). A row one of them lacks or refuses is refused naming that harness, even
-  when another offers it. `--model` and `--preset` take a one-harness list
-  (`needs-one-harness`);
+- each typed row (`model`, `effort`, `add_dir`, `max_budget_usd`, `run_limit_s`,
+  `run_limit_calls`) by the catalog's own check of that row, on every harness the job may
+  run on: each of its list, or for `any` each harness with an entry in rotation that
+  takes the job's work (none checked when no entry does). A row one of them lacks or
+  refuses is refused naming that harness, even when another offers it; a run limit on a
+  harness turns can't hold to one is refused `not-yet`. `--model` and `--preset` take a
+  one-harness list (`needs-one-harness`);
 - the target: `headless` or `slot`; `terminal` is refused (`no-terminal`), since a tick
   has no terminal;
 - the preset: one that exists and launches the job's harness; one whose posture rows
@@ -27,9 +28,13 @@ every setting before it writes anything:
 - the declaration: one the launcher's declaration check takes;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
-  entry's `wall_clock_s`. A run limit the bound would cut short is refused
-  (`wall-clock-under-run-limit`): a `--wall-clock-s` at or under `--run-limit-s`, or, with
-  no `--wall-clock-s`, an entry the job may run on whose `wall_clock_s` is;
+  entry's `wall_clock_s`. A job that sets a side of the pair (its `--wall-clock-s`, its
+  `--run-limit-s`, or a `--preset` that sets `run_limit_s`) is refused when, on an entry
+  in rotation it may run on, its bound is at or under its run limit
+  (`wall-clock-under-run-limit`, naming the entry), each side its own where it sets it and
+  the entry's (`wall_clock_s`, its preset's `run_limit_s`) where it does not. A job that
+  sets neither side is not refused for an entry's own pair: the pick passes that entry
+  over for it;
 - the id: letters, digits, '.', '_' and '-', and safe as a folder name on every system:
   not all dots, not ending in a dot, not (before its first dot, in any case) a name
   Windows keeps for a device (`bad-value`); not held by a job not yet ended, in any case
@@ -38,8 +43,8 @@ every setting before it writes anything:
   in a git repository (`pre-merge-needs-git`); a job with no `--cwd` runs where its preset
   resolves to, known only at the pick, where a folder outside git fails it
   `pre-merge-failed`;
-- the run limit and `--keep-open` are not built yet (`not-yet`). A slot run stays open
-  until someone ends it or its wall-clock bound does.
+- `--keep-open`: a slot run is left open after its first turn, where without it its
+  waiter exits the session once that turn has ended (a headless run ends by itself).
 
 `--no-reuse` stores `reuse = false` in the job's settings: a queue setting like `after`,
 not a launch row, so the job resolves the same rows as without it. Its runs launch fresh:
@@ -85,12 +90,13 @@ from typing import Any
 from moxi import exit as codes
 from moxi import proc
 
-from . import catalog, queue_store, rotation, store
+from . import catalog, queue_store, rotation, run_limit, store
 
 #: What one unfinished job holds: its folder's git repository, or only its folder.
 ONE_PER = ("repo", "folder")
 #: The typed rows a job may set, as the launch's rows.
-TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd")
+TYPED_ROWS = ("model", "effort", "add_dir", "max_budget_usd", "run_limit_s",
+              "run_limit_calls")
 #: Agent-only settings refused when explicitly given to a command job, by field and flag.
 COMMAND_TAKES_NO = {
     "brief_file": "--brief-file", "harness": "--harness", "model": "--model",
@@ -99,9 +105,6 @@ COMMAND_TAKES_NO = {
     "run_limit_calls": "--run-limit-calls", "max_budget_usd": "--max-budget-usd",
     "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
 }
-#: The settings not built yet, by their flag.
-NOT_YET = {"run_limit_s": "--run-limit-s",
-           "run_limit_calls": "--run-limit-calls", "keep_open": "--keep-open"}
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
 #: (`base` to the fork-base build a base job ran for).
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from", "base")
@@ -184,11 +187,6 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if command:
             return _add_command(conn, asked, base, here, env=env, comms=comms,
                                 notify_default=notify_default)
-        for name, flag in NOT_YET.items():
-            value = getattr(asked, name)
-            if value not in (None, (), [], False):
-                raise QueueRefused("not-yet", f"{flag} is not built yet",
-                                   f"queue the job without {flag}")
         brief = _brief(asked.brief_file, here, base)
         settings = {k: v for k, v in (base.settings if base else {}).items()
                     if k not in NOT_COPIED}
@@ -219,7 +217,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         settings["target"] = _target(target)
         if asked.wall_clock_s is not None:
             settings["wall_clock_s"] = _wall_clock(asked.wall_clock_s)
-        _bound_over_run_limit(settings, harnesses, work, env)
+        if asked.keep_open:
+            settings["keep_open"] = True
         one_per = asked.one_per or settings.get("one_per") or ONE_PER[0]
         if one_per not in ONE_PER:
             raise QueueRefused("bad-value", f"--one-per is {one_per!r}",
@@ -243,6 +242,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         if preset is not None:
             _preset_ok(preset, harnesses[0], env)
             settings["preset"] = preset
+        _bound_over_run_limit(settings, harnesses, work, env)
         notify = asked.notify or (base.notify if base else None) or notify_default
         if notify is None:
             notify = _notify_default()
@@ -419,27 +419,43 @@ def _wall_clock(value: object) -> int:
 
 def _bound_over_run_limit(settings: Mapping[str, Any], harnesses: Sequence[str] | None,
                           work: str, env: Mapping[str, str] | None) -> None:
-    """Refuse a run limit the run's wall-clock bound would cut short: the job's own
-    bound at or under its `run_limit_s`, or, with none of its own, an entry in rotation it
-    may run on whose `wall_clock_s` is."""
-    limit = settings.get("run_limit_s")
-    if limit is None:
+    """Refuse a job whose wall-clock bound would cut its run limit short on an entry in
+    rotation it may run on, when it sets a side of that pair itself: its own
+    `wall_clock_s`, its own `run_limit_s`, or a `preset` that sets `run_limit_s`. Each
+    side is the job's own where it sets it, else the entry's. With no entry to check, a
+    job that sets both sides itself is checked on them alone."""
+    from . import presets
+
+    try:
+        found = presets.read(env=env)
+    except Exception:  # noqa: BLE001 -- a presets file add can't read: no preset limit
+        found = None
+    preset = settings.get("preset")
+    own_limit = settings.get("run_limit_s")
+    sets_side = (settings.get("wall_clock_s") is not None or own_limit is not None
+                 or (isinstance(preset, str)
+                     and rotation.preset_run_limit(found, preset) is not None))
+    if not sets_side:
         return
-    own = settings.get("wall_clock_s")
-    if own is not None:
-        if own <= limit:
-            raise QueueRefused("wall-clock-under-run-limit", f"--wall-clock-s {own} would "
-                               f"end each run before its --run-limit-s {limit}",
-                               "give a --wall-clock-s above the run limit",
-                               row="wall_clock_s", exit_code=codes.USAGE)
-        return
+    checked = False
     for item in _rotation_entries(work, env):
-        if (harnesses is None or item.harness in harnesses) and item.wall_clock_s <= limit:
-            raise QueueRefused("wall-clock-under-run-limit", f"rotation entry {item.name}'s "
-                               f"wall_clock_s {item.wall_clock_s} would end each run before "
-                               f"its --run-limit-s {limit}",
-                               "give a --wall-clock-s above the run limit",
-                               row="wall_clock_s", exit_code=codes.USAGE)
+        if harnesses is not None and item.harness not in harnesses:
+            continue
+        checked = True
+        bound, limit = rotation.run_pair(settings, item, found)
+        if not rotation.pair_holds(bound, limit):
+            raise QueueRefused("wall-clock-under-run-limit", f"on rotation entry "
+                               f"{item.name}, a run's wall-clock bound of {bound} s would "
+                               f"end it before its run limit of {limit} s",
+                               "give a --wall-clock-s above the run limit, or a lower "
+                               "--run-limit-s", row="wall_clock_s", exit_code=codes.USAGE)
+    own = settings.get("wall_clock_s")
+    if not checked and own is not None and own_limit is not None \
+            and not rotation.pair_holds(int(own), rotation.run_limit_value(own_limit)):
+        raise QueueRefused("wall-clock-under-run-limit", f"--wall-clock-s {own} would "
+                           f"end each run before its --run-limit-s {own_limit}",
+                           "give a --wall-clock-s above the run limit",
+                           row="wall_clock_s", exit_code=codes.USAGE)
 
 
 def _rotation_entries(work: str, env: Mapping[str, str] | None) -> list[rotation.Entry]:
@@ -478,6 +494,8 @@ def check_row(harnesses: Sequence[str], name: str, value: object) -> object:
                                "entry's preset", row=name, exit_code=codes.USAGE)
         try:
             checked = row.check(value)
+            if name in run_limit.LIMITS:
+                run_limit.refuse(one, {name: checked})
         except catalog.Refused as exc:
             raise QueueRefused(exc.code, f"{one}'s {name}: {exc.problem}", exc.hint,
                                row=name, exit_code=exc.exit_code) from None
@@ -981,7 +999,7 @@ def end_tree(row: store.LaunchRow) -> str:
     return "ended" if not proc.alive(root) else "failed: it still runs"
 
 
-__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
+__all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
            "add", "bound_words", "check_row", "command_line", "end_run", "end_tree", "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
