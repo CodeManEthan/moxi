@@ -175,7 +175,7 @@ def test_a_part_runs_in_the_worktree_and_its_result_is_recorded(build, kit, repo
     output = Path(places.expand_home(event["output"]))
     assert output == made.scratch / "precheck-1.log"
     assert "the part's own line" in output.read_text()
-    assert done.recorded == event and done.owed == ("stamps",)
+    assert done.recorded == event and done.owed == 1
     assert done.lines == ("moxi-dev precheck: the part's own line",)
 
 
@@ -265,14 +265,47 @@ def test_with_nothing_owed_nothing_is_recorded_and_the_check_is_named(build, kit
             "place") in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("owed, count", [(["lint", "x", "y"], 3), (3, 3), (0, 0)])
+def test_owed_is_read_as_a_count_or_a_list(build, kit, capsys, owed, count):
+    kit.plan(part="stamps", entry={"kind": "stamps", "ok": True}, owed=owed)
+
+    assert main(["precheck", ROUND, "B1"]) == 0
+
+    assert f"stamps pass, recorded | owed {count} | next: " in capsys.readouterr().out
+
+
 def test_a_part_that_could_not_run_records_nothing_and_exits_2(build, kit, capsys):
-    path, _tree, _made = build
-    kit.plan(part=None, entry=None, code=2)
+    path, _tree, made = build
+    kit.plan(part=None, entry=None, code=2,
+             do=["print('an earlier line', file=sys.stderr)",
+                 "print('changes not committed: work.txt', file=sys.stderr)"])
 
     assert main(["precheck", ROUND, "B1"]) == 2
 
     assert of(path) == []
-    assert "could not run (exit 2), so nothing is recorded" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert ("could not run (exit 2): changes not committed: work.txt, so nothing is "
+            "recorded") in said
+    assert "an earlier line" not in said
+    assert f"output: {made.scratch / 'precheck-1.log'}" in said
+
+
+@pytest.mark.parametrize("byte", [b"\xff", b"\x97"], ids=["not-utf-8", "code-page-dash"])
+def test_output_that_is_not_utf_8_is_read_with_the_byte_replaced(build, kit, capsys,
+                                                                  byte):
+    path, _tree, made = build
+    tail = b"FAILED test_x.py::test_y - a " + byte + b" b\n"
+    kit.plan(part="tests:rounds:1/1", entry={"kind": "tests", "ok": False}, code=1,
+             do=[f"sys.stdout.buffer.write({tail!r}); sys.stdout.flush()",
+                 f"sys.stderr.buffer.write({tail!r}); sys.stderr.flush()"])
+
+    assert main(["precheck", ROUND, "B1"]) == 1
+
+    [event] = of(path)
+    assert event["exit_code"] == 1
+    assert "FAILED test_x.py::test_y - a \ufffd b" in capsys.readouterr().out
+    assert (made.scratch / "precheck-1.log").read_text(encoding="utf-8").count(
+        "a \ufffd b") == 2
 
 
 def test_with_no_round_the_verb_finds_the_build_from_its_worktree(build, kit, monkeypatch):

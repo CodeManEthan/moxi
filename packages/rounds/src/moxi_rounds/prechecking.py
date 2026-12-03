@@ -30,10 +30,10 @@ read and to append:
    else `checking.DEFAULT_TIMEOUT_S`. No place of the machine's check lock is taken.
 3. The command prints one JSON object as its last line of stdout: `part` (the part's
    id, or null when nothing was owed), `run` (the run id the result was made under),
-   `entry` (the part's result, of which rounds reads nothing), `owed` (the parts still
-   owed) and `detached`. It exits 0 when the part passed or nothing was owed, 1 when the
-   part failed or was cut, 2 when it couldn't run, and 3 when the part runs on
-   detached (under `wait`, when it still runs).
+   `entry` (the part's result, of which rounds reads nothing), `owed` (how many parts
+   are still owed, or their list) and `detached`. It exits 0 when the part passed or
+   nothing was owed, 1 when the part failed or was cut, 2 when it couldn't run, and 3
+   when the part runs on detached (under `wait`, when it still runs).
 4. Under the lock again: the tip must still be `T` and the worktree still clean, else
    nothing is recorded. A part's result, on exit 0 or 1, is appended as `precheck.ran`
    only when its `run` is this call's id; on exit 3 a part started detached with this
@@ -226,20 +226,22 @@ def _of_build(state: states.State, build: builds.Build, kind: str) -> list[dict]
 @dataclass(frozen=True)
 class Ran:
     """What `precheck` did: the round's `name`, the `stage`, the tip (`commit`), the
-    command's `exit_code`, the `part` it named (None when nothing was owed), the parts
-    still `owed`, whether the part runs on `detached`, the command's own `lines` (its
-    stdout but the object), the `output` file, and the event `recorded`, None when
-    nothing was; `already` when the result read is one recorded before."""
+    command's `exit_code`, the `part` it named (None when nothing was owed), how many
+    parts are still `owed`, whether the part runs on `detached`, the command's own
+    `lines` (its stdout but the object), the last line of its stderr (`said`), the
+    `output` file, and the event `recorded`, None when nothing was; `already` when the
+    result read is one recorded before."""
 
     name: str
     stage: str
     commit: str
     exit_code: int
     part: str | None
-    owed: tuple
+    owed: int
     detached: bool
     lines: tuple[str, ...]
     output: Path
+    said: str = ""
     recorded: dict | None = None
     already: bool = False
     failed: tuple = ()
@@ -448,7 +450,8 @@ def _run(found: _Look, asked: str) -> _Result:
     started_at = time.monotonic()
     try:
         done = proc.run(argv, timeout_s=found.timeout_s, env=env, cwd=found.worktree,
-                        stdin_data=stdin_of(handing), first_signal="SIGINT",
+                        stdin_data=stdin_of(handing).encode("utf-8"),
+                        first_signal="SIGINT",
                         grace_s=checking.GRACE_S)
     except subprocess.TimeoutExpired as exc:
         _write_output(output, exc.output, exc.stderr)
@@ -461,7 +464,7 @@ def _run(found: _Look, asked: str) -> _Result:
     duration_s = round(time.monotonic() - started_at, 3)
     _write_output(output, done.stdout, done.stderr)
     return _Result(argv=argv, exit_code=done.returncode, duration_s=duration_s,
-                   output=output, stdout=done.stdout or "", stderr=done.stderr or "",
+                   output=output, stdout=_text(done.stdout), stderr=_text(done.stderr),
                    run=run, settings=read)
 
 
@@ -478,13 +481,27 @@ def _output_file(scratch: Path) -> Path:
     return scratch / OUTPUT.format(n=max(taken, default=0) + 1)
 
 
-def _write_output(output: Path, stdout, stderr) -> None:
-    def text(said) -> str:
-        if isinstance(said, bytes):
-            return said.decode("utf-8", "replace")
-        return said or ""
+def _text(said: bytes | str | None) -> str:
+    """What a command wrote, as text: bytes are read as UTF-8, a byte that isn't (a
+    Windows code page's dash) becoming U+FFFD."""
+    if isinstance(said, bytes):
+        return said.decode("utf-8", "replace")
+    return said or ""
 
-    out, err = text(stdout), text(stderr)
+
+def _owed(found: Mapping | None) -> int:
+    """How many parts the command's object says are still owed: its `owed`, a count or
+    the list of them; 0 when it says neither."""
+    owed = (found or {}).get("owed")
+    if isinstance(owed, list):
+        return len(owed)
+    if isinstance(owed, int) and not isinstance(owed, bool) and owed >= 0:
+        return owed
+    return 0
+
+
+def _write_output(output: Path, stdout, stderr) -> None:
+    out, err = _text(stdout), _text(stderr)
     files.atomic_write(output, out + ("" if not err or out.endswith("\n") or not out
                                       else "\n") + err)
 
@@ -508,10 +525,9 @@ def _event(view, before: _Look, result: _Result, *, name: str, stage: str, asked
     def ran(**more) -> Ran:
         made = Ran(name=name, stage=stage, commit=before.tip, exit_code=code,
                    part=found.get("part") if found else None,
-                   owed=tuple(found.get("owed") or ()) if found and isinstance(
-                       found.get("owed"), list) else (),
+                   owed=_owed(found),
                    detached=bool(found and found.get("detached")), lines=tuple(lines),
-                   output=result.output,
+                   said=last_line(result.stderr), output=result.output,
                    entry=found.get("entry") if found and isinstance(
                        found.get("entry"), dict) else {}, **more)
         outcome.append(made)

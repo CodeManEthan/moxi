@@ -1697,9 +1697,12 @@ result of each part recorded for the build at the tip under the same merge-base 
 fingerprint, with `commit` and `base` set. The command's output goes to
 `precheck-<n>.log` in the build's scratch folder, under the check's `timeout_s`. Its last
 line of stdout is one JSON object: `part` (null when nothing is owed), `run` (the run id
-its result was made under), `entry` (the part's result), `owed` and `detached`. It exits
-0 when the part passed or nothing is owed, 1 when the part failed, 2 when it couldn't
-run, and 3 when the part runs on detached past the call; a part that runs on detached
+its result was made under), `entry` (the part's result), `owed` (how many parts are
+still owed, or their list) and `detached`. It exits 0 when the part passed or nothing is
+owed, 1 when the part failed, 2 when it couldn't run, with its last line of stderr saying
+why, which rounds prints, and 3 when the part runs on detached past the call. rounds reads
+its output as UTF-8, a byte that isn't (a Windows code page's dash) read as U+FFFD; a
+part that runs on detached
 keeps none of the command's stdout or stderr open, since rounds reads both to their end.
 rounds appends `precheck.ran`
 with the stage, the build, the tip, its merge-base, the part, the run id, the argv, exit

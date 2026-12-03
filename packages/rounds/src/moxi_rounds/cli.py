@@ -1681,7 +1681,9 @@ def _precheck_words(done) -> str:
     at = f"{done.stage} of {done.name} at {done.commit[:12]}"
     wait = f"{done.again} --wait"
     if done.exit_code == prechecking.NOT_RUN:
-        return f"{at}: the pre-check part could not run (exit 2), so nothing is recorded"
+        why = f": {done.said}" if done.said else ""
+        return (f"{at}: the pre-check part could not run (exit 2){why}, so nothing is "
+                "recorded")
     if done.part is None:
         return (f"{at}: nothing owed at {done.commit[:12]}; moxi rounds check {done.name} "
                 f"{done.stage} may take its place")
@@ -1692,7 +1694,7 @@ def _precheck_words(done) -> str:
            else "cut" if done.entry.get("cut") else "fail")
     kept = ("recorded" if done.recorded is not None
             else "recorded before" if done.already else "not recorded")
-    return (f"{at}: {done.part} {how}, {kept} | owed {len(done.owed)} | next: "
+    return (f"{at}: {done.part} {how}, {kept} | owed {done.owed} | next: "
             f"{done.again}")
 
 
