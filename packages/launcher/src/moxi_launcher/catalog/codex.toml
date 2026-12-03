@@ -157,6 +157,19 @@ status = ["login", "status"]
 login = "codex login"
 env = ["OPENAI_API_KEY", "CODEX_API_KEY"]
 
+# What the launcher does with a Codex launch's session: turns finds it by the pid of
+# turns' Codex host, and reads its open turn alone (its agents list holds background
+# terminals); the launcher resumes, forks and parks it, reads its prompt cache and
+# transcript, and binds a comms name through comms' Codex wrapper.
+[catalog.traits]
+agents = false
+batch_prompt = true
+cache = true
+fork = true
+identity = "wrapper"
+resume = true
+turns = "host"
+
 [catalog.modes.interactive]
 words = "codex"
 

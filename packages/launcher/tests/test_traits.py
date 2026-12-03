@@ -1,0 +1,427 @@
+"""The harness traits: `[catalog.traits]` as the parser reads it, and every launcher site
+that acts on a launch's session reading it through `catalog.traits`. Each site is probed
+with a harness of no shipped name that carries Claude's, Codex's or no traits table, so a
+site that decided by the harness's name, or by `catalog.plain`, fails here."""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import json
+import re
+import tomllib
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+
+import launcher_plain_kit as kit
+import pytest
+
+from moxi_launcher import (catalog, exits, first, fork, park, relaunch, resume, store,
+                           target, targets, waits)
+from moxi_launcher.catalog import CatalogError, Traits
+
+SRC = Path(catalog.__file__).resolve().parent
+FAKE = "fake"
+SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
+THREAD = "thr-0001"
+PLAIN_HARNESSES = tuple(h for h in catalog.HARNESSES if catalog.plain(h))
+
+
+class Asked(Exception):
+    """A probe's sign that a site went on past its trait check to the next step."""
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    """Ship `fake`, Codex's file under another name, with the traits the test sets:
+    `fake(traits)` sets them, `fake(None)` takes the table away."""
+    real_load = catalog.load
+    shipped = real_load("codex")
+    held = {"traits": Traits()}
+
+    def load(harness):
+        if harness == FAKE:
+            return dataclasses.replace(shipped, harness=FAKE, traits=held["traits"])
+        return real_load(harness)
+
+    monkeypatch.setattr(catalog, "load", load)
+    monkeypatch.setattr(catalog, "HARNESSES", (*catalog.HARNESSES, FAKE))
+    monkeypatch.setattr(store, "HARNESSES", (*store.HARNESSES, FAKE))
+    monkeypatch.setattr(first, "WINDOWS", False)
+
+    def set_traits(traits: Traits | None) -> str:
+        held["traits"] = Traits() if traits is None else traits
+        return FAKE
+
+    return set_traits
+
+
+def launch_row(harness: str, **more) -> store.LaunchRow:
+    return store.LaunchRow(**{**dict.fromkeys(store.COLUMNS), "request_id": "r1",
+                              "harness": harness, "target": "slot", "slot": "3",
+                              "session_id": SID, "values_json": json.dumps({"mode": "host"}),
+                              **more})
+
+
+def code(refused) -> str | None:
+    return None if refused is None else refused.code
+
+
+# -- the probes: one per site, each giving the site's answer for a harness ------------------
+
+
+def probe_exit(harness, monkeypatch):
+    """Exit: end the process tree at once, or ask turns for the session."""
+    monkeypatch.setattr(target, "resolve_launch",
+                        lambda conn, sid, turns=None: launch_row(harness))
+    monkeypatch.setattr(exits, "end_plain", lambda *a, **k: "tree at once")
+
+    def find(*a, **k):
+        raise Asked("turns")
+
+    monkeypatch.setattr(target, "find", find)
+    conn = store.connect()
+    try:
+        return exits.exit_session(SID, conn=conn, turns=object(), slots_api=None,
+                                  settings={})
+    except Asked as exc:
+        return str(exc)
+    finally:
+        conn.close()
+
+
+def probe_host_process(harness, monkeypatch):
+    """A host session with no exit ends by its host process."""
+    return exits.codex_host(launch_row(harness, endpoint="4242@17.5")) is not None
+
+
+def subagent_list():
+    entry = SimpleNamespace(kind=waits.SUBAGENT_KINDS[0], final=None,
+                            state=waits.LIVE_STATES[0], is_fork=False)
+    return SimpleNamespace(entries=[entry])
+
+
+def probe_works(harness, monkeypatch):
+    """A directed wait: whether the session works with its turn open, and with it closed
+    and a subagent at work."""
+    return (waits.works(SimpleNamespace(turn_open=True), harness, None),
+            waits.works(SimpleNamespace(turn_open=False), harness, subagent_list()))
+
+
+def probe_lists(harness, monkeypatch):
+    """A directed wait reads the session's agents list."""
+    return waits._lists(SimpleNamespace(turn_open=False), harness)
+
+
+def probe_wait_ready(harness, monkeypatch):
+    """The first turn's sender: how turns finds the ready session."""
+    turns = SimpleNamespace(wait_ready=lambda **kw: tuple(sorted(kw)))
+    got = first._wait_ready(turns, launch_row(harness, pid=4242), None, 1.0)
+    return "none" if isinstance(got, str) else got
+
+
+def probe_learns(harness, monkeypatch):
+    """The first turn's sender learns the session id from the ready session."""
+    learned = []
+    monkeypatch.setattr(store, "learn_session",
+                        lambda conn, rid, sid, by: learned.append(sid))
+    rid = uuid.uuid4().hex
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id=rid, by="ann", harness=harness, target="terminal",
+                     cwd="/work", values={"mode": "host"}, argv=[harness], env={},
+                     posture="go", session_id=str(uuid.uuid4()), brief="Start.")
+        store.set_state(conn, rid, "started")
+        store.set_facts(conn, rid, pid=4242)
+
+        def deliver(*a, **k):
+            raise RuntimeError("not delivered")
+
+        session = SimpleNamespace(session_id=THREAD, deliver=deliver)
+        first.send(conn, rid, turns=SimpleNamespace(wait_ready=lambda **kw: session),
+                   ready_wait_s=1, first_wait_s=1)
+        return learned == [THREAD]
+    finally:
+        conn.close()
+
+
+def probe_ready(harness, monkeypatch):
+    """The screens loop: how it asks turns whether the session is ready."""
+    turns = SimpleNamespace(wait_ready=lambda **kw: tuple(sorted(kw)))
+    launch = SimpleNamespace(composition=SimpleNamespace(harness=harness, mode="host"))
+    ask = targets._ready(turns, launch, launch_row(harness), 4242)
+    return None if ask is None else ask(1.0)
+
+
+def probe_batch_prompt(harness, monkeypatch):
+    """A first turn on the command line of a command found as a batch file."""
+    monkeypatch.setattr(targets, "find", lambda command, env: f"C:\\bin\\{command}.cmd")
+    composition = SimpleNamespace(argv=[harness], prompt="Start.", harness=harness)
+    try:
+        targets.command_of(composition, {})
+    except targets.BatchPrompt:
+        return "refused"
+    return "runs"
+
+
+def probe_resume(harness, monkeypatch):
+    return code(resume.static_refusal(launch_row(harness), SID))
+
+
+def probe_fork(harness, monkeypatch):
+    return code(fork.refusal(launch_row(harness), SID))
+
+
+def probe_park(harness, monkeypatch):
+    """Park: the slot's session is parked, or left alone."""
+    rid = uuid.uuid4().hex
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id=rid, by="ann", harness=harness, target="slot",
+                     cwd="/w", values={}, argv=[harness], env={}, posture="",
+                     session_id=str(uuid.uuid4()), slot="3")
+        slot = SimpleNamespace(state="occupied", number=3,
+                               last=SimpleNamespace(meta={"request_id": rid}))
+        api = SimpleNamespace(list_slots=lambda: SimpleNamespace(ok=True, slots=[slot]))
+        found, said = park._find(conn, api)
+        return "parked" if found else said[0].outcome
+    finally:
+        conn.close()
+
+
+def probe_relaunch(harness, monkeypatch):
+    def supported():
+        raise Asked("asks slots")
+
+    try:
+        relaunch.offered(SimpleNamespace(row=launch_row(harness)),
+                         SimpleNamespace(supported=supported))
+    except Asked as exc:
+        return str(exc)
+    except catalog.Refused as exc:
+        return exc.code
+    return "offered"
+
+
+#: Each site: the traits it reads, its probe, and today's answers for Claude, Codex and
+#: every plain harness.
+SITES = {
+    "exits.exit_session": (("turns",), probe_exit,
+                           ("turns", "turns", "tree at once")),
+    "exits.codex_host": (("turns",), probe_host_process, (False, True, False)),
+    "waits.works": (("agents", "turns"), probe_works,
+                    ((True, True), (True, False), (False, False))),
+    "waits._lists": (("agents",), probe_lists, (True, False, False)),
+    "first._wait_ready": (("turns",), probe_wait_ready,
+                          (("session_id", "timeout_s"), ("harness_pid", "timeout_s"),
+                           "none")),
+    "first.send": (("turns",), probe_learns, (False, True, False)),
+    "targets._ready": (("turns",), probe_ready,
+                       (("session_id", "timeout_s"), ("harness_pid", "timeout_s"), None)),
+    "targets.command_of": (("batch_prompt",), probe_batch_prompt,
+                           ("runs", "runs", "refused")),
+    "resume.static_refusal": (("resume",), probe_resume, (None, None, "plain-harness")),
+    "fork.refusal": (("fork",), probe_fork, (None, None, "plain-harness")),
+    "park._find": (("resume",), probe_park, ("parked", "parked", "left-alone")),
+    "relaunch.offered": (("resume",), probe_relaunch,
+                         ("asks slots", "asks slots", "plain-harness")),
+}
+
+#: The sites that decide what they do with a launch's prompt cache, or its comms name,
+#: from `catalog.plain`, by the trait whose question each answers.
+PLAIN_SITES = {
+    "agent_names.has_sequence": "identity",
+    "joiner.cache_fact": "cache",
+    "joiner.transcripts_root": "cache",
+    "joiner.work": "cache",
+    "keepwarm._ask": "cache",
+    "pagehandlers.default_harnesses": "identity",
+    "presets._settle_identity_and_mode": "identity",
+    "recycle._expiry": "cache",
+    "recycle.cache_read": "cache",
+}
+#: The composer's sites: what composes a harness's launch, which `catalog.plain` names.
+COMPOSER_SITES = ("cli._catalog", "compose.compose", "presets.mode_of",
+                  "tick.launch_request")
+
+
+def same(answer):
+    """An answer with a refusal's code for an act a trait doesn't allow read as one, so a
+    harness with its own composer and no traits answers as a plain one."""
+    return "plain-harness" if answer == "not-reached" else answer
+
+
+def answer(site, harness, monkeypatch):
+    return SITES[site][1](harness, monkeypatch)
+
+
+def traits_of(harness: str) -> Traits:
+    return catalog.load(harness).traits
+
+
+# -- the sites ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_every_site_gives_today_s_answers_for_claude_codex_and_each_plain_harness(
+        site, fake, monkeypatch):
+    claude, codex, plain = SITES[site][2]
+    assert answer(site, "claude", monkeypatch) == claude
+    assert answer(site, "codex", monkeypatch) == codex
+    for harness in PLAIN_HARNESSES:
+        assert answer(site, harness, monkeypatch) == plain, harness
+
+
+@pytest.mark.parametrize("site", SITES)
+@pytest.mark.parametrize("like", ["claude", "codex"])
+def test_a_harness_of_another_name_with_shipped_traits_gets_that_harness_s_answer(
+        site, like, fake, monkeypatch):
+    harness = fake(traits_of(like))
+    assert answer(site, harness, monkeypatch) == answer(site, like, monkeypatch)
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_a_harness_with_no_traits_table_gets_a_plain_harness_s_answer(site, fake,
+                                                                        monkeypatch):
+    harness = fake(None)
+    assert not catalog.plain(harness)
+    assert same(answer(site, harness, monkeypatch)) == SITES[site][2][2]
+
+
+def flips():
+    """Each trait set alone to each of its other values, from Claude's, Codex's and an
+    empty table."""
+    for base in ("claude", "codex", None):
+        for key, values in catalog.TRAITS.items():
+            for value in values:
+                yield base, key, value
+
+
+@pytest.mark.parametrize(("base", "key", "value"), list(flips()))
+def test_a_trait_changed_alone_changes_only_the_answers_of_the_sites_that_read_it(
+        base, key, value, fake, monkeypatch):
+    start = traits_of(base) if base else Traits()
+    fake(start)
+    before = {site: answer(site, FAKE, monkeypatch) for site in SITES}
+    fake(dataclasses.replace(start, **{key: value}))
+    for site, (reads, *_) in SITES.items():
+        if key not in reads:
+            assert answer(site, FAKE, monkeypatch) == before[site], site
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_every_trait_a_site_reads_changes_its_answer(site, fake, monkeypatch):
+    for key in SITES[site][0]:
+        answers = set()
+        for base in ("claude", "codex", None):
+            start = traits_of(base) if base else Traits()
+            for value in catalog.TRAITS[key]:
+                fake(dataclasses.replace(start, **{key: value}))
+                answers.add(same(answer(site, FAKE, monkeypatch)))
+        assert len(answers) > 1, key
+
+
+def test_every_trait_is_read_by_a_site():
+    read = {key for reads, *_ in SITES.values() for key in reads}
+    assert read | set(PLAIN_SITES.values()) == set(catalog.TRAITS)
+
+
+def plain_reads() -> set[str]:
+    """Every launcher function that calls `catalog.plain`, as `<module>.<function>`."""
+    found = set()
+    for path in sorted(SRC.rglob("*.py")):
+        if path.name == "catalog.py":
+            continue
+        module = ".".join(path.relative_to(SRC).with_suffix("").parts)
+        module = module.removesuffix(".__init__")
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for func in ast.walk(tree):
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(func):
+                if (isinstance(node, ast.Attribute) and node.attr in ("plain", "refuse_plain")
+                        and isinstance(node.value, ast.Name) and node.value.id == "catalog"):
+                    found.add(f"{module}.{func.name}")
+    return found
+
+
+def test_no_launcher_site_reads_plain_but_the_composer_s_and_the_cache_and_name_sites():
+    assert plain_reads() == set(COMPOSER_SITES) | set(PLAIN_SITES)
+
+
+def test_a_session_of_no_shipped_harness_is_read_as_one_with_every_trait_on():
+    assert catalog.traits(None) == catalog.UNSHIPPED_TRAITS == catalog.traits("opencode")
+    assert waits.works(SimpleNamespace(turn_open=False), None, subagent_list()) is True
+    assert waits._lists(SimpleNamespace(turn_open=False), None) is True
+
+
+# -- the refusal ----------------------------------------------------------------------------
+
+
+def test_an_act_a_trait_doesn_t_allow_is_refused_not_reached_worded_as_a_plain_one(fake):
+    harness = fake(None)
+    refused = catalog.not_reached(harness, "resume")
+    assert type(refused) is catalog.NotReached and refused.code == "not-reached"
+    assert refused.problem == "the launcher doesn't resume fake sessions"
+    assert refused.hint == "a fake session is fake's own: use fake itself in a terminal"
+    plain = catalog.not_reached(PLAIN_HARNESSES[0], "fork")
+    assert isinstance(plain, catalog.NotReached) and plain.code == "plain-harness"
+
+
+# -- the table ------------------------------------------------------------------------------
+
+
+def codex_with(traits_table: str) -> str:
+    """Codex's shipped file with its `[catalog.traits]` table replaced."""
+    source, text = catalog._text("codex")
+    head, _, tail = text.partition("[catalog.traits]\n")
+    rest = tail.split("\n\n", 1)[1]
+    return head + traits_table + "\n" + rest
+
+
+def parse_codex(traits_table: str) -> catalog.Catalog:
+    return catalog.parse_text(codex_with(traits_table), harness="codex", source="codex.toml")
+
+
+def test_claude_and_codex_declare_every_trait():
+    for harness in ("claude", "codex"):
+        _, text = catalog._text(harness)
+        table = tomllib.loads(text)["catalog"]["traits"]
+        assert set(table) == set(catalog.TRAITS), harness
+
+
+def test_an_absent_table_or_key_takes_each_trait_s_first_value():
+    assert parse_codex("").traits == Traits()
+    assert parse_codex('[catalog.traits]\nresume = true\n').traits == Traits(resume=True)
+    assert Traits() == Traits(**{key: values[0] for key, values in catalog.TRAITS.items()})
+
+
+@pytest.mark.parametrize("key", catalog.TRAITS)
+def test_every_value_of_every_trait_parses(key):
+    for value in catalog.TRAITS[key]:
+        table = f"[catalog.traits]\n{key} = {catalog.toml_literal(value)}\n"
+        assert getattr(parse_codex(table).traits, key) == value
+
+
+@pytest.mark.parametrize(("table", "said"), [
+    ("[catalog.traits]\nsessions = true\n", "unknown key(s) sessions"),
+    ('[catalog.traits]\nturns = "pid"\n', "turns is 'pid'"),
+    ('[catalog.traits]\nresume = "yes"\n', "resume is 'yes'"),
+    ("[catalog.traits]\nagents = 1\n", "agents is 1"),
+    ("[catalog.traits]\nidentity = false\n", "identity is False"),
+])
+def test_a_bad_traits_table_is_refused(table, said):
+    with pytest.raises(CatalogError, match=re.escape(said)):
+        parse_codex(table)
+
+
+def test_traits_that_are_not_a_table_are_refused():
+    text = codex_with("").replace('harness = "codex"\n', 'harness = "codex"\ntraits = 1\n')
+    with pytest.raises(CatalogError, match=r"\[catalog.traits\] is not a table"):
+        catalog.parse_text(text, harness="codex", source="codex.toml")
+
+
+def test_a_plain_harness_s_file_takes_no_traits_table():
+    with pytest.raises(CatalogError, match="not taken with composer"):
+        kit.parse(meta="\n[catalog.traits]\nresume = true\n")

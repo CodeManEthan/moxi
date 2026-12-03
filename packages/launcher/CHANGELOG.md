@@ -2,6 +2,18 @@
 
 ## 0.1.5 (unreleased)
 
+- A harness's catalog says in `[catalog.traits]` what the launcher does with its launched
+  session: whether turns reads it and how it is found (`turns`), whether a directed wait
+  reads its agents list (`agents`), whether the launcher resumes, parks and relaunches
+  it (`resume`) and forks it (`fork`), whether it reads its prompt cache (`cache`),
+  whether its launches carry a comms name (`identity`), and whether its first turn may
+  ride a Windows batch file's command line (`batch_prompt`). Exit, the directed waits,
+  the first turn's sender, the screens loop, the batch-file check, resume, fork, park
+  and relaunch read these traits (`catalog.traits`) in place of the harness's name or
+  its being plain; Claude's and Codex's files declare the answers they had, so neither
+  changes, and a plain harness's file takes no table. An act a harness's traits don't
+  allow is refused `not-reached`, or `plain-harness` as before for a plain harness.
+  `catalog.refuse_plain` is removed: `catalog.not_reached` gives the refusal.
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and

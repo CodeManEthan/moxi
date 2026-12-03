@@ -212,6 +212,18 @@ env = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK"
 [catalog.signin.keychain]
 macos = "Claude Code-credentials"
 
+# What the launcher does with a Claude launch's session: turns finds it by the session id
+# the launcher mints and reads its agents list; the launcher resumes, forks and parks it,
+# reads its prompt cache and transcript, and binds a comms name in the session itself.
+[catalog.traits]
+agents = true
+batch_prompt = true
+cache = true
+fork = true
+identity = "own"
+resume = true
+turns = "session-id"
+
 [catalog.modes.interactive]
 words = "claude"
 

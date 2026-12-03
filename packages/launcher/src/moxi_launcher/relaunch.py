@@ -1061,9 +1061,10 @@ def from_record(run_id: str, *, follow: bool = True,
 def offered(found: target.Target, slots_api: Any | None = None) -> Any:
     """Refuse a target relaunch is not offered for: slots not installed or not running
     here, a launch not in a slot, a session not live, or one whose turns session offers
-    no `exit`, and a plain harness's launch first (`catalog.PlainHarness`). Returns
-    slots' API."""
-    catalog.refuse_plain(found.row.harness, "relaunch")
+    no `exit`, and first a launch of a harness the launcher doesn't resume
+    (`catalog.traits`, `resume`; `catalog.not_reached`). Returns slots' API."""
+    if not catalog.traits(found.row.harness).resume:
+        raise catalog.not_reached(found.row.harness, "relaunch")
     api = slots_api if slots_api is not None else slots.api()
     if api is None:
         raise Refused("no-slots", "relaunch needs slots, which is not installed",

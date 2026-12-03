@@ -97,6 +97,28 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  user runs to sign in; `env`, the harness's own sign-in names in the
                  environment; and `[catalog.signin.keychain]`, per system, the name of the
                  keychain item that holds the sign-in there
+    traits       `[catalog.traits]`: what the launcher does with the harness's launched
+                 session, its comms name and its first turn's command line (`TRAITS`,
+                 `traits`). Each key takes one of its values, and an absent key, or an
+                 absent table, takes the first, which is a plain harness's answer. A plain
+                 harness's file takes no table: the launcher reaches nothing of its
+                 sessions. The keys:
+                   agents        whether a directed wait reads the session's agents list
+                                 as well as its open turn
+                   batch_prompt  whether its first turn may ride the command line of a
+                                 command found as a Windows batch file
+                   cache         whether the launcher reads its prompt cache and its
+                                 transcript
+                   fork          whether the launcher forks its sessions
+                   identity      whether its launches carry a comms name: `none`; `own`,
+                                 bound in the harness's own session; `wrapper`, bound
+                                 through comms' wrapper for it
+                   resume        whether the launcher resumes its sessions, and park parks
+                                 its slots
+                   turns         whether turns reads the launched session, and how it is
+                                 found: `none`; `session-id`, by the session id the
+                                 launcher mints; `host`, by the pid of turns' host process
+                                 for the harness
 
 A plain harness's mode tables also take `args` (the words after the command), `targets`
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
@@ -108,7 +130,9 @@ What this module gives the rest of the launcher:
 
 - `load(harness)` and `launcher()`: the parsed catalogs, checked when read; `offered(...)`
   the rows a user may set on this install, for a harness when one is named; `plain`,
-  `linked` and `passes_on`, what a harness's `[catalog]` table says of its launches.
+  `linked` and `passes_on`, what a harness's `[catalog]` table says of its launches;
+  `traits`, what the launcher does with a harness's launched session, and
+  `not_reached(harness, act)`, the refusal of an act a trait doesn't allow.
 - `forked(harness, values)`: a fork's values from its parent's, by each row's `fork`
   class.
 - `refuse_values(harness, values, chosen=...)`: the rules between a launch's values that
@@ -448,12 +472,12 @@ class NoPassthrough(Refused):
                          + ")")
 
 
-class PlainHarness(Refused):
-    """An act on a plain harness's launch (`plain`): the launcher knows no session of
-    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it.
+class NotReached(Refused):
+    """An act on a harness's launch that its traits don't allow (`traits`): the launcher
+    doesn't reach that part of its sessions, so it can't, say, resume or fork one.
     `act` is the act's words, after "the launcher doesn't"."""
 
-    code = "plain-harness"
+    code = "not-reached"
 
     def __init__(self, harness: str, act: str):
         self.harness, self.act = harness, act
@@ -463,11 +487,18 @@ class PlainHarness(Refused):
                          "a terminal")
 
 
-def refuse_plain(harness: object, act: str) -> None:
-    """Raise `PlainHarness` when `harness` is a plain harness; `act` is the refused act's
-    words ("resume", "keep warm")."""
-    if plain(harness):
-        raise PlainHarness(str(harness), act)
+class PlainHarness(NotReached):
+    """An act on a plain harness's launch (`plain`): the launcher knows no session of
+    one, so it can't resume, fork, relaunch, continue, keep warm or recycle it."""
+
+    code = "plain-harness"
+
+
+def not_reached(harness: str, act: str) -> NotReached:
+    """The refusal of `act` on a `harness` launch, which its traits don't allow:
+    `PlainHarness` for a plain harness, else `NotReached`. `act` is the act's words
+    ("resume", "keep warm")."""
+    return PlainHarness(harness, act) if plain(harness) else NotReached(harness, act)
 
 
 def refuse_wrapper_flags(harness: str, identity: object, tokens: Sequence[str]) -> None:
@@ -814,6 +845,21 @@ class Signin:
 
 
 @dataclass(frozen=True)
+class Traits:
+    """What the launcher does with a harness's launched session, its comms name and its
+    first turn's command line: its file's `[catalog.traits]`, each field one key of
+    `TRAITS`. The defaults are each key's first value, a plain harness's answer."""
+
+    agents: bool = False
+    batch_prompt: bool = False
+    cache: bool = False
+    fork: bool = False
+    identity: str = "none"
+    resume: bool = False
+    turns: str = "none"
+
+
+@dataclass(frozen=True)
 class Catalog:
     """One parsed catalog file: a harness's rows, or the launcher's (`harness` is
     `LAUNCHER`). A harness's file also says, in its `[catalog]` table, how its launches
@@ -823,8 +869,9 @@ class Catalog:
     launches use (None for every one); `passthrough`, whether unknown flags pass on;
     `env_remove`, the names taken out of the child's environment; `reads`, the folders
     the harness reads skills, rules, hooks or settings from; `search`, per system, the
-    folders its installers use; and `signin`, how its sign-in is read (None when its
-    file says nothing of it)."""
+    folders its installers use; `signin`, how its sign-in is read (None when its file
+    says nothing of it); and `traits`, what the launcher does with its launched session
+    (`Traits`)."""
 
     harness: str
     rows: Mapping[str, Row]
@@ -842,6 +889,7 @@ class Catalog:
     search: Mapping[str, tuple[str, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
     signin: Signin | None = None
+    traits: Traits = field(default_factory=Traits)
 
     def __getitem__(self, name: str) -> Row:
         return self.rows[name]
@@ -888,6 +936,14 @@ def plain(harness: object) -> bool:
     """Whether `harness` is a plain harness: one the general composer composes from its
     catalog alone (`composer = "plain"`). False for a name no catalog ships."""
     return harness in HARNESSES and load(str(harness)).composer == PLAIN
+
+
+def traits(harness: object) -> Traits:
+    """What the launcher does with a `harness` launch's session, its comms name and its
+    first turn's command line: its catalog's `[catalog.traits]`. A name no catalog ships
+    (a turns session that names no harness, or one the launcher never launched) gets
+    `UNSHIPPED_TRAITS`."""
+    return load(str(harness)).traits if harness in HARNESSES else UNSHIPPED_TRAITS
 
 
 def linked(harness: object) -> tuple[str, ...] | None:
@@ -1021,7 +1077,22 @@ def parse_text(text: str, *, harness: str, source: str = "catalog") -> Catalog:
 
 #: The `[catalog]` table's fields.
 META_FIELDS = ("harness", "checked", "help", "composer", "command", "launched_by", "links",
-               "passthrough", "env_remove", "reads", "modes", "search", "signin")
+               "passthrough", "env_remove", "reads", "modes", "search", "signin", "traits")
+#: The keys of `[catalog.traits]`, each with the values it takes; an absent key takes
+#: its first value (`Traits`, whose fields document each one).
+TRAITS: Mapping[str, tuple[object, ...]] = MappingProxyType({
+    "agents": (False, True),
+    "batch_prompt": (False, True),
+    "cache": (False, True),
+    "fork": (False, True),
+    "identity": ("none", "own", "wrapper"),
+    "resume": (False, True),
+    "turns": ("none", "session-id", "host"),
+})
+#: The traits of a harness no catalog ships: a session turns found by its session id,
+#: which every launcher site reads as it reads one it launched with every trait on.
+UNSHIPPED_TRAITS = Traits(agents=True, batch_prompt=True, cache=True, fork=True,
+                          identity="own", resume=True, turns="session-id")
 #: The systems `[catalog.search]` and `[catalog.signin.keychain]` name.
 SYSTEMS = ("linux", "macos", "windows")
 #: The fields of `[catalog.signin]`.
@@ -1222,7 +1293,29 @@ def _meta(meta, harness, source, mode_names: Sequence[str]) -> dict:
             "launched_by": launched_by, "links": None if links is None else tuple(links),
             "passthrough": passthrough, "env_remove": tuple(env_remove),
             "reads": tuple(reads), "search": _search(meta.get("search"), bad),
-            "signin": _signin(meta.get("signin"), bad)}
+            "signin": _signin(meta.get("signin"), bad),
+            "traits": _traits(meta.get("traits"), composer, bad)}
+
+
+def _traits(raw, composer: str | None, bad) -> Traits:
+    """`[catalog.traits]`, checked: each key one of `TRAITS`, with one of its values; none
+    in a plain harness's file."""
+    if raw is None:
+        return Traits()
+    if composer == PLAIN:
+        raise bad("[catalog.traits] is not taken with composer = \"plain\": the launcher "
+                  "reaches nothing of a plain harness's sessions")
+    if not isinstance(raw, dict):
+        raise bad("[catalog.traits] is not a table")
+    unknown = sorted(set(raw) - set(TRAITS))
+    if unknown:
+        raise bad(f"[catalog.traits] has unknown key(s) {', '.join(unknown)}; the keys are "
+                  f"{', '.join(TRAITS)}")
+    for key, value in raw.items():
+        if not any(type(value) is type(v) and value == v for v in TRAITS[key]):
+            raise bad(f"[catalog.traits] {key} is {value!r}; use one of "
+                      f"{', '.join(toml_literal(v) for v in TRAITS[key])}")
+    return Traits(**raw)
 
 
 def _search(raw, bad) -> Mapping[str, tuple[str, ...]]:

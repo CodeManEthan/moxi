@@ -64,8 +64,8 @@ NO_EXIT = ("codex",)
 OUTCOMES = ("exited", "not-exited", "left-running", "left-alone", "failed")
 #: The reason recorded for the session park runs in.
 OWN = "the session running park"
-#: What park says of a plain harness's launch (`catalog.plain`): the launcher knows no
-#: session of it, so restore could not bring one back.
+#: What park says of a launch of a harness the launcher doesn't resume (`catalog.traits`,
+#: `resume`; a plain harness's among them): restore could not bring its session back.
 PLAIN = "a {harness} session, which the launcher doesn't resume; left alone"
 #: What park says of a child session's slot: the launcher ends the child (at its turn's
 #: end, or with its parent), and nothing brings it back.
@@ -203,7 +203,7 @@ def _find(conn: sqlite3.Connection, api: Any) -> tuple[list[_Found], list[Parked
                 said.append(Parked(int(slot.number), "left-alone",
                                    "not launched by the launcher; left alone"))
                 continue
-            if catalog.plain(row.harness):
+            if not catalog.traits(row.harness).resume:
                 said.append(Parked(int(slot.number), "left-alone", PLAIN.format(
                     harness=row.harness), None, row.request_id, row.harness,
                     row.identity))

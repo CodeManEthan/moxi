@@ -133,7 +133,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
         row = target.resolve_launch(c, session_id, turns=turns)
         if row is None:
             raise target.NotLaunched()
-        if catalog.plain(row.harness):
+        if catalog.traits(row.harness).turns == "none":
             return end_plain(c, row, dry_run=dry_run, clock=clock, sleep=sleep)
         name = row.newest_session_id if row.request_id == session_id else session_id
         try:
@@ -168,9 +168,10 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
               dry_run: bool = False, clock: Callable[[], float] = time.monotonic,
               sleep: Callable[[float], None] = time.sleep) -> Result:
-    """End a plain harness's recorded process tree at once with `moxi.proc.end_tree`, on
-    any target. A plain launch has no turns session, so nothing reads whether it is
-    mid-turn."""
+    """End a launch's recorded process tree at once with `moxi.proc.end_tree`, on any
+    target: a launch of a harness turns doesn't read (`catalog.traits`, `turns` of
+    `none`), a plain harness's among them, has no turns session, so nothing reads whether
+    it is mid-turn."""
     return end_process_tree(conn, row, dry_run=dry_run, clock=clock, sleep=sleep)
 
 
@@ -533,10 +534,12 @@ class ExitRun(job.RelaunchJob):
 
 
 def codex_host(row: store.LaunchRow) -> proc.ProcId | None:
-    """The host process of a Codex launch under turns' Codex host: the endpoint process
-    its turns claim names, which for the host is the host itself. None for any other
-    launch, and for a claim that names no start time."""
-    if row.harness != "codex" or row.values.get("mode") != "host" or not row.endpoint:
+    """The host process of a launch in mode `host` of a harness turns finds by its host
+    process (`catalog.traits`, `turns` of `host`; Codex's): the endpoint process its turns
+    claim names, which for the host is the host itself. None for any other launch, and
+    for a claim that names no start time."""
+    if (catalog.traits(row.harness).turns != "host" or row.values.get("mode") != "host"
+            or not row.endpoint):
         return None
     parsed = store.parse_endpoint(row.endpoint)
     if parsed is None or parsed[1] is None:

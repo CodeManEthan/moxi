@@ -360,7 +360,7 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
     if isinstance(session, str):
         return _fail(conn, row, NO_READY, session, leaving=_CLAIMABLE, outcome="no-ready")
     session_id = getattr(session, "session_id", None)
-    if row.harness == "codex" and session_id:
+    if catalog.traits(row.harness).turns == "host" and session_id:
         store.learn_session(conn, request_id, session_id, "sender")
 
     if not store.set_state(conn, request_id, "sending"):
@@ -393,14 +393,17 @@ def _waits(ready_wait_s: float | None, first_wait_s: float | None) -> tuple[floa
 
 def _wait_ready(turns: Any, row: store.LaunchRow, pid: int | None,
                 timeout: float) -> Any:
-    """The ready `Session`, or a string saying why there is none: always a string for a
-    plain harness's launch (`catalog.plain`), which no turns host reads."""
-    if catalog.plain(row.harness):
+    """The ready `Session`, or a string saying why there is none, found as the
+    harness's traits say (`catalog.traits`, `turns`): by the host's pid, by the minted
+    session id, or for `none` (a plain harness's launch among them) not at all, so always
+    a string."""
+    found_by = catalog.traits(row.harness).turns
+    if found_by == "none":
         return f"turns reads no {row.harness} session"
-    if row.harness == "codex":
+    if found_by == "host":
         pid = row.pid if pid is None else pid
         if not pid:
-            return "no process to find the Codex host by"
+            return f"no process to find turns' {row.harness} host by"
         where = ({"descendant_of_pid": pid}
                  if WINDOWS and row.target == "terminal" else {"harness_pid": pid})
     else:

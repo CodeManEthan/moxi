@@ -45,8 +45,9 @@ It is refused, with nothing written, when:
 - the launch has no session id (`no-session-id`): a Codex launch made without turns'
   host never learned its thread id;
 - its harness is no longer one the launcher launches (`not-catalogued`);
-- its harness is a plain one, whose sessions the launcher doesn't know
-  (`plain-harness`);
+- its harness's traits don't let the launcher fork its sessions (`catalog.traits`,
+  `fork`): `plain-harness` for a plain one, whose sessions the launcher doesn't know,
+  `not-reached` for any other;
 - it is a Codex session and turns' Codex host can't start here (`not-yet`), or the host
   found has no `--fork` (`not-yet`, naming the turns version it needs);
 - a stamp is not one a module owns and lists, or is the launcher's or turns'
@@ -187,8 +188,8 @@ def refusal(row: store.LaunchRow, session_id: str | None) -> catalog.Refused | N
     if row.harness not in catalog.HARNESSES:
         return Refused("not-catalogued", f"the launcher no longer launches {row.harness}",
                        f"fork it with {row.harness} itself")
-    if catalog.plain(row.harness):
-        return catalog.PlainHarness(row.harness, "fork")
+    if not catalog.traits(row.harness).fork:
+        return catalog.not_reached(row.harness, "fork")
     if not session_id:
         return Refused("no-session-id", f"launch {row.request_id} has no session id to "
                                         "fork",

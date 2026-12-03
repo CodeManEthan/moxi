@@ -228,10 +228,13 @@ class BatchPrompt(catalog.Refused):
 
 def command_of(composition: Composition, env: Mapping[str, str]) -> str:
     """The command `composition` runs as the child's PATH finds it (`find`). Raises
-    `BatchPrompt` for a plain harness whose first turn rides the command line when what
-    is found is a batch file; a Claude or Codex launch is never refused for it."""
+    `BatchPrompt` when what is found is a batch file and the first turn rides the
+    command line of a harness whose traits don't let it (`catalog.traits`,
+    `batch_prompt`), a plain harness's among them; a Claude or Codex launch is never
+    refused for it."""
     command = find(composition.argv[0], env)
-    if (composition.prompt is not None and catalog.plain(composition.harness)
+    if (composition.prompt is not None
+            and not catalog.traits(composition.harness).batch_prompt
             and command.lower().endswith(BATCH_ENDINGS)):
         raise BatchPrompt(composition.harness, command)
     return command
@@ -1198,11 +1201,13 @@ def _pane_pid(api: Any, slot: Any) -> int | None:
 def _ready(turns: Any, launch: Launch, row: store.LaunchRow | None,
            pid: int | None):
     """How the screens loop asks turns whether the session is ready, or None without
-    turns: by the minted session id for Claude, by the exact pane pid for Codex's host.
-    None for a plain harness (`catalog.plain`), which no turns host reads."""
-    if turns is None or catalog.plain(launch.composition.harness):
+    turns, as the harness's traits say (`catalog.traits`, `turns`): by the minted session
+    id (Claude's), by the exact pane pid in mode `host` (Codex's host). None for `none`,
+    a plain harness's among them."""
+    found_by = None if turns is None else catalog.traits(launch.composition.harness).turns
+    if found_by in (None, "none"):
         return None
-    if launch.composition.harness == "codex":
+    if found_by == "host":
         if launch.composition.mode != "host" or not pid:
             return None
         where = {"harness_pid": pid}
