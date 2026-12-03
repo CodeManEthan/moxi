@@ -51,6 +51,8 @@ SETTINGS = textwrap.dedent("""
     time.sleep(plan.get("sleep_s", 0))
     print(plan.get("raw", json.dumps(plan.get("object", {"format": 1, "workers": 8}))))
     print(plan.get("stderr", ""), file=sys.stderr)
+    sys.stderr.flush()
+    sys.stderr.buffer.write(bytes.fromhex(plan.get("stderr_hex", "")))
     sys.exit(plan.get("code", 0))
 """)
 
@@ -617,6 +619,17 @@ def test_a_settings_command_that_fails_refuses_and_records_nothing(build, kit, p
     said = refused(path)
 
     assert f"the check's settings could not be read: {words}" in said
+    assert kit.calls() == []
+
+
+def test_a_settings_command_whose_stderr_is_not_utf_8_refuses_with_the_byte_replaced(
+        build, kit):
+    path, _tree, _made = build
+    kit.settings_plan(code=1, stderr_hex=b"no settings \x97 here\n".hex())
+
+    said = refused(path)
+
+    assert "the check's settings could not be read: exit 1: no settings \ufffd here" in said
     assert kit.calls() == []
 
 

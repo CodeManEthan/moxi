@@ -125,23 +125,24 @@ def read_settings(argv: Sequence[str], *, cwd: Path,
     """Run the settings command `argv` in `cwd`, stdin closed, with the caller's
     environment less every `GIT_` variable, and make the settings from the JSON object
     on its last line of stdout. Raises `Refused` when it can't be started, exits other
-    than 0, runs past `timeout_s` or prints no object, naming its last stderr line."""
+    than 0, runs past `timeout_s` or prints no object, naming its last stderr line. Its
+    output is read as UTF-8, a byte that isn't becoming U+FFFD."""
     fix = (f"fix settings in the check table of the project, or run {shlex.join(argv)} "
            "in the worktree to see why")
     try:
         done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
-                        stdin_data="")
+                        stdin_data=b"")
     except subprocess.TimeoutExpired:
         raise Refused([Unmet(f"the check's settings could not be read: {shlex.join(argv)} "
                              f"ran past its limit of {timeout_s:g} s", fix)]) from None
     except OSError as exc:
         raise Refused([Unmet(f"the check's settings could not be read: {shlex.join(argv)} "
                              f"could not be started: {exc}", fix)]) from None
-    found = last_object(done.stdout)
+    found = last_object(_text(done.stdout))
     if done.returncode != 0 or found is None:
         how = (f"exit {done.returncode}" if done.returncode != 0
                else "its last line is no JSON object")
-        said = last_line(done.stderr)
+        said = last_line(_text(done.stderr))
         raise Refused([Unmet(f"the check's settings could not be read: {how}"
                              + (f": {said}" if said else ""), fix)])
     return settings_of(found)

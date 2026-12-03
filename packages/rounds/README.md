@@ -1680,6 +1680,7 @@ with this machine's name (its hostname) the settings a part's result is recorded
 their fingerprint is the sha256 of `{"machine": ..., "command": <the object>}` as JSON
 with sorted keys and no spaces. It runs in the worktree with stdin closed and a limit of
 120 s; a settings command that fails, runs past it or prints no object refuses the verb.
+Its output is read as UTF-8 as the part's is, a byte that isn't read as U+FFFD.
 `precheck_from`, a commit as its 40 hex digits, limits the pre-check to builds whose
 merge-base with their target holds that commit; a build from before it is refused.
 
