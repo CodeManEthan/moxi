@@ -1247,8 +1247,9 @@ stacked batch is carried or rebuilt by the same reach rule. If a lower batch end
 without landing, every batch above it ends too and its members return to their places.
 The next lander pass completes a cascade interrupted by a killed lander.
 
-Source groups (survivors of a departure, a red batch's rest, suspect, each-alone and
-confirmation groups, a released hold, and old join-order halves) run beside other
+Source groups (survivors of a departure, a red batch's rest, suspect, halves and
+confirmation groups, a released hold, and each-alone groups and role-less join-order
+halves recorded by an older lander) run beside other
 batches, do not count against `batches_at_once`, and run alone. Nothing stacks while a
 source group runs or an unbuilt one remains. Stacking is eager, so the first member to
 join while one slot is open may run as a one-member batch.
@@ -1288,9 +1289,16 @@ alone. A job with no test id, such as a setup failure or timeout, names no membe
 For two or more members, the lander ranks test failures against each member's exact
 changed paths and the units its recorded `ci.reach` reached. A unique rank pulls that
 member out: the rest are built together first, then the likely cause is built alone.
-If no failure names one member, or several members may be responsible, each member is
-tested alone, side by side. Every group runs on the target's current head and requests
-that head's full run when built. No new path splits by join order.
+If no failure names one member, or several members may be responsible, the batch is
+halved: two groups, side by side, their sizes differing by at most one. With no member
+named the halves follow join order; with several, the members named are dealt across
+the two halves, so each holds about half the suspects. The first half is built first and
+lands first when both pass. A half is an ordinary candidate: a green one lands, a red one
+of two or more is ranked again and pulled apart or halved again, and a red one of one
+goes on to the comparison below. The lander never tests every member of a red batch
+alone. Every group runs on the target's current head and requests that head's full run
+when built. Each member's lead hears of the halving once, at the first; a deeper
+halving tells nobody.
 
 Each failed job is compared with the job of the target's full run that its workflow's
 `stands_for` names, else the job of its own name. A test is target-own when that run
