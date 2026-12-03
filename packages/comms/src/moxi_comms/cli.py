@@ -223,7 +223,7 @@ def cmd_send(args, ctx: Context) -> int:
 _NOT_WITH_AS = (("reply_to", "--reply-to"), ("standing", "--standing"),
                 ("audience", "--audience"), ("held", "--held"), ("cap", "--cap"),
                 ("no_cap", "--no-cap"), ("new", "--new"), ("new_name", "--new-name"),
-                ("ask", "--ask"), ("asks", "--asks"), ("on", "--on"))
+                ("ask", "--ask"), ("asks", "--asks"), ("see", "--see"), ("on", "--on"))
 
 
 def cmd_send_under(args, ctx: Context, tags) -> int:
@@ -1237,19 +1237,25 @@ ASKS_HELP = ("questions already recorded that this message puts to the user: "
              "<round>:Q<n> or <project>:P<n>, comma-separated; each must still be open")
 ON_HELP = ("where this message's questions go: a round or a project. Default: the "
            "project of the folder you send from")
+SEE_HELP = ("a reference for the questions this message asks with --ask: a pointer to a "
+            "file, design section, message or session that bears on them, such as "
+            "file:design.md#<anchor>, comms:<id> or <session>@<UTC time>; give it once "
+            "for each. It is recorded with each new question. A question already "
+            "recorded gains one with moxi rounds ask <round> Q<n> --see PTR")
 
-#: The heading `--ask`, `--asks` and `--on` are listed under in `--help`.
+#: The heading `--ask`, `--asks`, `--see` and `--on` are listed under in `--help`.
 QUESTIONS_TITLE = "questions for the user"
 
 
 def _question_options(parser) -> None:
-    """`--ask`, `--asks` and `--on` on `parser`, under a heading of their own. The line
+    """`--ask`, `--asks`, `--see` and `--on` on `parser`, under a heading of their own. The line
     that teaches them (`asks.TAUGHT`) goes under the heading when the help is printed,
     and only while a module answers `moxi.comms.asks`, so building the parser reads
     no entry point."""
     group = parser.add_argument_group(QUESTIONS_TITLE)
     group.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
     group.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
+    group.add_argument("--see", action="append", metavar="PTR", help=SEE_HELP)
     group.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
     plain = parser.format_help
 

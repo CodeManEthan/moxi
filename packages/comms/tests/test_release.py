@@ -7,6 +7,7 @@ The module's name is `release.MODULE`; the harness and the owner are the core's
 from __future__ import annotations
 
 import ast
+import re
 import tomllib
 from pathlib import Path
 
@@ -123,13 +124,22 @@ def test_the_public_identity_is_one_everywhere():
 
 # ------------------------------------------------------------------ the package
 
+def _name_and_ceiling(requirement: str) -> str:
+    """`moxi>=0.1.13,<0.2` as `moxi<0.2`. A release raises a member's floor on another
+    member, so a test pins the name and the ceiling, and only that a floor is there."""
+    found = re.fullmatch(r"([a-z-]+)>=[0-9.]+,(<[0-9.]+)", requirement)
+    assert found, f"{requirement!r} is not <name>>=<floor>,<ceiling>"
+    return found[1] + found[2]
+
+
 def test_the_package_requires_the_core_and_turns_and_codex_is_an_extra():
     """turns is required: it is the one way into a harness session. The MCP SDK is too:
     comms' tools are how a session's model sends, served on uvicorn."""
     project = PYPROJECT["project"]
-    assert project["dependencies"] == ["moxi>=0.1.13,<0.2", "moxi-turns>=0.2.5,<0.3",
-                                       "keyring>=25", "psutil>=5.9", "mcp>=2.3,<3",
-                                       "uvicorn>=0.54,<1"]
+    assert [_name_and_ceiling(d) if d.startswith("moxi") else d
+            for d in project["dependencies"]] == ["moxi<0.2", "moxi-turns<0.3",
+                                                  "keyring>=25", "psutil>=5.9",
+                                                  "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
     assert [d.split(">")[0] for d in project["optional-dependencies"]["codex"]] == \
         ["moxi-turns[codex]"]
     dev = PYPROJECT["dependency-groups"]["dev"]

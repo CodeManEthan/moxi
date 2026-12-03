@@ -1,4 +1,4 @@
-"""Run Ruff's repository-wide naming and boolean checks."""
+"""Run Ruff's repository-wide naming, boolean and undefined-name checks."""
 
 from __future__ import annotations
 

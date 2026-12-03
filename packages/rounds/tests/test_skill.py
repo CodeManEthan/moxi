@@ -72,7 +72,7 @@ def test_asking_the_user_names_the_options_that_record_and_close_a_question():
     _, body = front_and_body(skill_text())
     asking = section(body, "Asking the user")
     assert {*re.findall(r"--[a-z][a-z-]*", asking)} == {
-        "--ask", "--asks", "--reopen", "--answered-by", "--summary"}
+        "--ask", "--asks", "--see", "--reopen", "--answered-by", "--summary"}
     assert "moxi rounds ask" in asking and "`rule`" in asking
 
 

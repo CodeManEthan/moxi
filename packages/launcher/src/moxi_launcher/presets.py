@@ -63,8 +63,15 @@ from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
 
-from . import catalog, fence, slots
-from .catalog import BadValue, NeedsModule, Owned, Refused
+# keep-sorted start
+from . import catalog
+from . import fence
+from . import slots
+from .catalog import BadValue
+from .catalog import NeedsModule
+from .catalog import Owned
+from .catalog import Refused
+# keep-sorted end
 
 MODULE = "launcher"
 FILE = "presets.toml"
@@ -3229,20 +3236,78 @@ def _show(value: object) -> str:
 
 
 __all__ = [
-    "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
-    "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
-    "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
-    "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
-    "Preset", "Presets", "ChildTable", "ChildSaved",
-    "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
-    "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
-    "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
-    "check_resume_brief", "comms_api", "inbox_dir", "make_inbox",
+    # keep-sorted start
+    "Agent",
+    "BadPreset",
+    "CACHE_TIMER_ROWS",
+    "CODEX_START_CEILING",
+    "COLD_GAP",
+    "COMMS_INTERFACE",
+    "ChildSaved",
+    "ChildTable",
+    "ERROR",
+    "FILLED",
+    "HEADLESS_EXIT",
+    "INBOX",
+    "INLINE_TEXT",
+    "KINDS",
+    "LEFT_OUT",
+    "Layered",
+    "NeedsProjects",
+    "NotYet",
+    "NotesUnreadable",
+    "OffPosture",
+    "PER_SEAT",
+    "PLACE",
+    "PLACE_ROWS",
+    "PostureBrief",
+    "Preset",
+    "PresetChanged",
+    "PresetExists",
+    "Presets",
+    "PresetsBusy",
+    "Problem",
+    "ProjectsBusy",
+    "ProjectsUnreadable",
+    "Request",
+    "Resolved",
+    "Saved",
+    "ScratchNotes",
+    "UNSPELLED",
+    "UnknownPreset",
+    "UnknownProject",
+    "Unsaved",
+    "WARNING",
+    "check",
+    "check_preset",
+    "check_resume_brief",
+    "comms_api",
     "comms_bind_wait",
-    "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
-    "comms_headless", "defaults_problems", "harness_of",
-    "layered", "mode_of", "needed", "off_posture_rows", "path", "project_agents",
-    "projects_api", "read", "remove", "remove_child",
-    "resolve", "roles", "save", "save_child", "schema", "spelling",
+    "comms_codex",
+    "comms_codex_resume",
+    "comms_ends_on_bind_timeout",
+    "comms_has_policy",
+    "comms_headless",
+    "defaults_problems",
+    "harness_of",
+    "inbox_dir",
+    "layered",
+    "make_inbox",
+    "mode_of",
+    "needed",
+    "off_posture_rows",
+    "path",
+    "project_agents",
+    "projects_api",
+    "read",
+    "remove",
+    "remove_child",
+    "resolve",
+    "roles",
+    "save",
+    "save_child",
+    "schema",
+    "spelling",
     "typed_child_values",
+    # keep-sorted end
 ]

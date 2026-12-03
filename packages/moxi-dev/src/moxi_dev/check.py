@@ -2,7 +2,8 @@
 
 Run from the repository's root as
 `uv run --locked moxi-dev check [--full] [--with-dependents] [--base REV]
-[--finding L<n>]`, or as `uv run --locked moxi-dev check --static` for step 2 alone, or
+[--finding L<n>]`, or as `uv run --locked moxi-dev check --static` for step 2 alone, as
+`uv run --locked moxi-dev check --only STEP [PATH...]` for one step alone, or
 as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print
 what step 3 picks (see the end).
 It first reads the worker count and the memory figures, and runs the check in a memory
@@ -96,7 +97,13 @@ it there, before any step runs. Then, in order:
    pass is never serial, so N is passed explicitly: pytest-xdist's
    `PYTEST_XDIST_AUTO_NUM_WORKERS` (which can turn `-n auto` into a serial run) and the
    caller's `PYTEST_ADDOPTS` are dropped from the suites' environment, and an option that
-   would undo the workers (`--pdb`) makes pytest refuse the run.
+   would undo the workers (`--pdb`) makes pytest refuse the run. Each session hands its
+   tests to its workers by pytest-xdist's work stealing (`--dist worksteal`): a worker
+   starts with an even, contiguous share of the collection and, once it runs out, takes
+   half of what the busiest worker has left, so a run of slow tests in neighbouring files
+   is spread over the workers instead of waiting on one. A session that runs browser tests
+   takes at most `BROWSER_WORKERS` of them, since each of its workers drives its own
+   Chromium.
 
    Each package's run has a wall-clock bound, `SUITE_BOUND_S` (900 s) unless
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
@@ -199,6 +206,16 @@ changed paths and no worker count, makes no memory scope and runs no lock check,
 step needs the network. It starts no test, so it reads no `MOXI_TEST_TEMP`, chooses no
 temp root and sweeps nothing.
 
+`--only STEP [PATH...]` runs one step alone. The whole-tree steps (`refs`, `names`,
+`ruff`, `renames`, `pronouns`, `machine`) each read the whole tree and print their
+findings, those under the PATHs when any are given, and exit 1 on a printed finding.
+`--only lint` runs step 6 alone: it syncs the check's environment as step 5 does, then runs the import
+rules of the packages the PATHs are in (read from the root, as the other steps read
+them), or of every package when none is given, printing each tool's findings, and ends
+with one line naming the packages, the sync, the lint and the exit code: 1 when the sync
+or a package's lint failed, 2 when the workspace can't be read or a PATH is in no
+package. It runs no lock check, static step, stamp or test.
+
 `--pick` reads the workspace and the changed paths as step 3 does, with the same
 `--with-dependents` the check takes, so it names exactly the packages that check runs. It
 prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders
@@ -246,6 +263,16 @@ SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
 #: How long one package's test run may take, wall clock, before the check ends it: well
 #: under an hour, and a few times the slowest package's run on a 16-CPU machine.
 SUITE_BOUND_S = 900.0
+#: How the check's suites hand tests to their workers: pytest-xdist's work stealing. Each
+#: worker starts with an even, contiguous share of the collection, and one that runs out
+#: takes half of what the busiest has left, so slow tests in neighbouring files are spread
+#: over the workers instead of queued on one.
+DIST_ARGS = ("--dist", "worksteal")
+#: The most workers a suite that runs browser tests takes. Under work stealing every
+#: worker of such a suite drives its own Chromium until it exits, so its memory grows
+#: with its workers; this many keeps a check's held memory where it was before the
+#: workers stole work.
+BROWSER_WORKERS = 6
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
@@ -686,6 +713,16 @@ class Result:
         text += f", delta {delta.seconds:+.1f}s vs {delta.commit[:12]}"
         return text if delta.whole else text + f" ({', '.join(delta.packages)})"
 
+    def lint_text(self) -> str:
+        """The summary's lint result: `not run`, `none` when no package had a command,
+        `pass`, or `fail` with the packages that failed."""
+        if self.lint is None:
+            return "not run"
+        if not self.lint:
+            return "none"
+        failed = [name for name, ok in self.lint if not ok]
+        return f"fail ({', '.join(failed)})" if failed else "pass"
+
     def line(self) -> str:
         names = "unknown" if self.packages is None else ", ".join(self.packages) or "none"
         word = {True: "pass", False: "fail", None: "none"}
@@ -697,20 +734,13 @@ class Result:
             timed = "not run"
         else:
             timed = f"held {self.timed}" if self.timed else "none"
-        if self.lint is None:
-            linted = "not run"
-        elif not self.lint:
-            linted = "none"
-        else:
-            failed = [name for name, ok in self.lint if not ok]
-            linted = f"fail ({', '.join(failed)})" if failed else "pass"
         return (f"moxi-dev check: commit {self.commit} | packages: {names} | "
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
                 f"machine {self.machine} | stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | "
-                f"lint {linted} | {suites} | timed {timed} | {self.timing()} | "
+                f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
                 f"total {self.seconds:.1f}s | exit {self.code}")
 
@@ -894,18 +924,10 @@ class _Steps:
             return ok
         if not _web(root, env, run, result):
             return False
-        venv = root / ENV_DIR
-        synced = run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                      "--all-groups", "--python", PYTHON],
-                     root, {**env, "UV_PROJECT_ENVIRONMENT": str(venv)}) == 0
-        result.sync = "pass" if synced else "fail"
-        if not synced:
+        synced = self.sync()
+        if synced is None:
             return False
-        suite_env = {key: value for key, value in env.items()
-                     if key not in SUITE_DROPPED_ENV}
-        suite_env = {**suite_env, "VIRTUAL_ENV": str(venv),
-                     "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
-                                                           env.get("PATH")]))}
+        venv, suite_env = synced
         result.lint = []
         for package in chosen:
             ok = self.lint(package, venv, suite_env) and ok
@@ -914,6 +936,24 @@ class _Steps:
                   "tests", flush=True)
             return False
         return self.suites(chosen, venv, suite_env) and ok
+
+    def sync(self) -> tuple[Path, dict[str, str]] | None:
+        """Sync the check's own environment, `ENV_DIR` under the root, with every package,
+        extra and group, recorded in the result; the environment and the lint's and
+        suites' variables for it, or None when the sync failed."""
+        env = _base_env(self.check_env)
+        venv = self.root / ENV_DIR
+        synced = self.run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
+                           "--all-groups", "--python", PYTHON],
+                          self.root, {**env, "UV_PROJECT_ENVIRONMENT": str(venv)}) == 0
+        self.result.sync = "pass" if synced else "fail"
+        if not synced:
+            return None
+        suite_env = {key: value for key, value in env.items()
+                     if key not in SUITE_DROPPED_ENV}
+        return venv, {**suite_env, "VIRTUAL_ENV": str(venv),
+                      "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
+                                                            env.get("PATH")]))}
 
     def static(self) -> bool:
         """The tag, comment-reference, naming, Ruff, renames, release, pronoun and
@@ -971,7 +1011,9 @@ class _Steps:
             args, extra = browsers.get(package.dir, ((), {}))
             code: int | None
             try:
-                code = run([python, "-m", "pytest", *self.workers, *args], package.path,
+                code = run([python, "-m", "pytest", *self.suite_workers(package),
+                            *DIST_ARGS, *args],
+                           package.path,
                            {**env, **extra, TIMED_ENV: "hold", DURATIONS_ENV: str(where),
                             **self.stacks_env(stacks_dir)},
                            timeout_s=self.suite_bound_s)
@@ -1024,6 +1066,13 @@ class _Steps:
         self.timings({name: one for name, (_, one) in timed.items()},
                      {name: one for name, (passed, one) in timed.items() if passed})
         return ok
+
+    def suite_workers(self, package: Package) -> list[str]:
+        """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`
+        when the package's browser tests run in it."""
+        if package.browser and package.dir not in self.result.no_browser:
+            return ["-n", str(min(int(self.workers[1]), BROWSER_WORKERS))]
+        return list(self.workers)
 
     def stacks_env(self, stacks_dir: Path) -> dict[str, str]:
         """The kit's variables that have each process of a package's run write its stacks
@@ -1297,10 +1346,14 @@ def _parser() -> argparse.ArgumentParser:
                         help="print the packages the change picks, as one JSON line, and "
                              "run nothing")
     parser.add_argument("--only", choices=("refs", "names", "ruff", "renames", "pronouns",
-                                           "machine"),
-                        help="run only this whole-tree code check")
+                                           "machine", "lint"),
+                        help="run only this whole-tree code check, or with lint only the "
+                             "packages' import rules (import-linter and deptry), after "
+                             "syncing the check's environment")
     parser.add_argument("paths", nargs="*", metavar="PATH",
-                        help="with --only, print findings only under these paths")
+                        help="with --only, print findings only under these paths; with "
+                             "--only lint, lint only the packages these paths are in "
+                             "(default: every package)")
     return parser
 
 
@@ -1345,6 +1398,63 @@ def only(root: Path, step: str, paths: Sequence[str] = ()) -> int:
     return 1 if shown else 0
 
 
+def _lint_pick(root: Path, packages: Sequence[Package],
+               paths: Sequence[str]) -> list[Package]:
+    """The packages `--only lint` lints: those the paths are in, a path read from the
+    root as the other `--only` checks read it; every package when no path is given."""
+    if not paths:
+        return list(packages)
+    dirs = {package.dir: package.path.relative_to(root).as_posix() for package in packages}
+    found = set()
+    for path in paths:
+        given = Path(path)
+        if given.is_absolute():
+            try:
+                given = given.resolve().relative_to(root.resolve())
+            except ValueError:
+                raise CheckError(f"{path} is outside the repository") from None
+        clean = given.as_posix().removeprefix("./").rstrip("/")
+        hit = [name for name, rel in dirs.items()
+               if clean == rel or clean.startswith(rel + "/")]
+        if not hit:
+            raise CheckError(f"{path} is in no package, so there is nothing to lint")
+        found.update(hit)
+    return [package for package in packages if package.dir in found]
+
+
+def lint_only(root: Path, paths: Sequence[str] = (), *,
+              env: Mapping[str, str] | None = None, run: Run | None = None,
+              plan: Plan | None = None) -> int:
+    """`--only lint`: sync the check's environment as the check does (`_Steps.sync`), then
+    run the import rules of the packages `paths` are in, or of every package, through the
+    check's own lint step (`_Steps.lint`), each package's findings printed as its tools
+    give them. Ends with one line naming the packages, the sync, the lint and the exit
+    code: 0 when every package passed, 1 when the sync or a package's lint failed, 2 when
+    the workspace can't be read or a path is in no package."""
+    env = os.environ if env is None else env
+    result = Result()
+    try:
+        packages = load_workspace(root)
+        chosen = _lint_pick(root, packages, paths)
+        result.packages = [package.dir for package in chosen]
+        steps = _Steps(root, packages, (), env, run or _run, plan or lint.plan, result)
+        synced = steps.sync()
+        ok = synced is not None
+        if synced is not None:
+            venv, suite_env = synced
+            result.lint = []
+            for package in chosen:
+                ok = steps.lint(package, venv, suite_env) and ok
+        result.code = 0 if ok else 1
+    except CheckError as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+        result.code = 2
+    names = "unknown" if result.packages is None else ", ".join(result.packages) or "none"
+    print(f"moxi-dev check: packages: {names} | sync {result.sync} | "
+          f"lint {result.lint_text()} | exit {result.code}", flush=True)
+    return result.code
+
+
 def main(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
     if args.paths and not args.only:
@@ -1367,6 +1477,8 @@ def main(argv: list[str]) -> int:
         result = Result(code=2)
         print(result.line(), flush=True)
         return result.code
+    if args.only == "lint":
+        return lint_only(root, args.paths)
     if args.only:
         return only(root, args.only, args.paths)
     if args.pick:

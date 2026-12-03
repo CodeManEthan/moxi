@@ -9,6 +9,11 @@
   once per alert and recipient, under the alert's key plus `heads-up`, is tried again
   as any teller key, and is not sent to the recipient itself or to a name the alert
   reached. `retry_told` sends the heads-up of a send it posts.
+- `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`
+  and `api.check`): references for the new questions the message asks with `--ask`,
+  handed to the module that records them. `--see` without `--ask` is refused, as is a
+  send whose recording module answers without reading the references; with no target
+  that keeps questions they go as a plain `See:` line.
 
 - Every time comms shows follows the core's time zone and clock settings: the CLI's
   history and wrapper rows, the held and frame lines, the lowering and listener
