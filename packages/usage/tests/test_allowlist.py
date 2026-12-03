@@ -634,9 +634,9 @@ def run(p, command, *, cwd=None, commands=(TESTS, LINT)):
 @pytest.mark.parametrize("command", [
     "timeout -k 30 170 pytest -q tests",
     "timeout -k 30 170 pytest -q tests/test_a.py tests/test_b.py::test_x sub",
-    "timeout -k 30 170 pytest -q {CWD}/sub",
+    "timeout -k 30 170 pytest -q '{CWD}/sub'",
     "timeout -k 30 170 pytest -q ./sub/../sub",
-    "cd {REPO} && timeout -k 30 170 pytest -q a/b",
+    "cd '{REPO}' && timeout -k 30 170 pytest -q a/b",
     "ruff check sub tests --quiet",
 ])
 def test_the_work_paths_word_takes_paths_under_where_the_command_runs(tmp_path, command):
@@ -646,16 +646,16 @@ def test_the_work_paths_word_takes_paths_under_where_the_command_runs(tmp_path, 
 
 @pytest.mark.parametrize("command", [
     "timeout -k 30 170 pytest -q",                       # no path
-    "timeout -k 30 170 pytest -q {ELSE}",                 # outside the worktree
+    "timeout -k 30 170 pytest -q '{ELSE}'",               # outside the worktree
     "timeout -k 30 170 pytest -q ../other",               # `..` out of it
-    "timeout -k 30 170 pytest -q {WORK}/link-out",        # a link that leads out
+    "timeout -k 30 170 pytest -q '{WORK}/link-out'",      # a link that leads out
     "timeout -k 30 170 pytest -q --basetemp=/tmp/x tests",  # an option among the paths
     "timeout -k 30 170 pytest -q tests -x",               # an option after them
     "timeout 170 pytest -q tests",                        # a word fewer
     "pytest -q tests",                                    # without its timeout words
     "ruff check sub",                                     # its last word missing
     "ruff check --quiet",                                 # no path before it
-    "cd {REPO} && timeout -k 30 170 pytest -q {CWD}",     # the cwd, outside where cd moved
+    "cd '{REPO}' && timeout -k 30 170 pytest -q '{CWD}'",  # the cwd, outside where cd moved
 ])
 def test_the_work_paths_word_refuses_any_other_path_or_word(tmp_path, command):
     p = build_tree(tmp_path)

@@ -577,8 +577,8 @@ CAPPED_TEXT = ("uv run --locked moxi-dev cap -- timeout -s INT -k 30 170 uv run 
 @pytest.mark.parametrize("command", [
     f"{CAPPED_TEXT} packages/usage/tests/test_stop.py",
     f"{CAPPED_TEXT} packages/usage/tests/test_stop.py packages/usage/tests/test_allowlist.py",
-    f"{CAPPED_TEXT} {{work}}/packages/usage/tests/test_stop.py::test_x",
-    f"cd {{work}} && {CAPPED_TEXT} packages/usage/tests",
+    f"{CAPPED_TEXT} '{{work}}/packages/usage/tests/test_stop.py::test_x'",
+    f"cd '{{work}}' && {CAPPED_TEXT} packages/usage/tests",
     "moxi rounds check",
     "moxi rounds check --timeout-s 5400",
 ])
@@ -759,7 +759,7 @@ def test_a_codex_rollout_that_mixes_code_mode_with_plain_calls_reads_as_cant_see
 def test_a_codex_call_runs_where_the_newest_meta_or_turn_before_it_says(where, tmp_path):
     other = os.path.join(where.root, "elsewhere")
     run = Rollout(tmp_path / "codex", cwd=where.work)
-    added = f"git add -- {where.work}/a.py"
+    added = f"git add -- '{where.work}/a.py'"
     first = run.use("exec_command", {"cmd": added})
     committed = run.use("exec_command", {"cmd": "git commit -m 'wrap up'"})
     run.r.turn(cwd=other)
