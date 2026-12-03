@@ -19,8 +19,9 @@ from moxi_launcher import brief as brief_result
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 FLAG = "--exclude-dynamic-system-prompt-sections"
-#: The real cache reading, before the `world` fixture stands one in.
+#: The real cache reading and reuse check, before the `world` fixture stands them in.
 CACHE_KIND = forkbase.cache_kind
+REUSE_UNAVAILABLE = forkbase.reuse_unavailable
 
 
 # -- the world ----------------------------------------------------------------------------
@@ -70,7 +71,7 @@ class World:
     def table(self, **over) -> str:
         values = {"work": "check", "repo": str(self.repo), "ref": "refs/heads/main",
                   "brief_file": str(self.brief_file), "inputs": [str(self.rule)],
-                  "max_age_s": 3300, "min_jobs": 6, **over}
+                  **over}
         return "\n[[rotation.c1.fork_base]]\n" + "".join(
             f"{k} = {_toml(v)}\n" for k, v in values.items())
 
@@ -107,7 +108,7 @@ def world(tmp_path, monkeypatch) -> World:
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
     monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda env=None: True)
     monkeypatch.setattr(forkbase, "reuse_unavailable", lambda: None)
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: None)
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "warm")
     return World(tmp_path, monkeypatch)
 
 
@@ -202,12 +203,33 @@ def test_no_entry_has_a_base_without_a_table(world):
 
 
 def test_a_table_reads_with_its_defaults(world):
-    world.write(table=world.table(min_jobs=6).replace("min_jobs = 6\n", ""))
+    world.write()
     found = presets.read()
     item = rotation.entries(found)[0]
     base = item.fork_base_for("check")
-    assert (base.min_jobs, base.builds_per_day, base.max_age_s) == (6, 8, 3300)
+    assert base.builds_per_day == 8
+    assert set(base.as_json()) == set(rotation.FORK_BASE_KEYS)
     assert rotation.check_entry(item, found) == []
+
+
+@pytest.mark.parametrize("over", [
+    {"min_jobs": 6}, {"max_age_s": 3300}, {"min_jobs": 1}, {"min_jobs": 21},
+    {"max_age_s": 0}, {"max_age_s": -5}, {"min_jobs": "many"},
+    {"min_jobs": 6, "max_age_s": 3300},
+])
+def test_old_min_jobs_and_max_age_s_are_warned_and_ignored(world, over):
+    world.write(table=world.table(**over))
+    found = presets.read()
+    item = rotation.entries(found)[0]
+    problems = rotation.check_entry(item, found)
+    assert sorted((p.key, p.code, p.level) for p in problems) == sorted(
+        (f"fork_base[0].{key}", rotation.IGNORED, presets.WARNING) for key in over)
+    assert all("ignored" in p.problem for p in problems)
+    # Nothing of either is kept: the table reads as one without them.
+    world.write()
+    plain = rotation.entries(presets.read())[0].fork_base_for("check")
+    assert item.fork_base_for("check") == plain
+    assert not hasattr(plain, "min_jobs") and not hasattr(plain, "max_age_s")
 
 
 @pytest.mark.parametrize(("over", "key", "code"), [
@@ -216,9 +238,6 @@ def test_a_table_reads_with_its_defaults(world):
     ({"repo": "relative/repo"}, "fork_base[0].repo", "bad-value"),
     ({"brief_file": "brief.md"}, "fork_base[0].brief_file", "bad-value"),
     ({"inputs": ["input.md"]}, "fork_base[0].inputs", "bad-value"),
-    ({"max_age_s": 0}, "fork_base[0].max_age_s", "bad-value"),
-    ({"min_jobs": 1}, "fork_base[0].min_jobs", "bad-value"),
-    ({"min_jobs": 21}, "fork_base[0].min_jobs", "bad-value"),
     ({"builds_per_day": 97}, "fork_base[0].builds_per_day", "bad-value"),
     ({"surprise": 1}, "fork_base[0].surprise", "unknown-key"),
 ])
@@ -294,7 +313,7 @@ def test_a_table_in_each_repository_serves_its_own_jobs(world):
     (other / "x.md").write_text("x\n")
     git(other, "add", ".")
     git(other, "commit", "-q", "-m", "one")
-    world.write(table=world.table(min_jobs=2) + world.table(min_jobs=2, repo=str(other)))
+    world.write(table=world.table() + world.table(repo=str(other)))
     found = presets.read()
     assert rotation.check_entry(rotation.entries(found)[0], found) == []
     for job_id in "pq":
@@ -316,7 +335,9 @@ def test_a_table_in_each_repository_serves_its_own_jobs(world):
     # A job of the first repository is decided by the first table, not the second.
     world.add("a")
     run(T0 + timedelta(seconds=120))
-    assert find("a").last_run["fresh_because"] == ["1 of min_jobs 2 jobs wait"]
+    first = base_job()
+    assert first.cwd == str(world.repo) and builds()[-1].common_dir == \
+        forkbase.common_dir(str(world.repo))
 
 
 def test_fork_base_is_not_set_one_key_at_a_time():
@@ -380,57 +401,11 @@ def test_six_candidates_make_one_base_job_that_resolves_from_the_entry(world):
     assert any("made base job" in line for line in done.lines)
 
 
-def test_fewer_than_min_jobs_candidates_start_fresh_and_say_why(world):
+def test_a_no_reuse_job_makes_no_base_and_is_never_held_or_forked(world):
     world.write()
-    for job_id in "abcde":
-        world.add(job_id)
-    run()
-    assert base_job() is None and builds() == []
-    # Each job is counted at its own decision, so the count falls as jobs start.
-    for n, job in enumerate(jobs()):
-        assert job.state == "running"
-        assert job.last_run["fresh_because"] == [f"{5 - n} of min_jobs 6 jobs wait"]
-        assert "fork_of" not in job.last_run
-
-
-def test_a_job_whose_first_entry_is_another_is_no_candidate(world):
-    other = ("\n[rotation.c0]\nharness = \"claude\"\nmax_running = 1\n"
-             "accepts = [\"check\"]\n")
-    file_text = other + "".join(
-        ["[rotation.c1]\nharness = \"claude\"\nmax_running = 20\n",
-         "accepts = [\"check\"]\n", world.table(min_jobs=2)])
-    file = presets.path()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(file_text)
-    for job_id in "abc":
-        world.add(job_id)
-    run()
-    # a went to c0, its entry by order; b and c were walked to c1 only because c0 was
-    # full, so neither counts, and they start fresh.
-    assert base_job() is None
-    assert [find(j).entry for j in "abc"] == ["c0", "c1", "c1"]
-    assert find("b").last_run["fresh_because"] == ["0 of min_jobs 2 jobs wait"]
-
-
-def test_a_candidate_counts_even_when_its_entry_is_full(world):
-    world.write(table=world.table(min_jobs=2), max_running=1)
-    world.add("a")
-    world.add("b")
-    run()
-    base = base_job()
-    # b counted though c1 then had no place: the base took the entry's one place.
-    assert base is not None and base.state == "running"
-    assert find("a").reason == f"base-building {base.job_id}"
-    assert find("b").state == "waiting" and find("b").reason.startswith("full c1")
-
-
-def test_a_no_reuse_job_is_never_counted_held_or_forked(world):
-    world.write()
-    for job_id in "abcde":
-        world.add(job_id)
     world.add("ctl", reuse=False)
     run()
-    assert base_job() is None
+    assert base_job() is None and builds() == []
     assert find("ctl").last_run["fresh_because"] == ["reuse off"]
 
 
@@ -623,15 +598,61 @@ def eligible(world: World, build: queue_store.Base, at: datetime) -> str | None:
 
 
 @pytest.mark.parametrize(("kind", "ok"), [("warm", True), ("cold", False),
-                                          ("unknown", False), ("load-failed", False),
-                                          (None, True)])
-def test_cache_readings_decide_warmth(world, monkeypatch, kind, ok):
+                                          ("unknown", False), ("fresh", False),
+                                          ("no-cache", False), ("load-failed", False),
+                                          (None, False)])
+def test_only_a_warm_reading_is_eligible(world, monkeypatch, kind, ok):
     build = built(world)
     monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: kind)
     why = eligible(world, build, T0 + timedelta(seconds=120))
     assert (why is None) == ok
     if not ok:
-        assert kind in why
+        assert (kind or "can't read") in why
+
+
+def test_warm_is_eligible_at_any_age(world):
+    build = built(world)
+    assert eligible(world, build, T0 + timedelta(days=30)) is None
+
+
+@pytest.mark.parametrize("broken", ["raises", "no-clock"])
+def test_a_reading_that_raises_or_has_no_clock_is_cold(world, monkeypatch, broken):
+    from moxi import modules
+
+    build = built(world)
+
+    class Cache:
+        @staticmethod
+        def projects_root(env):
+            return str(world.root / "projects")
+
+        def read(self, harness, session_id, **kw):
+            if broken == "raises":
+                raise RuntimeError("no transcript")
+            return object()
+
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
+        "Found", (), {"ok": True, "api": Cache()})() if name == "cache"
+        else load(name, interface=interface))
+    monkeypatch.setattr(forkbase, "cache_kind", CACHE_KIND)
+    assert eligible(world, build, T0 + timedelta(seconds=120)) == "cache reads it unknown"
+
+
+def test_a_base_cache_cant_read_warm_when_it_ends_is_a_failed_build(world, monkeypatch):
+    world.write()
+    world.add("a")
+    run()
+    base = base_job()
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "unknown")
+    finish(base)
+    run(T0 + timedelta(seconds=60))
+    [build] = builds()
+    assert build.state == "failed" and build.why == "cache reads it unknown"
+    # It counts toward the latch and waits like any failed build.
+    assert queue_store.failures_in_a_row(builds()[::-1], build.generation) == [build]
 
 
 class RootedCache:
@@ -672,12 +693,6 @@ def test_cache_reads_the_base_session_under_its_launch_roots(world, monkeypatch)
     assert Path(kw["projects_root"]) == seat / "projects"
 
 
-def test_without_cache_the_configured_age_decides(world):
-    build = built(world)
-    assert eligible(world, build, T0 + timedelta(seconds=60 + 3299)) is None
-    assert "max_age_s" in eligible(world, build, T0 + timedelta(seconds=60 + 3300))
-
-
 def test_a_moved_ref_changed_inputs_or_rows_make_a_new_generation(world):
     build = built(world)
     world.rule.write_text("Check differently.\n")
@@ -694,12 +709,15 @@ def test_a_moved_ref_changed_inputs_or_rows_make_a_new_generation(world):
         "its resolved rows changed"
 
 
-def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(world):
+def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(
+        world, monkeypatch):
     built(world)
     for job_id in "ghijkl":
         world.add(job_id)
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "cold")
     run(T0 + timedelta(seconds=60 + 3300))
     assert builds()[-1].cause == "expiry"
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "warm")
     finish(base_job())
     run(T0 + timedelta(seconds=60 + 3360))
     (world.repo / "more.md").write_text("more\n")
@@ -828,7 +846,7 @@ def test_reuse_unavailable_sends_every_job_fresh(world, monkeypatch):
     assert find("a").last_run["fresh_because"] == ["usage interface 8 can't be loaded"]
 
 
-def test_reuse_needs_the_layout_flag_usage_8_and_turns(monkeypatch):
+def test_reuse_needs_the_layout_flag_usage_8_turns_and_cache(monkeypatch):
     from moxi import modules
 
     monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda env=None: False)
@@ -845,7 +863,29 @@ def test_reuse_needs_the_layout_flag_usage_8_and_turns(monkeypatch):
     assert loads == {"usage": 8, "turns": 2}
     monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
         "Found", (), {"ok": True, "api": object()})())
+    available = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "cache" and available(name))
+    assert forkbase.reuse_unavailable() == "cache is not installed"
+    monkeypatch.setattr(modules, "available", lambda name: True)
     assert forkbase.reuse_unavailable() is None
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
+        "Found", (), {"ok": name != "cache", "api": object()})())
+    assert forkbase.reuse_unavailable() == "cache interface 1 can't be loaded"
+
+
+def test_without_cache_no_base_is_built_and_every_job_starts_fresh(world, monkeypatch):
+    from moxi import modules
+
+    available = modules.available
+    monkeypatch.setattr(forkbase, "reuse_unavailable", REUSE_UNAVAILABLE)
+    monkeypatch.setattr(modules, "available", lambda name: name != "cache" and available(name))
+    assert REUSE_UNAVAILABLE() == "cache is not installed"
+    world.write()
+    for job_id in "abc":
+        world.add(job_id)
+    run()
+    assert base_job() is None and builds() == []
+    assert {find(j).last_run["fresh_because"][0] for j in "abc"} == {"cache is not installed"}
 
 
 def test_queue_add_no_reuse_is_a_setting_shown_and_refused_on_a_command(world, capsys):

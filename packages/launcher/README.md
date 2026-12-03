@@ -1669,16 +1669,16 @@ reads the shared part from the prompt cache. It is off unless a rotation entry h
     ref = "refs/heads/main"
     brief_file = "/home/you/briefs/check-base.md"
     inputs = ["/home/you/work/site/AGENTS.md", "/home/you/briefs/check-rule.md"]
-    max_age_s = 3300
-    min_jobs = 6
     builds_per_day = 8
 
 Only an in-rotation Claude entry with the `headless` target takes a table
 (`fork-base-entry`), with one table per repository and work (`fork-base-twice`). `work`
 must be one the entry accepts; `repo` a readable folder, the base's own place; `brief_file`
 and each input readable files; `ref` a ref that names a commit in `repo`
-(`fork-base-ref`); `max_age_s` a positive number of seconds; `min_jobs` 2 to 20 (default
-6); `builds_per_day` 1 to 96 (default 8). A table written wrong refuses its entry. A
+(`fork-base-ref`); `builds_per_day` 1 to 96 (default 8). A table has no count of jobs and
+no age: `min_jobs` and `max_age_s`, which older launchers took, are each warned as ignored
+(`fork-base-ignored`), whatever their value, and neither is kept or used. A table written
+wrong refuses its entry. A
 folder, file or ref that can't be read now (moved, removed, or a git read that fails) is
 a warning (`fork-base-unreadable`, `fork-base-ref`): the entry keeps its work, the
 table's jobs start fresh naming why, and the tick's output says so. The brief holds only the reading and setup
@@ -1692,7 +1692,9 @@ the job:
 
 - starts fresh with `--no-reuse`, while the installed Claude Code lacks
   `--exclude-dynamic-system-prompt-sections`, while usage interface 8 or turns is
-  missing (a fork needs its context warning), in another repository, or when a row it
+  missing (a fork needs its context warning), while cache is not installed or its
+  interface can't be loaded (no base could ever be shown warm, so none is built), in
+  another repository, or when a row it
   would launch differs from the base's (its own `--model`, `--effort`, `--add-dir`,
   preset and the like; brief, folder, hand-off, posture, warning, budget and name are the
   job's own and may differ);
@@ -1703,10 +1705,7 @@ the job:
 - holds `base-building <job>` while a base job builds, never stall-told;
 - starts fresh when the build budget is spent or the generation is latched (below), or
   in the 60 seconds after a failed build (300 after a second failure in a row);
-- otherwise, when at least `min_jobs` jobs wait that could use the base (reuse on, no
-  unmet `--after`, the same work, repository and rows, and the table's entry as the first
-  entry their harness order and the rotation reach that accepts their work, whatever its
-  room), makes a base job and holds for it; with fewer, it starts fresh.
+- otherwise makes a base job and holds for it. No count of waiting jobs decides.
 
 A job that starts fresh under a table records why on its run as `fresh_because`. A
 continuation forks the base again, with the prior hand-off; it never resumes the session
@@ -1724,12 +1723,14 @@ holding for it. It never continues: a run that would continue fails `base-not-do
 build is ready when it ends `done` and the base is eligible; any other end fails the
 build, and the jobs held for it start fresh.
 
-A base is eligible while its session resolves, it ended less than `max_age_s` ago, the
-ref still names the commit it read, its brief and inputs are unchanged (SHA-256 over the
-brief and each input's path and bytes), its resolved rows are unchanged, and, where cache
-is installed, cache reads its session `warm` under the base launch's own Claude config
-directory. With cache absent the age decides; no cache lifetime is assumed. A changed
-commit, inputs or rows starts a new generation; age or a cold reading is expiry.
+A base is eligible while its session resolves, the ref still names the commit it read,
+its brief and inputs are unchanged (SHA-256 over the brief and each input's path and
+bytes), its resolved rows are unchanged, and cache reads its session `warm` under the base
+launch's own Claude config directory. A `warm` reading is eligible at any age; `cold`,
+`unknown`, `fresh`, `no-cache`, a reading that fails or has no clock all count as cold,
+and no age stands in for a reading. A changed commit, inputs or rows starts a new
+generation; a cold reading is expiry. A build that cache can't read `warm` as it ends is
+a failed build, so the failure waits and the latch below apply to it.
 
 Every build, for any cause (`first`, `expiry`, `generation`, `retry`), spends one of
 the table's `builds_per_day` in any 24 hours; a spent budget sends matching jobs fresh,
@@ -1737,13 +1738,13 @@ told once per window with the builds by cause and when the oldest leaves it. Thr
 builds of one generation in a row latch it: its jobs start fresh, told once, until its
 commit, inputs or rows change. A success resets the count, and expiry is no failure.
 
-What the default of 6 rests on: one measured sibling-worktree fork, on Claude Code
+What was measured: one sibling-worktree fork, on Claude Code
 2.1.333 with no Moxi appended system file, read 13,127 of its parent's 17,457 prompt
 tokens (75.196%) from cache and wrote 7,875. Scaled by a model to a 100k-token base, a
 fork writes about 125.1k cache tokens against about 180k for a fresh check, and a base
-build about 100k; with fewer than six forks per base the modeled writes miss 80% of a
-fresh check's. Another account's or Claude Code version's cache reads may justify
-another value in the allowed range.
+build about 100k. A later paired run of six checks, each once fresh and once forked,
+cost about half of fresh under usage points' weights; six is only the size of that
+measurement, where the saving became noticeable, and nothing counts jobs or forks.
 
 Before a job's first run, repeated `--pre-merge REF` values are passed in order to one
 `git merge --no-ff --no-commit` in its folder. A conflict is left for the run to resolve;
