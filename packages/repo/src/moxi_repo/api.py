@@ -38,6 +38,10 @@ from moxi_repo.gitconf import Repo, State
 from moxi_repo.run import (EVENTS, enabled, fail_policy, last, order_of, settings_of)
 from moxi_repo.run import quote_arg as _arg
 
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from moxi_repo.proof_read import Proof
+
 MODULE = "repo"
 #: The index's file name under the module's state directory.
 INDEX = "repos.json"
@@ -1557,7 +1561,7 @@ def rules(path: str | os.PathLike, *, proof: bool = True) -> list[str]:
     return [f"commit rules for {top}", *rule_lines_of(repo, state, top=top, proof=proof)]
 
 
-def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) -> "Proof":
+def proof(path: str | os.PathLike, range_: str, *, within: str | None = None) -> Proof:
     """The commit proof of ``range_``, oldest commit first, in the repo holding ``path``."""
     repo = _resolve(path, within)
     top = gitconf.work_tree(path)

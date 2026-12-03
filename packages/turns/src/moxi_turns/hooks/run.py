@@ -194,7 +194,8 @@ def guard(body, *args, on_error=None, seconds=None, default=None, where=_BODY):
                 pass               # down has already been outlived by its body
 
 
-def emit(line: str, out: TextIO | None = None) -> None:
+def emit(line: str,
+         out: TextIO | None = None) -> None:  # noqa: F821 -- typing is never imported (law 3)
     """One `write` of `line + "\\n"`, then one `flush`.
 
     One write, because a payload assembled in pieces can be interrupted in pieces, and
@@ -274,7 +275,9 @@ def _once(event, body, stream, out, cap, marker, render, on_error, on_emitted):
         guard(on_emitted, text, on_error=on_error, where=_EMITTED)
 
 
-def run(event: str, body, *, stream: TextIO | None = None, out: TextIO | None = None,
+def run(event: str, body, *,
+        stream: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
+        out: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
         cap: int | None = None, marker: str | None = None, seconds: float | None = None,
         render=envelope, on_error=None, on_emitted=None) -> int:
     """The whole hook, once. Returns 0 on every path, and never calls `sys.exit`.

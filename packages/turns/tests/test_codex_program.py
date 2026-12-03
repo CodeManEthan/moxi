@@ -173,17 +173,28 @@ CMD_QUOTE_CASES = [
 ]
 
 
-def _vendor(wrapper: Path, relative: str, *, entrypoint: str | None) -> Path:
-    """Plant `relative` under the 0.170 package triple beside `wrapper`."""
+def test_each_windows_machine_names_the_npm_package_and_triple_codex_ships():
+    assert codex_appserver._VENDOR_PACKAGES == {
+        "amd64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "x86_64": ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "arm64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        "aarch64": ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+    }
+
+
+def _vendor(wrapper: Path, relative: str, *, machine: str,
+            entrypoint: str | None) -> Path:
+    """Plant `relative` under the 0.170 package triple for `machine` beside `wrapper`."""
+    package, target = codex_appserver._VENDOR_PACKAGES[machine.lower()]
     triple = (wrapper.parent / "node_modules" / "@openai" / "codex" / "node_modules"
-              / "@openai" / "codex-win32-x64" / "vendor" / "x86_64-pc-windows-msvc")
+              / "@openai" / package / "vendor" / target)
     native = triple / relative
     native.parent.mkdir(parents=True, exist_ok=True)
     native.write_bytes(b"native")
     if entrypoint is not None:
         (triple / "codex-package.json").write_text(json.dumps({
             "layoutVersion": 1, "version": "0.170.0",
-            "target": "x86_64-pc-windows-msvc", "variant": "codex",
+            "target": target, "variant": "codex",
             "entrypoint": entrypoint, "resourcesDir": "codex-resources",
             "pathDir": "codex-path",
         }))
@@ -255,7 +266,8 @@ def test_literal_config_paths_cross_cmd_with_spaces_metacharacters_and_percent(
     _assert_named_cmd(custom, ["-c", flag], monkeypatch)
 
 
-def test_a_double_quote_in_a_config_value_refuses_only_the_cmd_route(tmp_path):
+@pytest.mark.parametrize("machine", ["AMD64", "ARM64"])
+def test_a_double_quote_in_a_config_value_refuses_only_the_cmd_route(tmp_path, machine):
     custom = tmp_path / "custom.cmd"
     custom.write_text(COMMENTED)
     native = tmp_path / "codex.exe"
@@ -263,19 +275,21 @@ def test_a_double_quote_in_a_config_value_refuses_only_the_cmd_route(tmp_path):
     flag = "config_path='C:\\\\user\"files\\\\config.toml'"
 
     with pytest.raises(codex_appserver.ProgramLaunchError) as caught:
-        codex_appserver.launch_argv(str(custom), ["-c", flag], windows=True)
+        codex_appserver.launch_argv(
+            str(custom), ["-c", flag], windows=True, machine=machine)
     assert "config_path" in str(caught.value)
     assert "double quote character" in str(caught.value)
     assert ".exe or npm's Codex shim" in str(caught.value)
-    assert codex_appserver.launch_argv(str(native), ["-c", flag], windows=True) == [
-        str(native), "-c", flag,
-    ]
+    assert codex_appserver.launch_argv(
+        str(native), ["-c", flag], windows=True, machine=machine,
+    ) == [str(native), "-c", flag]
     shim = tmp_path / "codex.cmd"
     shim.write_text(NPM_SHIM)
-    packaged = _vendor(shim, "bin/codex.exe", entrypoint="bin/codex.exe")
-    assert codex_appserver.launch_argv(str(shim), ["-c", flag], windows=True) == [
-        str(packaged), "-c", flag,
-    ]
+    packaged = _vendor(shim, "bin/codex.exe", machine=machine,
+                       entrypoint="bin/codex.exe")
+    assert codex_appserver.launch_argv(
+        str(shim), ["-c", flag], windows=True, machine=machine,
+    ) == [str(packaged), "-c", flag]
 
 
 def test_generated_apostrophe_value_crosses_cmd_and_codex_parses_it(tmp_path, monkeypatch):
@@ -298,7 +312,7 @@ def test_generated_apostrophe_value_crosses_cmd_and_codex_parses_it(tmp_path, mo
                             for command in commands)
     _assert_named_cmd(custom, ["app-server", *flags], monkeypatch)
     assert codex_appserver.launch_argv(
-        str(native), ["app-server", *flags], windows=True
+        str(native), ["app-server", *flags], windows=True, machine="AMD64"
     ) == [str(native), "app-server", *flags]
 
 
@@ -316,14 +330,14 @@ def test_a_double_quote_in_an_ordinary_argument_refuses_cmd(tmp_path, word):
     custom.write_text(COMMENTED)
 
     with pytest.raises(codex_appserver.ProgramLaunchError, match="argument 1"):
-        codex_appserver.launch_argv(str(custom), [word], windows=True)
+        codex_appserver.launch_argv(str(custom), [word], windows=True, machine="AMD64")
 
 
 def test_an_npm_0170_shim_resolves_to_the_package_executable(tmp_path):
     wrapper = tmp_path / "npm" / "codex.CMD"
     wrapper.parent.mkdir()
     wrapper.write_text(NPM_SHIM)
-    native = _vendor(wrapper, "bin/codex.exe", entrypoint="bin/codex.exe")
+    native = _vendor(wrapper, "bin/codex.exe", machine="AMD64", entrypoint="bin/codex.exe")
 
     assert codex_appserver.native_program(
         str(wrapper), windows=True, machine="AMD64") == str(native)
@@ -337,7 +351,8 @@ def test_the_package_entrypoint_wins_over_the_older_executable(tmp_path):
     wrapper = tmp_path / "npm" / "codex.cmd"
     wrapper.parent.mkdir()
     wrapper.write_text(NPM_SHIM)
-    named = _vendor(wrapper, "bin/from-package.exe", entrypoint="bin/from-package.exe")
+    named = _vendor(wrapper, "bin/from-package.exe", machine="AMD64",
+                    entrypoint="bin/from-package.exe")
     older = named.parents[1] / "codex" / "codex.exe"
     older.parent.mkdir()
     older.write_bytes(b"older")
@@ -350,7 +365,7 @@ def test_an_older_layout_without_the_manifest_resolves(tmp_path):
     wrapper = tmp_path / "npm" / "codex.cmd"
     wrapper.parent.mkdir()
     wrapper.write_text(NPM_SHIM)
-    native = _vendor(wrapper, "codex/codex.exe", entrypoint=None)
+    native = _vendor(wrapper, "codex/codex.exe", machine="AMD64", entrypoint=None)
 
     assert codex_appserver.native_program(
         str(wrapper), windows=True, machine="AMD64") == str(native)
@@ -360,7 +375,7 @@ def test_bin_codex_exe_resolves_when_the_manifest_is_absent(tmp_path):
     wrapper = tmp_path / "npm" / "codex.cmd"
     wrapper.parent.mkdir()
     wrapper.write_text(NPM_SHIM)
-    native = _vendor(wrapper, "bin/codex.exe", entrypoint=None)
+    native = _vendor(wrapper, "bin/codex.exe", machine="AMD64", entrypoint=None)
 
     assert codex_appserver.native_program(
         str(wrapper), windows=True, machine="AMD64") == str(native)
@@ -370,7 +385,7 @@ def test_an_entrypoint_that_leaves_the_package_is_ignored(tmp_path):
     wrapper = tmp_path / "npm" / "codex.cmd"
     wrapper.parent.mkdir()
     wrapper.write_text(NPM_SHIM)
-    native = _vendor(wrapper, "bin/codex.exe", entrypoint="../outside.exe")
+    native = _vendor(wrapper, "bin/codex.exe", machine="AMD64", entrypoint="../outside.exe")
     outside = native.parents[1].parent / "outside.exe"
     outside.write_bytes(b"nope")
 
@@ -383,7 +398,8 @@ def test_a_shim_in_dot_bin_resolves_to_the_package_above_it(tmp_path):
     wrapper = prefix / "node_modules" / ".bin" / "codex.cmd"
     wrapper.parent.mkdir(parents=True)
     wrapper.write_text(NPM_SHIM)
-    native = _vendor(prefix / "codex.cmd", "bin/codex.exe", entrypoint="bin/codex.exe")
+    native = _vendor(prefix / "codex.cmd", "bin/codex.exe", machine="AMD64",
+                     entrypoint="bin/codex.exe")
 
     assert codex_appserver.native_program(
         str(wrapper), windows=True, machine="AMD64") == str(native)
@@ -414,7 +430,7 @@ def test_a_custom_cmd_whose_comment_names_npms_tokens_runs_as_named(
     custom.parent.mkdir()
     custom.write_text(COMMENTED)
     if layout == "beside":
-        _vendor(custom, "bin/codex.exe", entrypoint="bin/codex.exe")
+        _vendor(custom, "bin/codex.exe", machine="AMD64", entrypoint="bin/codex.exe")
     _assert_named_cmd(custom, [SPACED, META], monkeypatch)
 
 
