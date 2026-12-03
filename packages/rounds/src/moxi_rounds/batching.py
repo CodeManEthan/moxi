@@ -251,7 +251,7 @@ FAILURES, EXCUSED, EVIDENCE, COMPARISON = "failures", "excused", "evidence", "co
 GAVE_UP = "gave up"
 #: What a local run's event, and the `check.ran` written from it, say of the place of
 #: the machine's check lock the run held (`checking.lock_fields`).
-LOCK_FIELDS = ("check_lock", "available_mib", "need_mib")
+LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "reserved_mib")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
@@ -324,8 +324,7 @@ class _Pass:
         if self.ci is None and found is not None:
             self.ci = queue_ci.QueueCi(
                 found, local_log=queue_file.queue_dir(repo, env) / "local.log",
-                at_once=checking.lock_setting(settings, "at_once"),
-                need_mib=checking.lock_setting(settings, "need_mib"), env=env,
+                limits=checking.LockLimits(settings), env=env,
                 say=lambda line: say(f"lander of {repo}: {line}"))
         self.declared = found
         self.ref_template = None if found is None else found.ref
