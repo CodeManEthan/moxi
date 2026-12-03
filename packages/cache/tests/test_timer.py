@@ -258,7 +258,7 @@ def group_reads(tmp_path, monkeypatch):
 
     site = tmp_path / "site"
     site.mkdir()
-    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setattr(sys, "path", [str(site)])
     monkeypatch.setattr(timer, "_read", None)
     real, calls = modules.extensions, []
 
@@ -306,13 +306,13 @@ def test_the_group_is_read_again_only_when_an_install_changes(group_reads):
     assert "later" not in _names(timer._group()) and len(calls) == 4
 
 
-def test_a_changed_sys_path_reads_the_group_again(group_reads, tmp_path, monkeypatch):
+def test_a_changed_sys_path_reads_the_group_again(group_reads, tmp_path):
     _, calls = group_reads
     timer._group()
     other = tmp_path / "other"
     other.mkdir()
     _install(other, "elsewhere")
-    monkeypatch.syspath_prepend(str(other))
+    sys.path.insert(0, str(other))
     assert "elsewhere" in _names(timer._group()) and len(calls) == 2
 
 

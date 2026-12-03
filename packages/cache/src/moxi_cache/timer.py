@@ -29,12 +29,14 @@ Each subscription is checked by `load`. One whose fields do not hold, or whose r
 `run[0]` is not an executable file, is refused, and the others are kept.
 
 **RULE: the watcher and `moxi cache timers`/`doctor` judge a subscription by the same
-check (`load`) at the same inputs: the installed entry points, the config's tables and
-the files `run[0]` names, as they are now.** So the watcher runs `load` on every tick, and
-the CLI runs it when asked. A refusal lasts only while its cause does: a `run[0]` that
-becomes executable (a venv rebuilt mid-sync), a module installed or removed, or a config
-table changed is taken up at the next tick, and what `timers` and `doctor` list is what
-the watcher runs. Each refusal gets one log line when it first appears, not one per tick.
+check (`load`). The config tables and files `run[0]` names are read as they are now. The
+CLI reads installed entry points when asked; the watcher sees an install at the next tick
+and an in-place `entry_points.txt` edit within 300 seconds.** So the watcher runs `load`
+on every tick, and the CLI runs it when asked. A refusal lasts only while its cause does:
+a `run[0]` that becomes executable (a venv rebuilt mid-sync), a module installed or
+removed, or a config table changed is taken up at the next tick, and what `timers` and
+`doctor` list is what the watcher runs. Each refusal gets one log line when it first
+appears, not one per tick.
 One input is not re-read: a module's `TIMERS` target already imported in the watcher's
 process keeps the tables it had when imported, as the rest of the watcher's code does, so
 an upgrade that changes them is read when the watcher restarts. The entry points are read
