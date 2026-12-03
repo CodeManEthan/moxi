@@ -59,6 +59,7 @@ from types import MappingProxyType
 
 from moxi import exit as codes
 from moxi import files, modules, place
+from moxi import harnesses as harness_table
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
@@ -764,6 +765,11 @@ def defaults_problems(table: Mapping[str, object], *,
     return problems + _bare_launch(values, avail)
 
 
+def _article(word: str) -> str:
+    """The indefinite article before `word`: "an" before a vowel, else "a"."""
+    return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
+
+
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): the rules between rows, as
@@ -799,8 +805,9 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
         takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
-               else f"a {harnesses[0].capitalize()} launch with no preset")
+               else f"{_article(name)} {name} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
         out.append(Problem("defaults", key, words, hint, code, WARNING))

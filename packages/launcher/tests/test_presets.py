@@ -2173,9 +2173,10 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
     found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\ntarget = "slot"\n',
                   only("turns", "usage", "slots"))
     assert found == [("defaults", "recycle_at_limit", presets.WARNING,
-                      "recycle_at_limit relaunch does nothing on a Codex launch with no "
-                      "preset: it is a codex launch, and only a Claude session can be "
-                      "exited and relaunched", "launch the seat on Claude")]
+                      f"recycle_at_limit relaunch does nothing on {who} launch with no "
+                      f"preset: it is a {harness} launch, and only a Claude session can be "
+                      "exited and relaunched", "launch the seat on Claude")
+                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):
