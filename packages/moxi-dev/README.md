@@ -30,8 +30,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 - `moxi-dev precheck show`, `run` and `settings` expose a check as short, stateless
   parts. `show --parts -` judges only the JSON parts handed on standard input; `run`
   runs one owed part in the check's memory scope and prints its result; `settings`
-  prints the exact workers, memory figures, lock, interpreter, tiers, sync and pytest
-  settings that identify a compatible run. The command keeps no pass record. Its logs,
+  prints the exact workers, memory figures, lock, the suites' interpreter, tiers, sync
+  and pytest settings that identify a compatible run. The command keeps no pass record. Its logs,
   run lock and detached-part result are under `.moxi-dev/run/precheck/` in the worktree.
 - `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
   installed: the fence around each test, the run-level clear (see "A test run inside an
@@ -73,9 +73,13 @@ base. A later object for the same part supersedes an earlier one.
 `moxi-dev precheck run [--base REV] [--parts -] [--bound-s S] [--json] PART` runs
 `next`, a part id such as `static:ruff` or `tests:rounds:2/4`, or `wait` for a detached
 part. Test shards partition pytest node ids by a stable SHA-256 residue. A cut shard
-splits in two; a cut static, stamp or lint part, and a one-test shard, runs detached on
-its next try. Only one part runs in a worktree. A failed or cut part prints the last 40
-log lines and the full log path.
+that held two or more tests splits in two. A cut static, stamp or lint part, a cut shard
+of one test, and a shard cut before its tests were counted run detached on their next
+try, under the check's suite bound; a test that outlasts that bound fails there and is
+never split again. A shard a split leaves with no test counts as covered. Only one part
+runs in a worktree. A failed or cut part prints the last 40 log lines and the full log
+path. `wait` prints the detached part's result once it has ended, and refuses it when
+the tip or the tree moved while it ran.
 
 When `MOXI_ROUNDS_PRECHECK_RUN` is set, `run` echoes its value in the JSON result and
 keeps it through a detached run; otherwise `run` is null. The value is information from

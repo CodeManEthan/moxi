@@ -70,3 +70,10 @@ def test_part_ids_are_stable_and_json_round_trips():
                {"kind": "tests", "package": "rounds", "shard": "2/4"}]
     assert [passes.part_id(json.loads(json.dumps(entry))) for entry in entries] == [
         "static:ruff", "stamps", "lint", "tests:rounds:2/4"]
+
+
+def test_a_shard_a_split_left_empty_covers_its_residue():
+    entries = [_entry(1, 2, "pass"), {**_entry(2, 2, "pass"), "selected": 0}]
+    assert passes.tests_passed(entries, "p", "b")
+    entries[1]["selected"] = True
+    assert not passes.tests_passed(entries, "p", "b")

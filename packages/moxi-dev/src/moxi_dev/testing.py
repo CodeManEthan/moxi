@@ -1014,6 +1014,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
     config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
+    config.pluginmanager.register(_ShardCount(), "moxi-dev-shard-count")
     asked = idle(os.environ)
     if asked is not None:
         config.stash[_GATE] = gate = _Gate(config, asked)
@@ -1361,9 +1362,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if dropped:
             config.hook.pytest_deselected(items=dropped)
             items[:] = keep
-        config.stash[_SHARD_SELECTED] = len(keep)
-        if hasattr(config, "workeroutput"):
-            config.workeroutput[_SHARD_KEY] = len(keep)
     lifted = False
     for item in items:
         if chosen.lifts(item):
@@ -1400,6 +1398,35 @@ class _TimedSplit:
             config.stash[_HELD] = held
             if hasattr(config, "workeroutput"):
                 config.workeroutput[_HELD_KEY] = held
+
+
+class _ShardCount:
+    """Counts the tests a shard runs, once every selection (the kit's, `-m`, `-k`, the
+    timed hold) is made, and writes the count into the run's durations file at once, so a
+    run ended at its bound still says how many tests it held."""
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config,
+                                      items: list[pytest.Item]) -> Any:
+        result = yield
+        chosen = config.stash.get(_SELECTION, None)
+        if chosen is None or chosen.shard is None:
+            return result
+        config.stash[_SHARD_SELECTED] = len(items)
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[_SHARD_KEY] = len(items)
+        given = os.environ.get(DURATIONS_ENV)
+        if given:
+            # Each xdist worker writes the same count; the run's end writes the whole file.
+            path = Path(given)
+            k, n = chosen.shard
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_name(f"{path.name}.{os.getpid()}.part")
+            part.write_text(json.dumps({"format": 1, "selected": len(items),
+                                        "shard": f"{k}/{n}"}, sort_keys=True) + "\n",
+                            encoding="utf-8")
+            os.replace(part, path)
+        return result
 
 
 # --- durations -------------------------------------------------------------------------

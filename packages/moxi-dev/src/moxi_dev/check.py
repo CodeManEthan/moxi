@@ -250,8 +250,8 @@ SYNC_ARGS = (
     "--python",
     PYTHON,
 )
-#: Extra pytest distribution arguments used by every suite. The check-speed build owns
-#: non-empty values; keeping the seam here makes settings and pre-check parts agree.
+#: Extra pytest distribution arguments every suite takes. The check, the pre-check's
+#: parts and its settings all read them here, so the three agree.
 DIST_ARGS: tuple[str, ...] = ()
 #: Seconds one package's test run may take before the check ends it, in place of
 #: `SUITE_BOUND_S`.
@@ -640,6 +640,15 @@ def suite_command(package: Package, venv: Path, workers: Sequence[str],
 #: pytest's exit code when it ran no test.
 NO_TESTS = 5
 
+
+def suite_tiers(changed: Sequence[str] | None) -> str:
+    """The `TIERS_ENV` value the suites run under: every tier for a `--full` run
+    (`changed` None), and none, the plain tiers with what the changed paths lift, for a
+    scoped run or a pre-check part. The caller's own value never reaches a suite
+    (`SUITE_DROPPED_ENV`)."""
+    return "all" if changed is None else ""
+
+
 #: The marker expression a browser package's suite runs with when Chromium starts: what
 #: a plain run deselects (moxi_dev.testing's tiers), less the browser tier.
 WITH_BROWSER = "not slow and not build and not live"
@@ -1002,7 +1011,7 @@ class _Steps:
         """The kit's variables for what the suites run besides the plain run."""
         env = {}
         if self.changed is None:
-            env[TIERS_ENV] = "all"
+            env[TIERS_ENV] = suite_tiers(None)
         else:
             listed = work / "changed-paths"
             listed.write_text("".join(path + "\0" for path in self.changed),

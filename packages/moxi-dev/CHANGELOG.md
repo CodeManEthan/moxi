@@ -5,10 +5,12 @@
 - Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
   the check's static, stamp, lint and touched-package test work as short memory-capped
   parts, with power-of-two test shards, bounded runs and detached completion for work
-  that cannot split. The commands write only worktree-local logs and run state; callers
-  hand parts back on standard input, and no pass record or cache is kept by moxi-dev.
+  that cannot split, a single test that outlasts its bound included. The commands write
+  only worktree-local logs and run state; callers hand parts back on standard input, and
+  no pass record or cache is kept by moxi-dev.
 - The pytest kit accepts `MOXI_TEST_SHARD=k/n`, partitions collected node ids by a
-  stable SHA-256 residue, and records the shard and selected count with durations.
+  stable SHA-256 residue, and records the shard and the count of tests it runs with
+  durations, as soon as collection ends, so a run ended early still has it.
   `moxi-dev check` clears it and every other selection variable inherited from its
   caller, so its package suites remain whole.
 

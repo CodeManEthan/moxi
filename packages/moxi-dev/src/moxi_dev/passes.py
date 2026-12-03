@@ -99,7 +99,8 @@ def tests_passed(entries: Iterable[Mapping[str, Any]], package: str, base: str) 
 
     Coverage is judged at the largest denominator seen. A coarser passing shard covers
     each finer residue congruent to it. Every covering shard must name how many tests it
-    selected and must have run the package's browser tests, or state that it has none.
+    selected (none, for a shard a split left empty) and must have run the package's
+    browser tests, or state that it has none.
     """
     rows = [entry for entry in entries
             if entry.get("kind") == "tests" and entry.get("package") == package
@@ -134,9 +135,10 @@ def shard(value: object) -> tuple[int, int] | None:
 
 
 def _test_passed(entry: Mapping[str, Any]) -> bool:
+    selected = entry.get("selected")
     return (entry.get("ok") is True and entry.get("cut") is not True
-            and isinstance(entry.get("selected"), int) and entry.get("selected") > 0
-            and entry.get("browser") in ("ran", "none"))
+            and isinstance(selected, int) and not isinstance(selected, bool)
+            and selected >= 0 and entry.get("browser") in ("ran", "none"))
 
 
 __all__ = ["PartsError", "at", "lint_passed", "part_id", "passed", "read", "shard",

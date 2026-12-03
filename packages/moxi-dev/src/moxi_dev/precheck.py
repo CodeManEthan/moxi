@@ -8,7 +8,6 @@ import hashlib
 import json
 import math
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -20,16 +19,27 @@ from typing import Any, Mapping, Sequence, TextIO
 from moxi import proc
 
 from . import cap, check, durations, lint, passes, scope
-from .testing import SHARD_ENV, TIERS_ENV
+from .testing import SHARD_ENV
 
 FORMAT = 1
 RUN_DIR = check.RUN_DIR / "precheck"
 RUN_ENV = "MOXI_ROUNDS_PRECHECK_RUN"  # noqa: MX2 -- command contract owned by rounds
 TAIL_LINES = 40
+#: The code a part's run returns when the caller interrupted it (128 + SIGINT).
+INTERRUPTED = 130
+#: The most seconds a bounded test part keeps back from its bound to end pytest and
+#: write its own cut result before the outer bound ends the whole part.
+CUT_MARGIN_S = 5.0
+#: Run again: the generic fix for a pre-check that couldn't read what it was given.
+FIX_AGAIN = "fix what the reason names, then run the command again"
 
 
 class PrecheckError(Exception):
-    """The pre-check cannot run or judge a part; the message says why."""
+    """The pre-check cannot run or judge a part; the message says why, `fix` what to do."""
+
+    def __init__(self, message: str, fix: str = FIX_AGAIN) -> None:
+        super().__init__(message)
+        self.fix = fix
 
 
 @dataclass(frozen=True)
@@ -102,7 +112,8 @@ def _root() -> Path:
     try:
         return Path(check._git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
     except check.CheckError as exc:
-        raise PrecheckError(f"not in a git checkout ({exc})") from exc
+        raise PrecheckError(f"not in a git checkout ({exc})",
+                            "run it from inside the workspace's git checkout") from exc
 
 
 def _tip(root: Path) -> str:
@@ -113,8 +124,9 @@ def _base(root: Path, revision: str) -> str:
     try:
         return check._git(root, "merge-base", revision, "HEAD").strip()
     except check.CheckError as exc:
-        raise PrecheckError(f"no merge base of {revision} and HEAD; pass --base REV ({exc})") \
-            from exc
+        raise PrecheckError(f"no merge base of {revision} and HEAD ({exc})",
+                            "pass --base REV naming a revision HEAD shares history "
+                            "with") from exc
 
 
 def _dirty(root: Path) -> bool:
@@ -167,7 +179,10 @@ def _test_leaves(entries: Sequence[Mapping[str, Any]], package: str, initial: in
         if parsed is None or parsed not in leaves:
             continue
         k, n = parsed
-        if entry.get("selected") == 1:
+        selected = entry.get("selected")
+        if not isinstance(selected, int) or isinstance(selected, bool) or selected < 2:
+            # One test, none, or cut before its tests were counted: halving it again
+            # can't bring it under the bound, so it runs detached under the suite bound.
             leaves[(k, n)] = True
         else:
             del leaves[(k, n)]
@@ -181,7 +196,8 @@ def plan(root: Path, revision: str, handed: Sequence[Mapping[str, Any]],
          bound_s: float | None = None) -> Plan:
     """Build the ordered plan for the current clean tip."""
     if _dirty(root):
-        raise PrecheckError("commit or stash the changes first")
+        raise PrecheckError("commit or stash the changes first",
+                            "commit or stash the changes, then run the command again")
     tip, base = _tip(root), _base(root, revision)
     packages = check.load_workspace(root)
     chosen = check.pick(packages, _changed_paths(root, revision), with_dependents=False)
@@ -231,12 +247,28 @@ def settings(root: Path, env: Mapping[str, str]) -> dict[str, Any]:
         "format": FORMAT,
         "lock": lock,
         "memory": memory,
-        "python": {"implementation": sys.implementation.name,
-                   "request": check.PYTHON,
-                   "version": platform.python_version()},
-        "tiers": env.get(TIERS_ENV, ""),
+        "python": _suite_python(root),
+        "tiers": check.suite_tiers(()),
         "workers": workers,
     }
+
+
+def _suite_python(root: Path) -> dict[str, Any]:
+    """The interpreter of the environment the suites run in, read from its pyvenv.cfg
+    (nothing is run); a version of None where the check hasn't made that environment."""
+    found = {"implementation": None, "request": check.PYTHON, "version": None}
+    try:
+        text = (root / check.ENV_DIR / "pyvenv.cfg").read_text(encoding="utf-8")
+    except OSError:
+        return found
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if key == "implementation":
+            found["implementation"] = value.lower()
+        elif key in ("version_info", "version") and found["version"] is None:
+            found["version"] = value
+    return found
 
 
 def _status(one: Plan) -> dict[str, Any]:
@@ -244,9 +276,10 @@ def _status(one: Plan) -> dict[str, Any]:
     why = (f"pre-check passed at {one.tip[:12]}" if passed else
            f"no pre-check pass at {one.tip[:12]}: owed "
            + ", ".join(part.id for part in one.owed))
-    command = f"uv run --locked moxi-dev precheck run next --base {one.base} --parts -"
-    fix = ("none" if passed else f"run {command} until moxi-dev precheck show --base "
-           f"{one.base} --parts - exits 0")
+    command = f"uv run --locked moxi-dev precheck run next --base {one.base}"
+    fix = ("none" if passed else f"in the worktree, run {command} (add --bound-s S under a "
+           f"time limit) until uv run --locked moxi-dev precheck show --base {one.base} "
+           f"exits 0")
     return {"base": one.base, "fix": fix,
             "owed": [{"command": command, "part": part.id} for part in one.owed],
             "packages": [{"package": package, "state": "passed" if passed else "owed",
@@ -255,16 +288,27 @@ def _status(one: Plan) -> dict[str, Any]:
             "passed": passed, "tip": one.tip, "why": why}
 
 
+def _cannot_tell(exc: Exception) -> dict[str, Any]:
+    """`show`'s object when it can't judge the tip: the reason and what to do."""
+    if isinstance(exc, PrecheckError):
+        fix = exc.fix
+    elif isinstance(exc, passes.PartsError):
+        fix = "hand the parts on stdin with --parts -, one JSON object a line"
+    elif isinstance(exc, check.CheckError):
+        fix = "run it from the root of a uv workspace's git checkout"
+    else:
+        fix = FIX_AGAIN
+    return {"fix": fix, "passed": False, "why": str(exc)}
+
+
 def show(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
          json_output: bool = False) -> int:
     """Print whether the current tip passed and what it owes."""
     try:
         one = plan(root, revision, handed)
     except (check.CheckError, passes.PartsError, PrecheckError) as exc:
-        body = {"passed": False, "why": str(exc),
-                "fix": "commit or stash changes, then run the command again"}
         if json_output:
-            print(json.dumps(body, sort_keys=True), flush=True)
+            print(json.dumps(_cannot_tell(exc), sort_keys=True), flush=True)
         else:
             print(f"moxi-dev precheck: can't tell: {exc}", flush=True)
         return 2
@@ -295,8 +339,18 @@ def _result_path(root: Path, part: str) -> Path:
     return root / RUN_DIR / f"{_file_name(part)}.json"
 
 
+def _durations_path(root: Path, part: str) -> Path:
+    return root / RUN_DIR / f"{_file_name(part)}.durations.json"
+
+
 def _active_path(root: Path) -> Path:
+    """The run lock's holder: the part, its run id, and its process's pid and start."""
     return root / RUN_DIR / "active.json"
+
+
+def _detached_path(root: Path) -> Path:
+    """The part this worktree last started detached, for `wait`."""
+    return root / RUN_DIR / "detached.json"
 
 
 def _write_json(path: Path, body: Mapping[str, Any]) -> None:
@@ -314,14 +368,20 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
-def _alive(pid: object) -> bool:
-    if not isinstance(pid, int) or pid <= 0:
+def _holder(pid: int) -> dict[str, Any]:
+    """`pid` and its start time, so a later reader can tell it from a pid reused since."""
+    found = proc.identity(pid)
+    return {"pid": pid, "started": None if found is None else found.started}
+
+
+def _alive(state: Mapping[str, Any]) -> bool:
+    """Whether the process a holder names still runs (the core's pid-and-start test, the
+    same on every system); a holder with no readable start is not running."""
+    pid, started = state.get("pid"), state.get("started")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 \
+            or not isinstance(started, (int, float)) or isinstance(started, bool):
         return False
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
+    return proc.alive(proc.ProcId(pid, float(started)))
 
 
 def _reserve(root: Path, part: Part, run_id: str | None, *, detached: bool) -> None:
@@ -329,11 +389,12 @@ def _reserve(root: Path, part: Part, run_id: str | None, *, detached: bool) -> N
     active.parent.mkdir(parents=True, exist_ok=True)
     previous = _read_json(active)
     if previous is not None:
-        if _alive(previous.get("pid")):
+        if _alive(previous):
             raise PrecheckError(f"a pre-check part already runs in this worktree: "
-                                f"{previous.get('part')}; it still runs")
+                                f"{previous.get('part')}; it still runs",
+                                "wait for it to end, then run the command again")
         active.unlink(missing_ok=True)
-    body = {"detached": detached, "part": part.id, "pid": os.getpid(), "run": run_id}
+    body = {"detached": detached, "part": part.id, "run": run_id, **_holder(os.getpid())}
     try:
         fd = os.open(active, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as exc:
@@ -350,14 +411,16 @@ def _sync(root: Path, env: Mapping[str, str], run: _LoggedRun
     return prepared
 
 
-def _execute(context: Mapping[str, Any]) -> dict[str, Any]:
+def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[str, Any]:
+    """Run one part and return its entry. With `deadline` (wall-clock seconds), a test
+    part's pytest is ended early enough to write its own cut entry, test count included,
+    before the outer bound ends the part."""
     root = Path(context["root"])
     part = Part(**context["part"])
     base = str(context["base"])
     bound_s = context.get("bound_s")
     log = _log_path(root, part.id)
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_bytes(b"")
     run = _LoggedRun(log)
     packages = check.load_workspace(root)
     chosen = [package for package in packages if package.dir in context["packages"]]
@@ -390,14 +453,19 @@ def _execute(context: Mapping[str, Any]) -> dict[str, Any]:
             else:
                 package = next(one for one in chosen if one.dir == part.package)
                 venv, suite_env = _sync(root, os.environ, run)
-                work = root / check.RUN_DIR
+                # The part's changed-paths list stays with its other files, apart from a
+                # check's in the same worktree.
+                work = root / RUN_DIR
                 work.mkdir(parents=True, exist_ok=True)
                 selected_env = steps.selection_env(work)
                 plans, left_out = check.browser_plans([package], venv, suite_env,
                                                        check.chromium_probe, "precheck")
                 args, extra = plans.get(package.dir, ((), {}))
-                duration_file = root / RUN_DIR / f"{_file_name(part.id)}.durations.json"
+                duration_file = _durations_path(root, part.id)
                 duration_file.unlink(missing_ok=True)
+                if deadline is not None:
+                    margin = min(CUT_MARGIN_S, float(bound_s or 0) / 4)
+                    steps.suite_bound_s = max(0.1, deadline - time.time() - margin)
                 stacks_dir = root / RUN_DIR / f"{_file_name(part.id)}.stacks"
                 shutil.rmtree(stacks_dir, ignore_errors=True)
                 command = check.suite_command(
@@ -412,18 +480,33 @@ def _execute(context: Mapping[str, Any]) -> dict[str, Any]:
                     code = run(command.argv, command.cwd, command.env,
                                timeout_s=steps.suite_bound_s)
                 except subprocess.TimeoutExpired:
-                    code = 1
+                    code = None
                     entry["cut"] = True
+                    written = ([path for path in sorted(stacks_dir.iterdir())
+                                if path.stat().st_size] if stacks_dir.is_dir() else [])
+                    print(f"moxi-dev precheck: {part.id}: its tests ran past their "
+                          f"{steps.suite_bound_s:g} s bound, so the part ended the run; "
+                          f"{check.stacks_said(len(written), stacks_dir)}")
+                    if part.detached:
+                        entry["error"] = (f"ran past the {steps.suite_bound_s:g} s suite "
+                                          f"bound with no call bound")
+                        print(f"moxi-dev precheck: {part.id} {entry['error']}")
                 data = _read_json(duration_file) or {}
                 tests = data.get("tests") if isinstance(data.get("tests"), dict) else {}
                 selected = data.get("selected")
+                counted = isinstance(selected, int) and not isinstance(selected, bool)
                 browser = (f"left out: Chromium could not start" if package.dir in left_out
                            else "ran" if package.browser else "none")
+                n = (passes.shard(part.shard) or (1, 1))[1]
+                # A shard a split left empty, or a suite whose every test is held for
+                # `moxi-dev timed`, ran nothing and owes nothing (as in the check).
+                empty = (code == check.NO_TESTS and counted and selected == 0
+                         and (n > 1 or bool(data.get("held"))))
                 entry.update(browser=browser, package=package.dir, selected=selected,
                              shard=part.shard,
                              tiers=durations.tiers_of(tests, full=False),
-                             ok=(code == 0 and isinstance(selected, int) and selected > 0
-                                 and not browser.startswith("left out")))
+                             ok=((code == 0 and counted and selected > 0) or empty)
+                             and not browser.startswith("left out"))
         except (check.CheckError, lint.LintError, PrecheckError, StopIteration) as exc:
             print(f"moxi-dev precheck: {exc}")
             entry["error"] = str(exc)
@@ -434,14 +517,23 @@ def _execute(context: Mapping[str, Any]) -> dict[str, Any]:
     return entry
 
 
-def _inner(context_path: Path) -> int:
+def _inner(context_path: Path, deadline: float | None = None) -> int:
     context = _read_json(context_path)
     if context is None:
         return 2
-    entry = _execute(context)
+    entry = _execute(context, deadline)
     _write_json(Path(context["result"]),
-                {"entry": entry, "part": context["part"]["id"], "run": context["run"]})
+                {"entry": entry, "part": context["part"]["id"], "run": context["run"],
+                 "tip": context.get("tip")})
     return 0 if entry.get("ok") else 1
+
+
+def _log_fields(log: Path) -> dict[str, str]:
+    try:
+        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+    except OSError:
+        return {}
+    return {"log": str(log), "log_sha256": digest}
 
 
 def _bounded(context_path: Path) -> int:
@@ -452,25 +544,35 @@ def _bounded(context_path: Path) -> int:
     bound_s = context.get("bound_s")
     if bound_s is None:
         return _inner(context_path)
+    deadline = time.time() + float(bound_s)
     try:
         done = proc.run([sys.executable, "-m", "moxi_dev", "precheck", "_inner",
-                         str(context_path)], timeout_s=float(bound_s), env=os.environ,
-                        cwd=context["root"], capture=True, end_leftovers=True)
+                         str(context_path), repr(deadline)], timeout_s=float(bound_s),
+                        env=os.environ, cwd=context["root"], capture=True,
+                        end_leftovers=True)
         return done.returncode
     except subprocess.TimeoutExpired:
         part = context["part"]
+        log = _log_path(Path(context["root"]), part["id"])
+        with contextlib.suppress(OSError), log.open("a", encoding="utf-8") as fh:
+            print(f"moxi-dev precheck: {part['id']} ran past its {float(bound_s):g} s "
+                  f"bound before it could end itself; the part was ended", file=fh)
         entry = {"base": context["base"], "cut": True, "duration_s": float(bound_s),
-                 "exit_code": 1, "kind": part["kind"], "ok": False}
+                 "exit_code": 1, "kind": part["kind"], "ok": False, **_log_fields(log)}
+        if part["kind"] == "static":
+            entry["step"] = part["id"].split(":", 1)[1]
         if part.get("package") is not None:
             entry["package"] = part["package"]
         if part.get("shard") is not None:
             entry["shard"] = part["shard"]
         _write_json(Path(context["result"]),
-                    {"entry": entry, "part": part["id"], "run": context["run"]})
+                    {"entry": entry, "part": part["id"], "run": context["run"],
+                     "tip": context.get("tip")})
         return 1
 
 
-def _run_capped(context_path: Path, root: Path, part: Part) -> tuple[int, dict[str, Any]]:
+def _run_capped(context_path: Path, root: Path, part: Part
+                ) -> tuple[cap.Capped, dict[str, Any]]:
     log = _log_path(root, part.id)
 
     def say(line: str) -> None:
@@ -480,10 +582,12 @@ def _run_capped(context_path: Path, root: Path, part: Part) -> tuple[int, dict[s
     outcome = cap.run([sys.executable, "-m", "moxi_dev", "precheck", "_bounded",
                        str(context_path)], os.environ, kind="precheck",
                       description=f"moxi-dev precheck {part.id} in {root}", say=say)
+    context = _read_json(context_path) or {}
     body = _read_json(_result_path(root, part.id)) or {
-        "entry": {"base": _read_json(context_path).get("base"), "cut": False,
-                  "error": "the part wrote no result", "kind": part.kind, "ok": False},
-        "part": part.id, "run": _read_json(context_path).get("run")}
+        "entry": {"base": context.get("base"), "cut": False,
+                  "error": f"the part ended with code {outcome.code} and wrote no result",
+                  "kind": part.kind, "ok": False, **_log_fields(log)},
+        "part": part.id, "run": context.get("run"), "tip": context.get("tip")}
     entry = body["entry"]
     entry["figures"] = (None if outcome.figures is None else
                         {"high_mib": outcome.figures.high_mib,
@@ -491,8 +595,9 @@ def _run_capped(context_path: Path, root: Path, part: Part) -> tuple[int, dict[s
     entry["memory"] = outcome.memory
     if outcome.code != 0:
         entry["ok"] = False
+        entry["exit_code"] = 1
     _write_json(_result_path(root, part.id), body)
-    return outcome.code, body
+    return outcome, body
 
 
 def _detached(context_path: Path) -> int:
@@ -503,11 +608,18 @@ def _detached(context_path: Path) -> int:
     part = Part(**context["part"])
     active = _active_path(root)
     state = _read_json(active) or {}
-    state["pid"] = os.getpid()
+    state.update(_holder(os.getpid()))
     _write_json(active, state)
     with durations.locked(root / RUN_DIR):
-        code, _ = _run_capped(context_path, root, part)
-    return code
+        outcome, body = _run_capped(context_path, root, part)
+    try:
+        moved = _tip(root) != context.get("tip") or _dirty(root)
+    except check.CheckError:
+        moved = True
+    if moved:
+        body["moved"] = True
+        _write_json(_result_path(root, part.id), body)
+    return outcome.code
 
 
 def _start_detached(context_path: Path, root: Path, part: Part) -> None:
@@ -523,7 +635,7 @@ def _start_detached(context_path: Path, root: Path, part: Part) -> None:
         options["start_new_session"] = True
     child = subprocess.Popen(command, **options)
     state = _read_json(_active_path(root)) or {}
-    state["pid"] = child.pid
+    state.update(_holder(child.pid))
     _write_json(_active_path(root), state)
 
 
@@ -553,19 +665,36 @@ def _print_result(one: Plan, body: Mapping[str, Any], *, json_output: bool,
 
 def _wait(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], *,
           bound_s: float | None, json_output: bool) -> int:
-    state = _read_json(_active_path(root))
-    if state is None or not state.get("detached"):
-        raise PrecheckError("no detached pre-check part is waiting in this worktree")
-    part_id = state.get("part")
-    if _alive(state.get("pid")):
-        one = plan(root, revision, handed, bound_s)
-        return _print_result(one, {"entry": None, "part": part_id, "run": state.get("run")},
-                             json_output=json_output, detached=True)
-    body = _read_json(_result_path(root, str(part_id)))
-    if body is None:
-        raise PrecheckError(f"the detached pre-check part {part_id} wrote no result")
+    """Print the result of the part this worktree started detached once it has ended:
+    the result in the worktree, whichever run wrote it last."""
+    started = _read_json(_detached_path(root))
+    if started is None:
+        raise PrecheckError("no detached pre-check part is waiting in this worktree",
+                            "start one with uv run --locked moxi-dev precheck run next")
+    part_id = str(started.get("part"))
+    active = _read_json(_active_path(root))
+    if active is not None and _alive(active):
+        if active.get("detached") and active.get("part") == part_id:
+            one = plan(root, revision, handed, bound_s)
+            return _print_result(one, {"entry": None, "part": part_id,
+                                       "run": started.get("run")},
+                                 json_output=json_output, detached=True)
+        raise PrecheckError(f"a pre-check part already runs in this worktree: "
+                            f"{active.get('part')}; it still runs",
+                            "wait for it to end, then run the command again")
     _active_path(root).unlink(missing_ok=True)
+    body = _read_json(_result_path(root, part_id))
+    if body is None:
+        _detached_path(root).unlink(missing_ok=True)
+        raise PrecheckError(f"the detached pre-check part {part_id} wrote no result",
+                            "run the part again")
+    if body.get("moved") or body.get("tip") != _tip(root):
+        _result_path(root, part_id).unlink(missing_ok=True)
+        _detached_path(root).unlink(missing_ok=True)
+        raise PrecheckError("the tip or worktree changed while the pre-check part ran",
+                            "run the part again at the tip")
     one = plan(root, revision, handed, bound_s)
+    _detached_path(root).unlink(missing_ok=True)
     return _print_result(one, body, json_output=json_output)
 
 
@@ -588,6 +717,9 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
         raise PrecheckError(f"the tip does not owe pre-check part {requested!r}")
     run_id = os.environ.get(RUN_ENV)
     _reserve(root, part, run_id, detached=part.detached)
+    # A part ended before it wrote anything must not be read as an earlier run's.
+    _result_path(root, part.id).unlink(missing_ok=True)
+    _log_path(root, part.id).write_bytes(b"")
     context_path = root / RUN_DIR / "context.json"
     context = {"base": one.base, "bound_s": None if part.detached else bound_s,
                "packages": list(one.packages), "part": asdict(part),
@@ -598,25 +730,37 @@ def run(root: Path, revision: str, handed: Sequence[Mapping[str, Any]], requeste
         state = _read_json(_active_path(root)) or {}
         state["detached"] = True
         _write_json(_active_path(root), state)
+        _write_json(_detached_path(root), {"part": part.id, "run": run_id, "tip": one.tip})
         _start_detached(context_path, root, part)
         return _print_result(one, {"entry": None, "part": part.id, "run": run_id},
                              json_output=json_output, detached=True)
     try:
         with durations.locked(root / RUN_DIR):
-            code, body = _run_capped(context_path, root, part)
+            outcome, body = _run_capped(context_path, root, part)
     finally:
         _active_path(root).unlink(missing_ok=True)
+    if outcome.signum is not None or outcome.code == INTERRUPTED:
+        # The caller ended the run: its result stands for nothing.
+        _result_path(root, part.id).unlink(missing_ok=True)
+        print(f"moxi-dev precheck: {part.id} was interrupted; it has no result",
+              file=sys.stderr, flush=True)
+        return outcome.code
+    if outcome.code == 2:
+        print(f"moxi-dev precheck: {part.id} could not run: "
+              f"{body['entry'].get('error') or outcome.memory}", file=sys.stderr, flush=True)
+        return 2
     if _tip(root) != one.tip or _dirty(root):
         _result_path(root, part.id).unlink(missing_ok=True)
-        raise PrecheckError("the tip or worktree changed while the pre-check part ran")
+        raise PrecheckError("the tip or worktree changed while the pre-check part ran",
+                            "run the part again at the tip")
     after = plan(root, revision, [*handed, {"base": one.base, "commit": one.tip,
                                           "entry": body["entry"], "part": part.id}], bound_s)
-    return _print_result(after, body, json_output=json_output) if code in (0, 1) else code
+    return _print_result(after, body, json_output=json_output)
 
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["_inner"]:
-        return _inner(Path(argv[1]))
+        return _inner(Path(argv[1]), float(argv[2]) if len(argv) > 2 else None)
     if argv[:1] == ["_bounded"]:
         return _bounded(Path(argv[1]))
     if argv[:1] == ["_detached"]:
@@ -636,6 +780,8 @@ def main(argv: list[str]) -> int:
         return run(root, args.base, handed, args.part, bound_s=args.bound_s,
                    json_output=args.json)
     except (check.CheckError, passes.PartsError, PrecheckError, scope.ScopeError) as exc:
+        if args.command == "show" and args.json:
+            print(json.dumps(_cannot_tell(exc), sort_keys=True), flush=True)
         print(f"moxi-dev precheck: {exc}", file=sys.stderr, flush=True)
         return 2
 
