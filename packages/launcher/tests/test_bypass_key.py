@@ -111,6 +111,18 @@ def test_an_attached_settings_flag_is_replaced_too():
     assert settings_args(got.argv) == [got.settings_file.path]
 
 
+def test_the_settings_row_is_merged_into_the_run_file(tmp_path):
+    own = tmp_path / "role.json"
+    own.write_text('{"env": {"ROLE": "builder"}}\n', encoding="utf-8")
+    launch_values = values(**BYPASS, cwd=str(tmp_path), settings=str(own))
+    context = compose.context(launch_values, request_id="r1", session_id=SID,
+                              modules=frozenset(), env={})
+    got = claude.compose(launch_values, context)
+    assert settings_args(got.argv) == [got.settings_file.path]
+    assert str(own) not in got.argv
+    assert json.loads(got.settings_file.text) == {"env": {"ROLE": "builder"}, KEY: True}
+
+
 @pytest.mark.parametrize("more", [
     {"target": "terminal", **BYPASS},
     {"target": "headless", **BYPASS},
@@ -184,6 +196,19 @@ def test_a_users_settings_string_is_merged(work, harness, rig):
     [start] = rig.calls("start")
     assert settings_args(start["argv"]) == [str(run_file())]
     assert json.loads(run_file().read_text()) == {"model": "opus", KEY: True}
+
+
+@pytest.mark.slot_target
+def test_a_settings_row_is_merged_and_the_users_file_is_unchanged(
+        work, harness, rig, tmp_path):
+    own = tmp_path / "role.json"
+    own.write_text('{"model": "opus"}\n', encoding="utf-8")
+    before = own.read_bytes()
+    launch(work, settings=str(own), **BYPASS)
+    [start] = rig.calls("start")
+    assert settings_args(start["argv"]) == [str(run_file())]
+    assert json.loads(run_file().read_text()) == {"model": "opus", KEY: True}
+    assert own.read_bytes() == before
 
 
 @pytest.mark.slot_target

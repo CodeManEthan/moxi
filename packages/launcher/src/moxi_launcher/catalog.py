@@ -1934,6 +1934,8 @@ def parse(argv: Sequence[str], harness: str, *,
             continue
         found = row(harness, name)
         values[name] = found.check(value) if found is not None else value
+        if harness == "claude" and name == "settings":
+            refuse_posture_settings(harness, str(values[name]))
     extra = [*unknown, *tail]
     refuse_passthrough(harness, extra)
     return Parsed(harness, MappingProxyType(values), tuple(unknown), tuple(extra),

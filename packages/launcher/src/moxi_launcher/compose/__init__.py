@@ -121,9 +121,10 @@ def context(values: Mapping[str, object], *, request_id: str,
 
     user_settings = None
     if common.skip_key_owed(harness, common.with_defaults(harness, values)):
-        given = common.settings_value(values.get(catalog.EXTRA) or ())
+        given = values.get("settings") or common.settings_value(values.get(catalog.EXTRA)
+                                                                 or ())
         if given is not None:
-            user_settings = common.read_settings(given, str(values.get("cwd") or "."))
+            user_settings = common.read_settings(str(given), str(values.get("cwd") or "."))
 
     trust = None
     if harness == "codex" and values.get("cwd"):

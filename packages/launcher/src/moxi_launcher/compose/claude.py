@@ -76,7 +76,8 @@ ADDITIONS = "<launch additions>"
 ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort",
          "max_budget_usd", "tools",
          "allowed_tools", "disallowed_tools", "plugin_dir", ADDITIONS, "mcp_config",
-         "add_dir", "native_name", "remote_control", "permission_mode")
+         "settings", "strict_mcp_config", "add_dir", "native_name", "remote_control",
+         "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.
 WRAPPER_ROWS = frozenset({"session_id", "native_name"})
 #: The flag that makes a resume a fork: a new session from a copy of the conversation.
@@ -163,6 +164,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             raise ValueError("a launch is a resume or a fork, not both")
         owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
+    if values.get("settings"):
+        catalog.refuse_posture_settings(HARNESS, str(values["settings"]), mode_)
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
     additions = ctx.additions if (turns and not identity) else None
@@ -179,7 +182,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     for name in ORDER:
         if name == ADDITIONS:
             flags += list(additions.argv) if additions is not None else []
-        elif name in fit.applied and not (identity and name in WRAPPER_ROWS):
+        elif (name in fit.applied and not (identity and name in WRAPPER_ROWS)
+              and not (settings_file is not None and name == "settings")):
             flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
             if name == "resume" and ctx.fork_of:
                 flags.append(FORK_FLAG)
