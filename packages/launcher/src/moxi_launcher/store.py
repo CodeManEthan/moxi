@@ -58,6 +58,12 @@ Schema version 9 adds `queue_bases`, the run queue's fork-base registry
 repository's canonical Git common directory, with the generation it was built for, why
 it was built, its state (`building`, `ready`, `failed`) and the base job and session.
 
+Schema version 10 rebuilds `queue_bases` so a build may also end `expired` (no longer
+eligible: cold, unreadable or out of date) or `displaced` (ended for an ordinary job that
+needed its lane or place), and adds `queue_base_demand`, one row per fork-base key that a
+job sent fresh asked a base for: why (`first`, `expiry`, `generation`, `retry`), the job
+that asked and its notify name, and when.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -436,9 +442,53 @@ CREATE TABLE queue_bases (
 CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
 """
 
+SCHEMA_10 = """
+CREATE TABLE queue_bases_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed','expired','displaced')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+INSERT INTO queue_bases_new (id, entry, work, common_dir, generation, oid, inputs_digest,
+  rows_digest, cause, state, why, job_seq, job_id, request_id, session_id, started_at,
+  ended_at)
+  SELECT id, entry, work, common_dir, generation, oid, inputs_digest, rows_digest, cause,
+  state, why, job_seq, job_id, request_id, session_id, started_at, ended_at
+  FROM queue_bases ORDER BY id;
+DELETE FROM sqlite_sequence WHERE name = 'queue_bases_new';
+INSERT INTO sqlite_sequence (name, seq)
+  SELECT 'queue_bases_new', seq FROM sqlite_sequence WHERE name = 'queue_bases';
+DROP TABLE queue_bases;
+ALTER TABLE queue_bases_new RENAME TO queue_bases;
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+CREATE TABLE queue_base_demand (
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  job_id TEXT,
+  notify TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (entry, work, common_dir)
+);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8, SCHEMA_9)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9, SCHEMA_10)
 
 
 class TooLarge(store.StoreError):

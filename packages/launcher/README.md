@@ -1552,7 +1552,7 @@ settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
-| `--no-reuse` | off | launch every run fresh: the job never forks a fork base, holds for one or counts toward building one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
+| `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 
 ### Command jobs
 
@@ -1687,8 +1687,8 @@ write `state: done`.
 
 A job uses a base only of its own entry, work and repository: sibling worktrees share one,
 matched by their Git common directory (by file identity where the system gives one, else
-by real path, without case on Windows and macOS). When the walk gives a job such an entry,
-the job:
+by real path, without case on Windows and macOS). No job ever waits for a base: when the
+walk gives a job such an entry, the job launches in that tick, and:
 
 - starts fresh with `--no-reuse`, while the installed Claude Code lacks
   `--exclude-dynamic-system-prompt-sections`, while usage interface 8 or turns is
@@ -1697,31 +1697,52 @@ the job:
   another repository, or when a row it
   would launch differs from the base's (its own `--model`, `--effort`, `--add-dir`,
   preset and the like; brief, folder, hand-off, posture, warning, budget and name are the
-  job's own and may differ);
+  job's own and may differ). None of these asks for a base;
 - forks an eligible base: the run is the job's own request, with its own request id,
   bound, hand-off file, warning and settle, and records `fork_of` and its own
   `session_id`. A fork the launcher refuses (`reuse-mismatch`,
   `headless-fork-claude-only`) launches the same run fresh;
-- holds `base-building <job>` while a base job builds, never stall-told;
-- starts fresh when the build budget is spent or the generation is latched (below), or
-  in the 60 seconds after a failed build (300 after a second failure in a row);
-- otherwise makes a base job and holds for it. No count of waiting jobs decides.
+- starts fresh while a base job builds (`its base is building`), while the build budget
+  is spent or the generation is latched (below), or in the 60 seconds after a failed
+  build (300 after a second failure in a row). None of these changes what is asked;
+- otherwise starts fresh and asks for a base: `no base yet`, or after a base that
+  expired, is out of date, failed or was displaced. A ready base found not eligible is
+  recorded `expired` there, with why, and the tick's output says so.
 
 A job that starts fresh under a table records why on its run as `fresh_because`. A
 continuation forks the base again, with the prior hand-off; it never resumes the session
-it ran in.
+it ran in. No count of waiting jobs decides anything.
 
-The base job is an ordinary queue job: `work` the table's, folder `repo`, the base brief,
-actor `queue`, and no preset, model, effort, folders, budget, declaration or bound of its
-own, so it resolves as a job of that work with no settings of its own. It is walked at
-the current place of the job whose decision made it, just before that job, so a rank that
-job gains or loses moves the base with it; once that job is not walked (started, held or
-ended) the base walks at its own place. It walks only its own entry and passes room, lane
-backoff, `max_running` and the folder gate (a job in `repo` itself makes it wait
-`folder-busy`; point `repo` at a worktree of its own to avoid that). It tells the jobs
-holding for it. It never continues: a run that would continue fails `base-not-done`. Its
-build is ready when it ends `done` and the base is eligible; any other end fails the
-build, and the jobs held for it start fresh.
+A base is built only in a lane no job needs. The queue keeps one ask per entry, work and
+repository: the first asking job and its notify name, and the latest cause (`first`,
+`expiry`, `generation`, `retry`). After every other job has been tried, the tick's
+base-only pass makes one base job for an ask when its entry has a free lane, no build of
+that base is waiting or running, the generation is not latched, the failure wait is over
+and the budget has room; otherwise the ask waits for a later tick. The base job is an
+ordinary queue job: `work` the table's, folder `repo`, the base brief, actor `queue`, its
+notices to the asking job's notify name, and no preset, model, effort, folders, budget,
+declaration or bound of its own, so it resolves as a job of that work with no settings of
+its own. It walks only its own entry, after every ordinary job, in added order, and passes
+room, lane backoff, `max_running` and the folder gate (a job in `repo` itself makes it
+wait `folder-busy`; point `repo` at a worktree of its own to avoid that). It never
+continues: a run that would continue fails `base-not-done`. Its build is ready when it
+ends `done` and the base is eligible; one already out of date as it ends is `expired`;
+any other end fails the build.
+
+A base never holds a lane or a place against a job. Before the ordinary walk, each tick
+walks the waiting and continuing jobs in queue order as if no base job held a lane or a
+place (harness order, `accepts`, row refusal, lane backoff and room all apply, and the
+jobs walked before it count). When a job would take an entry whose lanes a launching or
+running base job fills, or a place one holds, that base is displaced: its build is
+recorded `displaced` and its job `removed` (`displaced`) at once, so it stops counting
+toward `max_running` and the folder gate even while its process dies; its run is ended
+(a base still launching is cancelled before its harness starts); the job is told which
+base run was ended for it; and the base is asked for again, built at a later tick's idle
+lane. The job then launches in the same tick. An end that fails is printed as a base
+cleanup problem and gives the base nothing back. With spare lanes and its own place, a
+base runs beside ordinary jobs. With `max_running = 1`, a base started in an idle tick
+is displaced by the first job queued after it, which launches at the next tick and never
+waits `full`.
 
 A base is eligible while its session resolves, the ref still names the commit it read,
 its brief and inputs are unchanged (SHA-256 over the brief and each input's path and
@@ -1729,14 +1750,27 @@ bytes), its resolved rows are unchanged, and cache reads its session `warm` unde
 launch's own Claude config directory. A `warm` reading is eligible at any age; `cold`,
 `unknown`, `fresh`, `no-cache`, a reading that fails or has no clock all count as cold,
 and no age stands in for a reading. A changed commit, inputs or rows starts a new
-generation; a cold reading is expiry. A build that cache can't read `warm` as it ends is
-a failed build, so the failure waits and the latch below apply to it.
+generation; a cold reading is expiry. Neither is a failure. A build that cache can't read
+`warm` as it ends is a failed build, so the failure waits and the latch below apply to it.
 
-Every build, for any cause (`first`, `expiry`, `generation`, `retry`), spends one of
-the table's `builds_per_day` in any 24 hours; a spent budget sends matching jobs fresh,
-told once per window with the builds by cause and when the oldest leaves it. Three failed
-builds of one generation in a row latch it: its jobs start fresh, told once, until its
-commit, inputs or rows change. A success resets the count, and expiry is no failure.
+Every build, for any cause, spends one of the table's `builds_per_day` in any 24 hours,
+a displaced one too; a spent budget sends matching jobs fresh, told once per window with
+the builds by cause and when the oldest leaves it. Three failed builds of one generation
+in a row latch it: its jobs start fresh until its commit, inputs or rows change, and the
+job that asked for the last build is told once. A success or an expiry ends a run of
+failures; a displaced build neither adds to one nor ends it.
+
+**The paired gate** (`forkbase.gate`) judges whether forks pay. It takes any number of
+checks, each run once fresh and once on the fork side against the same commit and
+inputs. Every fresh control is queued with `--no-reuse`, so the table can't fork it, ask
+for a base for it or end one for it. Controls may run before and after the fork side in
+any count, but none may overlap a base build or a fork-side run. Each run's weighted
+cost is `0.10 × cache read + 1.25 × cache write + 5.00 × output` tokens, as usage points
+weigh them. Every base build and every fork-side run that fell back to fresh is charged to
+the fork side. The gate passes only when the fork side's weighted cost and its cache
+writes per check are each at most 80% of fresh. The read share is recorded but is no
+mark. A missing or doubled pair, a control without `--no-reuse`, overlapping phases or a
+changed generation make the gate inconclusive, and it is not retried.
 
 What was measured: one sibling-worktree fork, on Claude Code
 2.1.333 with no Moxi appended system file, read 13,127 of its parent's 17,457 prompt
@@ -1799,13 +1833,14 @@ without waiting, so a slow tick never runs twice, then:
    at its `max_running`, or has `no-room` by usage's answer. The job launches on the first
    entry with a place and room, its request id stored on the job before the launch, its
    declaration on its first run only. Where that entry has a fork-base table for the
-   job's work, the job forks the base, holds `base-building <job>`, or starts fresh, as
-   "Fork bases" says; a base job made there is walked at the job's current place;
+   job's work, the job forks the base or starts fresh, as "Fork bases" says. Before this
+   walk, a displacement pass ends any base job a job here needs the lane or place of;
+   after it, a base-only pass makes and walks the base jobs asked for;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
    an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or
-   `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
-   by a fork base's build is not told a stall.
+   `no-entry-accepts`. A job held by hand, behind its `after` chain or by a busy folder,
+   and a base job, is not told a stall.
 
 Turning the switch off launches nothing more; a run already going runs to its end.
 `queue.on_switch_off` (`wrap` or `finish`) is kept for the wrap-up a later version asks

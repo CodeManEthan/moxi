@@ -950,6 +950,12 @@ def end_run(conn, job: queue_store.Job, *, env: Mapping[str, str] | None = None)
     row = store.get(conn, request_id)
     if row is None:
         return "its launch is not recorded"
+    return end_launch(row, env=env)
+
+
+def end_launch(row: store.LaunchRow, *, env: Mapping[str, str] | None = None) -> str:
+    """End launch `row`'s run, and say how: a slot by the launcher's exit, a headless run
+    by the tree ender."""
     from . import api
 
     if row.target == "slot" and row.session_id:
@@ -983,6 +989,6 @@ def end_tree(row: store.LaunchRow) -> str:
 
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "NOT_YET", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
-           "add", "bound_words", "check_row", "command_line", "end_run", "end_tree", "harness_column", "harness_list",
+           "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree", "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]

@@ -1,6 +1,7 @@
 """The run queue's fork bases: the table's checks, repository identity, the base job and
-the candidates that buy it, forks of an eligible base under every gate, fresh fallbacks,
-eligibility readings, the build budget and the failure latch, and the paired gate."""
+the asks that make it, forks of an eligible base under every gate, fresh starts that never
+wait, displacement, eligibility readings, the build budget and the failure latch, and the
+paired gate."""
 
 from __future__ import annotations
 
@@ -180,16 +181,26 @@ def launch_row(request_id: str) -> store.LaunchRow:
 
 
 def built(world: World, *, ids=("a", "b", "c", "d", "e", "f")) -> queue_store.Base:
-    """Six candidates queued and a base built for them, ready."""
+    """A base made on the first job's ask and built, ready; then `ids` queued and walked,
+    each forking it."""
     world.write()
-    for job_id in ids:
-        world.add(job_id)
+    world.add("first")
     run()
     base = base_job()
     assert base is not None and base.state == "running"
     finish(base)
+    for job_id in ids:
+        world.add(job_id)
     run(T0 + timedelta(seconds=60))
     return builds()[-1]
+
+
+def asked() -> list[queue_store.Demand]:
+    conn = store.connect()
+    try:
+        return queue_store.demands(conn)
+    finally:
+        conn.close()
 
 
 # -- the table's checks --------------------------------------------------------------------
@@ -327,11 +338,15 @@ def test_a_table_in_each_repository_serves_its_own_jobs(world):
     assert base is not None and base.cwd == str(other)
     [build] = builds()
     assert build.common_dir == forkbase.common_dir(str(other))
-    assert find("p").reason == f"base-building {base.job_id}"
+    assert find("p").last_run["fresh_because"] == ["no base yet"]
     finish(base)
+    wt = world.root / "o-r"
+    git(other, "worktree", "add", "-q", "-b", "r", str(wt))
+    queue.add(queue.Asked(brief_file=str(world.job_brief), job_id="r", harness="claude",
+                          cwd=str(wt), caller_cwd=str(world.root), work="check"))
     run(T0 + timedelta(seconds=60))
     assert builds()[0].state == "ready"
-    assert find("p").last_run["fork_of"] == builds()[0].session_id
+    assert find("r").last_run["fork_of"] == builds()[0].session_id
     # A job of the first repository is decided by the first table, not the second.
     world.add("a")
     run(T0 + timedelta(seconds=120))
@@ -374,11 +389,15 @@ def test_paths_keep_case_on_linux(monkeypatch):
 # -- the base job and its candidates ---------------------------------------------------------
 
 
-def test_six_candidates_make_one_base_job_that_resolves_from_the_entry(world):
+def test_jobs_with_no_base_start_fresh_at_once_and_their_ask_makes_one_base_job(world):
     world.write()
     for job_id in "abcdef":
-        world.add(job_id)
+        world.add(job_id, notify=f"lead-{job_id}")
     done = run()
+    for job_id in "abcdef":
+        job = find(job_id)
+        assert job.state == "running" and job.reason is None
+        assert job.last_run["fresh_because"] == ["no base yet"]
     base = base_job()
     assert base is not None and base.state == "running" and base.entry == "c1"
     assert base.actor == "queue" and base.cwd == str(world.repo)
@@ -388,24 +407,24 @@ def test_six_candidates_make_one_base_job_that_resolves_from_the_entry(world):
         ("preset", "model", "effort", "add_dir", "max_budget_usd", "declaration",
          "wall_clock_s"))
     assert base.last_run["bound_from"] == "entry"
+    # Its notices go to the first job that asked.
+    assert base.notify == "lead-a" and set(base.settings["base"]) == {"id", "entry"}
     assert "Read the repository's rules." in base.brief and "state: done" in base.brief
     assert str(world.rule) in base.brief and "Check one thing." not in base.brief
     row = launch_row(base.last_run["request_id"])
     assert row.values[api.STABLE_PREFIX] is True and row.values.get("warn_at") == "2x"
     assert FLAG in world.spawned[-1]["argv"]
-    held = [j for j in jobs() if not j.settings.get("base")]
-    assert {j.state for j in held} == {"waiting"}
-    assert {j.reason for j in held} == {f"base-building {base.job_id}"}
     [build] = builds()
     assert (build.cause, build.state, build.job_id) == ("first", "building", base.job_id)
-    assert any("made base job" in line for line in done.lines)
+    assert asked() == []
+    assert any(line.startswith(f"made base job {base.job_id}") for line in done.lines)
 
 
 def test_a_no_reuse_job_makes_no_base_and_is_never_held_or_forked(world):
     world.write()
     world.add("ctl", reuse=False)
     run()
-    assert base_job() is None and builds() == []
+    assert base_job() is None and builds() == [] and asked() == []
     assert find("ctl").last_run["fresh_because"] == ["reuse off"]
 
 
@@ -417,47 +436,30 @@ def test_a_base_job_waits_on_a_busy_place_like_any_job(world):
     run()
     base = base_job()
     assert find("inside").state == "running"
+    assert {find(j).state for j in "abcdef"} == {"running"}
     assert base.state == "waiting" and base.reason == "folder-busy inside"
 
 
-def test_a_base_job_walks_at_the_place_of_the_job_that_made_it(world):
+def test_a_base_job_walks_after_ordinary_jobs_in_added_order(world):
     world.write()
     world.add("inside", worktree=".", work="build")  # the repository itself, running
-    world.add("early", worktree=".", work="build")  # queued before, waits on the folder
-    for job_id in "abcdef":
-        world.add(job_id)
+    world.add("a")
     run()
     base = base_job()
     assert base.state == "waiting" and base.reason == "folder-busy inside"
-    order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
-    assert order == ["early", base.job_id, *"abcdef"]
-    assert queue_store.positions(jobs())[base.seq] < queue_store.positions(jobs())[
-        find("a").seq]
-
-
-def test_a_base_job_walks_at_its_makers_current_rank(world):
-    world.write()
-    world.add("inside", worktree=".", work="build")  # the repository itself, running
-    world.add("early", worktree=".", work="build")  # queued before, waits on the folder
-    for job_id in "abcdef":
-        world.add(job_id)
+    world.add("late", worktree=".", work="build")  # queued after the base, same folder
     conn = store.connect()
     try:
-        queue_store.write_first_ranks(conn, ["inside", "a"])
-        run()
-        base = base_job()
-        assert base.state == "waiting" and base.reason == "folder-busy inside"
-        queue_store.write_first_ranks(conn, ["inside", "a"], clear=True)
-        queue_store.write_first_ranks(conn, ["f"])
-        order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
-        # a lost its rank, so the base walks just before a in added order, behind f.
-        assert order == ["f", "early", base.job_id, *"abcde"]
-        queue_store.update(conn, find("a").seq, state="held", reason="by hand")
-        order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
-        # a is no longer walked, so the base walks at its own place.
-        assert order == ["f", "early", *"bcde", base.job_id]
+        queue_store.write_first_ranks(conn, ["late"])
     finally:
         conn.close()
+    order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
+    assert order == ["late", base.job_id]
+    # The folder frees: the ordinary job takes it first, the base waits behind it.
+    finish(find("inside"))
+    run(T0 + timedelta(seconds=60))
+    assert find("late").state == "running"
+    assert find(base.job_id).reason == "folder-busy late"
 
 
 def test_an_again_copy_of_a_base_job_is_an_ordinary_job(world):
@@ -483,7 +485,8 @@ def test_a_base_job_never_continues(world):
     run()
     base = base_job()
     finish(base, "left")
-    run(T0 + timedelta(seconds=60))
+    world.add("g")
+    run(T0 + timedelta(seconds=30))
     ended = find(base.job_id)
     assert (ended.state, ended.reason) == ("failed", "base-not-done")
     conn = store.connect()
@@ -491,15 +494,16 @@ def test_a_base_job_never_continues(world):
         [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
     finally:
         conn.close()
-    # A base job tells the chains of the jobs holding for it.
-    assert told.detail["to"] == [f"lead-{j}" for j in "abcdef"]
+    # A base job tells the first job that asked for it.
+    assert told.detail["to"] == ["lead-a"]
     assert "base-not-done" in told.detail["text"]
     build = builds()[-1]
     assert build.state == "failed" and "failed" in (build.why or "")
-    # Its held jobs were released and start fresh, naming the failed build.
-    a = find("a")
-    assert a.state == "running"
-    assert a.last_run["fresh_because"] == [f"its base build {base.job_id} failed"]
+    # A later job starts fresh at once, inside the failed build's wait, and asks nothing.
+    g = find("g")
+    assert g.state == "running" and g.last_run["fresh_because"] == [
+        "a failed build waits 60 s"]
+    assert asked() == [] and len(builds()) == 1
 
 
 # -- forks ----------------------------------------------------------------------------------
@@ -729,6 +733,215 @@ def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(
     assert [b.cause for b in builds()] == ["first", "expiry", "generation"]
 
 
+# -- no wait, and displacement ---------------------------------------------------------------
+
+
+def running_base(world: World, *, max_running: int = 1) -> queue_store.Job:
+    """A base job running in its entry, asked for by a job that has since ended."""
+    world.write(max_running=max_running)
+    world.add("asker")
+    run()
+    finish(find("asker"))
+    run(T0 + timedelta(seconds=30))
+    base = base_job()
+    assert base is not None and base.state == "running"
+    assert find("asker").state == "done"
+    return base
+
+
+def kinds(job_id: str) -> list[str]:
+    conn = store.connect()
+    try:
+        return [e.kind for e in queue_store.events(conn, find(job_id).seq)]
+    finally:
+        conn.close()
+
+
+def test_with_one_lane_the_ask_waits_for_an_idle_lane_and_never_holds_the_job(world):
+    world.write(max_running=1)
+    world.add("asker")
+    run()
+    # The only lane is taken: the ask is kept, and no base job is made to wait for it.
+    assert find("asker").state == "running" and base_job() is None
+    assert [d.cause for d in asked()] == ["first"]
+    finish(find("asker"))
+    run(T0 + timedelta(seconds=30))
+    assert base_job().state == "running" and asked() == []
+
+
+def test_with_one_lane_a_running_base_is_displaced_and_the_job_starts_that_tick(world):
+    base = running_base(world)
+    world.add("j", notify="lead-j")
+    done = run(T0 + timedelta(seconds=60))
+    j = find("j")
+    assert j.state == "running" and j.entry == "c1" and j.reason is None
+    assert j.last_run["fresh_because"] == ["its base build was displaced"]
+    assert "waits" not in kinds("j") and "hold" not in kinds("j")
+    ended = find(base.job_id)
+    assert (ended.state, ended.reason) == ("removed", "displaced")
+    [build] = builds()
+    assert (build.state, build.why) == ("displaced", "displaced by j")
+    # Asked for again, for its cause, and not built again in the tick that displaced it.
+    assert [d.cause for d in asked()] == ["first"]
+    assert any(line.startswith(f"{base.job_id}: displaced by j; its run: ")
+               for line in done.lines)
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
+    finally:
+        conn.close()
+    assert told.detail["to"] == ["lead-j"]
+    assert base.job_id in told.detail["text"] and "j could take its lane" in told.detail["text"]
+    # The next idle lane builds it again; the displaced build was spent.
+    finish(j)
+    run(T0 + timedelta(seconds=120))
+    assert [(b.state, b.cause) for b in builds()] == [("displaced", "first"),
+                                                     ("building", "first")]
+    assert base_job().state == "running"
+
+
+def test_with_one_lane_a_launching_base_is_cancelled_before_its_harness_starts(world):
+    base = running_base(world)
+    runs = [dict(r) for r in base.runs]
+    runs[-1]["request_id"] = "never-launched"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, base.seq, state="launching", request_id="never-launched",
+                           runs=runs)
+    finally:
+        conn.close()
+    world.add("j")
+    spawned = len(world.spawned)
+    done = run(T0 + timedelta(seconds=60))
+    assert find("j").state == "running"
+    assert (find(base.job_id).state, find(base.job_id).reason) == ("removed", "displaced")
+    assert len(world.spawned) == spawned + 1  # j's alone
+    assert launch_row("never-launched") is None
+    assert f"{base.job_id}: displaced by j; its run: cancelled before its harness " \
+        "started" in done.lines
+
+
+def test_a_launching_base_no_job_needs_is_launched_again(world):
+    base = running_base(world)
+    runs = [dict(r) for r in base.runs]
+    runs[-1]["request_id"] = "never-launched"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, base.seq, state="launching", request_id="never-launched",
+                           runs=runs)
+    finally:
+        conn.close()
+    done = run(T0 + timedelta(seconds=60))
+    assert f"{base.job_id}: launching again with its request id" in done.lines
+    assert find(base.job_id).state == "running" and launch_row("never-launched") is not None
+
+
+def test_a_failed_end_is_said_and_never_gives_the_base_its_lane_back(world, monkeypatch):
+    base = running_base(world)
+    monkeypatch.setattr(queue, "end_launch", lambda row, env=None: "failed: it still runs")
+    world.add("j")
+    world.add("k")
+    done = run(T0 + timedelta(seconds=60))
+    assert find("j").state == "running"
+    assert find(base.job_id).state == "removed" and builds()[-1].state == "displaced"
+    assert any(line.startswith(f"{base.job_id}: base cleanup problem") for line in done.lines)
+    # j holds the one lane; k waits on j, not on the base.
+    assert find("k").reason == "full c1"
+    run(T0 + timedelta(seconds=90))
+    assert find("k").reason == "full c1" and find(base.job_id).state == "removed"
+
+
+def test_with_spare_lanes_a_base_runs_beside_ordinary_jobs(world):
+    base = running_base(world, max_running=2)
+    world.add("j")
+    run(T0 + timedelta(seconds=60))
+    assert find("j").state == "running" and find(base.job_id).state == "running"
+    assert builds()[-1].state == "building"
+
+
+def test_a_job_that_needs_the_bases_place_displaces_it_beside_spare_lanes(world):
+    base = running_base(world, max_running=3)
+    world.add("inside", worktree=".", work="build")  # the base's own folder
+    run(T0 + timedelta(seconds=60))
+    assert find("inside").state == "running"
+    assert (find(base.job_id).state, builds()[-1].state) == ("removed", "displaced")
+
+
+def test_a_no_reuse_control_is_never_held_back_for_a_base(world):
+    world.write(max_running=1)
+    world.add("a")
+    world.add("ctl", reuse=False)
+    run()
+    finish(find("a"))
+    run(T0 + timedelta(seconds=30))
+    ctl = find("ctl")
+    assert ctl.state == "running" and ctl.last_run["fresh_because"] == ["reuse off"]
+    assert base_job() is None and [d.job_id for d in asked()] == ["a"]
+
+
+def test_a_stored_base_building_hold_is_released(world):
+    world.write()
+    job = world.add("old")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, reason="base-building fork-base-check-gone")
+    finally:
+        conn.close()
+    run()
+    old = find("old")
+    assert old.state == "running" and old.reason is None
+    assert old.last_run["fresh_because"] == ["no base yet"]
+    assert "base-building" not in tick.HOLDS and "base-building" not in tick.NOT_STALLS
+    assert not hasattr(forkbase, "HOLD") and not hasattr(queue_store, "walked_by_seq")
+
+
+@pytest.mark.parametrize("state", ["building", "cold", "out-of-date"])
+def test_a_job_starts_fresh_at_once_beside_a_base_that_cant_serve_it(
+        world, monkeypatch, state):
+    if state == "building":
+        running_base(world, max_running=5)
+    else:
+        built(world, ids=())
+    if state == "cold":
+        monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "cold")
+    elif state == "out-of-date":
+        (world.repo / "more.md").write_text("more\n")
+        git(world.repo, "add", ".")
+        git(world.repo, "commit", "-q", "-m", "two")
+    world.add("j")
+    done = run(T0 + timedelta(seconds=120))
+    j = find("j")
+    assert j.state == "running" and j.reason is None and "waits" not in kinds("j")
+    [why] = j.last_run["fresh_because"]
+    if state == "building":
+        assert why == "its base is building" and len(builds()) == 1
+        return
+    old, new = builds()
+    assert old.state == "expired" and why.startswith(
+        "its base expired: cache reads it cold" if state == "cold"
+        else "its base is out of date: refs/heads/main moved from")
+    assert any(line.startswith(f"fork base c1/check build {old.id} expired: ")
+               for line in done.lines)
+    # Its replacement was asked for and built in an idle lane.
+    assert (new.state, new.cause) == ("building", "expiry" if state == "cold"
+                                      else "generation")
+
+
+def test_a_base_out_of_date_as_it_ends_is_expired_not_failed(world):
+    world.write()
+    world.add("a")
+    run()
+    base = base_job()
+    (world.repo / "more.md").write_text("more\n")
+    git(world.repo, "add", ".")
+    git(world.repo, "commit", "-q", "-m", "two")
+    finish(base)
+    run(T0 + timedelta(seconds=60))
+    [build] = builds()
+    assert build.state == "expired" and "moved from" in build.why
+    assert queue_store.failures_in_a_row(builds()[::-1], build.generation) == []
+
+
 # -- budget and failures ---------------------------------------------------------------------
 
 
@@ -748,7 +961,11 @@ def add_build(world: World, state: str, minutes: int, generation_of=None) -> Non
             job_id=f"b-{minutes}", harness="claude", cwd=str(world.repo), brief="b",
             settings=forkbase.base_settings(item, item.fork_base_for("check")), at=at)
         queue_store.update(conn, job.seq, state="failed", at=at)
-        queue_store.end_base(conn, base.id, state, why="test", at=at)
+        if state == "displaced":
+            conn.execute("UPDATE queue_bases SET state = 'displaced', why = 'test', "
+                         "ended_at = ? WHERE id = ?", (at, base.id))
+        else:
+            queue_store.end_base(conn, base.id, state, why="test", at=at)
     finally:
         conn.close()
 
@@ -786,6 +1003,33 @@ def test_failures_wait_60_then_300_seconds_and_latch_at_the_third(
         assert find("a").last_run["fresh_because"] == ["generation latched"]
 
 
+def test_displaced_builds_spend_the_budget(world):
+    world.write(table=world.table(builds_per_day=2))
+    add_build(world, "displaced", 0)
+    add_build(world, "displaced", 1)
+    world.add("a")
+    run(T0 + timedelta(minutes=5))
+    assert find("a").last_run["fresh_because"] == ["builds_per_day spent"]
+    assert len(builds()) == 2
+
+
+@pytest.mark.parametrize(("between", "latched"), [("displaced", True), ("expired", False)])
+def test_a_displaced_build_leaves_a_run_of_failures_and_an_expired_one_ends_it(
+        world, between, latched):
+    world.write()
+    add_build(world, "failed", 0)
+    add_build(world, between, 1)
+    add_build(world, "failed", 2)
+    add_build(world, "failed", 3)
+    found = builds()[::-1]
+    assert len(queue_store.failures_in_a_row(found, found[0].generation)) == (
+        3 if latched else 2)
+    world.add("a")
+    run(T0 + timedelta(minutes=60))
+    assert (find("a").last_run["fresh_because"] == ["generation latched"]) == latched
+    assert (builds()[-1].state == "building") != latched
+
+
 def test_a_success_resets_the_failure_count(world):
     world.write()
     add_build(world, "failed", 0)
@@ -803,11 +1047,12 @@ def test_the_third_failure_in_a_row_latches_with_one_notice(world):
     world.write()
     add_build(world, "failed", 0)
     add_build(world, "failed", 1)
-    for job_id in "abcdef":
-        world.add(job_id)
+    world.add("a", notify="lead-a")
     run(T0 + timedelta(minutes=10))
     base = base_job()
+    assert find("a").last_run["fresh_because"] == ["its last base build failed: test"]
     finish(base, "blocked: no")
+    world.add("g")
     run(T0 + timedelta(minutes=11))
     conn = store.connect()
     try:
@@ -816,7 +1061,9 @@ def test_the_third_failure_in_a_row_latches_with_one_notice(world):
     finally:
         conn.close()
     assert len(notes) == 1 and "reuse is off for that generation" in notes[0].detail["text"]
-    assert find("a").last_run["fresh_because"] == [f"its base build {base.job_id} failed"]
+    # The latch is told to the job that asked for the build.
+    assert notes[0].detail["to"] == ["lead-a"]
+    assert find("g").last_run["fresh_because"] == ["generation latched"]
 
 
 def test_the_sweep_keeps_a_latched_generation(world):

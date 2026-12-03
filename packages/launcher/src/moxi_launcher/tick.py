@@ -7,14 +7,20 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
    that finds it held does nothing;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
-   request id (the launcher starts nothing twice for one id), once the switch is on; a
+   request id (the launcher starts nothing twice for one id), once the switch is on (a
+   base job only after the displacement pass in step 5, unless that pass ended it); a
    run that has ended and was not settled by its waiter is settled here (`settle`);
 3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
    teller try again the queue's sends it still holds, and tells the notices not yet
    told; this runs at every tick, the switch on or off, so a send held over the
    switch-off is tried on;
 4. stops here while the switch is off;
-5. picks: `continuing` jobs first, then waiting ones, each by rank and then added order.
+5. picks. First the displacement pass: each job below, walked as if no base job held a
+   lane or a place, that would take an entry a launching or running base job fills, or
+   a place it holds, ends that base (`forkbase`): its build `displaced`, its job
+   `removed` (`displaced`) at once, so it no longer counts, its run ended, and its base
+   asked for again; the job is told. Then `continuing` jobs, then waiting ones, each by
+   rank and then added order.
    Those places are the positions `queue list` prints. A command job needs no rotation
    entry and runs on its own lane, up to `queue.commands_max`; past it the job waits
    `commands-full`. An agent job follows the rotation walk. Every job is held, before the
@@ -28,9 +34,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
    `no-room <entry>: <why>`. The job goes to the first entry with a place and room. Where
    that entry has a fork-base table for the job's work (`forkbase.Bases.decide`, which
-   first reads the builds whose base jobs ended), the job forks an eligible base, holds
-   `base-building <job>`, or starts fresh naming why on its run (`fresh_because`); a base
-   job made there is walked at once, at the job's place, and walks only its own entry;
+   first reads the builds whose base jobs ended), the job forks an eligible base or starts
+   fresh naming why on its run (`fresh_because`); no job waits for a base. Base jobs are
+   not walked there: after every other job, the base-only pass makes the base jobs asked
+   for and walks the waiting ones, each only on its own entry;
 6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
@@ -42,8 +49,7 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
    (`person-only`, `harness-not-in-rotation`, `no-entry-accepts`). A job held by hand,
-   behind its `after` chain, by a busy folder or by a fork base's build is not told a
-   stall.
+   behind its `after` chain or by a busy folder is not told a stall, nor is a base job.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
@@ -236,15 +242,13 @@ CONTEXT_HANDOFF = (
 MODULE, SENDER, KEY_SEGMENT = "launcher", "console", "queue"
 ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
 
-#: The reasons that hold a job, by their code: before the walk, and `base-building` after
-#: it, for a job waiting on its fork base's build.
+#: The reasons that hold a job before the walk, by their code.
 HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "person-only",
-         "harness-not-in-rotation", "no-entry-accepts", "base-building")
-#: The holds that are no stall: a job held by hand, behind its chain, by a busy folder or
-#: by its fork base's build waits on a person or a job, not on room or an entry, so it is
-#: never stall-told.
+         "harness-not-in-rotation", "no-entry-accepts")
+#: The holds that are no stall: a job held by hand, behind its chain or by a busy folder
+#: waits on a person or a job, not on room or an entry, so it is never stall-told.
 NOT_STALLS = ("held", "after", "after-failed", "after-unknown", "folder-busy",
-              "backoff", "base-building")
+              "backoff")
 
 
 @dataclass(frozen=True)
@@ -328,6 +332,11 @@ class _Tick:
         self.entries: list[rotation.Entry] = []
         self.refused: dict[str, list[str]] = {}
         self.held_places: dict[str, str] = {}
+        #: Base jobs found `launching` with no launch row: launched again after the
+        #: displacement pass, unless it ended them.
+        self.relaunch: list[tuple[queue_store.Job, rotation.Entry, str]] = []
+        #: The fork-base keys whose base this tick displaced: built again at a later tick.
+        self.displaced: set[tuple[str, str, str]] = set()
 
     # -- steps ---------------------------------------------------------------------------
 
@@ -399,6 +408,10 @@ class _Tick:
                 if item is None:
                     self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
                                "longer in presets.toml", expect=("launching",))
+                    return
+                if job.settings.get("base"):
+                    # Not before the displacement pass, which may end it unstarted.
+                    self.relaunch.append((job, item, request_id))
                     return
                 self.lines.append(f"{job.job_id}: launching again with its request id")
                 self._start(job, item, request_id=request_id)
@@ -485,8 +498,16 @@ class _Tick:
         bases = forkbase.Bases(self)
         bases.reconcile()
         order = queue_store.walk_order(queue_store.jobs(self.conn, queue_store.PICKABLE))
+        self._displace(order, running, held_places)
+        for job, item, request_id in self.relaunch:
+            now = queue_store.get(self.conn, job.seq)
+            if now is not None and now.state == "launching":
+                self.lines.append(f"{job.job_id}: launching again with its request id")
+                self._start(now, item, request_id=request_id)
         stalled: list[tuple[queue_store.Job, list[str]]] = []
         for job in order:
+            if job.settings.get("base"):
+                continue
             holds = self._holds(job, held_places)
             if holds:
                 job = self._waits(job, holds)
@@ -513,29 +534,130 @@ class _Tick:
                 stalled.append((job, reasons))
                 continue
             decided = bases.decide(job, item)
-            if decided is not None and decided.kind == "made" and decided.job is not None:
-                # The base job is walked at this job's place, like any job.
-                self.lines.append(f"{job.job_id}: made base job {decided.job.job_id} "
-                                  f"({decided.base.cause if decided.base else '-'})")
-                base_reasons, base_item = self._walk(decided.job, running)
-                if base_item is None:
-                    self._waits(decided.job, base_reasons)
-                else:
-                    self._started(self._start(decided.job, base_item), base_item,
-                                  running, held_places)
-            if decided is not None and decided.kind in ("hold", "made"):
-                held_for = decided.job.job_id if decided.job is not None else (
-                    decided.base.job_id if decided.base is not None else "-")
-                reasons = [f"{forkbase.HOLD} {held_for}"]
-                job = self._waits(job, reasons)
-                stalled.append((job, reasons))
-                continue
             started = self._start(
                 job, item,
                 fork=decided.base if decided is not None and decided.kind == "fork" else None,
                 fresh_because=decided.why if decided is not None else ())
             self._started(started, item, running, held_places)
         self._stalls(stalled)
+        self._base_pass(bases, running, held_places)
+
+    def _displace(self, order: Sequence[queue_store.Job], running: dict[str, int],
+                  held_places: dict[str, str]) -> None:
+        """End each launching or running base job an ordinary job of `order` needs: walked
+        with every base job's lane and place taken out, and the jobs walked before it
+        counted, the job would take an entry the bases fill, or a place one holds. Each
+        ended base stops counting in `running` and `held_places` at once."""
+        live = [j for j in queue_store.jobs(self.conn, ("launching", "running"))
+                if j.settings.get("base") and j.entry]
+        if not live:
+            return
+        free = dict(running)
+        for base_job in live:
+            free[base_job.entry] = free.get(base_job.entry, 1) - 1
+        theirs = {base_job.place for base_job in live if base_job.place}
+        places = {p: j for p, j in held_places.items() if p not in theirs}
+        planned: dict[str, int] = {}
+        for job in order:
+            if not live:
+                return
+            if job.is_command or job.settings.get("base") or self._holds(job, places):
+                continue
+            _, item = self._walk(job, free)
+            if item is None:
+                continue
+            taken = running.get(item.name, 0) + planned.get(item.name, 0)
+            planned[item.name] = planned.get(item.name, 0) + 1
+            free[item.name] = free.get(item.name, 0) + 1
+            place = self._place_on(job, item)
+            if place:
+                places[place] = job.job_id
+            ended = []
+            if taken >= item.max_running:
+                ended += [b for b in live if b.entry == item.name][:1]
+            if place:
+                ended += [b for b in live if b.place and b not in ended
+                          and _overlap(place, b.place)]
+            for base_job in ended:
+                if self._displace_one(base_job, job):
+                    live.remove(base_job)
+                    running[base_job.entry] = running.get(base_job.entry, 1) - 1
+                    if base_job.place:
+                        held_places.pop(base_job.place, None)
+
+    def _place_on(self, job: queue_store.Job, item: rotation.Entry) -> str | None:
+        """The place `job` would hold on `item`: its own, else that of the folder its
+        request resolves to there; None when that can't be read."""
+        place = job.place or job_place(job, env=self.env)
+        if place:
+            return place
+        request = launch_request(job, item, f"probe-{uuid.uuid4()}", first=not job.runs,
+                                 run_n=len(job.runs) + 1)
+        try:
+            resolved = presets.resolve(request, env=self.env)
+        except (catalog.Refused, ConfigError, ValueError):
+            return None
+        return held_place(str(resolved.values.get("cwd") or job.cwd),
+                          job.settings.get("one_per") or "repo")
+
+    def _displace_one(self, base_job: queue_store.Job, job: queue_store.Job) -> bool:
+        """End base job `base_job` for `job`: its build `displaced` and the job `removed`
+        at once, `job` told, then its run ended, a failed end said on the tick's lines
+        and never undone. False when it had already ended."""
+        built = base_job.settings.get("base") or {}
+        base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
+        if base is None:
+            return False
+        run = base_job.last_run or {}
+        request_id = run.get("request_id") or base_job.request_id
+        text = (f"queue: {job.chain}: fork base {base.entry}/{base.work} run "
+                f"{base_job.job_id} (request {request_id or '-'}) was ended so "
+                f"{job.job_id} could take its lane; the base is built again when a lane "
+                "is idle.")
+        new = queue_store.displace(
+            self.conn, base, base_job, why=f"displaced by {job.job_id}",
+            events=[queue_store.NewEvent("removed", {"by": "queue",
+                                                     "displaced_by": job.job_id}),
+                    *notices(self.conn, job, text, f"displaced:{base.id}")],
+            at=store.stamp(self.at))
+        if new is None:
+            return False
+        self.displaced.add(base.key)
+        row = store.get(self.conn, request_id) if request_id else None
+        how = (queue.end_launch(row, env=self.env) if row is not None
+               else "cancelled before its harness started")
+        self.lines.append(f"{base_job.job_id}: displaced by {job.job_id}; its run: {how}")
+        if how.startswith(("failed", "not exited")):
+            self.lines.append(f"{base_job.job_id}: base cleanup problem: its run may still "
+                              f"run ({how}); its lane and place are released")
+        self.data.setdefault("displaced", []).append(
+            {"job": base_job.job_id, "by": job.job_id, "ended": how})
+        return True
+
+    def _base_pass(self, bases: Any, running: dict[str, int],
+                   held_places: dict[str, str]) -> None:
+        """After every other job: make the base jobs asked for whose entry has a free
+        lane, but none whose base this tick displaced; then walk each waiting base job on
+        its own entry, starting it where a lane, room and its place are free."""
+        def may(now: Any) -> bool:
+            return now.key not in self.displaced \
+                and running.get(now.item.name, 0) < now.item.max_running
+
+        for made, build in bases.make_demanded(may):
+            self.lines.append(f"made base job {made.job_id} for {build.entry}/{build.work} "
+                              f"({build.cause})")
+        for job in queue_store.walk_order(queue_store.jobs(self.conn, ("waiting",))):
+            if not job.settings.get("base"):
+                continue
+            holds = self._holds(job, held_places)
+            if holds:
+                self._waits(job, holds)
+                continue
+            reasons, item = self._walk(job, running)
+            if item is None:
+                self._waits(job, reasons)
+                continue
+            self._started(self._start(job, item), item, running, held_places)
 
     def _started(self, started: queue_store.Job | None, item: rotation.Entry,
                  running: dict[str, int], held_places: dict[str, str]) -> None:
@@ -1693,13 +1815,6 @@ def notices(conn, job: queue_store.Job, text: str, key: str, *,
         for other in _held_behind(conn, job):
             if other.notify and other.notify not in names:
                 names.append(other.notify)
-    if job.settings.get("base"):
-        # A base job tells the chains of the jobs holding for it.
-        from . import forkbase
-
-        for other in forkbase.held_for(conn, job):
-            if other.notify and other.notify not in names:
-                names.append(other.notify)
     return [queue_store.NewEvent("notice", {"to": names, "text": text}, once_key=key)]
 
 
@@ -2115,13 +2230,12 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
         lines.append("  none: agent jobs need a rotation entry; command jobs need none")
     running = [j for j in jobs if j.state in ("launching", "running")]
     waiting = []
-    walked = queue_store.walked_by_seq(jobs)
     for group in ("continuing", "waiting"):
         waiting += sorted(
             (j for j in jobs if j.state == group or (
                 j.state == "held"
                 and (j.settings.get("held_from") or "waiting") == group)),
-            key=lambda j: queue_store.walk_key(j, walked))
+            key=queue_store.walk_key)
     pos = queue_store.positions(jobs)
     ended = sorted((j for j in jobs if j.ended), key=lambda j: j.ended_at or "",
                    reverse=True)[:LIST_ENDED]
