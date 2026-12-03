@@ -2,6 +2,14 @@
 
 ## 0.1.5 (unreleased)
 
+- Automatic context compaction is off by default for launches. Claude gets
+  `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
+  `idleCompaction: false` settings. Codex has no true off switch, so each launch uses
+  its model's full context window from Codex's models cache and compacts only at the
+  window edge. A harness with no known per-run control still launches and warns.
+- `compaction.enabled = true` restores every harness's own compaction defaults.
+  `recycle_on_expiry = compact` is refused while compaction is off.
+
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and

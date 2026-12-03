@@ -72,7 +72,8 @@ def test_every_offered_row_is_listed_once_and_the_hook_names_itself(conditions):
 
 def test_owned_and_per_seat_rows_are_absent_unless_the_file_sets_them(conditions):
     listed = rows(ALL)
-    for name in ("session_id", "resume", "takes_policy_directors", "update_check"):
+    for name in ("model_auto_compact_token_limit", "model_context_window", "resume",
+                 "session_id", "takes_policy_directors", "update_check"):
         assert name not in listed
     write('[defaults]\nsession_id = "x"\ntakes_policy_directors = false\n')
     listed = rows(ALL)

@@ -101,6 +101,17 @@ def test_a_composed_claude_launch_runs_on_the_users_configuration_dir():
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in composition.env
 
 
+def test_compaction_off_replaces_a_parent_sessions_claude_switch():
+    composition = claude.compose(
+        {"harness": "claude", "cwd": "/work"},
+        ctx(compaction_enabled=False))
+    child = common.child_env(
+        {"DISABLE_AUTO_COMPACT": "0", "CLAUDECODE": "1"},
+        composition, modules.session_env(), is_windows=False)
+    assert child[claude.DISABLE_AUTO_COMPACT_ENV] == "1"
+    assert "CLAUDECODE" not in child
+
+
 def test_on_windows_names_compare_without_case():
     got = common.scrub({"Claude_X": "1", "ai_agent": "x", "Path": "p",
                         "moxi_launcher_request": "r", "Claude_Config_Dir": "c"},

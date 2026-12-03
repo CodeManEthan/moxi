@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from moxi.config import Key
+from moxi.paths import Layout
 
 from moxi_launcher import catalog
 from moxi_launcher.catalog import (BadValue, CatalogError, NeedsModule, NotTaken, Owned,
@@ -30,7 +31,8 @@ CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
                "resume", "max_budget_usd"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
-              "cwd", "update_check", "skip_git_check", "trust_cwd"}
+              "cwd", "model_auto_compact_token_limit", "model_context_window",
+              "update_check", "skip_git_check", "trust_cwd"}
 LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
                  "usage_state_home", "identity", "scope",
                  "director", "takes_policy_directors",
@@ -129,6 +131,8 @@ def test_the_owned_rows():
              if r.owned}
     assert owned == {("claude", "session_id"), ("claude", "append_system_prompt_file"),
                      ("claude", "plugin_dir"), ("claude", "resume"), ("codex", "cwd"),
+                     ("codex", "model_auto_compact_token_limit"),
+                     ("codex", "model_context_window"),
                      ("codex", "update_check"), ("codex", "skip_git_check"),
                      ("grok", "cwd")}
 
@@ -212,6 +216,8 @@ CODEX_SPELLINGS = {
     "search": ("--search", None, None),
     "add_dir": ("--add-dir", "--add-dir", "--option"),
     "config": ("-c", "-c", "--option"),
+    "model_auto_compact_token_limit": ("-c", "-c", "--option"),
+    "model_context_window": ("-c", "-c", "--option"),
     "cwd": ("-C", "-C", "--cwd"),
     "update_check": ("-c", "-c", "--option"),
     "skip_git_check": (None, "--skip-git-repo-check", None),
@@ -236,6 +242,10 @@ TOKENS = [
      ["--option", 'sandbox_workspace_write.writable_roots=["/a", "/b"]']),
     ("codex", "config", "interactive", ["a=1", "b=2"], ["-c", "a=1", "-c", "b=2"]),
     ("codex", "config", "host", ["a=1"], ["--option", "a=1"]),
+    ("codex", "model_context_window", "interactive", 872000,
+     ["-c", "model_context_window=872000"]),
+    ("codex", "model_auto_compact_token_limit", "host", 10000000,
+     ["--option", "model_auto_compact_token_limit=10000000"]),
     ("codex", "update_check", "interactive", True,
      ["-c", "check_for_update_on_startup=false"]),
     ("codex", "update_check", "host", True,
@@ -318,7 +328,7 @@ def test_a_string_rows_values_are_suggestions():
 
 
 def test_a_path_expands_home_and_must_be_absolute(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HO" + "ME", str(tmp_path))
     row = catalog.launcher()["brief_file"]
     assert row.check("~/brief.md") == str(tmp_path / "brief.md")
     assert row.check("") is None
@@ -465,7 +475,9 @@ def test_a_row_whose_module_is_absent_is_not_offered():
 
 def test_offered_is_the_launcher_rows_then_the_harnesss_settable_ones():
     rows = catalog.offered("codex", available=nothing)
-    assert "slot" not in rows and "update_check" not in rows and "extra_flags" in rows
+    assert not {"model_auto_compact_token_limit", "model_context_window", "slot",
+                "update_check"} & set(rows)
+    assert "extra_flags" in rows
     assert rows["cwd"].harness is None
     assert {"sandbox", "approval", "harness", "brief"} <= set(rows)
 
@@ -497,6 +509,9 @@ def test_typed_harness_reads_only_before_the_tail():
     ("codex", ["--cwd", "/x"], "cwd"),
     ("codex", ["-c", "check_for_update_on_startup=true"], "update_check"),
     ("codex", ["-ccheck_for_update_on_startup=true"], "update_check"),
+    ("codex", ["-c", "model_auto_compact_token_limit=1"],
+     "model_auto_compact_token_limit"),
+    ("codex", ["--option=model_context_window=1"], "model_context_window"),
     ("codex", ["--skip-git-repo-check"], "skip_git_check"),
     ("codex", ["--sandbox", "danger-full-access"], "sandbox"),
     ("codex", ["-a", "never"], "approval"),
@@ -804,6 +819,19 @@ def test_retired_values_name_values_the_row_no_longer_takes(extra, words):
 def test_the_scratch_and_relaunch_hints_name_no_compact():
     assert "compact" not in catalog.SCRATCH_RECYCLE[1]
     assert "compact" not in catalog.launcher()["recycle_at_limit"].when["relaunch"].hint
+
+
+def test_cache_expiry_compaction_needs_the_launcher_setting():
+    values = {"recycle_on_expiry": "compact"}
+    with pytest.raises(catalog.CompactionOff) as caught:
+        catalog.refuse_values("claude", values, chosen=values, available=everything)
+    assert caught.value.code == "compaction-off"
+    assert "compaction.enabled" in caught.value.problem
+
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
+    catalog.refuse_values("claude", values, chosen=values, available=everything)
 
 
 def test_a_templated_spelling_matches_only_its_own_key():

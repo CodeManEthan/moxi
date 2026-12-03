@@ -21,6 +21,7 @@ DEFAULTS = {
     "startup.dev_channels_dialog": False,
     "startup.bypass_warning": False,
     "runs.keep_days": 30,
+    "compaction.enabled": False,
     "relaunch.wait_s": 900,
     "relaunch.person_s": 120,
     "relaunch.dialog_s": 60,
@@ -103,6 +104,7 @@ COMMON = ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass
 GROUPS = {
     "Waits": ["ready.wait_s", "first.wait_s", "startup.wait_s",
               "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
+    "Context": ["compaction.enabled"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
                  "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
                  "relaunch.notice_retry_s", "wake_guard.enabled"],

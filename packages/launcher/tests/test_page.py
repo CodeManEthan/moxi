@@ -190,7 +190,8 @@ def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
                                            catalog.load("muse"), catalog.load("antigravity"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
-    assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
+    assert {"model_auto_compact_token_limit", "model_context_window", "resume",
+            "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
     for name, item in page.VALUES.items():
         many = settable[name].type == "list" or settable[name].repeatable
         assert item.type == ("list" if many else "string") and not item.required, name

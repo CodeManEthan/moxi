@@ -1615,6 +1615,7 @@ def refuse_values(harness: str, values: Mapping[str, object], *,
     here too, so a preset and a typed launch reject the same negative or unsupported
     value."""
     refuse_scratch_recycle(values)
+    refuse_compact_recycle(values)
     refuse_stop_mark(values)
     from . import run_limit
 
@@ -1655,6 +1656,25 @@ def refuse_scratch_recycle(values: Mapping[str, object]) -> None:
     `off` on a scratch launch, so what reaches here was typed or set by the preset."""
     if bool(values.get("scratch")) and values.get("recycle_at_limit") == "relaunch":
         raise ScratchRecycle("recycle_at_limit", *SCRATCH_RECYCLE)
+
+
+class CompactionOff(Refused):
+    """A launch set to compact on cache expiry while automatic compaction is off."""
+
+    code = "compaction-off"
+
+
+def refuse_compact_recycle(values: Mapping[str, object]) -> None:
+    """Refuse cache-expiry compaction while `compaction.enabled` is off."""
+    if values.get("recycle_on_expiry") != "compact":
+        return
+    from . import settings
+
+    if settings.current()["compaction.enabled"] is False:
+        raise CompactionOff(
+            "recycle_on_expiry",
+            "recycle_on_expiry compact needs compaction.enabled",
+            "set compaction.enabled true, use recycle_on_expiry clear, or leave it off")
 
 
 class StopMark(Refused):
