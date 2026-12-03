@@ -446,6 +446,28 @@ def test_since_a_standing_ruling_compares_every_figure(watched, capsys, monkeypa
     assert "proj-a has no standing ruling S6" in capsys.readouterr().err
 
 
+def test_since_a_standing_ruling_skips_queue_projects_that_do_not_hold_it(
+        watched, capsys, monkeypatch):
+    at = NOW - timedelta(days=9)
+    monkeypatch.setattr(lander, "queue_repos", lambda settings=None: [REPO, "proj-b"])
+    monkeypatch.setattr(throughput, "rulings_of", lambda repo, settings=None: [
+        throughput.Ruling("S5", at, "Halve a red batch")] if repo == REPO else [])
+    watched(reds_around(at, before=2, after=5))
+    assert main(["throughput", "--since", "S5"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "proj-a: the 7 days before against the 7 days after"
+    assert all("proj-b" not in line for line in out)
+
+
+def test_since_a_future_time_reports_zero_days_so_far(watched, capsys):
+    watched([])
+    future = ci_times.iso(NOW + timedelta(days=28))
+    assert main(["throughput", "--repo", REPO, "--since", future]) == 0
+    out = capsys.readouterr().out
+    assert "landed: 0 days of 7, too soon" in out
+    assert "landed: -" not in out
+
+
 # -- the verb ----------------------------------------------------------------------------
 
 def test_a_project_that_does_not_land_through_a_queue_is_refused(repo, configure, capsys):  # noqa: F811

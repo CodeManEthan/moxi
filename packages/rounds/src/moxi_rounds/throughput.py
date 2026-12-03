@@ -707,7 +707,7 @@ def effects(records: Records, label: str, at: datetime,
     found = []
     for metric, way in expected:
         then, since = measure(before, metric), measure(after, metric)
-        found.append(Effect(label, metric, way, at, (end - at) / DAY, then, since,
+        found.append(Effect(label, metric, way, at, max(0.0, (end - at) / DAY), then, since,
                             verdict(metric, since, then)))
     return found
 

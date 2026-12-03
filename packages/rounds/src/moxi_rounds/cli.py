@@ -2340,11 +2340,24 @@ def _throughput(args, out) -> int:
               file=out)
         return codes.OK
     if args.since is not None:
+        at = throughput.since_of(args.since)
+        if at is None:
+            resolved = []
+            for repo in repos:
+                try:
+                    resolved.append((repo, throughput.ruling_at(repo, args.since,
+                                                                 settings)))
+                except BadArgument:
+                    if args.repo is not None:
+                        raise
+            if not resolved:
+                raise BadArgument(f"no queue project has standing ruling {args.since}",
+                                  "give an ISO time, or name the ruling's project with "
+                                  "--repo KEY")
+        else:
+            resolved = [(repo, at) for repo in repos]
         found = []
-        for repo in repos:
-            at = throughput.since_of(args.since)
-            if at is None:
-                at = throughput.ruling_at(repo, args.since, settings)
+        for repo, at in resolved:
             records = throughput.load(repo, now=now, since=at - throughput.WEEK,
                                       settings=settings, on_reading=reading)
             label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"
