@@ -167,11 +167,28 @@ TYPES = _types(
                "builder", "record", "host", "build", "brought", "started_in")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
-    # where it found none), the act's id (`act`) and the agents gate's answer at the
-    # act (`sole`: no subagent of the session was busy, by a complete list).
+    # where it found none), the act's id (`act`), the agents gate's answer at the
+    # act (`sole`: no subagent of the session was busy, by a complete list), and the
+    # launcher's request id (`launch`) when the launcher's stamp is set.
     EventType("build.claimed",
-              ("stage", "build", "role", "harness", "session", "act", "sole"),
+              ("stage", "build", "role", "harness", "session", "act", "sole", "launch"),
               required=("stage", "build", "role", "act")),
+    # A worker claimed a round's own step: the `step`, the `role` it works in, the
+    # `harness` and `session` turns found above the command (both None where it found
+    # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's
+    # request id (`launch`) when the launcher's stamp is set.
+    EventType("step.claimed",
+              ("step", "role", "harness", "session", "act", "sole", "launch"),
+              required=("step", "role", "act")),
+    # Who works a step of the round or of an open build: the step name, the `stage` for a
+    # stage step (None for a round's own step), the step's `role`, the `worker` name
+    # (None when queued or withdrawn), whether the step is marked for the queue
+    # (`queued`), and when queued the `brief` path, its `brief_sha256` and the `harness`
+    # text as given.
+    EventType("step.worker",
+              ("step", "stage", "role", "worker", "queued", "brief", "brief_sha256",
+               "harness"),
+              required=("step",)),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's
