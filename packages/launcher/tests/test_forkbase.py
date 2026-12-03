@@ -769,6 +769,30 @@ def test_with_one_lane_the_ask_waits_for_an_idle_lane_and_never_holds_the_job(wo
     assert base_job().state == "running" and asked() == []
 
 
+def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
+    world.write(max_running=2,
+                table=world.table(work="check") + world.table(work="build"))
+    occupant = world.add("occupant", reuse=False)
+    run()
+    assert find("occupant").state == "running"
+    common_dir = forkbase.common_dir(str(world.repo))
+    conn = store.connect()
+    try:
+        for work in ("check", "build"):
+            queue_store.demand(conn, ("c1", work, common_dir), "first",
+                               job=occupant, at=store.stamp(T0))
+    finally:
+        conn.close()
+
+    run(T0 + timedelta(seconds=30))
+
+    [build] = builds()
+    assert build.state == "building"
+    assert base_job().state == "running"
+    [waiting] = asked()
+    assert {build.work, waiting.work} == {"check", "build"}
+
+
 def test_with_one_lane_a_running_base_is_displaced_and_the_job_starts_that_tick(world):
     base = running_base(world)
     world.add("j", notify="lead-j")

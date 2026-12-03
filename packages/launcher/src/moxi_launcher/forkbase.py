@@ -480,7 +480,7 @@ class Bases:
                 queue_store.drop_demand(self.conn, asked.key)
                 continue
             if newest is not None and newest.state == "building" \
-                    or not may(now) or self.blocked(found, now) is not None:
+                    or self.blocked(found, now) is not None or not may(now):
                 continue
             out.append(self.make(now, cause_of(newest, now), notify=asked.notify))
         return out
