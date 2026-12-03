@@ -86,10 +86,11 @@ def test_the_skill_covers_each_call_a_tool_cannot_check():
 
 def test_routing_points_to_the_round_and_launcher_settings():
     _, body = front_and_body(skill_text())
-    routing = section(body, "Where routing comes from")
+    routing = " ".join(section(body, "Where routing comes from").split())
+    assert routing.count("maps each tier to a model") == 1
     assert "models` setting maps each tier to a model per harness" in routing
     assert "moxi rounds next" in routing and "moxi config rounds path" in routing
-    assert "A queued job says its `--work`\nkind" in routing
+    assert "A queued job says its `--work` kind" in routing
     assert "presets.toml" in routing and "[rotation.*]" in routing
 
 

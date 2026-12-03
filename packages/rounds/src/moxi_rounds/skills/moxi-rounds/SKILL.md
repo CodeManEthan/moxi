@@ -40,12 +40,13 @@ thread, or accept its risk, pointing to where you wrote why.
 
 ## Where routing comes from
 
-A flow names a tier for each step, and the `models` setting maps each tier to a model.
+A flow names a tier for each step, and the `models` setting maps each tier to a model
+per harness (`moxi rounds next` prints the one a step takes; `moxi config rounds path`
+names the file).
 
-The `models` setting maps each tier to a model per harness (`moxi rounds next` prints the
-one a step takes; `moxi config rounds path` names the file). A queued job says its `--work`
-kind, and the launcher's rotation config (`presets.toml`, the `[rotation.*]` entries and the
-work each accepts) decides which harness and lane run it.
+A queued job says its `--work` kind, and the launcher's rotation config (`presets.toml`,
+the `[rotation.*]` entries and the work each accepts) decides which harness and lane run
+it.
 
 Write the model that ran in a report's `model`; one below its step's tier is
 flagged and counted, not refused.
