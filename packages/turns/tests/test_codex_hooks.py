@@ -122,6 +122,41 @@ def test_stop_blocks_only_after_the_ping_prints_the_reason(monkeypatch, turns_en
         end_endpoint(endpoint)
 
 
+def test_stop_listener_holds_codex_once_before_the_stop_handler(monkeypatch, turns_env):
+    listener_calls = []
+    handler_calls = []
+
+    def answer(event):
+        listener_calls.append((event.event, event.turn_id))
+        return "write the hand-off"
+
+    registry = listeners.Registry((listeners.Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    harness = HookHarness()
+    endpoint = Endpoint(harness, registry=registry,
+                        session_id=harness.session_id).open()
+    server = codex_hooks.HookServer(harness, endpoint.dir / "hooks.sock").start()
+    session = Session(endpoint.address, endpoint.session(), endpoint_dir=endpoint.dir)
+    hold = session.handle_stops(lambda facts: handler_calls.append(facts) or "handler")
+    harness.start_turn()
+    stop = {"session_id": "thread-1", "turn_id": harness.open_turn,
+            "stop_hook_active": False}
+    try:
+        output = _ping(monkeypatch, server.socket_path, "Stop", stop)
+        assert json.loads(output) == {"decision": "block", "reason": "write the hand-off"}
+        output = _ping(monkeypatch, server.socket_path, "Stop",
+                       {**stop, "stop_hook_active": True})
+        assert output == ""
+        assert listener_calls == [("stop", harness.open_turn),
+                                  ("stop", harness.open_turn)]
+        assert handler_calls == []
+    finally:
+        hold.close()
+        server.stop()
+        end_endpoint(endpoint)
+
+
 def test_an_interrupt_ping_closes_no_turn(monkeypatch, turns_env):
     harness = HookHarness()
     endpoint = Endpoint(harness, session_id=harness.session_id).open()

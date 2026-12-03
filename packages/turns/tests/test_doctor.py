@@ -129,7 +129,7 @@ def test_the_listener_rows(turns_env, registry):
     assert rows["listener early"].state == "fail"
     assert "kept for a later turns" in rows["listener early"].detail
     assert rows["listener fine"].state == "ok"
-    assert rows["listener fine"].detail == "registered for ready, prompt"
+    assert rows["listener fine"].detail == "registered for prompt, ready"
     later = [r for r in doctor.check() if r.name == "listener later"]
     assert {r.state for r in later} == {"ok", "warn"}
 

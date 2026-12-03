@@ -12,12 +12,13 @@ place it is accepted:
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
   one, and answers that it is held and checked when the agent stops (`HELD`); nothing
   goes anywhere yet. With no invocation open the command is refused `no-report-owed`.
-- At each Stop of the main loop, before the session's stop handler, the endpoint checks
-  the candidate (`check`). While refusals are left (`tries`) a failing candidate refuses
-  the stop with the reason. One that passes is announced to the parent's endpoint
-  (`report.accepted`); on `in-flight` it is posted through the report route under the
-  child's granted sender, and a post the route refuses is told to the parent as
-  `undeliverable`; only then does the stop pass. A nothing-found answer with delivery off
+- At each Stop of the main loop, before the `stop` listeners and the session's stop
+  handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
+  a failing candidate refuses the stop with the reason, except that a second Stop whose
+  `stop_hook_active` is true cannot be held again. One that passes is announced to the
+  parent's endpoint (`report.accepted`); on `in-flight` it is posted through the report
+  route under the child's granted sender, and a post the route refuses is told to the
+  parent as `undeliverable`; only then does the stop pass. A nothing-found answer with delivery off
   is told as `nothing-found`, and the last try's failure as `failed`, each answered before
   the stop passes.
 - An invocation the child's endpoint has neither announced nor ended when its endpoint

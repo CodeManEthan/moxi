@@ -229,13 +229,23 @@ def test_the_limit_is_clamped_to_the_harness_ceiling():
     assert len(listeners.ask(reg, event("start"), 2.0)) <= 100
 
 
-def test_the_after_tool_usage_and_codex_limits_events_load():
-    reg = registry(Entry("usage", [(("after-tool", "usage", "codex_limits"),
+def test_the_after_tool_stop_usage_and_codex_limits_events_load():
+    reg = registry(Entry("usage", [(("after-tool", "stop", "usage", "codex_limits"),
                                     "listener_targets:silent")]))
     assert reg.broken == () and reg.notices == ()
     assert [ls.module for ls in reg.naming("after-tool")] == ["usage"]
     assert [ls.module for ls in reg.naming("codex_limits")] == ["usage"]
+    assert [ls.module for ls in reg.naming("stop")] == ["usage"]
     assert listeners.RESERVED == ("tool",)
+
+
+def test_stop_text_is_returned_in_module_order():
+    reg = registry(
+        Entry("zeta", [("stop", "listener_targets:comms")]),
+        Entry("alpha", [("stop", "listener_targets:cache")]),
+    )
+    assert listeners.ask(reg, event("stop", turn_id="t-1"), 2.0) == \
+        "cache context\n\ncomms at stop"
 
 
 def test_a_row_naming_load_registers_beside_ready_and_gone():

@@ -14,7 +14,7 @@ from moxi_turns import report as rp
 from moxi_turns.client import Session
 from moxi_turns.endpoint import Endpoint
 from moxi_turns.invocations import ENDED, IN_FLIGHT
-from moxi_turns.listeners import Registry
+from moxi_turns.listeners import Listener, Registry
 from moxi_turns.results import StopFacts
 
 from fake_harness import FakeHarness
@@ -407,6 +407,28 @@ def test_a_refused_stop_and_the_report_call_with_nothing_owed(pair, make_endpoin
     assert session.report("x")["held"] is False
     assert session.report("x")["reason"] == rp.NO_REPORT_OWED
     session.close()
+
+
+@_POSIX
+def test_the_report_check_precedes_stop_listeners(make_endpoint):
+    calls = []
+
+    def answer(event):
+        calls.append(event.event)
+        return "listener hold"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    import os
+    stamp = rp.Duty(child="worker", parent=None, invocation="i-stop",
+                    target="caller").stamp()
+    child, _ = make_endpoint(session_id="c-stop", registry=registry,
+                             env={**os.environ, rp.REPORT_ENV: stamp})
+    assert child.on_stop(StopFacts(turn_id="t-stop")) == rp.NOT_SENT
+    assert calls == []
+    assert child.on_stop(StopFacts(turn_id="t-stop", stop_hook_active=True)) is None
+    assert calls == ["stop"]
 
 
 @_POSIX

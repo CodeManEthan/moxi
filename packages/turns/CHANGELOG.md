@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- Listener rows may name the new `stop` event. After a reporting child's check and
+  before the session's stop handler, a text answer holds a main-loop Stop with that text
+  as its reason. A second Stop with `stop_hook_active` still raises the event but ignores
+  its answer and skips the handler, so it cannot loop on a hold.
 - Claude's runner labels a fork in the agent list with the name its request gives, and
   with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
   names none, where it said `subconscious`. The runner is 0.3.12.

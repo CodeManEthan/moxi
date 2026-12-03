@@ -19,7 +19,8 @@ Codex or OpenCode host). This module is its harness-free core; an adapter
   (`kept.py`), and removes it only on the asker's `ack` of its `ref`;
 - hands every delivery and command to the harness on one ordered worker (below);
 - checks a session command's consent and its idle snapshot;
-- asks the session's stop handler at each Stop, bounded by its wait;
+- checks a reporting child's report, asks the `stop` listeners and then asks the
+  session's stop handler at each Stop, all bounded by the stop wait;
 - asks the registered listeners at `ready` and `prompt` and passes back what they
   answer, and tells them of `turn`, `gone` and `usage`;
 - asks the `after-tool` rows after a tool call (`after_tool`) and keeps each row's floor
@@ -1334,15 +1335,29 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: a reporting child's check first (`report`), then the
-        stop handler. A string holds the turn open with that text as the reason; None
-        (no handler, no answer in time) lets it end. The handler waits what is left of
-        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        """A Stop of the main loop: a reporting child's check first (`report`), the
+        `stop` listeners, then the stop handler. A string holds the turn open with that
+        text as the reason; None (no answer in time) lets it end. Each step waits what
+        is left of `stop_handler.wait_ms`, so all stay inside the harness's bound. A
+        second try still tells the listeners, but ignores every answer and asks no stop
+        handler, so it cannot be held again."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
-            refused = self.reporter.at_stop()
-            if refused:
-                return refused
+            report_reason = self.reporter.at_stop()
+            if report_reason and facts.stop_hook_active is not True:
+                return report_reason
+        left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
+        listener_wait_s = min(self.listen_wait_s, left_s)
+        listener_reason = turns_listeners.ask(
+            self.registry,
+            self._event("stop", turn_id=facts.turn_id),
+            listener_wait_s,
+            after=self.floors.after_call,
+        )
+        if facts.stop_hook_active is True:
+            return None
+        if listener_reason:
+            return listener_reason
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:

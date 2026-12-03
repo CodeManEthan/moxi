@@ -600,6 +600,33 @@ def test_holding_answers_the_stop_ask_within_hold_wait(claude, turns_env):
     slow.close()
 
 
+def test_stop_listener_holds_claude_once_before_the_stop_handler(claude):
+    listener_calls = []
+    handler_calls = []
+
+    def answer(event):
+        listener_calls.append((event.event, event.turn_id))
+        return "write the hand-off"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    ep, runner = claude(registry=registry)
+    session = turns.find(session_id="s-1")
+    hold = session.handle_stops(lambda facts: handler_calls.append(facts) or "handler")
+    time.sleep(0.1)
+    stop = {"turn_id": "T", "session_id": "s-1", "stop_hook_active": False,
+            "task_types": [], "crons": 0}
+    try:
+        assert runner.post(leg.PATH_STOP, stop)["reason"] == "write the hand-off"
+        assert runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})["reason"] \
+            is None
+        assert listener_calls == [("stop", "T"), ("stop", "T")]
+        assert handler_calls == []
+    finally:
+        hold.close()
+
+
 def _ctx(event):
     return f"{event.event}:{event.source}:{event.session_id}"
 
