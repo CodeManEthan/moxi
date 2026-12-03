@@ -138,9 +138,11 @@ COMPONENTS = {
                                          "doc": "set by Home while the row is shown opened"}}},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
-              "doc": "Queued agent and command jobs, with their current state",
+              "doc": "The run queue: rotation entries, queued agent and command jobs, "
+                     "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
-                                        "doc": "show ended jobs and folders too"}}},
+                                      "doc": "place usage's limits block beside the queue "
+                                             "when shown on the launcher panel"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
