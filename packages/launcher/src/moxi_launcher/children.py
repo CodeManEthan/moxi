@@ -61,7 +61,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+# keep-sorted start
 from .catalog import Refused
+# keep-sorted end
 
 #: The entry point group a module ships its child presets in.
 GROUP = "moxi.launcher.presets"
@@ -999,10 +1001,49 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
     return {"copy": copy, "edit": snapshot}
 
 
-__all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
-           "REPORT_KEYS", "FORK_ROWS", "NO_CHILDREN", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
-           "Child", "shipped", "Catalogue", "merge", "check_child", "check_child_keys",
-           "check_child_problems", "needs", "nested", "reports_to_caller", "runs_children",
-           "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
-           "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
-           "build_brief", "session_name", "codex_hook_bounds", "target_here"]
+__all__ = [
+    # keep-sorted start
+    "BRIEFS_GROUP",
+    "BRIEF_BOUND_S",
+    "BUILT",
+    "Brief",
+    "BriefFacts",
+    "Catalogue",
+    "Child",
+    "ChildRefused",
+    "DECLINED",
+    "FORK_ROWS",
+    "GROUP",
+    "KEYS",
+    "KeySpec",
+    "LAUNCH_FAILED",
+    "LEAVE_OUT_PREFIX",
+    "NAME_FORM",
+    "NOT_YET",
+    "NO_CHILDREN",
+    "REPORT_KEYS",
+    "Saved",
+    "TABLE",
+    "USER",
+    "brief_bound_s",
+    "build_brief",
+    "builders",
+    "check_child",
+    "check_child_keys",
+    "check_child_problems",
+    "codex_hook_bounds",
+    "customization",
+    "merge",
+    "needs",
+    "nested",
+    "registered",
+    "reports_to_caller",
+    "resolve_on",
+    "runs_children",
+    "session_name",
+    "shipped",
+    "show",
+    "target_here",
+    "tool_rows",
+    # keep-sorted end
+]
