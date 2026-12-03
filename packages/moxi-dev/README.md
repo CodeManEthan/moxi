@@ -17,7 +17,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `touches` mark names changed; `--full` runs every package and every tier but `live`,
   and stops at no static or lint failure; `--finding L<n>` runs only the tests marked
   with that finding (see "The tag check" below); `--static` runs only the
-  whole-tree static steps (see "The code checks" below); `--pick` prints the packages
+  whole-tree static steps (see "The code checks" below); `--only lint` runs only the
+  packages' import rules (see "The code checks" below); `--pick` prints the packages
   the change picks and runs nothing (see below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
@@ -90,12 +91,14 @@ to `<what>_dir`, database connections to `conn` or `<what>_conn`, open files to 
 connections, or stored `actor` fields as parameters.
 
 Ruff runs from the repository root as `ruff check --no-cache .`. The root
-`pyproject.toml` selects N, A and FBT, ignores N818, excludes the core's vendored code,
-and declares MX as an external code so MX marks are valid. Ruff reports PEP 8 naming,
-builtin shadowing and boolean traps in the same check summary as the other steps.
+`pyproject.toml` selects N, A, FBT and F821, ignores N818, excludes the core's vendored
+code, and declares MX as an external code so MX marks are valid. Ruff reports PEP 8
+naming, builtin shadowing, boolean traps and undefined names in the same check summary as
+the other steps. F821 catches a name a merge left without its import: fix it with the
+import, and mark a line only where the name is defined in a way Ruff can't see.
 
 A valid MX mark with a reason suppresses that naming rule on its line. The naming step
-refuses a bare `# noqa` and an MX, N, A or FBT mark without ` -- <why>`; put a parameter
+refuses a bare `# noqa` and an MX, N, A, FBT or F821 mark without ` -- <why>`; put a parameter
 exception on its function definition line and a settings exception on the key's table
 line.
 
@@ -186,6 +189,15 @@ Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only ruff [PATH...]`, `moxi-dev check --only renames [PATH...]`,
 `moxi-dev check --only pronouns [PATH...]` or `moxi-dev check --only machine [PATH...]`.
 Each step still reads the whole tree, but paths limit the findings it prints.
+
+`moxi-dev check --only lint [PATH...]` runs the import rules (import-linter and deptry)
+alone, as the check's lint step runs them: it syncs the check's environment as the
+check does, then lints the packages the paths are in, or every package when none is
+given, printing each tool's findings. Its last line names the packages, the sync and the
+lint; it exits 1 when the sync or a package's lint failed, and 2 when a path is in no
+package. Run it before you hand a change in, beside `moxi-dev check --static` and
+`moxi-dev stamp`: a full check reaches the lint only after the static steps, the stamps
+and the sync.
 
 `moxi-dev rename [--table PATH] [--dry-run] [--main REF] [ROOT]` reads tab-separated
 rows of `<package> TAB <path> TAB <scope> TAB <kind> TAB <old> TAB <new>` from
@@ -662,6 +674,18 @@ uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-tim
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
 repositories), and linger on Linux, so its timer fires while no one is logged in; a
 Windows host is set up the same way, with automatic sign-in in place of linger.
+
+## The check's workers
+
+`moxi-dev check` runs each picked package's tests in a pytest session of its own, spread
+over `-n N` workers: N is the CPUs the check may run on, at most `MOXI_TEST_WORKERS` when
+that is set, and never less than one. The session hands its tests out by pytest-xdist's
+work stealing (`--dist worksteal`). Each worker starts with an even, contiguous share of
+the tests, and one that runs out takes half of what the busiest worker has left. Slow
+tests that sit in neighbouring files, such as a package's browser tests, are spread over
+every worker instead of queued on the one or two that drew them while the rest wait.
+A package whose browser tests run takes at most 6 workers, since each of its workers keeps
+a Chromium of its own until it exits.
 
 ## The memory cap
 
