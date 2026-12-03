@@ -118,6 +118,8 @@ phone.
 - Say what it holds. Leaving `blocks` out holds every stage, which is the safe default.
   Name stages only when you know the others don't depend on the answer.
 - One fork per question. A question that bundles two gets one answer for both.
+- Give references to the design section, finding, message or session the question
+  rests on, one to four, the ones you just read.
 
 ## Asking the user
 
@@ -126,6 +128,8 @@ A question for the user goes to the record the user sees, not the end of your ou
 - Ask through comms, `--ask` for a new question, `--asks` for a recorded one. The
   message records it and carries it, so don't repeat it in your own words.
 - A question left open in a terminal is recorded with `moxi rounds ask`.
+- `--see` goes on the comms send with the `--ask` it belongs to; `moxi rounds ask ROUND
+  Q<n> --see PTR` adds references to a question on record.
 - Read the rulings made since a question was asked, listed under it, before you put it.
 - Told a reply answered a question: word it and record it with `rule`, the reply as the
   pointer, or `--reopen` it if the reply missed it.

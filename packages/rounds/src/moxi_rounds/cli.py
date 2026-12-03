@@ -14,10 +14,11 @@
     moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
-                    [--option K=TEXT]... [--as NAME]
+                    [--option K=TEXT]... [--see PTR]... [--as NAME]
     moxi rounds ask ROUND TEXT --build B<n> [--blocks LIST|none] [--option K=TEXT]...
+                    [--see PTR]... [--as NAME]
+    moxi rounds ask ROUND|PROJECT ID [--option K=TEXT]... [--retire K]... [--see PTR]...
                     [--as NAME]
-    moxi rounds ask ROUND|PROJECT ID [--option K=TEXT]... [--retire K]... [--as NAME]
     moxi rounds ask ROUND|PROJECT ID --prepared FILE [--as NAME]
     moxi rounds ask ROUND --adopt P<n> [--blocks LIST [--record PTR]] [--as NAME]
     moxi rounds ask PROJECT --move ROUND:Q<n> [--record PTR] [--as NAME]
@@ -639,9 +640,11 @@ def _declare_ask(verbs) -> None:
             "came from. On a round it holds up every stage unless --blocks says "
             "otherwise; on a project, with no round yet, it goes on the project's "
             "list. A question may offer options, two to four, a line each under a "
-            "short key. With the id of a question on record in place of the sentence, "
-            "add options to it or retire them: a key keeps its line, and a retired key "
-            "is never used again; or with --prepared FILE record an answer prepared "
+            "short key, and carry references, --see PTR, to what bears on it. With the "
+            "id of a question on record in place of the sentence, add options to it or "
+            "retire them, or add references: a key keeps its line, a retired key is "
+            "never used again, and a reference is never taken out; or with --prepared "
+            "FILE record an answer prepared "
             "for it, which changes nothing a gate reads. With --adopt, bring a "
             "question of the project's list "
             "into the round; with --move, put a round's question on the project's "
@@ -683,6 +686,11 @@ def _declare_ask(verbs) -> None:
                         help="with an ID, take the option under this key out; to "
                              "correct a line, retire its key and add the right line "
                              "under a new one")
+    parser.add_argument("--see", metavar="PTR", action="append", default=[],
+                        help="a reference: a pointer, of a shape --from takes, to a "
+                             "file, design section, message or session that bears on "
+                             "the question; give it once for each, at most 8 in all. "
+                             "With an ID, the ones it does not have are added")
     parser.add_argument("--prepared", metavar="FILE",
                         help="with an ID, record the answer prepared for it in FILE, "
                              "whose one data block is the one `next --schema answer` "
@@ -727,19 +735,22 @@ def _ask(args, out) -> int:
                           f"{args.prog} ask {args.target} ID --retire K")
     asked = asking.ask(args.target, args.text, by=_actor(args), origin=args.origin,
                        record=args.record, build=args.build, blocks=args.blocks,
-                       options=args.options)
+                       options=args.options, see=args.see)
     print(f"{asked.id}: {asked.text}", file=out)
     print(f"blocks: {questions.said(asked.blocks)}   from: {asked.origin}", file=out)
     if asked.builder is not None:
         print(f"by: {questions.asker(asked.by, asked.builder)}", file=out)
     for key, line in asked.options:
         print(f"{key}: {line}", file=out)
+    for pointer in asked.see:
+        print(f"see: {pointer}", file=out)
     _warn_of(asked.failed, args.prog, args.verb)
     return codes.OK
 
 
 def _fill(args, out) -> int:
-    """`ask` with the id of a question on record: change the options it offers."""
+    """`ask` with the id of a question on record: change the options it offers, add
+    references, or both."""
     from . import options as choices
 
     for flag, given in (("--from", args.origin), ("--record", args.record),
@@ -747,15 +758,18 @@ def _fill(args, out) -> int:
         if given is not None:
             raise BadArgument(f"{flag} is given when a question is asked, and "
                               f"{args.text} is a question on record",
-                              f"leave {flag} out to change its options")
+                              f"leave {flag} out to change its options or "
+                              "references")
     filled = choices.fill(args.target, args.text, by=_actor(args),
-                          options=args.options, retire=args.retire)
+                          options=args.options, retire=args.retire, see=args.see)
     found = filled.question
     print(f"{found.id}: {found.text}", file=out)
     for key, line in found.options:
         print(f"{key}: {line}", file=out)
     if found.retired:
         print(f"retired: {', '.join(found.retired)}", file=out)
+    for pointer in found.see:
+        print(f"see: {pointer}", file=out)
     _warn_of(filled.failed, args.prog, args.verb)
     return codes.OK
 
@@ -767,7 +781,8 @@ def _prepare(args, out) -> int:
     for flag, given in (("--from", args.origin), ("--record", args.record),
                         ("--build", args.build), ("--blocks", args.blocks),
                         ("--option", args.options or None),
-                        ("--retire", args.retire or None)):
+                        ("--retire", args.retire or None),
+                        ("--see", args.see or None)):
         if given is not None:
             raise BadArgument(f"{flag} is not given with --prepared, which records an "
                               "answer and nothing else", f"leave {flag} out")
@@ -793,6 +808,7 @@ def _carry(args, out) -> int:
                          ("--build", args.build),
                          ("--option", args.options or None),
                          ("--retire", args.retire or None),
+                         ("--see", args.see or None),
                          ("--prepared", args.prepared),
                          ("--blocks", args.blocks if args.move is not None else None)):
         if given is not None:

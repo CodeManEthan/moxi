@@ -88,20 +88,22 @@ TYPES = _types(
     # operator answered it (`answered`) or replied in a way that may answer it
     # (`replied`), and the pointers to the messages that put it (`put`). A question
     # that came up in a build names that build's `builder`, whom the asker asked it for.
+    # `see` lists its references, pointers to what bears on it.
     EventType("question.asked",
               ("id", "text", "from", "blocks", "state", "asked_by", "asked_at", "record",
                "options", "prepared", "until", "retired", "moved_from", "held",
-               "builder", "answered", "replied", "put"),
+               "builder", "answered", "replied", "put", "see"),
               required=("id", "text", "from", "blocks", "state", "asked_by", "asked_at")),
     # A question changed by something that is no ruling: its state or what it holds
     # up, with who changed it and the operator's pointer when the change needs one;
     # `options` added, each key with its one line, and the keys `retired`; an answer
     # `prepared` for it, the keys of its block less `kind` and `question`; the record
-    # it became in another log when it was moved there (`moved_to`). A ruling of a question writes none of these: its own event says
+    # it became in another log when it was moved there (`moved_to`); the references
+    # it gained (`see`), each a pointer it did not have. A ruling of a question writes none of these: its own event says
     # what the question becomes.
     EventType("question.changed",
               ("id", "state", "blocks", "until", "by", "record", "options",
-               "retired", "prepared", "moved_to"),
+               "retired", "prepared", "moved_to", "see"),
               required=("id",)),
     # The operator's answer to a question reached it and an agent is to word it: the
     # question's `id`, the pointer to the operator's words (`record`), the `words`

@@ -9,8 +9,8 @@ state. It writes nothing to a log or to the index, and nothing reads an export b
 **An entry** is one question at the depth it has: its id and the round or project that
 holds it, the sentence, where it came from, what it holds up, its state as it reads now,
 who asked it and when; then, each only when the question has it, what a parked one waits
-for, the options it offers now, and the record it was moved from with what it held up
-there, and the newest answer prepared for it (`prepared`), with every field, who
+for, the options it offers now, its references (`see`), and the record it was moved
+from with what it held up there, and the newest answer prepared for it (`prepared`), with every field, who
 recorded it and when, and whether it is `current`. An open question carries `since`,
 the rulings made since it was asked that might answer it (`since.of_question`), and a
 question the operator answered or replied to its mark (`answered`, `replied`). A bare
@@ -163,6 +163,8 @@ class Entry:
     replied: Mapping | None = None
     #: The records whose messages put this question to the operator.
     put: tuple[str, ...] = ()
+    #: Its references, pointers to what bears on it, in the order they were given.
+    see: tuple[str, ...] = ()
     #: The question's place in its own log, oldest first. It orders a ruling recorded
     #: in the same second, and is not part of the data a program reads.
     order: int | None = None
@@ -217,6 +219,8 @@ class Entry:
             data["replied"] = dict(self.replied)
         if self.put:
             data["put"] = list(self.put)
+        if self.see:
+            data["see"] = list(self.see)
         return data
 
 
@@ -333,6 +337,7 @@ def _question(holder: str, item: index.Item, on_closed: Callable[[str], bool]) -
         moved_from=body.get("moved_from"), held=_blocks(body.get("held")),
         prepared=body.get("prepared"), answered=body.get("answered"),
         replied=body.get("replied"), put=tuple(body.get("put") or ()),
+        see=tuple(one for one in body.get("see") or () if isinstance(one, str)),
         order=body.get("order") if isinstance(body.get("order"), int) else None)
 
 
@@ -715,6 +720,8 @@ def _group(entries: tuple[Entry, ...], none: str) -> list[str]:
 def _entry_lines(entry: Entry) -> list[str]:
     lines = [f"### {entry.holder} {entry.id}: {entry.text}", "",
              f"- from: {entry.origin}",
+             *(["- see:", *(f"  - {pointer}" for pointer in entry.see)]
+               if entry.see else []),
              f"- blocks: {questions.said(entry.blocks)}",
              f"- state: {questions.called(entry.state)}"
              + ("" if entry.left_as is None

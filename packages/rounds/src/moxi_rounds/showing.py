@@ -193,7 +193,8 @@ def _questions(found: Shown) -> list:
         more = {"until": question.until,
                 "options": [{"key": key, "text": line}
                             for key, line in question.options],
-                "retired": list(question.retired), "chose": question.chose,
+                "retired": list(question.retired), "see": list(question.see),
+                "chose": question.chose,
                 "ruling": question.ruling, "record": question.record,
                 "moved_from": question.moved_from,
                 "held": None if question.held is None else questions.stored(question.held),
@@ -235,6 +236,7 @@ def _question_lines(listed: list) -> list[str]:
                       for option in one.get("options", ())]
             if "retired" in one:
                 lines.append(f"    retired: {', '.join(one['retired'])}")
+            lines += [f"    see: {pointer}" for pointer in one.get("see", ())]
             lines += [f"    {line}" for line in questions.prepared_lines(
                 one.get("prepared"))]
     return lines
