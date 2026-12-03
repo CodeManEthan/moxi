@@ -1546,8 +1546,8 @@ settings, each a flag of `queue add`:
 | `--after ID` | none | launch only once that job ended `done` (repeatable); bound at add to the job holding the id then |
 | `--pre-merge REF` | none | merge these refs together in the job's folder before its first run; a conflict is left for the job to resolve. A ref may not start with `-`. With `--cwd`, the folder must be in a git repository (`pre-merge-needs-git`); with no `--cwd` the folder is known only at the pick, where one outside git fails the job `pre-merge-failed` |
 | `--one-per repo\|folder` | `repo` | what one unfinished job holds: its folder's git repository, or only its folder |
-| `--chain C` | the job's id | the chain its end notices count in; every job stays in its chain until it ends, even when an id is reused |
-| `--notify NAME` | `queue.notify_default` | who is told of each end, a cut-off and the chain's end; where comms is installed one is required (`no-notify`) |
+| `--chain C` | the job's id | the chain name its notices carry (`queue: C: ...`) |
+| `--notify NAME` | `queue.notify_default` | who is told of the job's end and a cut-off; where comms is installed one is required (`no-notify`) |
 | `--preset P` | the rotation entry's | `seat.NAME` or `project.NAME`; one whose posture rows differ from `[defaults]` only as an entry's own preset with `off_posture` (`off-posture-preset`) |
 | `--max-budget-usd N` | the preset's | Claude's own dollar stop for a headless run |
 | `--keep-open` | off | a slot run stays open after its first turn; refused for now (`not-yet`) |
@@ -1825,7 +1825,7 @@ bound. A run gone with no such event and no live waiter, headless or slot (a mac
 restart, a crashed tmux server), is `lost`; so is a slot run whose tmux server went down
 while its waiter lived, since the waiter writes an end only while the server answers, and
 a launch left starting with no process for two minutes. A cut-off writes a `cut-off` event naming its reason, `limit` or `wall-clock`. Job ends,
-cut-offs, lost runs, an `after` that can't be met, a chain's end and stalls are told under the launcher's name `console` to the job's notify name (and, for a
+cut-offs, lost runs, an `after` that can't be met and stalls are told under the launcher's name `console` to the job's notify name (and, for a
 failure, every chain held behind it), through comms' shared teller: each notice once,
 keyed by the queue event it tells, one send per name. The teller tries a send again only
 while comms can't be reached or after its `name-reserved` refusal; any other refusal is
@@ -1858,12 +1858,11 @@ its backoff after the sixth rate-limited attempt ends the job `failed`, capped a
 seconds. A job gets at most five retries after its first attempt, and a rate-limited
 attempt never releases a job waiting with `--after`.
 
-Every job ever added under a chain belongs to it until it ends, whatever later job
-reuses its id; every job's end, success or failure, is told to that job's notify name,
-and no other job's outcome gates or suppresses it; the chain's own done announcement is
-sent exactly once, when its last member ends, whatever the mix of outcomes, naming each
-member's result. A job added after that announcement begins the chain's next run. Older
-job rows, events and told records stay in the log.
+Every job's end, success or failure, is told once to that job's notify name, and no
+other job's outcome gates or suppresses it. That end notice (`queue: C: ID ended done`,
+`queue: C: ID failed (...)`, a command's `... done (exit 0)`, `queue: C: ID ended
+removed`) is the only notice a job's end sends: a chain of several jobs sends one per job
+and no summary of its own. Older job rows, events and told records stay in the log.
 
 Command jobs use the same headless waiter for their process: stdout and stderr append to
 the run log, the process and waiter are recorded, the wall clock or `queue remove --end`
