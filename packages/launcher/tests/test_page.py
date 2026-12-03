@@ -42,9 +42,12 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/running", "/api/queue", "/api/queue-job", "/api/queue-hold",
           "/api/queue-release", "/api/queue-remove", "/api/queue-tick", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
-#: recorded values, argv or brief, and a process's facts.
+#: recorded values, argv or brief, and a process's facts. The opened job's `brief` in
+#: `/api/queue-job` is the one deliberate exception: it is shown only after the user opens
+#: a queued job.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
               "values_json", "argv_json", "pid", "pid_started", "endpoint", "pane_id", "job"}
+NEVER_SENT.remove("brief")
 
 
 def loopback():

@@ -1504,7 +1504,7 @@ def read_queue(call: Any) -> dict[str, Any]:
 
 
 def queue_job_detail(job_id: str | None = None, *, seq: int | None = None) -> dict[str, Any]:
-    """One queued job's detail: settings, brief text (`prompt`), runs, hand-offs and
+    """One queued job's detail: settings, brief text, runs, hand-offs and
     events, from `queue.show`'s data."""
     try:
         shown = queue.show(job_id, seq=seq).data
@@ -1577,7 +1577,7 @@ def queue_job_detail(job_id: str | None = None, *, seq: int | None = None) -> di
         "argv": argv,
         "settings": [{"name": str(s["name"]), "value": str(s["value"])}
                      for s in shown.get("shown_settings") or ()],
-        "prompt": None if is_command else str(raw.get("brief") or ""),
+        "brief": None if is_command else str(raw.get("brief") or ""),
         "runs": runs,
         "events": events,
     }
@@ -1585,7 +1585,7 @@ def queue_job_detail(job_id: str | None = None, *, seq: int | None = None) -> di
 
 
 def read_queue_job(call: Any) -> dict[str, Any]:
-    """`GET /api/queue-job`: one queued job's settings, prompt, runs, hand-offs and events."""
+    """`GET /api/queue-job`: one queued job's settings, brief, runs, hand-offs and events."""
     with call.busy("read"):
         return queue_job_detail(call.query.get("job_id"), seq=call.query.get("seq"))
 

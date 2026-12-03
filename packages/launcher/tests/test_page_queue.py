@@ -250,7 +250,7 @@ def test_queue_preserves_listing_pick_order_running_facts_command_summary_and_en
     assert w1.seq and cmd.seq
 
 
-def test_queue_job_detail_returns_settings_prompt_runs_handoffs_and_events(tmp_path):
+def test_queue_job_detail_returns_settings_brief_runs_handoffs_and_events(tmp_path):
     conn = store.connect()
     try:
         req_id = "req-detail-1"
@@ -282,7 +282,7 @@ def test_queue_job_detail_returns_settings_prompt_runs_handoffs_and_events(tmp_p
     assert status == 200 and said["state"] == "up" and said["refused"] is None
     item = said["item"]
     assert item["job_id"] == "detail-job"
-    assert item["prompt"] == "Fix the bug.\nSecond line of brief."
+    assert item["brief"] == "Fix the bug.\nSecond line of brief."
     assert item["wall_clock_note"] == "3600 s, the job's own"
     assert {"name": "effort", "value": "high"} in item["settings"]
     assert len(item["runs"]) == 1

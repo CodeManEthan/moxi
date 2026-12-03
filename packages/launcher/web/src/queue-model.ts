@@ -137,7 +137,7 @@ export interface QueueJobDetail {
   wall_clock_note: string;
   argv: string[] | null;
   settings: QueueSetting[];
-  prompt: string | null;
+  brief: string | null;
   runs: QueueRun[];
   events: QueueEvent[];
 }
@@ -393,7 +393,7 @@ export function parseQueueDetail(data: unknown): QueueDetailAnswer | null {
       wall_clock_note: text(raw.wall_clock_note) ?? "",
       argv: Array.isArray(raw.argv) ? texts(raw.argv) : null,
       settings,
-      prompt: text(raw.prompt),
+      brief: text(raw.brief),
       runs,
       events,
     },

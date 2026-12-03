@@ -54,7 +54,7 @@
                         one route the gateway reaches
     GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
                         order, last ended), from `queue list`'s data
-    GET  /api/queue-job one queued job's settings, prompt, runs, hand-offs and events
+    GET  /api/queue-job one queued job's settings, brief, runs, hand-offs and events
     POST /api/queue-hold
                         hold a waiting or continuing queued job by hand
     POST /api/queue-release
@@ -468,7 +468,8 @@ QUEUE_RUN = _table(
 #: One event of an opened queued job.
 QUEUE_EVENT = _table(id=Out("int"), at=_text(), kind=_text(),
                      line=_text(mark="redact"), detail=_text(mark="redact"))
-#: One opened queued job: its settings, brief text (`prompt`), runs, hand-offs and events.
+#: One opened queued job: its settings, brief text, runs, hand-offs and events. This is the
+#: one page answer that may carry a brief; launch list answers never carry one.
 QUEUE_JOB_DETAIL = _table(
     nullable=True, seq=Out("int"), job_id=_text(), state=_text(),
     reason=_text(nullable=True), work=_text(), harness=_text(),
@@ -481,7 +482,7 @@ QUEUE_JOB_DETAIL = _table(
     wall_clock_note=_text(),
     argv=Out("list", items=Out("string", mark="redact"), nullable=True),
     settings=Out("list", items=QUEUE_SETTING),
-    prompt=_text(nullable=True, mark="redact"),
+    brief=_text(nullable=True, mark="redact"),
     runs=Out("list", items=QUEUE_RUN),
     events=Out("list", items=QUEUE_EVENT),
 )

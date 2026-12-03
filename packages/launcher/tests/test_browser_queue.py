@@ -121,9 +121,9 @@ max_running = 1
                      cwd=str(work_dir), argv=["codex"], env={}, posture="go",
                      values={"model": "gpt-5.6-sol"}, session_id="sess-browser-run")
         running = queue_store.add(
-            conn, job_id="run-job", by="ann", work="build", harness="codex", chain="c-run",
+            conn, job_id="run-job", by="ann", work="build", harness="claude,codex", chain="c-run",
             notify="lead", cwd=str(work_dir), brief="Build the running feature.",
-            settings={"harness": ["codex"], "cwd": str(work_dir)},
+            settings={"harness": ["claude", "codex"], "cwd": str(work_dir)},
         )
         queue_store.update(
             conn, running.seq, expect=("waiting",), state="running", entry="z-codex",
@@ -281,6 +281,7 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     # Running job shows model, ends-by with bound and source, and session link; no acts.
     run_row = panel_queue.locator('[data-section="running"] li[data-job="run-job"]')
     expect(run_row).to_contain_text("gpt-5.6-sol")
+    expect(run_row.locator(".kind")).to_have_text("codex")
     expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("2026-12-01 14:00Z")
     expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("14400 s")
     expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("from entry")

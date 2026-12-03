@@ -383,7 +383,7 @@ export class LauncherQueue extends LitElement {
       session_id: job.session_id,
       harness: job.run_harness ?? job.harness,
     }, sessions);
-    const kind = jobKindText(job);
+    const kind = job.run_harness ?? jobKindText(job);
     const since = shortStamp(job.since ?? job.updated_at);
     const boundLine = runBoundText(job);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
@@ -512,9 +512,9 @@ export class LauncherQueue extends LitElement {
           ${item.settings.map((row) => html`<div class="kv-row"><span class="kv-k">${row.name}</span><span class="kv-v">${row.value}</span></div>`)}
         </div>
       </div>
-      ${item.prompt !== null ? html`<div data-detail-part="brief">
+      ${item.brief !== null ? html`<div data-detail-part="brief">
         <h4>Brief</h4>
-        <pre class="brief">${item.prompt || "(empty)"}</pre>
+        <pre class="brief">${item.brief || "(empty)"}</pre>
       </div>` : nothing}
       <div data-detail-part="runs">
         <h4>Runs &amp; hand-offs</h4>

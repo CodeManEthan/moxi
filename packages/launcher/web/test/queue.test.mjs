@@ -137,7 +137,7 @@ test("jobKindText, wallClockText, shortStamp and sessionLink format cleanly", ()
   assert.equal(placeHref(withoutSessions), "/m/ui/#launch-r1");
 });
 
-test("parseQueueDetail parses settings, prompt, runs, hand-offs and events", () => {
+test("parseQueueDetail parses settings, brief, runs, hand-offs and events", () => {
   const parsed = parseQueueDetail({
     state: "up",
     detail: null,
@@ -149,7 +149,7 @@ test("parseQueueDetail parses settings, prompt, runs, hand-offs and events", () 
       ended_at: "2026-12-01T10:30:00Z", position: null, walked: 0, moved_first: false,
       first_rank: null, wall_clock_note: "3600 s, the job's own", argv: null,
       settings: [{ name: "effort", value: "high" }],
-      prompt: "Do the work.",
+      brief: "Do the work.",
       runs: [{ n: 1, request_id: "r7", session_id: "s7", entry: "claude", harness: "claude",
                model: "opus", target: "headless", bound_s: 3600, bound_from: "job",
                ends_by: "2026-12-01T11:00:00Z", bound_words: "wall clock 3600 s from its job",
@@ -160,7 +160,7 @@ test("parseQueueDetail parses settings, prompt, runs, hand-offs and events", () 
     },
   });
   assert.ok(parsed !== null && parsed.item !== null);
-  assert.equal(parsed.item.prompt, "Do the work.");
+  assert.equal(parsed.item.brief, "Do the work.");
   assert.equal(parsed.item.runs[0].handoff_first_line, "state: done");
   assert.equal(parsed.item.events[0].kind, "added");
 });
