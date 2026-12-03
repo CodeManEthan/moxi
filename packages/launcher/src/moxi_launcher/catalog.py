@@ -263,6 +263,51 @@ HELD_FLAGS = {
 }
 #: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
 HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode"}
+
+
+@dataclass(frozen=True)
+class Positionals:
+    """What a mode's command reads its first word that is no flag and no flag's value
+    as: a subcommand when the word names one, else the project folder it starts in.
+    `switches` are the flags that take no value: the word after any other flag is that
+    flag's value, as is `true` or `false` after a switch, and a `--no-` flag takes none.
+    `commands` are the subcommands a launch passes on; `held` the ones it never passes
+    on, each with what to do instead; `project` what to do instead of any other word."""
+
+    switches: frozenset[str]
+    commands: frozenset[str]
+    held: Mapping[str, str]
+    project: str
+
+
+#: The first word a mode's command reads as a subcommand or its project folder, per
+#: harness and mode (`Positionals`). OpenCode's TUI (`opencode [project]`) does: a word
+#: passed on would start it in another folder, start OpenCode's server or attach to one,
+#: which its `HELD_FLAGS` --dir, --port and --attach are held for. Its `run` reads every
+#: such word as the message's.
+HELD_POSITIONALS = {
+    "opencode": {
+        "interactive": Positionals(
+            switches=frozenset({
+                "--auto", "--continue", "--dangerously-skip-permissions", "--fork",
+                "--help", "--mdns", "--mini", "--print-logs", "--pure", "--version",
+                "--yolo", "-c", "-h", "-v",
+            }),
+            commands=frozenset({
+                "acp", "agent", "auth", "completion", "db", "debug", "export", "github",
+                "import", "mcp", "models", "plug", "plugin", "pr", "providers", "run",
+                "session", "stats", "uninstall", "upgrade",
+            }),
+            held={
+                "attach": "a launch starts its own OpenCode; leave attach out",
+                "serve": "where OpenCode's server listens is turns' host's; leave serve "
+                         "out",
+                "web": "where OpenCode's server listens is turns' host's; leave web out",
+            },
+            project="the launch's directory is the launcher's; launch with --cwd",
+        ),
+    },
+}
 #: Values of a flag a launch never passes on, per harness, though the harness takes the
 #: flag with other values, compared case-blind. Muse's contributor mode is the person's
 #: own choice, so Moxi never turns it off.
@@ -426,6 +471,24 @@ class HeldFlag(Owned):
         self.token = token
         Refused.__init__(self, None, f"{token} is a flag of {HELD_OWNERS[harness]} that a "
                                      "launch does not pass on", hint)
+
+
+class HeldPositional(Owned):
+    """A word passed on that a mode's command would read as a subcommand a launch never
+    passes on, or as the project folder it starts in (`HELD_POSITIONALS`)."""
+
+    def __init__(self, token: str, harness: str, mode: str):
+        self.token = token
+        words = HELD_POSITIONALS[harness][mode]
+        owner = HELD_OWNERS[harness]
+        if token in words.held:
+            problem = f"{token} is a command of {owner} that a launch does not pass on"
+            hint = words.held[token]
+        else:
+            problem = (f"{token} would be the project folder {owner} starts in, which a "
+                       "launch does not pass on")
+            hint = words.project
+        Refused.__init__(self, None, problem, hint)
 
 
 class HeldValue(Owned):
@@ -1994,8 +2057,10 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     and `PostureKey` when it is a config override or a settings string whose key does
     (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
     check_for_update_on_startup=false`) matches only when the value's key does. `mode`
-    is the launch's mode when it is known, for the refusal's hint. A harness that
-    passes nothing on (`passes_on`) refuses any token, `NoPassthrough`."""
+    is the launch's mode when it is known, for the refusal's hint; a mode that reads its
+    first word as a subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional`
+    when that word is a held subcommand or no subcommand. A harness that passes nothing
+    on (`passes_on`) refuses any token, `NoPassthrough`."""
     tokens = list(tokens)
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
@@ -2028,6 +2093,31 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
             refuse_posture_settings(harness, value, mode)
+    words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
+    if words is not None:
+        word = _first_word(tokens, words.switches)
+        if word is not None and word not in words.commands:
+            raise HeldPositional(word, harness, str(mode))
+
+
+def _first_word(tokens: Sequence[str], switches: frozenset[str]) -> str | None:
+    """The first of `tokens` that is no flag and no flag's value, read as `Positionals`
+    says, or None. Every token after a `--` is a word."""
+    takes_value = after_switch = False
+    for i, token in enumerate(tokens):
+        if token == "--":
+            return tokens[i + 1] if i + 1 < len(tokens) else None
+        flag, attached = _split_flag(token)
+        if flag is not None:
+            is_switch = flag in switches or flag.startswith("--no-")
+            takes_value = attached is None and not is_switch
+            after_switch = attached is None and is_switch
+            continue
+        if takes_value or (after_switch and token in ("true", "false")):
+            takes_value = after_switch = False
+            continue
+        return token
+    return None
 
 
 def key_matches(pattern: str, key: str) -> bool:

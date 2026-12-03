@@ -266,6 +266,64 @@ def test_another_flag_passes_on_last(work):
     assert list(got.argv) == ["opencode", "--mini"]
 
 
+# -- words a launch never passes on ----------------------------------------------------------
+
+#: The commands OpenCode 1.19.5's `opencode --help` lists, aliases included, without its
+#: `[project]`.
+COMMANDS = {"completion", "acp", "mcp", "attach", "run", "debug", "providers", "auth",
+            "agent", "upgrade", "uninstall", "serve", "web", "models", "stats", "export",
+            "import", "github", "pr", "session", "plugin", "plug", "db"}
+WORDS = catalog.HELD_POSITIONALS[HARNESS]["interactive"]
+
+
+@pytest.mark.parametrize("extra", [
+    ["/some/other"], ["other"], ["--mini", "/some/other"], ["--mini", "true", "/some/other"],
+    ["--no-replay", "/some/other"], ["--log-level", "INFO", "/some/other"],
+    ["--log-level=INFO", "/some/other"], ["--", "/some/other"],
+])
+def test_a_project_word_is_refused_in_the_tui_naming_why_dir_is_held(work, extra):
+    word = extra[-1]
+    with pytest.raises(catalog.HeldPositional) as caught:
+        composed(work, target="terminal", extra=extra)
+    assert caught.value.token == word and caught.value.code == "owned"
+    assert caught.value.problem == (f"{word} would be the project folder OpenCode starts "
+                                    "in, which a launch does not pass on")
+    assert caught.value.hint == catalog.HELD_FLAGS[HARNESS]["--dir"]
+
+
+@pytest.mark.parametrize(("word", "flag"), [("serve", "--port"), ("web", "--port"),
+                                            ("attach", "--attach")])
+def test_a_command_that_serves_or_attaches_is_refused_naming_why_its_flags_are_held(
+        work, word, flag):
+    with pytest.raises(catalog.HeldPositional) as caught:
+        composed(work, target="slot", extra=[word, "http://localhost:4096"])
+    assert caught.value.token == word
+    assert caught.value.problem == f"{word} is a command of OpenCode that a launch does not pass on"
+    reason = catalog.HELD_FLAGS[HARNESS][flag].partition("; ")[0]
+    assert caught.value.hint == f"{reason}; leave {word} out"
+
+
+@pytest.mark.parametrize("extra", [
+    ["--log-level", "DEBUG"], ["--prompt", "fix the build"], ["--mini", "false"],
+    ["--replay-limit", "5", "--mini"], ["models"], ["pr", "12"],
+])
+def test_a_flags_value_or_another_command_passes_on_in_the_tui(work, extra):
+    got = composed(work, target="terminal", extra=extra)
+    assert list(got.argv) == ["opencode", *extra]
+
+
+@pytest.mark.parametrize("word", ["/some/other", "serve", "web", "attach"])
+def test_a_headless_launch_passes_a_word_on_as_the_messages(work, word):
+    got = composed(work, brief="hi", target="headless", extra=[word])
+    assert got.mode == "run" and list(got.argv)[-1] == word
+
+
+def test_the_held_and_passed_commands_are_the_ones_opencodes_help_lists():
+    assert WORDS.commands | set(WORDS.held) == COMMANDS
+    assert not WORDS.commands & set(WORDS.held)
+    assert {"serve", "web", "attach"} <= set(WORDS.held)
+
+
 # -- the environment -------------------------------------------------------------------------
 
 @pytest.mark.parametrize("mode", list(TARGET))
