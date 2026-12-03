@@ -212,6 +212,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             [prompt] if prompt is not None else []) + flags + extra
 
     env = common.stamps(ctx.request_id, turns="turns" in ctx.modules,
+                        fork_of=ctx.fork_of,
                         warn_at=str(values.get("warn_at") or "") or None,
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),

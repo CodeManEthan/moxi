@@ -205,6 +205,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if additions is not None:
         warnings += list(additions.notes)
     env = common.stamps(ctx.request_id, turns=turns, additions=additions,
+                        fork_of=ctx.fork_of,
                         warn_at=str(values.get("warn_at") or "") or None,
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
