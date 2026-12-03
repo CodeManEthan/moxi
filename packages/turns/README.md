@@ -50,7 +50,14 @@ launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
 of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet.
+experimental: no real run has confirmed it yet. It too runs in its caller or as a process
+of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
+one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
+`opencode attach` in its terminal unless it runs with `--no-window`. With no window it
+answers every permission ask of its session and its subagents' at once, `reject`
+(`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
+waits on one; with a window the person answers them. It needs Unix sockets, which some
+Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
