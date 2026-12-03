@@ -2,6 +2,9 @@
 
 ## 0.1.13 (unreleased)
 
+- The catalogue lists remote, which runs commands on recorded machines in work
+  directories that clean up even when the sender stops. The module is marked
+  `unreleased`, and the catalogue's version is 10.
 - `moxi.units` starts a one-off job in the user's desktop session on launchd
   (`start_in_session`) and says whether that session exists (`has_session`), through its
   fence: a process started from ssh on macOS that needs the login keychain runs there.
