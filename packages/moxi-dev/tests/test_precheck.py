@@ -118,12 +118,14 @@ def test_a_plan_with_only_empty_shards_owes_the_package_with_or_without_a_bound(
                            "package": "sessions", "selected": 0, "shard": f"{k}/2"}))
     fallback = precheck.Part("tests:sessions:1/1", "tests", "sessions", "1/1")
     assert precheck.plan(repo, "main", given, bound_s=100).owed == (fallback,)
+    assert precheck.plan(repo, "main", given).owed == (fallback,)
 
     given = handed(repo, ("sessions",))
     given.append(part(repo, "tests:sessions:1/1",
                       {"browser": "none", "kind": "tests", "ok": True,
                        "package": "sessions", "selected": 0, "shard": "1/1"}))
-    assert precheck.plan(repo, "main", given).owed == (fallback,)
+    assert precheck.plan(repo, "main", given, bound_s=100).owed == ()
+    assert precheck.plan(repo, "main", given).owed == ()
 
 
 @pytest.mark.parametrize("selected", [1, 0, None, "missing"])

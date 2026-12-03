@@ -101,8 +101,9 @@ def tests_passed(entries: Iterable[Mapping[str, Any]], package: str, base: str) 
     each finer residue congruent to it. Every covering shard must name how many tests it
     selected (possibly zero for a shard a split left empty) and must have run the
     package's browser tests, or state that it has none. At least one passing shard must
-    have selected a test; empty shards can cover residues left empty by a split, but
-    cannot make a package with no selected tests pass.
+    have selected a test, unless a passing whole-package shard selected none because
+    every test was held. Empty split shards can cover residues left empty by a split,
+    but cannot make a package with tests outside those shards pass.
     """
     rows = [entry for entry in entries
             if entry.get("kind") == "tests" and entry.get("package") == package
@@ -121,8 +122,9 @@ def tests_passed(entries: Iterable[Mapping[str, Any]], package: str, base: str) 
         covering = [entry for k, n, entry in shards if residue % n == k - 1]
         if not any(_test_passed(entry) for entry in covering):
             return False
-    return any(_test_passed(entry) and entry["selected"] > 0
-               for _, _, entry in shards)
+    return any(_test_passed(entry)
+               and (entry["selected"] > 0 or (k, n) == (1, 1))
+               for k, n, entry in shards)
 
 
 def shard(value: object) -> tuple[int, int] | None:

@@ -82,3 +82,8 @@ def test_a_shard_a_split_left_empty_covers_its_residue():
 def test_a_package_with_no_selected_tests_does_not_pass():
     entries = [{**_entry(k, 2, "pass"), "selected": 0} for k in (1, 2)]
     assert not passes.tests_passed(entries, "p", "b")
+
+
+def test_a_package_with_every_test_held_passes():
+    entries = [{**_entry(1, 1, "pass"), "selected": 0}]
+    assert passes.tests_passed(entries, "p", "b")
