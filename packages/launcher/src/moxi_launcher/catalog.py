@@ -263,14 +263,19 @@ HELD_FLAGS = {
 }
 #: Whose flags each harness's `HELD_FLAGS` are, as a refusal names them.
 HELD_OWNERS = {"codex": "turns' Codex host", "opencode": "OpenCode"}
+#: Harnesses whose command reads a long flag with a hyphen in its name by its camelCase
+#: spelling too, as yargs's camel-case expansion does: OpenCode reads `--printLogs` and
+#: `--print-Logs` as `--print-logs`. A flag passed on to one is compared by `_flag_key`.
+CAMEL_CASE_FLAGS = frozenset({"opencode"})
 
 
 @dataclass(frozen=True)
 class Positionals:
     """What a mode's command reads its first word that is no flag and no flag's value
     as: a subcommand when the word names one, else the project folder it starts in.
-    `switches` are the flags that take no value: the word after any other flag is that
-    flag's value, as is `true` or `false` after a switch, and a `--no-` flag takes none.
+    `switches` are the flags that take no value, compared by `_flag_key`: the word after
+    any other flag is that flag's value, as is `true` or `false` after a switch, and a
+    `--no-` flag takes none. The command reads no word after a `--`.
     `commands` are the subcommands a launch passes on; `held` the ones it never passes
     on, each with what to do instead; `project` what to do instead of any other word."""
 
@@ -2056,7 +2061,9 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     value of a flag or a config override with a held key (`HELD_VALUES`, `HELD_KEYS`),
     and `PostureKey` when it is a config override or a settings string whose key does
     (`POSTURE_KEYS`, `POSTURE_SETTINGS`). A templated spelling (Codex's `-c
-    check_for_update_on_startup=false`) matches only when the value's key does. `mode`
+    check_for_update_on_startup=false`) matches only when the value's key does. A flag
+    is compared by `_flag_key`, so a harness that reads camelCase spellings
+    (`CAMEL_CASE_FLAGS`) refuses each of them as it refuses the listed flag. `mode`
     is the launch's mode when it is known, for the refusal's hint; a mode that reads its
     first word as a subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional`
     when that word is a held subcommand or no subcommand. A harness that passes nothing
@@ -2065,51 +2072,59 @@ def refuse_passthrough(harness: str, tokens: Sequence[str],
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]
-    standing_in = POSTURE_FLAGS.get(harness, {})
-    held = HELD_FLAGS.get(harness, {})
-    held_values = HELD_VALUES.get(harness, {})
-    held_key_flags, _ = HELD_KEYS.get(harness, ((), ()))
-    key_flags, _ = POSTURE_KEYS.get(harness, ((), {}))
+
+    def keyed(table):
+        return {_flag_key(harness, flag): entry for flag, entry in table.items()}
+
+    standing_in = keyed(POSTURE_FLAGS.get(harness, {}))
+    held = keyed(HELD_FLAGS.get(harness, {}))
+    held_values = keyed(HELD_VALUES.get(harness, {}))
+    held_key_flags = {_flag_key(harness, flag)
+                      for flag in HELD_KEYS.get(harness, ((), ()))[0]}
+    key_flags = {_flag_key(harness, flag) for flag in POSTURE_KEYS.get(harness, ((), {}))[0]}
     tokens = list(tokens)
     for i, token in enumerate(tokens):
         flag, attached = _split_flag(token)
         if flag is None:
             continue
-        if flag in standing_in:
-            raise PostureFlag(standing_in[flag], flag, harness, mode)
-        if flag in held:
-            raise HeldFlag(flag, held[flag], harness)
+        name = _flag_key(harness, flag)
+        if name in standing_in:
+            raise PostureFlag(standing_in[name], flag, harness, mode)
+        if name in held:
+            raise HeldFlag(flag, held[name], harness)
         value = attached if attached is not None else (
             tokens[i + 1] if i + 1 < len(tokens) else None)
-        if (value is not None and flag in held_values
-                and value.strip().casefold() in held_values[flag]):
+        if (value is not None and name in held_values
+                and value.strip().casefold() in held_values[name]):
             raise HeldValue(harness, f"{flag} {value}")
-        if value is not None and flag in held_key_flags:
+        if value is not None and name in held_key_flags:
             refuse_held_keys(harness, [value])
         for row_ in rows:
-            if _spells(row_, flag, value):
+            if _spells(harness, row_, flag, value):
                 raise Owned(row_, flag, mode)
-        if value is not None and flag in key_flags:
+        if value is not None and name in key_flags:
             refuse_posture_keys(harness, [value], mode)
         if value is not None and flag == SETTINGS_FLAG:
             refuse_posture_settings(harness, value, mode)
     words = HELD_POSITIONALS.get(harness, {}).get(mode or "")
     if words is not None:
-        word = _first_word(tokens, words.switches)
+        word = _first_word(harness, tokens, words.switches)
         if word is not None and word not in words.commands:
             raise HeldPositional(word, harness, str(mode))
 
 
-def _first_word(tokens: Sequence[str], switches: frozenset[str]) -> str | None:
+def _first_word(harness: str, tokens: Sequence[str],
+                switches: frozenset[str]) -> str | None:
     """The first of `tokens` that is no flag and no flag's value, read as `Positionals`
-    says, or None. Every token after a `--` is a word."""
+    says, or None. A `--` ends the words: none after it is read."""
+    switch_keys = {_flag_key(harness, switch) for switch in switches}
     takes_value = after_switch = False
-    for i, token in enumerate(tokens):
+    for token in tokens:
         if token == "--":
-            return tokens[i + 1] if i + 1 < len(tokens) else None
+            return None
         flag, attached = _split_flag(token)
         if flag is not None:
-            is_switch = flag in switches or flag.startswith("--no-")
+            is_switch = _flag_key(harness, flag) in switch_keys or flag.startswith("--no-")
             takes_value = attached is None and not is_switch
             after_switch = attached is None and is_switch
             continue
@@ -2184,12 +2199,27 @@ def _split_flag(token: str) -> tuple:
     return None, None
 
 
-def _spells(row_: Row, flag: str, value: str | None) -> bool:
+def _flag_key(harness: str, flag: str) -> str:
+    """The name `harness`'s command reads `flag` by. For a harness that reads camelCase
+    spellings (`CAMEL_CASE_FLAGS`), a long flag with a hyphen in its name is camelCased
+    as yargs does it, after lowercasing a name that has no mixed case, so
+    `--print-logs`, `--printLogs`, `--print-Logs` and `--PRINT-LOGS` all read
+    `--printLogs`. Any other flag is itself."""
+    name = flag.removeprefix("--")
+    if harness not in CAMEL_CASE_FLAGS or name == flag or "-" not in name:
+        return flag
+    if name in (name.lower(), name.upper()):
+        name = name.lower()
+    head, *rest = re.split(r"[-_]", name)
+    return "--" + head + "".join(part[:1].upper() + part[1:] for part in rest)
+
+
+def _spells(harness: str, row_: Row, flag: str, value: str | None) -> bool:
     for spelling in row_.modes.values():
         names_ = {spelling.flag}
         if spelling.flag == row_.flag:
             names_.update(row_.aliases)
-        if flag not in names_:
+        if _flag_key(harness, flag) not in {_flag_key(harness, name) for name in names_}:
             continue
         pattern = spelling.key_pattern()
         if pattern is None:

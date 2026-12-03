@@ -4,6 +4,7 @@ never passes on; and the environment names a launch takes out of the child's."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,24 @@ def composed(work: Path, brief: str | None = None, *, extra=(), resume: bool = F
 def in_mode(work: Path, mode: str, **typed):
     return composed(work, brief="hi" if mode == "run" else None, target=TARGET[mode],
                     **typed)
+
+
+def camel(flag: str) -> str:
+    """`flag` as yargs's camel-case expansion spells it: `--print-logs` is `--printLogs`."""
+    return "--" + re.sub(r"-(.)", lambda found: found[1].upper(), flag[2:])
+
+
+def spellings(flag: str) -> list[str]:
+    """The other spellings of `flag` that OpenCode's yargs reads as it: camelCase, all
+    capitals (`--PRINT-LOGS`) and a capital after each hyphen (`--print-Logs`)."""
+    return [camel(flag), flag.upper(),
+            "--" + re.sub(r"-(.)", lambda found: "-" + found[1].upper(), flag[2:])]
+
+
+def hyphenated(flags) -> list[str]:
+    """The long flags of `flags` with a hyphen in their name, which have a camelCase
+    spelling."""
+    return sorted(flag for flag in flags if flag.startswith("--") and "-" in flag[2:])
 
 
 def sample(row: catalog.Row) -> object:
@@ -242,6 +261,17 @@ def test_every_held_flag_is_refused_with_what_to_do_instead(work, flag):
                       available=NONE)
 
 
+@pytest.mark.parametrize("flag", hyphenated(HELD))
+def test_a_held_flags_camelcase_spelling_is_refused_as_the_flag(work, flag):
+    for spelled in spellings(flag):
+        with pytest.raises(catalog.HeldFlag) as caught:
+            composed(work, target="terminal", extra=[spelled, "x"])
+        assert caught.value.token == spelled
+        assert caught.value.hint == catalog.HELD_FLAGS[HARNESS][flag]
+        with pytest.raises(catalog.HeldFlag):
+            catalog.parse(["--", f"{spelled}=x"], HARNESS, available=NONE)
+
+
 def test_every_held_flag_is_one_opencodes_help_lists():
     others = {flag for help_ in catalog.load(HARNESS).helps for flag in help_.others}
     assert set(HELD) <= others
@@ -261,6 +291,25 @@ def test_a_flag_that_approves_every_ask_is_refused_naming_auto_approve(work, fla
     assert caught.value.row == "auto_approve" and caught.value.code == "owned"
 
 
+POSTURE_SPELLINGS = [spelled for flag in hyphenated(catalog.POSTURE_FLAGS[HARNESS])
+                     for spelled in spellings(flag)]
+
+
+@pytest.mark.parametrize("flag", POSTURE_SPELLINGS)
+def test_a_camelcase_spelling_of_a_flag_that_approves_every_ask_is_refused(work, flag):
+    with pytest.raises(catalog.PostureFlag) as caught:
+        composed(work, target="terminal", extra=[flag])
+    assert caught.value.row == "auto_approve" and caught.value.token == flag
+    with pytest.raises(catalog.PostureFlag):
+        catalog.parse(["--", flag], HARNESS, available=NONE)
+
+
+def test_a_harness_whose_command_reads_no_camelcase_compares_flags_as_spelled():
+    catalog.refuse_passthrough("codex", ["--dangerouslyBypassApprovalsAndSandbox"])
+    with pytest.raises(catalog.PostureFlag):
+        catalog.refuse_passthrough("codex", ["--dangerously-bypass-approvals-and-sandbox"])
+
+
 def test_another_flag_passes_on_last(work):
     got = composed(work, target="terminal", extra=["--mini"])
     assert list(got.argv) == ["opencode", "--mini"]
@@ -274,12 +323,18 @@ COMMANDS = {"completion", "acp", "mcp", "attach", "run", "debug", "providers", "
             "agent", "upgrade", "uninstall", "serve", "web", "models", "stats", "export",
             "import", "github", "pr", "session", "plugin", "plug", "db"}
 WORDS = catalog.HELD_POSITIONALS[HARNESS]["interactive"]
+#: The TUI's switches with another spelling that a launch passes on: not held, and not a
+#: posture flag.
+SPELLED_SWITCHES = hyphenated(WORDS.switches - set(HELD)
+                              - set(catalog.POSTURE_FLAGS[HARNESS]))
 
 
 @pytest.mark.parametrize("extra", [
     ["/some/other"], ["other"], ["--mini", "/some/other"], ["--mini", "true", "/some/other"],
     ["--no-replay", "/some/other"], ["--log-level", "INFO", "/some/other"],
-    ["--log-level=INFO", "/some/other"], ["--", "/some/other"],
+    ["--log-level=INFO", "/some/other"],
+    *[[spelled, "/some/other"] for switch in SPELLED_SWITCHES
+      for spelled in spellings(switch)],
 ])
 def test_a_project_word_is_refused_in_the_tui_naming_why_dir_is_held(work, extra):
     word = extra[-1]
@@ -303,11 +358,21 @@ def test_a_command_that_serves_or_attaches_is_refused_naming_why_its_flags_are_h
     assert caught.value.hint == f"{reason}; leave {word} out"
 
 
+@pytest.mark.parametrize("spelled", [spelled for switch in SPELLED_SWITCHES
+                                     for spelled in spellings(switch)])
+def test_a_command_after_a_switchs_other_spelling_is_still_refused(work, spelled):
+    with pytest.raises(catalog.HeldPositional) as caught:
+        composed(work, target="terminal", extra=[spelled, "serve"])
+    assert caught.value.token == "serve"
+
+
 @pytest.mark.parametrize("extra", [
     ["--log-level", "DEBUG"], ["--prompt", "fix the build"], ["--mini", "false"],
-    ["--replay-limit", "5", "--mini"], ["models"], ["pr", "12"],
+    ["--replay-limit", "5", "--mini"], ["models"], ["pr", "12"], ["--", "/some/other"],
+    ["--mini", "--", "serve"],
 ])
-def test_a_flags_value_or_another_command_passes_on_in_the_tui(work, extra):
+def test_a_flags_value_another_command_or_a_word_after_a_dash_dash_passes_on_in_the_tui(
+        work, extra):
     got = composed(work, target="terminal", extra=extra)
     assert list(got.argv) == ["opencode", *extra]
 
