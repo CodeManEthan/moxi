@@ -61,8 +61,11 @@ in the process (not even an empty one, which the C library reads as UTC), from
 machine's zone file changes, since the C library loads its zone once.
 On Windows, which has no `tzset`, the C library keeps the zone it loaded at the process's
 start, so a change, or a zone at the first call whose offsets aren't the loaded one's,
-sends the process to the other route for the rest of its life. Otherwise from `zoneinfo`, in the setting's, the run's or the machine's
-named zone. This module imports only `os` and `time` when it loads.
+sends the process to the other route for the rest of its life. While that C-library route
+remains in use, a moment outside `time.localtime`'s Windows range (usually before 1970 or
+after 3000) cannot be shown or read and is not retried through `zoneinfo`. Otherwise the
+fields come from `zoneinfo`, in the setting's, the run's or the machine's named zone. This
+module imports only `os` and `time` when it loads.
 """
 
 from __future__ import annotations

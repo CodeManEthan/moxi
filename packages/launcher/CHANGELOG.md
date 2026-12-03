@@ -2,8 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
-- On Windows, replaying a launch recorded before base environments keeps the profile-folder
-  overrides in its short environment, so its run files stay under that profile.
+- On Windows, every launch records the profile-folder overrides in its base environment,
+  as POSIX launches record their `XDG_` folders. Replaying a launch recorded before base
+  environments keeps the overrides in its short environment, so its run files stay under
+  that profile.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
   its next turn, carrying the firing's invocation when the child reports to its parent,
