@@ -849,9 +849,157 @@ def test_a_waiting_base_its_entry_cannot_start_ends_and_another_is_made(world, l
     run(T0 + timedelta(seconds=60))
 
     ended = find(stranded.job_id)
-    assert (ended.state, ended.reason) == ("failed", "no-entry-accepts check")
-    assert [base.work for base in builds()] == ["check", "build"]
+    assert (ended.state, ended.reason) == ("removed", "no-entry-accepts check")
+    assert [(b.work, b.state) for b in builds()] == [("check", "displaced"),
+                                                     ("build", "building")]
     assert find(builds()[-1].job_id).state == "running" and asked() == []
+
+
+LIMIT = '\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
+
+
+def no_room(at: datetime) -> tick.Ticked:
+    return tick.tick(room_api=NoRoom(), teller=None, launch=None, at=at)
+
+
+def test_one_base_counts_per_entry_and_only_it_starts(world):
+    # Each base in a folder of its own, so only the count keeps the second back.
+    two = world.table(work="check") + world.table(work="build",
+                                                  repo=str(world.worktree("b-build")))
+    world.write(max_running=3, table=two, extra=LIMIT)
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    first = base_job()
+    # Held by hand, it counts for nothing, so the build table's base is made.
+    conn = store.connect()
+    try:
+        queue_store.update(conn, first.seq, state="held")
+    finally:
+        conn.close()
+    ask(world, "build", occupant, T0 + timedelta(seconds=40))
+    no_room(T0 + timedelta(seconds=50))
+    second = base_job()
+    assert second.work == "build" and second.state == "waiting"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, first.seq, state="waiting")
+    finally:
+        conn.close()
+
+    run(T0 + timedelta(seconds=60))
+
+    # Two lanes are free; only the base that counts, the first in walk order, starts.
+    assert find(first.job_id).state == "running"
+    assert (find(second.job_id).state, find(second.job_id).reason) == (
+        "waiting", "entry-has-base c1")
+
+
+def test_a_base_no_entry_accepts_ends_with_no_failure_wait_or_latch(world):
+    world.write(max_running=2, extra=LIMIT)
+    add_build(world, "failed", -60)
+    add_build(world, "failed", -59)
+    occupant = world.add("occupant", reuse=False, notify="lead-o")
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    stranded = builds()[-1]
+    assert find(stranded.job_id).state == "waiting"
+    world.write(max_running=2, table="", extra=LIMIT)
+
+    run(T0 + timedelta(seconds=60))
+
+    ended = find(stranded.job_id)
+    assert (ended.state, ended.reason) == ("removed", "no-entry-accepts check")
+    assert (builds()[-1].state, builds()[-1].why) == ("displaced", "no-entry-accepts check")
+    assert asked() == []
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
+    finally:
+        conn.close()
+    assert told.detail["to"] == ["lead-o"] and "no-entry-accepts check" in told.detail["text"]
+    # The table back, a new ask builds at once: the ended base added no failure.
+    world.write(max_running=2, extra=LIMIT)
+    ask(world, "check", occupant, T0 + timedelta(seconds=65))
+    run(T0 + timedelta(seconds=70))
+    found = builds()[::-1]
+    assert len(queue_store.failures_in_a_row(found[1:], found[0].generation)) == 2
+    assert found[0].state == "building" and find(found[0].job_id).state == "running"
+
+
+BROKEN = {"not-toml": "[rotation.c1\n", "invalid": "[bogus]\nx = 1\n", "missing": None}
+
+
+def break_presets(kind: str) -> None:
+    file = presets.path()
+    if BROKEN[kind] is None:
+        file.unlink()
+    else:
+        file.write_text(BROKEN[kind])
+
+
+@pytest.mark.parametrize("kind", sorted(BROKEN))
+def test_a_tick_that_cant_read_its_entries_changes_no_base(world, kind):
+    base = running_base(world, max_running=2)
+    world.write(max_running=2, table=world.table(work="check") + world.table(work="build"))
+    ask(world, "build", find("asker"), T0 + timedelta(seconds=40))
+    finish(find(base.job_id))
+    break_presets(kind)
+
+    run(T0 + timedelta(seconds=60))
+
+    # Its job settled, but its build is read only once the entries read again.
+    assert find(base.job_id).state == "done"
+    assert [(b.work, b.state) for b in builds()] == [("check", "building")]
+    assert [d.work for d in asked()] == ["build"]
+    world.write(max_running=2, table=world.table(work="check") + world.table(work="build"))
+    run(T0 + timedelta(seconds=90))
+    assert [(b.work, b.state) for b in builds()] == [("check", "ready"),
+                                                     ("build", "building")]
+    assert find(builds()[-1].job_id).state == "running"
+
+
+@pytest.mark.parametrize("kind", sorted(BROKEN))
+def test_a_waiting_base_waits_out_unreadable_presets_and_launches_once_restored(
+        world, kind):
+    world.write(max_running=2, extra=LIMIT)
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    [build] = builds()
+    break_presets(kind)
+
+    run(T0 + timedelta(seconds=60))
+
+    assert find(build.job_id).state == "waiting"
+    world.write(max_running=2, extra=LIMIT)
+    run(T0 + timedelta(seconds=90))
+    assert find(build.job_id).state == "running"
+    assert [b.state for b in builds()] == ["building"]
+    assert [j.job_id for j in jobs() if j.state == "failed"] == []
+
+
+def test_a_launching_base_waits_out_unreadable_presets(world):
+    base = running_base(world)
+    runs = [dict(r) for r in base.runs]
+    runs[-1]["request_id"] = "never-launched"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, base.seq, state="launching", request_id="never-launched",
+                           runs=runs)
+    finally:
+        conn.close()
+    break_presets("not-toml")
+    done = run(T0 + timedelta(seconds=60))
+    assert f"{base.job_id}: launching again once presets.toml can be read" in done.lines
+    assert find(base.job_id).state == "launching"
+    world.write(max_running=1)
+    run(T0 + timedelta(seconds=90))
+    assert find(base.job_id).state == "running" and launch_row("never-launched") is not None
+    assert [b.state for b in builds()] == ["building"]
 
 
 def test_a_running_base_keeps_a_second_tables_ask_beside_free_lanes(world):

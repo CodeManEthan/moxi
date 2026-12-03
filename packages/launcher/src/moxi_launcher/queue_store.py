@@ -30,7 +30,8 @@ work and the repository's canonical Git common directory, with the generation it
 built for (the configured ref's commit, the inputs' digest and the resolved rows'
 digest), the cause of the build (`first`, `expiry`, `generation`, `retry`), its state
 (`building` until its base job ends, then `ready` or `failed`, with why; a ready build
-later `expired`, or a building one `displaced`), and its base job, launch and session.
+later `expired`, or a building one `displaced`, also when no entry accepts its waiting
+base job any more), and its base job, launch and session.
 `queue_base_demand` keeps, per key, that a job sent fresh asked for a base (`Demand`).
 `add_base` adds a base job and its registry row and clears the key's demand in one
 transaction; `displace` ends a building base for an ordinary job in one.
@@ -605,6 +606,29 @@ def displace(conn: sqlite3.Connection, base: Base, job: Job, *, why: str,
         return new
 
 
+def end_unaccepted(conn: sqlite3.Connection, base: Base | None, job: Job, *, why: str,
+                   events: Iterable[NewEvent] = (), at: str | None = None) -> Job | None:
+    """In one transaction: base job `job`, which no entry accepts, `removed` with reason
+    `why` and `events` added, and its build `base` (when given and still `building`)
+    `displaced` with `why`, so it is no failed build and asks for nothing. None, with
+    nothing changed, when the job is no longer `waiting` or `launching`."""
+    when = at or store.now()
+    with store._writing(conn):
+        found = get(conn, job.seq)
+        if found is None or found.state not in ("waiting", "launching"):
+            return None
+        if base is not None:
+            conn.execute("UPDATE queue_bases SET state = 'displaced', why = ?, "
+                         "ended_at = ? WHERE id = ? AND state = 'building'",
+                         (why, when, base.id))
+        conn.execute("UPDATE queue_jobs SET state = 'removed', reason = ?, ended_at = ?, "
+                     "updated_at = ? WHERE seq = ?", (why, when, when, job.seq))
+        new = get(conn, job.seq)
+        for event in events:
+            _add_event(conn, new, event, when)
+        return new
+
+
 def ids_like(conn: sqlite3.Connection, stem: str) -> set[str]:
     """Every job id in the store that is `stem` or starts with `stem-`."""
     return {job_id for (job_id,) in conn.execute(
@@ -841,7 +865,8 @@ def event_line(event: QueueEvent) -> str:
 __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "PICKABLE",
            "STATES", "Base", "Demand", "FirstRefused", "IdInUse", "Job", "NewEvent",
            "QueueEvent", "Ranked", "add", "add_base", "add_event", "bases", "building",
-           "demand", "demands", "displace", "drop_demand", "end_base", "event_line",
+           "demand", "demands", "displace", "drop_demand", "end_base", "end_unaccepted",
+           "event_line",
            "events", "events_log", "expire_base", "failures_in_a_row", "find", "get",
            "get_base", "get_event", "has_once", "ids_like", "jobs", "last_event",
            "last_once", "mark_last_run", "of_request", "positions", "set_told", "sweep",

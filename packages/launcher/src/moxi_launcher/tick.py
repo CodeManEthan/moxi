@@ -8,7 +8,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    that finds it held does nothing;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on (a
-   base job only after the displacement pass in step 5, unless that pass ended it); a
+   base job only after the displacement pass in step 5, unless that pass ended it, and
+   only once presets.toml reads; one whose entry is gone ends `no-entry-accepts`); a
    run that has ended and was not settled by its waiter is settled here (`settle`);
 3. sweeps ended jobs older than `queue.keep_days` and their hand-off folders, lets the
    teller try again the queue's sends it still holds, and tells the notices not yet
@@ -33,12 +34,14 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    accepting the job's work is not walked; one whose harness can't carry a row the job
    sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
    `no-room <entry>: <why>`. The job goes to the first entry with a place and room. Where
-   that entry has a fork-base table for the job's work (`forkbase.Bases.decide`, which
-   first reads the builds whose base jobs ended), the job forks an eligible base or starts
-   fresh naming why on its run (`fresh_because`); no job waits for a base. Base jobs are
-   not walked there: after every other job, the base-only pass ends a waiting base whose
-   entry no longer accepts its work or keeps its table, then makes the base jobs asked
-   for and walks the waiting ones, each only on its own entry;
+   that entry has a fork-base table for the job's work (`forkbase.Bases.decide`; the
+   pick first reads the builds whose base jobs ended), the job forks an eligible base or
+   starts fresh naming why on its run (`fresh_because`); no job waits for a base. Base
+   jobs are not walked there: after every other job, the base-only pass ends each waiting
+   base that the read shows no entry accepts, makes the base jobs asked for where no base
+   counts for the entry and it has a free lane, and walks the waiting ones, each only on
+   its own entry (`_base_pass`). A tick that can't read presets.toml, or finds it
+   missing, ends, counts and builds no base and reads no ended build;
 6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
@@ -331,6 +334,9 @@ class _Tick:
         self.shown: dict[str, room.Answer] = {}
         self.found: presets.Presets | None = None
         self.entries: list[rotation.Entry] = []
+        #: Whether this tick read its entries: presets.toml is there and reads valid.
+        #: A tick that did not ends, counts and builds no base, and reads no ended build.
+        self.entries_read = False
         self.refused: dict[str, list[str]] = {}
         self.held_places: dict[str, str] = {}
         #: Base jobs found `launching` with no launch row: launched again after the
@@ -369,12 +375,14 @@ class _Tick:
         return Ticked(tuple(self.lines), self.data)
 
     def _read_rotation(self) -> None:
+        there = presets.path(self.env).is_file()
         try:
             self.found = presets.read(env=self.env)
         except (ConfigError, OSError) as exc:
             self.lines.append(f"presets.toml can't be read, so no entry has work: {exc}")
             self.found, self.entries = None, []
             return
+        self.entries_read = there
         self.entries = rotation.entries(self.found)
         checker = room.rule_checker(self.room_api)
         for item in self.entries:
@@ -406,6 +414,13 @@ class _Tick:
                     self._start_command(job, request_id=request_id)
                     return
                 item = next((e for e in self.entries if e.name == run.get("entry")), None)
+                if job.settings.get("base") and not self.entries_read:
+                    self.lines.append(f"{job.job_id}: launching again once presets.toml "
+                                      "can be read")
+                    return
+                if job.settings.get("base") and item is None:
+                    self._unaccepted(job, f"no-entry-accepts {job.work}")
+                    return
                 if item is None:
                     self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
                                "longer in presets.toml", expect=("launching",))
@@ -497,7 +512,8 @@ class _Tick:
         from . import forkbase
 
         bases = forkbase.Bases(self)
-        bases.reconcile()
+        if self.entries_read:
+            bases.reconcile()
         order = queue_store.walk_order(queue_store.jobs(self.conn, queue_store.PICKABLE))
         self._displace(order, running, held_places)
         for job, item, request_id in self.relaunch:
@@ -637,48 +653,75 @@ class _Tick:
 
     def _base_pass(self, bases: Any, running: dict[str, int],
                    held_places: dict[str, str]) -> None:
-        """After every other job: end a waiting base its entry can no longer start; make
-        a base job asked for only on an entry with a free lane and no startable base job
-        already waiting, launching or running, whether made this tick or earlier, and
-        none whose base this tick displaced; then walk each waiting base job on its own
-        entry, starting it where a lane, room and its place are free."""
-        in_flight = [job for job in queue_store.jobs(
-            self.conn, ("waiting", "launching", "running"))
-            if job.settings.get("base")]
-        kept = []
-        for job in in_flight:
-            why = bases.start_refusal(job) if job.state == "waiting" else None
-            if why is not None:
-                self._fail(job, why, "its entry can no longer start its fork base",
-                           expect=("waiting",))
-            else:
-                kept.append(job)
-        has_base = {(job.settings.get("base") or {}).get("entry") or job.entry
-                    for job in kept}
+        """After every other job, the base jobs: queue jobs like any other, each walked
+        only on its own entry. A base counts against its entry while it launches or runs,
+        or while it waits and this tick's read of the entries shows that entry accepts
+        it; at most one counts per entry, the first in walk order. A waiting base the
+        read shows no entry accepts ends (`no-entry-accepts <work>`), no failed build. A
+        base is made only where no base counts for its entry, the entry has a free lane
+        and this tick displaced none of that key; a waiting base starts only where it is
+        the one that counts and the walk finds a lane, room and its place. A tick that
+        did not read its entries ends, counts and makes none: its bases wait as ordinary
+        jobs wait."""
+        counted: dict[str, int] = {}
+        for job in queue_store.jobs(self.conn, ("launching", "running")):
+            if job.settings.get("base") and job.entry:
+                counted.setdefault(job.entry, job.seq)
+        if self.entries_read:
+            for job in self._waiting_bases():
+                why = bases.refusal(job)
+                if why is not None:
+                    self._unaccepted(job, why)
+                else:
+                    counted.setdefault(_base_entry(job), job.seq)
 
-        def may(now: Any) -> bool:
-            name = now.item.name
-            if now.key in self.displaced or name in has_base \
-                    or running.get(name, 0) >= now.item.max_running:
-                return False
-            has_base.add(name)
-            return True
+            def may(now: Any) -> bool:
+                name = now.item.name
+                if now.key in self.displaced or name in counted \
+                        or running.get(name, 0) >= now.item.max_running:
+                    return False
+                counted[name] = 0
+                return True
 
-        for made, build in bases.make_demanded(may):
-            self.lines.append(f"made base job {made.job_id} for {build.entry}/{build.work} "
-                              f"({build.cause})")
-        for job in queue_store.walk_order(queue_store.jobs(self.conn, ("waiting",))):
-            if not job.settings.get("base"):
-                continue
+            for made, build in bases.make_demanded(may):
+                counted[build.entry] = made.seq
+                self.lines.append(f"made base job {made.job_id} for {build.entry}/"
+                                  f"{build.work} ({build.cause})")
+        for job in self._waiting_bases():
             holds = self._holds(job, held_places)
             if holds:
                 self._waits(job, holds)
+                continue
+            own = _base_entry(job)
+            if counted.get(own, job.seq) != job.seq:
+                self._waits(job, [f"entry-has-base {own}"])
                 continue
             reasons, item = self._walk(job, running)
             if item is None:
                 self._waits(job, reasons)
                 continue
             self._started(self._start(job, item), item, running, held_places)
+
+    def _waiting_bases(self) -> list[queue_store.Job]:
+        return [job for job in queue_store.walk_order(queue_store.jobs(self.conn,
+                                                                       ("waiting",)))
+                if job.settings.get("base")]
+
+    def _unaccepted(self, job: queue_store.Job, why: str) -> None:
+        """End base job `job`, waiting or launching, which no entry accepts: `removed`
+        with `why`, its build `displaced` (no failed build, nothing asked again), and its
+        asker told."""
+        built = job.settings.get("base") or {}
+        base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
+        text = (f"queue: {job.chain}: fork base {built.get('entry') or job.entry}/"
+                f"{job.work} job {job.job_id} was ended before it ran ({why}): its entry "
+                "no longer takes that work or keeps that table.")
+        new = queue_store.end_unaccepted(
+            self.conn, base, job, why=why,
+            events=[queue_store.NewEvent("removed", {"by": "queue", "cause": why}),
+                    *notices(self.conn, job, text, f"unaccepted:{job.seq}")],
+            at=store.stamp(self.at))
+        self._settled(new)
 
     def _started(self, started: queue_store.Job | None, item: rotation.Entry,
                  running: dict[str, int], held_places: dict[str, str]) -> None:
@@ -1199,6 +1242,11 @@ def row_refused(job: queue_store.Job, item: rotation.Entry,
                                                             str(own)):
             return "preset"
     return None
+
+
+def _base_entry(job: queue_store.Job) -> str | None:
+    """The entry whose table made base job `job`."""
+    return (job.settings.get("base") or {}).get("entry") or job.entry
 
 
 def job_place(job: queue_store.Job, *, env: Mapping[str, str] | None = None) -> str | None:

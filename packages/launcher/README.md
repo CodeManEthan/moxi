@@ -1715,13 +1715,20 @@ it ran in. No count of waiting jobs decides anything.
 
 A base is built only in a lane no job needs. The queue keeps one ask per entry, work and
 repository: the first asking job and its notify name, and the latest cause (`first`,
-`expiry`, `generation`, `retry`). After every other job has been tried, the tick's
-base-only pass first ends a waiting base job `failed` (`no-entry-accepts <work>`) when
-its entry no longer accepts its work or keeps its table. It then makes one base job for
-an ask when its entry has a free lane, no startable base job of that entry (for any of
-its tables) is waiting, launching or running, no build of that base is waiting or
-running, the generation is not latched, the failure wait is over and the budget has
-room; otherwise the ask waits for a later tick. The base job is an
+`expiry`, `generation`, `retry`). A base job counts against its entry while it launches
+or runs, or while it waits and the tick's read of presets.toml shows that entry accepts it
+(the entry is there, takes its work and keeps its table); at most one base counts per
+entry, for any of its tables. After every other job has been tried, the tick's base-only
+pass ends each waiting base job the read shows no entry accepts: `removed`
+(`no-entry-accepts <work>`), its build `displaced` with that why, its asker told. That is
+no failed build, so it adds nothing to the failure wait or the latch. It then makes one
+base job for an ask when no base counts for its entry, the entry has a free lane, no
+build of that base is waiting or running, the generation is not latched, the failure
+wait is over and the budget has room; otherwise the ask waits for a later tick. A tick
+that can't read presets.toml (not TOML, not valid, or missing) ends, counts and builds no
+base, and reads no ended build: base jobs wait as ordinary jobs wait. A second base job
+waiting on an entry where another counts (one released by hand) waits
+`entry-has-base <entry>`. The base job is an
 ordinary queue job: `work` the table's, folder `repo`, the base brief, actor `queue`, its
 notices to the asking job's notify name, and no preset, model, effort, folders, budget,
 declaration or bound of its own, so it resolves as a job of that work with no settings of

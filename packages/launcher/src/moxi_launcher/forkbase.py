@@ -30,14 +30,18 @@ after the first failure in a row, 300 after the second) has not passed; or there
 base, or it expired, is out of date, failed or was displaced, and J asks for one
 (`queue_store.demand`).
 
-**Building one** (`Bases.make_demanded`). The tick builds bases only after every ordinary
-job was tried: one base job per key asked for, when no build of the key is waiting or
-running, no startable base job of its entry is waiting, launching or running, and the
-latch, the failure wait and the budget allow; it walks only its entry and waits behind
-ordinary work. A waiting base whose entry no longer accepts its work or keeps its table
-ends `failed` (`no-entry-accepts <work>`) before it can block another table's base. A base
-holds its lane and place only until an ordinary job needs them: the tick's displacement
-pass ends it (`displaced`) and asks for it again. No count of waiting jobs decides.
+**Building one** (`Bases.make_demanded`). A base job is a queue job like any other. It
+counts against its entry while it launches or runs, or while it waits and the tick's read
+of the entries shows that entry accepts it (`Bases.refusal`: the entry is there, takes
+its work and keeps its table); at most one base counts per entry. The tick builds bases
+only after every ordinary job was tried: one base job per key asked for, where no base
+counts for its entry, the entry has a free lane, no build of the key is waiting or
+running, and the latch, the failure wait and the budget allow; it walks only its entry and
+waits behind ordinary work. A read that shows no entry accepts a waiting base ends it
+(`no-entry-accepts <work>`, its build `displaced`): no failed build and no latch. A tick
+that can't read its entries ends, reads and builds none. A base holds its lane and place
+only until an ordinary job needs them: the tick's displacement pass ends it (`displaced`)
+and asks for it again. No count of waiting jobs decides.
 
 **Eligibility** (`Bases.eligible`): the build is `ready` and its session still resolves;
 the ref still names its commit; the inputs' digest and the resolved rows' digest are
@@ -298,16 +302,17 @@ class Bases:
                 return now
         return broken
 
-    def start_refusal(self, job: queue_store.Job) -> str | None:
-        """Why waiting base job `job`'s entry can no longer start it, or None while
-        the entry still accepts its work and keeps its table."""
+    def refusal(self, job: queue_store.Job) -> str | None:
+        """Why no entry accepts base job `job` in the tick's read of the entries
+        (`no-entry-accepts <work>`), or None while its entry is there, takes its work and
+        keeps its table (one that reads broken now is kept). Only for a tick that read
+        its entries."""
         built = job.settings.get("base") or {}
         item = next((e for e in self.tick.entries if e.name == built.get("entry")), None)
-        if item is None or not item.takes(job.work):
-            return f"no-entry-accepts {job.work}"
         base_id = built.get("id")
         base = queue_store.get_base(self.conn, int(base_id)) if base_id else None
-        if base is not None and self.table_for(item, base.work, base.common_dir) is None:
+        if item is None or not item.takes(job.work) or base is not None \
+                and self.table_for(item, base.work, base.common_dir) is None:
             return f"no-entry-accepts {job.work}"
         return None
 
@@ -476,17 +481,18 @@ class Bases:
     def make_demanded(self, may: Callable[[Table], bool] = lambda now: True
                       ) -> list[tuple[queue_store.Job, queue_store.Base]]:
         """Make one base job for each key a job asked a base for, oldest ask first, when
-        `may` allows it now (the tick: its entry has a free lane and no other base job),
-        no build of the key is waiting or running, and the latch, the failure wait and
-        the budget allow it. An ask whose table is gone, or whose base is ready, is
-        dropped; one that may not build yet is kept."""
+        `may` allows it now (the tick: no base counts for its entry and the entry has a
+        free lane), no build of the key is waiting or running, and the latch, the
+        failure wait and the budget allow it. An ask whose entry is gone, no longer takes
+        its work or keeps its table, or whose base is ready, is dropped; one that may not
+        build yet is kept. Only for a tick that read its entries."""
         if self.unavailable():
             return []
         out = []
         for asked in queue_store.demands(self.conn):
             item = next((e for e in self.tick.entries if e.name == asked.entry), None)
             now = (self.table_for(item, asked.work, asked.common_dir)
-                   if item is not None else None)
+                   if item is not None and item.takes(asked.work) else None)
             if isinstance(now, str):
                 continue
             found = queue_store.bases(self.conn, asked.key) if now is not None else []
