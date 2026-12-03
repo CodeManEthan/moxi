@@ -344,6 +344,38 @@ names `--with-dependents`, since a test in a dependent package may carry it. A
 finding's name is let through inside the mark's arguments and refused everywhere else,
 like any other id.
 
+## The keep-sorted check
+
+A list that changes add to, and whose order carries no meaning, can be marked so that two
+changes adding to it meet only when their entries sort into the same gap: one entry per
+line, in sorted order, between a `keep-sorted start` and a `keep-sorted end` comment.
+CONTRIBUTING.md, "Lists that changes add to", gives the rules. `moxi_dev.keep_sorted`
+holds them:
+
+- `scan(package_dir)` reads every marked block in the package's `.py` and `.ts` files,
+  and refuses one out of order, a duplicate, two items in one entry, a missing trailing
+  comma where the other entries have one, a blank or less-indented line, and a block
+  left open, ended without a start or started inside another. It also refuses a heading
+  in the package's `README.md` that starts with a number, outside code fences, which it
+  reads with `release.prose_lines`, as the release step reads links.
+- `unguarded(repo_root)` names each package under `packages/` that holds a marked block
+  and no `tests/test_keep_sorted.py`.
+- `check(package_dir)` is both.
+
+A package opts in with its own `tests/test_keep_sorted.py`, of the same shape as its
+contract test:
+
+```python
+from moxi_dev import keep_sorted
+
+def test_marked_lists_stay_sorted():
+    assert [str(hit) for hit in keep_sorted.check(ROOT)] == []
+```
+
+It is not a step of `moxi-dev check`: it runs with the package's own tests. Files are the
+ones git lists, read as UTF-8 with universal newlines, and each hit names its file from
+the repository's root with `/`.
+
 ## The release step
 
 Every package here is published to PyPI from this tree, so `moxi-dev check` checks what
@@ -693,6 +725,18 @@ uv run --locked moxi-dev timed schedule --machine host-a --record-dir ~/moxi-tim
 The host needs uv with its Python 3.12, git on its PATH (some timed tests build temporary
 repositories), and linger on Linux, so its timer fires while no one is logged in; a
 Windows host is set up the same way, with automatic sign-in in place of linger.
+
+## The check's workers
+
+`moxi-dev check` runs each picked package's tests in a pytest session of its own, spread
+over `-n N` workers: N is the CPUs the check may run on, at most `MOXI_TEST_WORKERS` when
+that is set, and never less than one. The session hands its tests out by pytest-xdist's
+work stealing (`--dist worksteal`). Each worker starts with an even, contiguous share of
+the tests, and one that runs out takes half of what the busiest worker has left. Slow
+tests that sit in neighbouring files, such as a package's browser tests, are spread over
+every worker instead of queued on the one or two that drew them while the rest wait.
+A package whose browser tests run takes at most 6 workers, since each of its workers keeps
+a Chromium of its own until it exits.
 
 ## The memory cap
 

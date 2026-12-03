@@ -97,7 +97,13 @@ it there, before any step runs. Then, in order:
    pass is never serial, so N is passed explicitly: pytest-xdist's
    `PYTEST_XDIST_AUTO_NUM_WORKERS` (which can turn `-n auto` into a serial run) and the
    caller's `PYTEST_ADDOPTS` are dropped from the suites' environment, and an option that
-   would undo the workers (`--pdb`) makes pytest refuse the run.
+   would undo the workers (`--pdb`) makes pytest refuse the run. Each session hands its
+   tests to its workers by pytest-xdist's work stealing (`--dist worksteal`): a worker
+   starts with an even, contiguous share of the collection and, once it runs out, takes
+   half of what the busiest worker has left, so a run of slow tests in neighbouring files
+   is spread over the workers instead of waiting on one. A session that runs browser tests
+   takes at most `BROWSER_WORKERS` of them, since each of its workers drives its own
+   Chromium.
 
    Each package's run has a wall-clock bound, `SUITE_BOUND_S` (900 s) unless
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
@@ -261,15 +267,23 @@ SYNC_ARGS = (
     "--python",
     PYTHON,
 )
-#: Extra pytest distribution arguments every suite takes. The check, the pre-check's
-#: parts and its settings all read them here, so the three agree.
-DIST_ARGS: tuple[str, ...] = ()
 #: Seconds one package's test run may take before the check ends it, in place of
 #: `SUITE_BOUND_S`.
 SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
 #: How long one package's test run may take, wall clock, before the check ends it: well
 #: under an hour, and a few times the slowest package's run on a 16-CPU machine.
 SUITE_BOUND_S = 900.0
+#: How the check's suites hand tests to their workers: pytest-xdist's work stealing. Each
+#: worker starts with an even, contiguous share of the collection, and one that runs out
+#: takes half of what the busiest has left, so slow tests in neighbouring files are spread
+#: over the workers instead of queued on one. The check, the pre-check's parts and its
+#: settings all read them here, so the three agree.
+DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
+#: The most workers a suite that runs browser tests takes. Under work stealing every
+#: worker of such a suite drives its own Chromium until it exits, so its memory grows
+#: with its workers; this many keeps a check's held memory where it was before the
+#: workers stole work.
+BROWSER_WORKERS = 6
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
@@ -1069,7 +1083,7 @@ class _Steps:
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
             command = suite_command(
-                package, venv, self.workers, suite_env,
+                package, venv, self.suite_workers(package), suite_env,
                 browser_args=args,
                 browser_env=extra,
                 durations_file=where,
@@ -1129,6 +1143,13 @@ class _Steps:
         self.timings({name: one for name, (_, one) in timed.items()},
                      {name: one for name, (passed, one) in timed.items() if passed})
         return ok
+
+    def suite_workers(self, package: Package) -> list[str]:
+        """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`
+        when the package's browser tests run in it."""
+        if package.browser and package.dir not in self.result.no_browser:
+            return ["-n", str(min(int(self.workers[1]), BROWSER_WORKERS))]
+        return list(self.workers)
 
     def stacks_env(self, stacks_dir: Path) -> dict[str, str]:
         """The kit's variables that have each process of a package's run write its stacks

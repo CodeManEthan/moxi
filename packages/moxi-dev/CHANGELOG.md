@@ -22,6 +22,16 @@
   check's environment as the check does: the packages the paths are in, or every package
   with none. It prints each tool's findings and a last line naming the packages, the
   sync and the lint, and exits 1 on a failed sync or lint, 2 on a path in no package.
+- `moxi-dev check` runs each package's tests with pytest-xdist's work-stealing
+  scheduler (`--dist worksteal`), so a run of slow tests in neighbouring files is spread
+  over every worker. A package whose browser tests run takes at most 6 workers.
+  moxi-dev requires pytest-xdist 3.2 or later.
+- `moxi_dev.keep_sorted` checks lists marked `keep-sorted start` and `keep-sorted end`:
+  one entry per line in sorted order, one item to an entry, a trailing comma on all or
+  none. It also refuses a numbered heading in the package's README, and names a package
+  with a marked list and no `tests/test_keep_sorted.py`. A package runs it from that
+  test. `release.prose_lines` yields the lines of Markdown outside code fences; `links`
+  reads through it.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture

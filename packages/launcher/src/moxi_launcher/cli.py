@@ -1946,6 +1946,21 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher") -> i
         return _refuse(prog, args.verb, exc)
 
 
-__all__ = ["LAUNCH_VERBS", "PRESET_ACTIONS", "PRESET_WRITES", "TABLES", "VERBS", "NoPreset", "build_parser",
-           "command_line", "log_line", "main", "parse", "preview_json", "refusal_lines",
-           "table_line"]
+__all__ = [
+    # keep-sorted start
+    "LAUNCH_VERBS",
+    "NoPreset",
+    "PRESET_ACTIONS",
+    "PRESET_WRITES",
+    "TABLES",
+    "VERBS",
+    "build_parser",
+    "command_line",
+    "log_line",
+    "main",
+    "parse",
+    "preview_json",
+    "refusal_lines",
+    "table_line",
+    # keep-sorted end
+]

@@ -463,6 +463,7 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
                 selected_env = steps.selection_env(work)
                 plans, left_out = check.browser_plans([package], venv, suite_env,
                                                        check.chromium_probe, "precheck")
+                steps.result.no_browser.extend(left_out)
                 args, extra = plans.get(package.dir, ((), {}))
                 duration_file = _durations_path(root, part.id)
                 duration_file.unlink(missing_ok=True)
@@ -472,7 +473,7 @@ def _execute(context: Mapping[str, Any], deadline: float | None = None) -> dict[
                 stacks_dir = root / RUN_DIR / f"{_file_name(part.id)}.stacks"
                 shutil.rmtree(stacks_dir, ignore_errors=True)
                 command = check.suite_command(
-                    package, venv, steps.workers, suite_env,
+                    package, venv, steps.suite_workers(package), suite_env,
                     browser_args=args,
                     browser_env=extra,
                     durations_file=duration_file,
