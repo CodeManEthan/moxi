@@ -8,6 +8,9 @@
   `KeyboardInterrupt` ends its wait (the command, the child's pid and when):
   a caller that catches the interrupt can say which run was under way. The
   interrupt is raised on as before.
+- `moxi.units` starts a one-off job in the user's desktop session on launchd
+  (`start_in_session`) and says whether that session exists (`has_session`), through its
+  fence: a process started from ssh on macOS that needs the login keychain runs there.
 
 - `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
   descendant on every system, TERM first, then KILL after a grace, and signals nothing

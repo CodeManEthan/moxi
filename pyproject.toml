@@ -120,7 +120,7 @@ full-jobs = [
 extend-exclude = ["packages/moxi/src/moxi/_vendor"]
 
 [tool.ruff.lint]
-select = ["N", "A", "FBT"]
+select = ["N", "A", "FBT", "F821"]
 ignore = ["N818"]
 external = ["MX"]
 

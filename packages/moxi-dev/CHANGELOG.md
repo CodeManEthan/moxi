@@ -58,6 +58,14 @@
   run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
   inside a run's loop (pytester's) no longer clears the harness homes the outer fence
   points, so the outer run's environment is as it was when the inner run ends.
+- The root `pyproject.toml` adds Ruff's F821 (undefined name) to the rules `moxi-dev
+  check`'s Ruff step runs, so a name a merge left without its import fails the static
+  steps. The naming step refuses an F821 mark without its ` -- <why>`.
+- `moxi-dev check --only lint [PATH...]` runs the packages' import rules
+  (import-linter and deptry) alone, through the check's own lint step, after syncing the
+  check's environment as the check does: the packages the paths are in, or every package
+  with none. It prints each tool's findings and a last line naming the packages, the
+  sync and the lint, and exits 1 on a failed sync or lint, 2 on a path in no package.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
