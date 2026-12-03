@@ -169,9 +169,9 @@
   `presets` lists them with where each came from, `presets show child.NAME` shows one
   resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
 - Every queue job end, including removal, is now told once to that job's notify name,
-  independently of the other jobs in its chain. The chain waits for every member,
-  including an older running job when an id is reused, then announces once with every
-  member's result.
+  independently of the other jobs in its chain. That notice is the job's only end
+  notice: a chain sends no summary of its members' results, and
+  `queue_store.last_chain_done` is removed.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`

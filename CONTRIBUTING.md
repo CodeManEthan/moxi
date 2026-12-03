@@ -95,7 +95,8 @@
 
 A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
 `settings.toml` the mark goes on the key's `[table]` line. The codes are ruff's (`N`,
-`A`, `FBT`) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
+`A`, `FBT`, and `F821` for an undefined name, marked only where the name is defined in a
+way ruff can't see) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
 one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; and the
 machine-text step's `MX6`. A Markdown or TypeScript line writes `MX5` or `MX6` in its own
 comment syntax. The check refuses a bare `# noqa`,

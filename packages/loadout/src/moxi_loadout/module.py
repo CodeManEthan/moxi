@@ -3,18 +3,25 @@
 loadout places the user's own skills, agent files, hooks, permission rules, MCP servers
 and global instruction file for each harness (Claude Code, Codex and OpenCode), from one
 folder the user keeps and its manifest, `loadout.toml`. Skills and agent files go through
-the core's one placer, `moxi.place`. It offers no API to other modules.
+the core's one placer, `moxi.place`. With repo and secrets, `moxi loadout push` commits
+and pushes the folder after a secrets scan. Its API, interface 1, is the push, the push's
+state and the global text files a harness reads (`moxi_loadout.api`).
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset()
-API = None
-#: The verb `moxi loadout`: install, status, add, remove, enable, disable, list.
+INTERFACES = frozenset({1})
+API = "moxi_loadout.api"
+#: The verb `moxi loadout`: install, status, add, remove, enable, disable, list, take,
+#: move-aside, global and push.
 CLI = "moxi_loadout.cli:main"
 SUMMARY = 'Your own skills, agents and settings, placed for each harness: Claude Code, Codex and OpenCode.'
 OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",
-    "repo": "A commit to your loadout folder reinstalls it.",
+    "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
+            "commits and pushes the folder.",
+    "secrets": "With repo, moxi loadout push scans every line it would send, each "
+               "commit's author, committer, message and new file names included, and "
+               "refuses on a secret.",
     "ui": "The loadout page in the browser UI shell: items, states, the global file and "
           "installs.",
 }
@@ -60,13 +67,14 @@ COMPONENTS = {
                                               "doc": "the key of the opened project"}}},
 }
 #: loadout's doctor rows: the manifest, each harness's items and entries not ok, the
-#: global file, hook programs, the projects link, the git hook link to repo, Codex's
-#: switches, modules gone.
+#: global file, hook programs, the projects link, the git hook link to repo, the push,
+#: Codex's switches, modules gone.
 DOCTOR = "moxi_loadout.doctor:rows"
 #: The loadout folder is the user's data, often a git clone (0755), so it is not private
 #: and never rebuilt. The ledger records what loadout placed and wrote. Generated agent
 #: files are made again from their sources. Backups can hold MCP tokens, so they are
-#: private; loadout prunes them to `backups.keep` per harness file.
+#: private; loadout prunes them to `backups.keep` per harness file. The last push's result
+#: is made again by the next push.
 STORES = {
     "source": {"root": "data", "path": "source", "kind": "dir", "private": False,
                "retention": "keep", "rebuildable": False, "lazy": True},
@@ -76,4 +84,6 @@ STORES = {
                   "retention": "keep", "rebuildable": True, "lazy": True},
     "backups": {"root": "data", "path": "backups", "kind": "dir", "private": True,
                 "retention": "keep", "rebuildable": False, "lazy": True},
+    "push": {"root": "state", "path": "push.json", "kind": "file", "private": True,
+             "retention": "keep", "rebuildable": True, "lazy": True},
 }
