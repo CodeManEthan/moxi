@@ -460,9 +460,7 @@ class _Tick:
             events=[queue_store.NewEvent("ended", {"state": "failed", "cause": code,
                                                    "words": words}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
-                             behind=True, end=True)])
-        if new is not None:
-            _chain_done(self.conn, new)
+                             behind=True)])
         self._settled(new)
 
     def _fail_command(self, job: queue_store.Job, code: str, words: str, *,
@@ -477,9 +475,7 @@ class _Tick:
                                                    "words": words,
                                                    "request_id": request_id}),
                     *notices(self.conn, job, text, f"failed:{job.seq}",
-                             behind=True, end=True)])
-        if new is not None:
-            _chain_done(self.conn, new)
+                             behind=True)])
         self._settled(new)
 
     # -- pick ----------------------------------------------------------------------------
@@ -1525,15 +1521,13 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         if state == "failed" and not job.is_command:
             text += log_words
         events += notices(conn, job, text, f"{outcome}:{job.seq}:{request_id}",
-                          behind=behind, end=state not in ("continuing", "waiting"))
+                          behind=behind)
     changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
     if state in ("continuing", "waiting"):
         changes["settings"] = {k: v for k, v in job.settings.items()
                                if k not in WAIT_KEYS}
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, at=store.stamp(moment), **changes)
-    if new is not None and new.ended:
-        _chain_done(conn, new)
     return new
 
 
@@ -1734,12 +1728,10 @@ def _held_behind_words(conn, job: queue_store.Job) -> str:
 
 
 def notices(conn, job: queue_store.Job, text: str, key: str, *,
-            behind: bool = False, end: bool = False) -> list[queue_store.NewEvent]:
+            behind: bool = False) -> list[queue_store.NewEvent]:
     """The notice event `text` makes, kept once by `key`: to `job`'s notify name and,
     with `behind`, to the notify name of every chain with a job held behind it. With
     nobody to tell, its names are empty and the event keeps the text."""
-    if end and len(_chain_members(conn, job.chain)) == 1:
-        key = f"chain-done:{job.chain}:{key}"
     names: list[str] = []
     if job.notify:
         names.append(job.notify)
@@ -1757,54 +1749,10 @@ def notices(conn, job: queue_store.Job, text: str, key: str, *,
     return [queue_store.NewEvent("notice", {"to": names, "text": text}, once_key=key)]
 
 
-def _chain_members(conn, chain: str) -> list[queue_store.Job]:
-    """All rows ever added under the exact chain name."""
-    return [candidate for candidate in queue_store.jobs(conn) if candidate.chain == chain]
-
-
 def _add_notices(conn, job: queue_store.Job, text: str, key: str) -> None:
     for event in notices(conn, job, text, key):
         queue_store.add_event(conn, job, event.kind, event.detail,
                               once_key=event.once_key)
-
-
-def _chain_done(conn, job: queue_store.Job) -> None:
-    """Every job ever added under a chain belongs to it until it ends, whatever later
-    job reuses its id; every job's end, success or failure, is told to that job's notify
-    name, and no other job's outcome gates or suppresses it; the chain's own done
-    announcement is sent exactly once, when its last member ends, whatever the mix of
-    outcomes, naming each member's result. A chain with one member uses that member's
-    end notice as its announcement and sends no separate summary."""
-    jobs = queue_store.jobs(conn)
-    chain = _chain_members(conn, job.chain)
-    if len(chain) == 1:
-        return
-    if any(not candidate.ended for candidate in chain):
-        return
-
-    last = queue_store.last_chain_done(conn, job.chain)
-    boundary_event_id = last.id if last is not None else 0
-    members: list[queue_store.Job] = []
-    end_event_ids: dict[int, int] = {}
-    for candidate in chain:
-        end_events = [event for event in queue_store.events(conn, candidate.seq)
-                      if event.kind in ("ended", "removed")]
-        if not end_events:
-            continue
-        end_event_id = end_events[-1].id
-        if end_event_id > boundary_event_id:
-            members.append(candidate)
-            end_event_ids[candidate.seq] = end_event_id
-    if not members:
-        return
-    newest = max(members, key=lambda candidate: end_event_ids[candidate.seq])
-    results = "; ".join(f"{candidate.job_id} {candidate.state}"
-                        for candidate in members)
-    text = f"queue: {job.chain} done: {len(members)} job(s): {results}."
-    names = list(dict.fromkeys(candidate.notify for candidate in members
-                               if candidate.notify))
-    queue_store.add_event(conn, newest, "notice", {"to": names, "text": text},
-                          once_key=f"chain-done:{job.chain}:{end_event_ids[newest.seq]}")
 
 
 def teller_api() -> Any | None:
