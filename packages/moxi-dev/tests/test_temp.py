@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -811,6 +812,19 @@ def test_the_killed_basetemp_sweep_keeps_each_protected_case(machine, monkeypatc
 
     assert swept.count == 1 and not removed.exists()
     assert all(path.is_dir() for path in [no_lock, live, recent, *newest])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows marks files read-only")
+def test_the_killed_basetemp_sweep_removes_read_only_files(machine, monkeypatch):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    (removed / "one" / "two" / "data").chmod(stat.S_IREAD)
+    for number in range(1, 4):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    swept = temp.sweep(machine.places())
+
+    assert swept.count == 1 and not removed.exists()
 
 
 @pytest.mark.parametrize("setting", [None, "off"], ids=["unset", "off"])

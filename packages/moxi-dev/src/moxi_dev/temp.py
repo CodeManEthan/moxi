@@ -1042,6 +1042,37 @@ def _current_basetemp(parent: Path) -> Path | None:
     return Path(os.path.realpath(parent / target))
 
 
+def _remove_tree(path: Path) -> None:
+    """Remove `path`, retrying read-only files and directories on Windows."""
+    start = Path(path)
+
+    def retry(function: Callable[..., Any], name: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        if not isinstance(exc, PermissionError) \
+                or function not in (os.rmdir, os.remove, os.unlink):
+            return
+
+        current = Path(name)
+        if current.is_file():
+            for parent in current.parents:
+                try:
+                    mode = os.stat(parent).st_mode
+                    os.chmod(parent, mode | stat.S_IRUSR | stat.S_IWUSR)
+                except OSError:
+                    pass
+                if parent == start:
+                    break
+        try:
+            mode = os.stat(current).st_mode
+            os.chmod(current, mode | stat.S_IRUSR | stat.S_IWUSR)
+            function(name)
+        except OSError:
+            pass
+
+    shutil.rmtree(path, onexc=retry)
+
+
 def _sweep_killed_basetemps(parent: Path, now: float, swept: Swept) -> None:
     """Remove stale numbered basetemps whose pytest process no longer runs."""
     paths = _numbered_basetemps(parent)
@@ -1055,7 +1086,7 @@ def _sweep_killed_basetemps(parent: Path, now: float, swept: Swept) -> None:
         if pid is None or _pid_runs(pid) or not _unchanged_for(path, now, KILLED_MIN_AGE_S):
             continue
         size = _disk_usage(path)
-        shutil.rmtree(path, ignore_errors=True)
+        _remove_tree(path)
         if not os.path.lexists(path):
             swept.count += 1
             swept.size += size
