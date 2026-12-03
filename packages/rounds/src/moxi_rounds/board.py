@@ -1039,7 +1039,8 @@ def _facts(part_: Part, column: str, stage: str | None,
         build = builds.current(state, stage)
         if build is not None:
             said = checking.commission_of(state, build)
-            facts += [["builder", said.get("builder")], ["host", said.get("host")],
+            builder = step_workers.build_worker(state, build).builder
+            facts += [["builder", builder], ["host", said.get("host")],
                       ["branch", build.branch], ["target", build.target],
                       ["worktree", said.get("worktree")],
                       ["commissioned", said.get("at")]]

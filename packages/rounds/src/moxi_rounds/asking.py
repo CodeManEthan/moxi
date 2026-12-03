@@ -13,10 +13,10 @@ its origin.
 A question that came up in a build is given with `build`, the stage whose open build it
 came up in: a builder tells its lead, and the lead asks it. Its origin is that stage
 and the tip of the build's branch when it is asked (`pointers.build_origin`), and the
-build's builder is kept with it as `builder`, so a listing says whom the lead asked it
-for. A question with none of the three is refused: nothing else can stand in for an
-origin. Once the build has ended the lead asks with `origin` and names the build in
-the sentence.
+build's current builder record is kept with it as `builder`, so a listing says whom the
+lead asked it for. A question with none of the three is refused: nothing else can stand
+in for an origin. Once the build has ended the lead asks with `origin` and names the
+build in the sentence.
 
 **What it holds up.** A round's question holds up every stage unless it says otherwise:
 the stages it names, which the round must have, or none. A project's question holds up
@@ -39,7 +39,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from . import builds, decisions, ending, folders, log, pointers, questions, stages, write
+from . import (builds, decisions, ending, folders, log, pointers, questions, stages,
+               step_workers, write)
 from . import options as choices
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
@@ -232,8 +233,8 @@ def not_a_decision(text: str, target: str) -> None:
 
 def _in_build(state, stage: str, *, name: str, again: str) -> _InBuild:
     """The origin and builder of a question that came up in the open build of
-    `stage`: the stage and its branch's tip read from git now, and the builder its
-    commission names."""
+    `stage`: the stage and its branch's tip read from git now, and its current builder
+    record."""
     later = f"{again}, naming the build in the sentence"
     if stages.find(state, stage) is None:
         return _InBuild(Unmet(f"{stage} is not a stage of {name}: "
@@ -244,7 +245,6 @@ def _in_build(state, stage: str, *, name: str, again: str) -> _InBuild:
         return _InBuild(Unmet(f"{stage} of {name} has no open build for the question "
                               "to have come up in; one that came up in a build that "
                               "has ended is asked with --from", later))
-    commissioned = next(event for event in state.history if event["n"] == found.n)
     try:
         _repo, root = folders.root(found.repo)
         tip = Git(root).branch(found.branch)
@@ -255,7 +255,7 @@ def _in_build(state, stage: str, *, name: str, again: str) -> _InBuild:
                               f"in {found.repo}, so the tip the question came up at "
                               "can't be read", later))
     return _InBuild(origin=pointers.build_origin(stage, tip),
-                    builder=commissioned.get("builder"))
+                    builder=step_workers.build_worker(state, found).builder)
 
 
 __all__ = ["Asked", "ask", "not_a_decision"]

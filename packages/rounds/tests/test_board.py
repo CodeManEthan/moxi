@@ -9,7 +9,8 @@ import os
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, verdicts, workers)
+                         next_step, opening, ruling, showing, steps, step_workers, verdicts,
+                         workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -701,6 +702,18 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     assert found["next"]["then"] == [f"moxi rounds commission {ROUND} B1 --builder NAME"]
     assert found["next"]["by"] == "lead"
     assert found["state"] == "owed"
+
+
+def test_a_commission_record_names_a_builder_set_by_a_later_mark(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    step_workers.mark(ROUND, "build", stage="B1", worker="builder-2", by="lead")
+
+    found = board.record(part(), "commission", "B1", board.Items())
+    facts = {one["key"]: one["value"] for one in found["facts"]}
+
+    assert facts["builder"] == "builder-2"
 
 
 def test_a_retro_s_record_has_no_numbers(kit, monkeypatch):

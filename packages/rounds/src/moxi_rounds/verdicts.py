@@ -266,7 +266,9 @@ def _of_build(state: states.State, block: report_block.ReportBlock, *, name: str
             f"the report is for the step {step}, and the flow {flow} of {name} has no "
             f'step {step} with does = "{flows.REPORT}": nothing would read its verdict',
             f"give step the name of a report step of the flow ({shown})"))
-    builder = checking.commission_of(state, build).get("builder")
+    from . import step_workers
+
+    builder = step_workers.build_worker(state, build).builder
     if block.by == builder:
         unmet.append(Unmet(
             f"the report is by {block.by}, who built {stage}: a builder's own report "
@@ -462,6 +464,8 @@ def _of_majors(state: states.State, block: report_block.ReportBlock, *, name: st
     shown = f"moxi rounds show {name}"
     unmet = []
     builders = {}
+    from . import step_workers
+
     for stage in block.stages:
         build = builds.current(state, stage)
         if build is None:
@@ -471,7 +475,7 @@ def _of_majors(state: states.State, block: report_block.ReportBlock, *, name: st
             continue
         for one in builds.builds(state):
             if one.stage == stage:
-                builders[checking.commission_of(state, one).get("builder")] = stage
+                builders[step_workers.build_worker(state, one).builder] = stage
     if block.by in builders:
         unmet.append(Unmet(
             f"the report is by {block.by}, who built {builders[block.by]}: a majors "
