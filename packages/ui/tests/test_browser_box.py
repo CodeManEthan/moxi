@@ -28,7 +28,6 @@ def test_a_box_address_is_home_and_draws_nothing_in_the_boxs_place(ui_page):
         expect(ui_page.get_by_role("link", name="Resume")).to_have_count(0)
         expect(ui_page.get_by_role("button", name="Launch")).to_have_count(0)
         expect(ui_page.get_by_role("link", name="Start a session")).to_have_count(0)
-    ui_page.locator("#moxi-pages-button").click()
     expect(ui_page.locator('#moxi-pages a[aria-current="page"]')).to_have_text("Home")
 
 
