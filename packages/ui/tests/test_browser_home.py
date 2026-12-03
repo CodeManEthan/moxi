@@ -377,8 +377,9 @@ def test_tab_from_the_spot_reaches_a_risen_row_before_the_rows_under_it(ui_page)
     _expect_shown(ui_page, [ONE, TWO, HEALTH])
     _say(ui_page, "row-two", {"parts": [{"text": "waits for you"}], "needs": 20})
     _expect_shown(ui_page, [TWO, ONE, HEALTH])
-    # The spot holds nothing to stop on, so Tab from the top line's last stop enters the rows.
-    ui_page.locator("#moxi-settings").focus()
+    # The spot holds nothing to stop on, so Tab from the last stop above the page, the
+    # band's last name, enters the rows.
+    ui_page.locator("#moxi-pages a").last.focus()
     ui_page.keyboard.press("Tab")
     expect(_line(ui_page, TWO)).to_be_focused()
     ui_page.keyboard.press("Tab")
@@ -507,9 +508,7 @@ def test_with_the_core_and_ui_alone_home_is_the_sentence_and_health(
     ui_times.check(home)
     # Nothing opens while every check passes: the row leads to the full list.
     expect(home.get_by_role("button")).to_have_count(0)
-    page.locator("#moxi-pages-button").click()
     expect(page.locator("#moxi-pages a")).to_have_text(["Home", "Modules"])
-    page.keyboard.press("Escape")
     home.get_by_role("link", name=re.compile("Health")).click()
     expect(page.locator("#moxi-panel > moxi-ui-page .card[data-module=ui]")).to_be_visible()
     assert page.url.endswith("/m/ui/modules")
