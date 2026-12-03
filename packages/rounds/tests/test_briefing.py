@@ -136,6 +136,27 @@ def test_a_base_read_that_is_neither_a_round_file_nor_at_the_base_is_refused(
               base_reads=["README"])
 
 
+@pytest.mark.parametrize("climb", ["../outside.md", "sub/../../outside.md"])
+def test_a_relative_base_read_that_climbs_above_the_round_files_is_refused(
+        built, tmp_path, climb):
+    (built.parent / "outside.md").write_text("Not a round file.\n", encoding="utf-8")
+    (built / "sub").mkdir()
+
+    with pytest.raises(Refused, match="climbs out of the round folder"):
+        write("build", slices=slices_file(tmp_path, "the log"), base_reads=[climb])
+    assert not list(built.glob("brief-*")) and not list(built.glob("base-*"))
+
+
+def test_a_relative_base_read_that_stays_among_the_round_files_is_read(built, tmp_path):
+    (built / "sub").mkdir()
+    (built / "extract-b1.md").write_text("The design's entry for B1.\n", encoding="utf-8")
+
+    done = write("build", slices=slices_file(tmp_path, "the log"),
+                 base_reads=["sub/../extract-b1.md"])
+
+    assert "The design's entry for B1." in done.base.read_text(encoding="utf-8")
+
+
 def test_a_second_call_takes_the_next_number_and_overwrites_nothing(built, tmp_path):
     first = write("build", slices=slices_file(tmp_path, "the log"))
     again = write("build", slices=slices_file(tmp_path, "the log"))

@@ -286,8 +286,13 @@ def _base_reads(paths: Sequence[str], it: _Build) -> tuple[list[Path], list[str]
                                    f"folder {round_dir} nor in the build's worktree",
                                    "name a file of the round folder, or a path in the repo"))
                 continue
-        elif (round_dir / path).is_file():
-            files.append(round_dir / path)
+        elif (whole := Path(os.path.abspath(round_dir / path))).is_file():
+            if whole.is_relative_to(round_dir):
+                files.append(whole)
+            else:
+                unmet.append(Unmet(f"--base-read {given} climbs out of the round folder "
+                                   f"{round_dir}",
+                                   "name a file of the round folder, or a path in the repo"))
             continue
         posix = path.as_posix()
         if not _at_base(worktree, it.event["base"], posix):
