@@ -29,6 +29,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   build a re-check, the group of the step whose report owes it, the build's
   verification or a report step of the user's own, names the re-check's `pass` and
   `why`, and its `ranges`, the target's change and the build's diff, which it reads.
+- `briefs`: in the build, check and verification groups of a stage with an open
+  build, the `moxi rounds brief` commands that write the briefs of the step's workers
+  (`briefing`), printed beside the step's own.
 - `changed`: in the group of a stage with an open build, each ruling recorded since
   the build's block was printed that reaches the stage (`commission_block.changed`),
   so a correction reaches a build already commissioned.
@@ -238,7 +241,19 @@ def _build(found: showing.Shown, step: steps.Step) -> dict:
     commissioned = checking.commission_of(found.state, build)
     worktree = places.expand_home(commissioned.get("worktree"))
     return {"reads": _named(step),
-            "write": f"the work, committed on {build.branch} in {worktree}", **told}
+            "write": f"the work, committed on {build.branch} in {worktree}",
+            "briefs": [_brief_command(found, step, "build --slices FILE"),
+                       _brief_command(found, step, "merge")], **told}
+
+
+def _brief_command(found: showing.Shown, step: steps.Step, role: str) -> str:
+    """The command that writes a brief of `role`, with its options, for the stage."""
+    return f"moxi rounds brief {found.name} {step.stage} --role {role}"
+
+
+def _is_open(found: showing.Shown, step: steps.Step) -> bool:
+    build = builds.current(found.state, step.stage)
+    return build is not None and build.ended is None
 
 
 def _check(found: showing.Shown, step: steps.Step) -> dict:
@@ -246,6 +261,8 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
             "then": [f"moxi rounds check {found.name} {step.stage}, or moxi rounds check "
                      "in the build's worktree"]}
     build = builds.current(found.state, step.stage)
+    if _is_open(found, step):
+        said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
     if build is not None and checking.queued(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it runs the scoped local check, pushes "
@@ -271,6 +288,8 @@ def _verify_build(found: showing.Shown, step: steps.Step) -> dict:
             **_checklist_of(found, step, checklist.BUILDING, verifies=True)}
     if build is None or build.ended is not None:
         return said
+    said["briefs"] = [_brief_command(found, step, "check [--report FILE]"),
+                      _brief_command(found, step, "fix --report FILE [--slices FILE]")]
     role = (step.entry or {}).get("by")
     if isinstance(role, str) and role:
         said["claim"] = f"moxi rounds claim {found.name} {step.stage} --role {role}"
@@ -636,6 +655,7 @@ def _group_lines(said: dict, group: dict) -> list[str]:
         if group["write"] is not None:
             lines.append(f"write: {group['write']}")
         lines += [f"then:  {line}" for line in group["then"]]
+        lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:
             lines += checklist.lines(group["checklist"], _CHECKLIST_KIND.get(
                 group["step"], checklist.BUILDING))
@@ -661,6 +681,24 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     # for above, and what a step that is not built waits for is not known.
     if not group["waits"] and group["built"] and group["state"] != steps.WAITING:
         lines.append("waits: nothing")
+    return lines
+
+
+def stage_lines(found: showing.Shown, stage: str, names: Sequence[str]) -> list[str]:
+    """The lines `next` prints for each step of `stage` named in `names`, in the flow's
+    order, as the step stands now, whether or not the round is at it. They leave out
+    the brief commands, which are the lead's to run, not the reader's."""
+    settings = own.load() if found.settings is None else found.settings
+    seen = checking.seen_of(found.state, found.name, settings=settings)
+    every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
+                     register=found.register, seen=seen)
+    said = {"round": found.name, "flow": found.state.flow}
+    lines = []
+    for step in every:
+        if step.stage == stage and step.step in names:
+            one = group(found, step, settings["models"], seen)
+            one.pop("briefs", None)
+            lines += _group_lines(said, one)
     return lines
 
 
@@ -699,6 +737,6 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "read",
+           "groups", "read", "stage_lines",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

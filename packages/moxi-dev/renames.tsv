@@ -3927,6 +3927,7 @@ rounds	packages/rounds/src/moxi_rounds/ci.py	_json	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/cli.py	("--closed", args.closed),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	_cleanup_lines	name	folder	removed_dir
 rounds	packages/rounds/src/moxi_rounds/cli.py	_finish	name	failed	exc
+rounds	packages/rounds/src/moxi_rounds/cli.py	done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	done = verdicts.record(args.round, args.report, by=_actor(args))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	dropped = dropping.drop(args.round, by=args.by, record=args.record,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/cli.py	dropped = dropping.drop_build(args.round, args.stage, by=args.by,	keep	round	round
@@ -4236,6 +4237,7 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	parts = [f"round {said['roun
 rounds	packages/rounds/src/moxi_rounds/next_step.py	planned = [stage.id for stage in stages.in_plan(state) if stage.round is None]	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/next_step.py	reads = [str(versions.file(found.folder, asked.version))]	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	return {"reads": ["the numbers below", str(found.folder / rendering.NOTE_FILE),	use	found.folder	found.round_dir
+rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "flow": found.state.flow}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "folder": str(found.folder), "notice": found.notice}	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round

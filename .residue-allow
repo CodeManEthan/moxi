@@ -47,6 +47,11 @@ packages/rounds/tests/test_report_block.py	L9	data: a finding id in the report b
 packages/rounds/tests/test_state.py	L1	data: the finding id of a made-up finding the state test records
 packages/rounds/tests/test_verdict.py	L1	data: a finding id in the made-up reports the verdict tests record
 packages/rounds/tests/test_verdict.py	L2	data: a finding id in the made-up reports the verdict tests record
+packages/rounds/tests/test_briefing.py	L1	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
+packages/rounds/tests/test_briefing.py	L2	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
+packages/rounds/tests/test_briefing.py	L3	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
+packages/rounds/tests/test_briefing.py	L4	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
+packages/rounds/tests/test_briefing.py	L9	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
 packages/rounds/tests/test_findings.py	L1	data: a finding id the rounds module records, as test data
 packages/rounds/tests/test_findings.py	L2	data: a finding id the rounds module records, as test data
 packages/rounds/tests/test_findings.py	L9	data: a finding id the rounds module records, as test data
