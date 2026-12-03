@@ -23,6 +23,8 @@ const spec = (name, type, extra = {}) => ({
 const DEFINITION = [
   spec("from", "string", { label: "Start from" }),
   spec("start", "enum", { default: "fork", values: ["fork", "fresh"] }),
+  spec("context", "enum", { default: "none", values: ["none", "prompt", "recent-turns"] }),
+  spec("context_turns", "int", { default: "3" }),
   spec("route", "enum", { default: "session", values: ["session", "subagent"] }),
   spec("target", "list", { value_items: ["headless"], values: ["slot", "headless"], items: "target" }),
   spec("brief_from", "string"),
@@ -41,7 +43,9 @@ const CHILD = {
   attachment_fields: DEFINITION.filter((field) => field.name !== "from"),
   report_fields: REPORT,
   rows_by_start: {
-    fork: [ROW("tool_limit_list", { type: "list", group: "tools" })],
+    fork: [ROW("tool_limit_list", { type: "list", group: "tools" }),
+           ...DEFINITION.filter((field) => field.name.startsWith("context"))
+             .map((field) => ({ ...field, needs_absent: true, note: "unused for a fork" }))],
     fresh: [ROW("model"), ROW("tool_limit_list", { type: "list", group: "tools" }), ROW("owned_row", { owned: true })],
   },
 };
@@ -88,6 +92,20 @@ test("the catalog's child block reads as the definition, attachment, report and 
   assert.deepEqual(child.report.map((field) => field.name), ["to", "fields", "deliver_nothing_found"]);
   assert.deepEqual(child.rowsByStart.fresh.map((field) => field.name), ["model", "tool_limit_list", "owned_row"]);
   assert.equal(CATALOG.harnesses[2].child, null);
+});
+
+test("a fork's form shows the context keys off as unused; a fresh child's keeps them open", () => {
+  for (const kind of ["definition", "attachment"]) {
+    const fork = childForm(child, kind, "fork");
+    const marked = fork.filter((field) => field.name.startsWith("context"));
+    assert.deepEqual(marked.map((field) => [field.name, field.needs_absent, field.note]),
+                     [["context", true, "unused for a fork"], ["context_turns", true, "unused for a fork"]]);
+    assert.equal(fork.filter((field) => field.name === "context").length, 1);
+    const fresh = childForm(child, kind, "fresh").filter((field) => field.name.startsWith("context"));
+    assert.deepEqual(fresh.map((field) => [field.name, field.needs_absent ?? false]),
+                     [["context", false], ["context_turns", false]]);
+  }
+  assert.equal(child.definition.find((field) => field.name === "context").needs_absent, undefined);
 });
 
 test("a child's problem keeps the child it names; another problem has none", () => {

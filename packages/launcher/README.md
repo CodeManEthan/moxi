@@ -586,7 +586,9 @@ row's kind reads `child`) on the harness its preset names or its parent's. Only 
 child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
 (its parent's last `context_turns` turns, each prompt and answer, then the firing
 prompt), which goes ahead of its brief under `Context from the session that started
-you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
+you:`. A fork takes neither `context` nor `context_turns`: setting either on a fork is
+refused, `moxi launcher presets show child.NAME` marks both `# unused for a fork`, and
+the presets page shows them off. With `route = "subagent"` the child runs as a subagent
 in its parent's session through turns' fork request, named for the child, a fresh
 subagent when it starts fresh; where the harness offers no fork request it is refused
 at check. A subagent ends with its round, so it sets `lifetime = "until-report"`: a
@@ -638,7 +640,8 @@ discovery settles its slot, since nothing brings a child back.
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets list child`
 shows the child catalogue alone; `moxi launcher presets show
-child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
+child.NAME` prints one resolved, every key at its value, so you can copy a shipped one,
+with each key its start leaves unused marked (`--json` lists them under `unused`);
 `moxi launcher presets check` checks a definition against each harness where defaults or
 a preset attaches it, and uses the defaults harness for an unattached definition. It also
 checks definitions reached through `from` and the resolved children each preset and

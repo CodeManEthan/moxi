@@ -678,14 +678,17 @@ export function childOffered(catalog: Catalog | null, harness: string): boolean 
 }
 
 /** The rows of a child's form for `start`: the definition's or the attachment's keys, the
- * report's keys under `report.`, then the catalog rows `start` accepts. A catalog row whose
- * name a child key holds is left out. */
+ * report's keys under `report.`, then the catalog rows `start` accepts. A row of `start`'s
+ * list named as a child key is that key as `start` draws it (a key a fork leaves unused,
+ * shown off), so it takes the key's place. */
 export function childForm(child: ChildFields, kind: ChildFormKind, start: string): PanelField[] {
-  const own: PanelField[] = kind === "definition" ? child.definition : child.attachment;
+  const rows: PanelField[] = start === "fresh" ? child.rowsByStart.fresh : child.rowsByStart.fork;
+  const asStart = new Map(rows.map((field) => [field.name, field]));
+  const own: PanelField[] = (kind === "definition" ? child.definition : child.attachment)
+    .map((field: PanelField) => asStart.get(field.name) ?? field);
   const report: PanelField[] = child.report.map((field: PanelField) => ({
     ...field, name: `${REPORT_PREFIX}${field.name}`, group: REPORT_GROUP,
   }));
-  const rows: PanelField[] = start === "fresh" ? child.rowsByStart.fresh : child.rowsByStart.fork;
   const taken = new Set(own.map((field) => field.name));
   return [...own, ...report, ...rows.filter((field) => !taken.has(field.name) && field.owned !== true)];
 }
