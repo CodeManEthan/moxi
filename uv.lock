@@ -1061,8 +1061,8 @@ fleet = [
 loadout = [
     { name = "moxi-loadout" },
 ]
-memory = [
-    { name = "moxi-memory" },
+machines = [
+    { name = "moxi-machines" },
 ]
 notes = [
     { name = "moxi-notes" },
@@ -1106,7 +1106,7 @@ requires-dist = [
     { name = "moxi-fleet", marker = "extra == 'fleet'", editable = "packages/fleet" },
     { name = "moxi-launcher", extras = ["secrets"], marker = "extra == 'connector'", editable = "packages/launcher" },
     { name = "moxi-loadout", marker = "extra == 'loadout'", editable = "packages/loadout" },
-    { name = "moxi-memory", marker = "extra == 'memory'", editable = "packages/memory" },
+    { name = "moxi-machines", marker = "extra == 'machines'", editable = "packages/machines" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
     { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
@@ -1118,7 +1118,7 @@ requires-dist = [
     { name = "psutil", specifier = ">=5.9" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "memory", "connector", "secrets", "fleet", "loadout"]
+provides-extras = ["turns", "comms", "projects", "slots", "ui", "notes", "cache", "usage", "sessions", "connector", "secrets", "fleet", "loadout", "machines"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -7,6 +7,7 @@ import hashlib
 import json
 
 import pytest
+from moxi import times as moxi_times
 
 from moxi_rounds import (dropping, freezing, index, log, opening, questions, ruling,
                          stages, state, step_workers, verdicts, versions)
@@ -266,7 +267,8 @@ def test_a_report_recorded_already_is_refused_under_any_name(round_dir):
         with pytest.raises(Refused) as refused:
             record(again)
         [unmet] = refused.value.unmet
-        assert (f"a report with these bytes was recorded already, at {AT} by critic "
+        assert (f"a report with these bytes was recorded already, at "
+                f"{moxi_times.moment(AT)} by critic "
                 "as report.md") in unmet.reason
         assert unmet.fix == f"moxi rounds show {ROUND}"
     assert raw(round_dir) == before
@@ -779,7 +781,8 @@ def test_verdicts_and_the_standing_are_shown_and_in_the_note(round_dir, capsys):
     assert "verdicts: 2\n" in shown
     assert "  fold-first for v1: full pass by critic, model a-model\n" in shown
     assert "    finding L1: major, open: a gate reads prose\n" in shown
-    assert (f"    report: report.md   sha256: {digest}   recorded: {AT} by critic\n"
+    assert (f"    report: report.md   sha256: {digest}   recorded: "
+            f"{moxi_times.moment(AT)} by critic\n"
             in shown)
     assert "    applied: the question Q1 is gone from the block\n" in shown
     assert ("    not applied: the stage B4 is gone from the block: B4 has an open "

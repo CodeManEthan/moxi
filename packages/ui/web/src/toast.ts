@@ -22,8 +22,8 @@ const CSS = `
 *, *::before, *::after { box-sizing: border-box; }
 .toast {
   display: flex; gap: 14px; align-items: baseline; max-width: 100%; padding: 10px 14px; pointer-events: auto;
-  border-radius: var(--moxi-radius); background: var(--moxi-text); color: var(--moxi-bg);
-  font-family: var(--moxi-font-sans); font-size: 13px; line-height: 18px;
+  border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius); background: var(--moxi-text);
+  color: var(--moxi-bg); font-family: var(--moxi-font-sans); font-size: 13px; line-height: 18px;
 }
 .said { min-width: 0; overflow-wrap: anywhere; }
 code { font-family: var(--moxi-font-mono); font-size: 12px; }

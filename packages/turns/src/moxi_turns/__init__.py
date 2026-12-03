@@ -50,6 +50,11 @@ out of the harness. This package is turns' whole public API, the announcement's
     v = turns.wait_ref(ref, *, session_id, until="ended", timeout_s=None)
     turns.ack(ref, *, session_id)    # the same for a caller holding no Delivery, on the
                                      # live endpoint or turns' state folder
+    r = turns.kept_report(invocation, *, session_id)   # {end, reason, text, child,
+                              # settled_at} | None: the end a child reporting to its
+                              # caller kept for invocation, text the report when it
+                              # passed; None while none is kept; ack(invocation, ...)
+                              # removes it
 
     r = s.command("clear" | "exit" | "compact", *, if_turn_number=None, timeout_s=None,
                   stop_shells=False)              # Ran(new_session_id, shells) | Refused | Failed
@@ -113,6 +118,8 @@ out of the harness. This package is turns' whole public API, the announcement's
     col.allowed_tools(entries)   # the tool names the list admits a call of there
     col.stamp(entries, start_dir)   # the TOOLS_ENV value; col.read_only is read-only's
                               # list
+    turns.run_limit_stamp(seconds, calls)  # the RUN_LIMIT_ENV value; zero means no
+                              # limit of that kind
     turns.report_flight_s(env=None)   # the flight bound (report.flight_s), in seconds
     turns.CODEX_HOOK_LIMIT_S  # the most Codex lets a turns hook run, in seconds
     s.invocation(invocation)  # {state, end} of a child firing this session holds
@@ -142,7 +149,8 @@ from __future__ import annotations
 #: Each public name and the submodule that holds it.
 _WHERE = {
     "codex": "codex",
-    **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "Session",
+    **dict.fromkeys(("find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report",
+                     "Session",
                      "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError"),
                     "client"),
     **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
@@ -165,6 +173,7 @@ _WHERE = {
                      "ShellWord", "ShellRedirect", "ShellScript", "ShellMark"),
                     "guards.shell"),
     **dict.fromkeys(("tool_map", "Column", "TOOLS_ENV"), "tool_list"),
+    **dict.fromkeys(("RUN_LIMIT_ENV", "run_limit_stamp"), "run_limit"),
     **dict.fromkeys(("REPORT_ENV", "Duty"), "report"),
     "COMMANDS_ENV": "config",
     "report_flight_s": "config",
@@ -173,7 +182,7 @@ _WHERE = {
 }
 
 __all__ = [
-    "find", "sessions", "wait_ready", "wait_ref", "ack", "codex", "codex_host_available", "opencode",
+    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex", "codex_host_available", "opencode",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
     "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
@@ -185,7 +194,8 @@ __all__ = [
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",
     "read_shell", "shell_scripts", "command_word_index", "ShellText", "ShellCommand",
     "ShellWord", "ShellRedirect", "ShellScript", "ShellMark", "tool_map", "Column",
-    "TOOLS_ENV", "report_flight_s", "CODEX_HOOK_LIMIT_S",
+    "TOOLS_ENV", "RUN_LIMIT_ENV", "run_limit_stamp", "report_flight_s",
+    "CODEX_HOOK_LIMIT_S",
 ]
 
 

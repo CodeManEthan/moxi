@@ -89,6 +89,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from moxi import times
+
 from . import (brake, builds, checking, decisions, ending, findings, finish_gates, flows,
                folders, model_tiers, open_builds, places, questions, report_block, stages,
                stepping, tracing, versions, waits, write)
@@ -182,17 +184,17 @@ def _still_made(state: states.State, one: states.Pending, n: int
     stays = f"a pass that read version {n} does not take out what the design says now"
     if one.what == states.QUESTION:
         if one.id in said[states.QUESTION]:
-            return None, one, f"{since} asks {one.id} again, and {stays}"
+            return None, one, f"{since} asks {one.id} again, and {stays}"  # noqa: MX7 -- since is a version
     elif one.what == states.STAGE:
         if one.id in said[states.STAGE]:
-            return None, one, f"{since} plans {one.id} again, and {stays}"
+            return None, one, f"{since} plans {one.id} again, and {stays}"  # noqa: MX7 -- since is a version
     elif one.what == states.AFTER:
         waits = (said[states.STAGE].get(one.id) or {}).get("after") or ()
         back = tuple(stage for stage in one.gone if stage in waits)
         if back:
             rest = tuple(stage for stage in one.gone if stage not in waits)
             return (replace(one, gone=rest) if rest else None, replace(one, gone=back),
-                    f"{since} has {one.id} wait for {', '.join(back)} again, and "
+                    f"{since} has {one.id} wait for {', '.join(back)} again, and "  # noqa: MX7 -- since is a version
                     f"{stays}")
     else:
         asked = said[states.QUESTION].get(one.id)
@@ -201,7 +203,7 @@ def _still_made(state: states.State, one: states.Pending, n: int
                      if entry.get("id") == one.id), None)
         if asked is not None and then is not None and not questions.holds_every(
                 _hold(then), _hold(asked)):
-            return None, one, (f"{since} has {one.id} hold up more than version {n} "
+            return None, one, (f"{since} has {one.id} hold up more than version {n} "  # noqa: MX7 -- since is a version
                                f"did, and {stays}")
     return one, None, ""
 
@@ -238,7 +240,7 @@ def _again(state: states.State, block: report_block.ReportBlock,
     again = next((one for one in state.verdicts if one.sha256 == block.sha256), None)
     if again is None:
         return []
-    return [Unmet(f"a report with these bytes was recorded already, at {again.at} by "
+    return [Unmet(f"a report with these bytes was recorded already, at {times.moment(again.at)} by "
                   f"{again.actor} as {again.report}: its verdict is in the record and "
                   "is not recorded twice", shown)]
 
