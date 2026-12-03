@@ -175,7 +175,8 @@ def operator_items() -> dict:
     left out. Both keep `{"project", "round", "id", "text", "at"}`: `round` is the
     round, `<project>/<slug>`, or None for a question on the project's own list. Each
     open question also carries its kind, blocks, option keys and lines, current prepared
-    lean, asker, origin, asked time, records that put it to the operator, `since`
+    lean, asker, origin, references (`see`, empty when none), asked time, records that
+    put it to the operator, `since`
     rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
     the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
     `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
@@ -224,6 +225,7 @@ def _open_item(entry: dict) -> dict:
         "lean": lean,
         "asked_by": entry.get("by"),
         "from": entry.get("from"),
+        "see": list(entry.get("see") or ()),
         "asked_at": entry.get("at"),
         "put": list(entry.get("put") or ()),
         "since": entry.get("since"),

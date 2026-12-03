@@ -19,7 +19,9 @@ left alone, so either side may add one.
 * `on`: where the questions go (`--on`), or None;
 * `folder`: the sender's own working folder, an absolute path, or None: the process's
   on the command line and `api.send`, the folder the sender's session registered from on
-  comms' tools.
+  comms' tools;
+* `see`: present only on a send with `--see`: references for every new question it
+  asks, each a pointer, in order.
 
 It answers:
 
@@ -30,6 +32,9 @@ It answers:
 * `block`: text comms adds after the sender's own, "" for none.
 * `notes`: lines the send's output carries.
 * `plan`: anything; handed back to `record` as it is.
+* `see`: true once it has read the request's `see`. A send with `--see` whose answer,
+  with `uses_rounds`, doesn't say so is refused with nothing posted, so a provider that
+  doesn't know the key never drops the references unseen.
 
 **`record(plan, message_id)`**, after the post, on a send whose `prepare` asked
 something (`ask` or `asks`) and found a target. It answers `lines` (what the send's
@@ -185,6 +190,11 @@ def outcome(answer) -> tuple[list, str | None, list]:
     failed = answer.get("failed")
     return (_texts(answer.get("lines")), None if failed is None else str(failed),
             _texts(answer.get("commands")))
+
+
+def reads_see(answer) -> bool:
+    """Whether a `prepare` answer says it read the request's `see`."""
+    return isinstance(answer, dict) and answer.get("see") is True
 
 
 def prepared(answer) -> tuple[str | None, bool, str, list, object]:
