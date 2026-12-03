@@ -132,18 +132,23 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A refused shell call also names the plain-pipeline rule and every admitted
-  shell form, or says that there are none. It fails closed: a broken judge refuses, and
-  a stamped session whose guard table lacks it refuses every call. Codex's column is
-  written but not yet live, so a tool list on Codex is refused at launch.
+  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
+  or one double-quoted argument with its shell-active characters backslash-escaped; the
+  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
+  command entries at launch. A refused shell call also names the plain-pipeline rule and
+  every admitted shell form, or says that there are none. It fails closed: a broken
+  judge refuses, and a stamped session whose guard table lacks it refuses every call.
+  Codex's column is written but not yet live, so a tool list on Codex is refused at
+  launch.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
-  `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; calls count as
-  they are admitted. At either bound every later call is refused with `run limit reached
-  (<calls> calls, <seconds> s): finish now`. A new turn starts both again. A reporting
-  child's listed `moxi turns report` shell command remains available after the bound.
-  The guard fails closed when its stamp or turn start cannot be read.
+  `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts
+  only after every guard admits it. At either bound every later call is refused with
+  `run limit reached (<calls> calls, <seconds> s): finish now`. A new turn starts both
+  again. A reporting child's listed `moxi turns report` shell command remains available
+  after the bound. The guard fails closed when its stamp or turn start cannot be read.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
