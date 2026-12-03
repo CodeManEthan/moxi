@@ -45,7 +45,8 @@ is no failure.
 budget is told once per window. Three failed builds of one generation in a row latch it:
 its jobs start fresh, told once, until the commit, inputs or rows change.
 
-`gate` reads the paired measurement of fresh checks against forked ones.
+`gate` reads the paired measurement of fresh checks against forked ones, by weighted cost
+and cache writes.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from moxi import modules
@@ -78,8 +80,11 @@ BUDGET_WINDOW_S = 86400
 HOLD = "base-building"
 #: The usage and turns interfaces a fork needs for its context warning.
 USAGE_INTERFACE, TURNS_INTERFACE = 8, 2
-#: The gate's pass marks: forked writes and reads per check, as a share of fresh ones.
-GATE_WRITE_SHARE, GATE_READ_SHARE = 0.80, 0.95
+#: The gate's pass mark: the fork side's weighted cost and its cache writes per check,
+#: each as a share of fresh ones.
+GATE_SHARE = 0.80
+#: The weights of a run's weighted cost, as usage points weigh tokens.
+GATE_WEIGHTS = MappingProxyType({"cache_read": 0.10, "cache_write": 1.25, "output": 5.00})
 
 
 # -- identity -------------------------------------------------------------------------------
@@ -581,9 +586,10 @@ def held_for(conn, job: queue_store.Job) -> list[queue_store.Job]:
 
 @dataclass(frozen=True)
 class GateRun:
-    """One run of the paired gate, as usage's `requests` report reads it: its check
-    (`A` to `F`, none for a base build), its side (`fresh`, `fork` or `base`), its session
-    and its sums. A fork-side run that started fresh names why (`fresh_because`)."""
+    """One run of the paired gate, as usage's `requests` report reads it: its check id
+    (none for a base build), its side (`fresh`, `fork` or `base`), its session and its
+    sums. A fork-side run that started fresh names why (`fresh_because`); a fresh control
+    says whether it was queued with `--no-reuse` (`no_reuse`)."""
 
     check: str | None
     side: str
@@ -595,68 +601,104 @@ class GateRun:
     ended_at: str
     fresh_because: tuple[str, ...] = ()
     base_cause: str | None = None
+    output: int = 0
+    no_reuse: bool = False
+
+
+def weighted_cost(run: GateRun) -> float:
+    """A run's cost in usage points' weights: a cache read 0.10, a cache write 1.25 and
+    an output token 5.00."""
+    return (GATE_WEIGHTS["cache_read"] * run.cache_read
+            + GATE_WEIGHTS["cache_write"] * run.cache_write
+            + GATE_WEIGHTS["output"] * run.output)
 
 
 def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[str, Any]:
-    """The paired gate's record: per-check fresh and forked reads and writes (every base
-    build and every fork-side fresh fallback charged to the forked side), the pair
-    deltas, counts of builds by cause, forks and fresh fallbacks, and the verdict:
-    `pass`, `fail`, or `inconclusive` when the commit, ref, brief or inputs changed
-    during the window (more than one of `generations`), a check lacks its pair, or the
-    phases (controls A to C, then the fork side and its bases, then controls D to F)
-    overlap. An inconclusive gate is reported and never retried."""
-    fresh = {r.check: r for r in runs if r.side == "fresh"}
-    forked = {r.check: r for r in runs if r.side == "fork"}
+    """The paired gate's record over any non-empty number of checks, each run once fresh
+    (a control queued with `--no-reuse`) and once on the fork side: per check, the fresh
+    and fork-side weighted cost, writes and reads, every base build and every fork-side
+    fresh fallback charged to the fork side; the pair deltas; counts of builds by cause,
+    forks and fresh fallbacks; and the verdict. `pass` needs both the fork side's weighted
+    cost and its writes per check at most `GATE_SHARE` of fresh; the read share is kept
+    for diagnosis and is no mark. `inconclusive` when the commit, ref, brief or inputs
+    changed during the window (more than one of `generations`), there is no check, a
+    check is missing its pair or has two, a control was not queued with `--no-reuse`,
+    or a control overlaps the fork-side phase (every fork-side run and base build), which
+    controls may come before and after in any count. An inconclusive gate is reported and
+    never retried."""
+    fresh: dict[str, list[GateRun]] = {}
+    forked: dict[str, list[GateRun]] = {}
+    for r in runs:
+        if r.side in ("fresh", "fork"):
+            (fresh if r.side == "fresh" else forked).setdefault(str(r.check), []).append(r)
     bases = [r for r in runs if r.side == "base"]
     checks = sorted(set(fresh) | set(forked))
-    out: dict[str, Any] = {"runs": [r.__dict__ for r in runs]}
+    out: dict[str, Any] = {"runs": [r.__dict__ for r in runs], "checks": len(checks)}
     problems = []
     if len(set(generations)) > 1:
         problems.append("the commit, ref, brief or inputs changed during the window")
-    if checks != list("ABCDEF") or set(fresh) != set(forked):
-        problems.append("the gate needs checks A to F, each once fresh and once forked")
-    if not problems:
-        early = [fresh[c] for c in "ABC"]
-        middle = [forked[c] for c in "ABCDEF"] + bases
-        late = [fresh[c] for c in "DEF"]
-        if max(r.ended_at for r in early) > min(r.started_at for r in middle) \
-                or max(r.ended_at for r in middle) > min(r.started_at for r in late):
+    if not checks:
+        problems.append("the gate has no check")
+    unpaired = [c for c in checks if len(fresh.get(c, ())) != 1 or len(forked.get(c, ())) != 1]
+    if unpaired:
+        problems.append("each check needs one fresh run and one fork-side run: "
+                        + ", ".join(unpaired) + " " + ("does" if len(unpaired) == 1 else "do")
+                        + " not")
+    reused = sorted(str(r.check) for r in runs if r.side == "fresh" and not r.no_reuse)
+    if reused:
+        problems.append("a fresh control was not queued with --no-reuse: " + ", ".join(reused))
+    middle = [r for r in runs if r.side in ("fork", "base")]
+    controls = [r for r in runs if r.side == "fresh"]
+    if middle and controls:
+        begins = min(r.started_at for r in middle)
+        ends = max(r.ended_at for r in middle)
+        if any(r.ended_at > begins and r.started_at < ends for r in controls):
             problems.append("the phases overlap")
     causes: dict[str, int] = {}
     for base in bases:
         causes[base.base_cause or "unknown"] = causes.get(base.base_cause or "unknown", 0) + 1
+    fork_side = [r for rs in forked.values() for r in rs]
     out.update(base_builds=len(bases), rebuilds=max(0, len(bases) - 1),
                builds_by_cause=causes,
-               forks=sum(1 for r in forked.values() if not r.fresh_because),
+               forks=sum(1 for r in fork_side if not r.fresh_because),
                fresh_fallbacks=[{"check": r.check, "session_id": r.session_id,
                                  "fresh_because": list(r.fresh_because)}
-                                for r in forked.values() if r.fresh_because])
+                                for r in fork_side if r.fresh_because])
     if problems:
         out.update(verdict="inconclusive", why=problems)
         return out
     n = len(checks)
+    pairs = {c: (fresh[c][0], forked[c][0]) for c in checks}
     figures = {
-        "fresh_read_per_check": sum(fresh[c].cache_read for c in checks) / n,
-        "fresh_write_per_check": sum(fresh[c].cache_write for c in checks) / n,
-        "fork_read_per_check": (sum(b.cache_read for b in bases)
-                                + sum(forked[c].cache_read for c in checks)) / n,
+        "fresh_weighted_cost_per_check": sum(weighted_cost(f) for f, _ in pairs.values()) / n,
+        "fresh_write_per_check": sum(f.cache_write for f, _ in pairs.values()) / n,
+        "fresh_read_per_check": sum(f.cache_read for f, _ in pairs.values()) / n,
+        "fork_weighted_cost_per_check": (sum(weighted_cost(b) for b in bases)
+                                         + sum(weighted_cost(k) for _, k in pairs.values()))
+        / n,
         "fork_write_per_check": (sum(b.cache_write for b in bases)
-                                 + sum(forked[c].cache_write for c in checks)) / n,
+                                 + sum(k.cache_write for _, k in pairs.values())) / n,
+        "fork_read_per_check": (sum(b.cache_read for b in bases)
+                                + sum(k.cache_read for _, k in pairs.values())) / n,
     }
     out.update(figures)
-    out["pairs"] = {c: {"read_delta": forked[c].cache_read - fresh[c].cache_read,
-                        "write_delta": forked[c].cache_write - fresh[c].cache_write}
-                    for c in checks}
-    passed = (figures["fork_write_per_check"]
-              <= GATE_WRITE_SHARE * figures["fresh_write_per_check"]
-              and figures["fork_read_per_check"]
-              <= GATE_READ_SHARE * figures["fresh_read_per_check"])
+    for name in ("weighted_cost", "write", "read"):
+        whole = figures[f"fresh_{name}_per_check"]
+        out[f"{name}_share"] = (figures[f"fork_{name}_per_check"] / whole) if whole else None
+    out["pairs"] = {c: {"weighted_cost_delta": weighted_cost(k) - weighted_cost(f),
+                        "read_delta": k.cache_read - f.cache_read,
+                        "write_delta": k.cache_write - f.cache_write}
+                    for c, (f, k) in pairs.items()}
+    passed = (figures["fork_weighted_cost_per_check"]
+              <= GATE_SHARE * figures["fresh_weighted_cost_per_check"]
+              and figures["fork_write_per_check"]
+              <= GATE_SHARE * figures["fresh_write_per_check"])
     out["verdict"] = "pass" if passed else "fail"
     return out
 
 
-__all__ = ["BUDGET_WINDOW_S", "FAILURE_WAITS_S", "GATE_READ_SHARE", "GATE_WRITE_SHARE",
+__all__ = ["BUDGET_WINDOW_S", "FAILURE_WAITS_S", "GATE_SHARE", "GATE_WEIGHTS",
            "GIT_WAIT_S", "HOLD", "TURNS_INTERFACE", "USAGE_INTERFACE", "Bases", "Decision",
            "GateRun", "Table", "base_brief", "base_settings", "cache_kind", "canonical",
            "common_dir", "gate", "generation_of", "held_for", "inputs_digest",
-           "reuse_off", "reuse_unavailable", "rows_digest", "same_dir"]
+           "reuse_off", "reuse_unavailable", "rows_digest", "same_dir", "weighted_cost"]

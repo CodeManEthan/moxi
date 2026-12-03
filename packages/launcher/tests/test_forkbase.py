@@ -865,48 +865,123 @@ def test_queue_add_no_reuse_is_a_setting_shown_and_refused_on_a_command(world, c
 # -- the paired gate ---------------------------------------------------------------------------
 
 
-def gate_runs(*, fresh_write=180_000, fork_write=125_000, base_write=100_000,
-              fallback: str | None = None) -> list[forkbase.GateRun]:
-    def at(minute: int) -> str:
-        return store.stamp(T0 + timedelta(minutes=minute))
+def _at(minute: int) -> str:
+    return store.stamp(T0 + timedelta(minutes=minute))
 
-    out = [forkbase.GateRun(c, "fresh", f"f{c}", 9, 7_750_000, fresh_write, at(n), at(n + 1))
-           for n, c in enumerate("ABC")]
-    out.append(forkbase.GateRun(None, "base", "base", 5, 1_750_000, base_write, at(10),
-                                at(11), base_cause="first"))
-    out += [forkbase.GateRun(c, "fork", f"k{c}", 7, 6_075_000, fork_write, at(12), at(20),
-                             fresh_because=(fallback,) if fallback and c == "F" else ())
-            for c in "ABCDEF"]
-    out += [forkbase.GateRun(c, "fresh", f"f{c}", 9, 7_750_000, fresh_write, at(30 + n),
-                             at(31 + n)) for n, c in enumerate("DEF")]
+
+def gate_runs(pairs: int = 6, *, before: int | None = None, fresh=(1_000_000, 100_000, 10_000),
+              fork=(1_200_000, 20_000, 5_000), base=(200_000, 60_000, 2_000),
+              fallback: str | None = None) -> list[forkbase.GateRun]:
+    """`pairs` checks: `before` controls (half by default) ahead of the base build and the
+    fork side, the rest after; each side's (cache read, cache write, output)."""
+    checks = [f"c{n}" for n in range(pairs)]
+    before = pairs // 2 if before is None else before
+
+    def control(c: str, minute: int) -> forkbase.GateRun:
+        return forkbase.GateRun(c, "fresh", f"f{c}", 9, fresh[0], fresh[1], _at(minute),
+                                _at(minute + 1), output=fresh[2], no_reuse=True)
+
+    out = [control(c, n) for n, c in enumerate(checks[:before])]
+    out.append(forkbase.GateRun(None, "base", "base", 5, base[0], base[1], _at(100),
+                                _at(101), base_cause="first", output=base[2]))
+    out += [forkbase.GateRun(c, "fork", f"k{c}", 7, fork[0], fork[1], _at(102), _at(110),
+                             fresh_because=(fallback,) if fallback and c == checks[-1] else (),
+                             output=fork[2])
+            for c in checks]
+    out += [control(c, 200 + n) for n, c in enumerate(checks[before:])]
     return out
 
 
-def test_the_modeled_cohort_passes_the_gate():
-    record = forkbase.gate(gate_runs())
-    assert record["verdict"] == "pass" and record["base_builds"] == 1
-    assert record["fork_write_per_check"] == pytest.approx((100_000 + 6 * 125_000) / 6)
-    assert record["forks"] == 6 and record["fresh_fallbacks"] == []
+def cost(read: int, write: int, output: int) -> float:
+    return 0.10 * read + 1.25 * write + 5.00 * output
+
+
+@pytest.mark.parametrize("pairs", [1, 2, 6, 7, 13])
+def test_the_gate_takes_any_number_of_pairs(pairs):
+    record = forkbase.gate(gate_runs(pairs))
+    assert record["checks"] == pairs and record["base_builds"] == 1
+    base, fork, fresh = cost(200_000, 60_000, 2_000), cost(1_200_000, 20_000, 5_000), \
+        cost(1_000_000, 100_000, 10_000)
+    assert record["fork_write_per_check"] == pytest.approx((60_000 + pairs * 20_000) / pairs)
+    assert record["fork_weighted_cost_per_check"] == pytest.approx((base + pairs * fork) / pairs)
+    assert record["fresh_weighted_cost_per_check"] == pytest.approx(fresh)
+    assert record["forks"] == pairs and record["fresh_fallbacks"] == []
+    write = (60_000 + pairs * 20_000) / pairs / 100_000
+    priced = (base + pairs * fork) / pairs / fresh
+    assert record["verdict"] == ("pass" if write <= 0.80 and priced <= 0.80 else "fail")
+    # One pair carries the whole base and fails; from two pairs on the saving shows.
+    assert record["verdict"] == ("fail" if pairs <= 2 else "pass")
+
+
+def test_the_controls_may_all_come_before_or_all_after_the_fork_side():
+    assert forkbase.gate(gate_runs(4, before=0))["verdict"] == "pass"
+    assert forkbase.gate(gate_runs(4, before=4))["verdict"] == "pass"
+
+
+def test_reads_are_no_mark():
+    # Forks read more than fresh checks, yet cost and writes pass.
+    record = forkbase.gate(gate_runs(6, fork=(1_500_000, 20_000, 5_000)))
+    assert record["read_share"] > 1.0 and record["verdict"] == "pass"
+
+
+def _two_marks(write_share: float, cost_share: float) -> list[forkbase.GateRun]:
+    """One pair and no base whose fork side is exactly these shares of the fresh side:
+    fresh writes 100,000 (cost 125,000) and the rest of the cost in output."""
+    fresh_cost = 1_000_000.0
+    write = 100_000 * write_share
+    output = (fresh_cost * cost_share - 1.25 * write) / 5.00
+    runs = [forkbase.GateRun("x", "fresh", "fx", 1, 0, 100_000, _at(0), _at(1),
+                             output=int((fresh_cost - 125_000) / 5.00), no_reuse=True),
+            forkbase.GateRun("x", "fork", "kx", 1, 0, int(write), _at(2), _at(3),
+                             output=int(output))]
+    return runs
+
+
+@pytest.mark.parametrize(("write_share", "cost_share", "verdict"), [
+    (0.80, 0.80, "pass"),
+    (0.80001, 0.50, "fail"),
+    (0.50, 0.80001, "fail"),
+    (0.79, 0.79, "pass"),
+])
+def test_both_marks_apply_at_eighty_percent(write_share, cost_share, verdict):
+    record = forkbase.gate(_two_marks(write_share, cost_share))
+    assert record["verdict"] == verdict, record
 
 
 def test_a_rebuild_and_a_fresh_fallback_are_charged_to_the_fork_side():
-    runs = gate_runs(fork_write=125_000, fallback="model")
-    runs.append(forkbase.GateRun(None, "base", "base2", 5, 1_750_000, 100_000,
-                                 runs[3].started_at, runs[3].ended_at,
-                                 base_cause="expiry"))
+    runs = gate_runs(6, fallback="model")
+    runs.append(forkbase.GateRun(None, "base", "base2", 5, 200_000, 60_000,
+                                 _at(103), _at(104), base_cause="expiry", output=2_000))
     record = forkbase.gate(runs)
-    assert record["verdict"] == "fail" and record["rebuilds"] == 1
-    assert record["builds_by_cause"] == {"first": 1, "expiry": 1}
-    assert record["fresh_fallbacks"] == [{"check": "F", "session_id": "kF",
+    assert record["rebuilds"] == 1 and record["builds_by_cause"] == {"first": 1, "expiry": 1}
+    assert record["fork_write_per_check"] == pytest.approx((2 * 60_000 + 6 * 20_000) / 6)
+    assert record["fork_weighted_cost_per_check"] == pytest.approx(
+        (2 * cost(200_000, 60_000, 2_000) + 6 * cost(1_200_000, 20_000, 5_000)) / 6)
+    assert record["forks"] == 5
+    assert record["fresh_fallbacks"] == [{"check": "c5", "session_id": "kc5",
                                           "fresh_because": ["model"]}]
 
 
-def test_changed_inputs_or_overlapping_phases_are_inconclusive():
-    assert forkbase.gate(gate_runs(), generations=["g1", "g2"])["verdict"] == \
-        "inconclusive"
-    runs = gate_runs()
-    late = runs[-1]
-    runs[-1] = forkbase.GateRun(late.check, late.side, late.session_id, 1, 1, 1,
-                                runs[4].started_at, late.ended_at)
-    record = forkbase.gate(runs)
-    assert record["verdict"] == "inconclusive" and record["why"] == ["the phases overlap"]
+@pytest.mark.parametrize("broken", ["generation", "none", "missing", "duplicate",
+                                    "overlap", "reuse-on"])
+def test_a_broken_window_is_inconclusive(broken):
+    runs, generations = gate_runs(4), ["g1"]
+    if broken == "generation":
+        generations = ["g1", "g2"]
+    elif broken == "none":
+        runs = [r for r in runs if r.side == "base"]
+    elif broken == "missing":
+        runs = [r for r in runs if not (r.side == "fresh" and r.check == "c3")]
+    elif broken == "duplicate":
+        runs.append(runs[0])
+    elif broken == "overlap":
+        late = runs[-1]
+        runs[-1] = forkbase.GateRun(late.check, "fresh", late.session_id, 1, 1, 1,
+                                    _at(105), _at(106), no_reuse=True)
+    else:
+        first = runs[0]
+        runs[0] = forkbase.GateRun(first.check, "fresh", first.session_id, 9, 1, 1,
+                                   first.started_at, first.ended_at)
+    record = forkbase.gate(runs, generations=generations)
+    assert record["verdict"] == "inconclusive", record
+    assert len(record["why"]) == 1
