@@ -468,6 +468,32 @@ def test_wait_ready_returns_once_the_ready_is_raised(make_endpoint):
     assert turns.wait_ready(pid=os.getpid(), timeout_s=1).session_id == "s-1"
 
 
+def test_wait_ready_returns_the_id_published_while_facts_are_read(make_endpoint,
+                                                                  monkeypatch):
+    ep, fake = make_endpoint(session_id=None)
+    reading = threading.Event()
+    published = threading.Event()
+    real_live = fake.live
+
+    def held_live():
+        reading.set()
+        assert published.wait(2)
+        return real_live()
+
+    monkeypatch.setattr(fake, "live", held_live)
+
+    def publish():
+        assert reading.wait(2)
+        ep.ready("startup", "s-1")
+        published.set()
+
+    thread = threading.Thread(target=publish)
+    thread.start()
+    session = turns.wait_ready(harness_pid=os.getpid(), timeout_s=2)
+    thread.join()
+    assert session.session_id == "s-1"
+
+
 # -- versions ---------------------------------------------------------------------------
 
 def test_a_live_version_1_endpoint_raises_version_error_and_a_dead_one_is_skipped(
