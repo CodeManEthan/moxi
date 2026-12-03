@@ -8540,7 +8540,7 @@ launcher	packages/launcher/tests/test_browser_home_preview.py	file.parent.mkdir(
 connector	packages/connector/tests/test_times.py	"made": AT_S, "used": None, "state": "live", "stale": False}])	keep	used	used
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed_show.py	parser.add_argument("--machine", metavar="NAME", help="report this machine only")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/timed_show.py	parser.add_argument("--package", metavar="NAME",	keep	NAME	NAME
-launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its failure, "	keep	NAME	NAME
+launcher	packages/launcher/src/moxi_launcher/cli.py	add.add_argument("--notify", metavar="NAME", help="the comms name told of its end and "	keep	NAME	NAME
 launcher	packages/launcher/src/moxi_launcher/queue.py	ONE_PER = ("repo", "folder")	keep	folder	folder
 launcher	packages/launcher/src/moxi_launcher/queue.py	"walked": r.walked, "changed": r.changed}	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/queue.py	if r.changed and r.position is not None else	keep	changed	changed

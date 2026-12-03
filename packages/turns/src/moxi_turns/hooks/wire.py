@@ -87,7 +87,8 @@ def _report(on_error, exc: BaseException, where: str) -> None:
         pass
 
 
-def read_event(stream: TextIO | None = None, *, on_error=None) -> dict:
+def read_event(stream: TextIO | None = None,  # noqa: F821 -- typing is never imported (law 3)
+               *, on_error=None) -> dict:
     """The harness JSON on stdin as a dict. Every failure is `{}` and never an exception.
 
     Four failures are absorbed and all four are reported: an unreadable stream, an
