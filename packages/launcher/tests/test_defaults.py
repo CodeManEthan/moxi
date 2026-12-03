@@ -368,7 +368,8 @@ LIMIT_AT_LEFT_OUT = ("limit_at is left out: the launcher no longer compacts at a
                      "mark; remove limit_at (the relaunch line comes at warn_at).")
 COMPACT_LEFT_OUT = ("recycle_at_limit compact is left out: compact at the context limit is "
                     "gone; set recycle_at_limit off or relaunch, and recycle_on_expiry = "
-                    "compact to compact before the cache expires.")
+                    "clear to clear the session once its cache expires (compact there needs "
+                    "compaction.enabled).")
 
 
 def test_a_retired_row_is_listed_to_clear_and_never_set(conditions):

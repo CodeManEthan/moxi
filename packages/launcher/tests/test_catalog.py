@@ -328,7 +328,7 @@ def test_a_string_rows_values_are_suggestions():
 
 
 def test_a_path_expands_home_and_must_be_absolute(tmp_path, monkeypatch):
-    monkeypatch.setenv("HO" + "ME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     row = catalog.launcher()["brief_file"]
     assert row.check("~/brief.md") == str(tmp_path / "brief.md")
     assert row.check("") is None
@@ -799,7 +799,8 @@ def test_recycle_at_limit_offers_off_and_relaunch_and_retires_compact():
         catalog.parse(["--recycle-at-limit", "compact"], "claude", available=everything)
     assert caught.value.code == "retired"
     assert caught.value.hint == row.retired_values["compact"]
-    assert "recycle_on_expiry = compact" in caught.value.hint
+    assert "recycle_on_expiry = clear" in caught.value.hint
+    assert "needs compaction.enabled" in caught.value.hint
     with pytest.raises(catalog.Retired):
         row.check("compact")
     assert row.check("relaunch") == "relaunch"
