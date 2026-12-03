@@ -28,7 +28,8 @@ from test_opencode_host import World
 
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
                            reason="the host's process tests read /proc and use a pty")
-HOST = Path(sys.executable).parent / "moxi-turns-opencode-host"
+HOST = Path(sys.executable).parent / (
+    "moxi-turns-opencode-host.exe" if os.name == "nt" else "moxi-turns-opencode-host")
 #: How long a host gets to come up, or to end once asked.
 WAIT = 30.0
 
@@ -60,7 +61,7 @@ def test_the_flags_give_launchs_keywords(tmp_path):
 
 @pytest.mark.parametrize("flags,window,asks", [
     ((), True, None),
-    (("--auto-approve",), True, "once"),
+    (("--auto-approve",), True, None),
     (("--no-window",), False, "reject"),
     (("--no-window", "--auto-approve"), False, "once"),
 ])
@@ -69,6 +70,14 @@ def test_a_host_with_no_window_answers_asks_and_one_with_a_window_leaves_them(
     got = _args(tmp_path, *flags)
     assert (got["window"], got["asks"]) == (window, asks)
     assert got["asks"] in (None, *opencode.ASK_ANSWERS)
+
+
+def test_a_windowed_auto_approve_host_leaves_questions_to_the_person(tmp_path):
+    got = _args(tmp_path, "--auto-approve")
+    harness = opencode.OpenCodeHarness(tmp_path, binary="/x/opencode", asks=got["asks"])
+    question = {"id": "que_1", "sessionID": "ses_1"}
+    assert got["window"] is True
+    assert harness._ask_of(opencode.QUESTION_ASKED, question, "ses_1") is None
 
 
 @pytest.mark.parametrize("flags,words", [
@@ -128,7 +137,9 @@ def test_the_host_is_available_with_a_binary_and_unix_sockets(monkeypatch, binar
     import moxi_turns
 
     monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: binary)
-    if not unix:
+    if unix:
+        monkeypatch.setattr(socket, "AF_UNIX", object(), raising=False)
+    else:
         # A Windows Python without Unix sockets.
         monkeypatch.delattr(socket, "AF_UNIX", raising=False)
     assert moxi_turns.opencode_host_available is opencode_host.opencode_host_available

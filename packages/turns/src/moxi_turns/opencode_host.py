@@ -26,8 +26,7 @@ and opens again on the server the host starts in its place.
 it. A host with no window answers every ask of its session and its child sessions at
 once: `reject`, as `opencode run` does, or `once` with `--auto-approve`, as
 `opencode run --auto` does, and rejects their questions, so a headless run never waits
-on one. With a window, `--auto-approve` answers `once` too, as the TUI's auto mode
-does. Each answer goes in the log.
+on one. Each answer goes in the log.
 
 The host ends on a lifeline only when it was given one, which it learns from
 `moxi.proc.lifeline_kind()`, as the Codex host does (`codex_host`). It also ends when
@@ -93,7 +92,7 @@ def _parser():
     parser.add_argument("--instructions-file", metavar="F",
                         help="the session's instructions")
     parser.add_argument("--auto-approve", action="store_true",
-                        help="answer every permission ask once, never reject")
+                        help="with no window, answer every permission ask once")
     session = parser.add_mutually_exclusive_group()
     session.add_argument("--resume", metavar="SESSION",
                          help="load this session instead of creating one")
@@ -136,10 +135,10 @@ def launch_args(argv) -> dict:
     for flag, value in (("--resume", args.resume), ("--fork", args.fork)):
         if value is not None and not value.strip():
             raise UsageError(f"{flag} names a session id")
-    if args.auto_approve:
-        asks = "once"
-    elif args.window:
+    if args.window:
         asks = None
+    elif args.auto_approve:
+        asks = "once"
     else:
         asks = "reject"
     return {"cwd": str(cwd), "options": options, "instructions": instructions,
