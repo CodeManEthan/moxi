@@ -394,6 +394,7 @@ def test_step_claim_records_step_claimed_with_launch_settles_and_replaces_active
         project, monkeypatch, capsys, settlers):
     import json
 
+    from moxi import times
     from moxi_rounds import rendering, workers
 
     opened(project, flow="full")
@@ -443,8 +444,12 @@ def test_step_claim_records_step_claimed_with_launch_settles_and_replaces_active
     text = capsys.readouterr().out
     assert "step claim verify-design (checker):" in text
     assert ", launch req-vd-2" in text
+    [second] = of(project, "step.claimed")[1:]
+    assert f"claimed at {times.moment(second['at'])}, launch req-vd-2" in text
+    assert second["at"] not in text
     note = (project / rendering.NOTE_FILE).read_text(encoding="utf-8")
     assert "- step claim verify-design (checker):" in note
+    assert f"claimed at {second['at']}, launch req-vd-2" in note
     assert ", launch req-vd-2" in note
 
 

@@ -792,11 +792,11 @@ def worker_lines(one: dict) -> list[str]:
     return lines
 
 
-def step_claim_line(one: Mapping) -> str:
-    """One round-step claim in words."""
+def step_claim_line(one: Mapping, *, format_times: bool = False) -> str:
+    """One round-step claim in words; its time stays UTC ISO unless format_times."""
     launch = f", launch {one['launch']}" if one.get("launch") else ""
-    return (f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at "
-            f"{one['at']}{launch}")
+    at = times.moment(one["at"]) if format_times else one["at"]
+    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"
 
 
 def drop_lines(one: dict) -> list[str]:
@@ -1226,7 +1226,7 @@ def as_text(found: Shown) -> str:
     lines += [f"stage {stage_line(one)}" for one in shown_as["stages"]]
     lines += [f"step worker {step_worker_line(one)}"
               for one in shown_as["step_workers"]]
-    lines += [f"step claim {step_claim_line(one)}"
+    lines += [f"step claim {step_claim_line(one, format_times=True)}"
               for one in shown_as["step_claims"]]
     if shown_as["parent"] is not None:
         lines.append(f"parent: {shown_as['parent']}")
