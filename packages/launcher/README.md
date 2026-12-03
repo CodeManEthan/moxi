@@ -1603,7 +1603,7 @@ When only entries out of rotation take it, the job is added with a warning that 
 them (with `--json`, the `warnings` list), and it waits until one is back in rotation:
 
     moxi launcher queue add --brief-file merge-main.md --work merge --harness codex
-    moxi launcher queue add: no entry takes work merge on harness codex; it is taken by c1 (claude) [no-entry-accepts]
+    moxi launcher queue: no entry takes work merge on harness codex; it is taken by c1 (claude) [no-entry-accepts]
 
 **Moving jobs to the front.** `queue first` puts the named waiting, held or continuing
 jobs ahead of the others in their group, in the order named. A continuation still comes

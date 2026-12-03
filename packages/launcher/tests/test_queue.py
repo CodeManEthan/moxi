@@ -273,6 +273,8 @@ def test_a_job_no_entry_takes_on_its_harness_is_refused_naming_who_takes_it(
     err = refused(capsys, "add", "--brief-file", str(brief), "--work", "draft",
                   code="no-entry-accepts")
     assert "no entry of the presets takes work draft, on any harness" in err
+    assert "add the work to an entry's accepts in the presets file" in err
+    assert "add a rotation entry" not in err
     assert run("add", "--json", "--command", "--work", "draft", "--", "true") == codes.OK
     assert json.loads(capsys.readouterr().out)["job"]["work"] == "draft"
     added(capsys, "--brief-file", str(brief), "--work", "merge", "--id", "m-1")
@@ -281,6 +283,15 @@ def test_a_job_no_entry_takes_on_its_harness_is_refused_naming_who_takes_it(
     rotation.save("claude", {"accepts": ["check"]})
     err = refused(capsys, "add", "--again", "m-1", code="no-entry-accepts")
     assert "no entry of the presets takes work merge, on any harness" in err
+
+
+def test_a_job_refused_when_the_presets_hold_no_entry_is_told_to_add_one(brief, capsys):
+    write_presets(PRESETS.split("[rotation.claude]")[0])
+    err = refused(capsys, "add", "--brief-file", str(brief), "--work", "draft",
+                  code="no-entry-accepts")
+    assert "no entry of the presets takes work draft, on any harness" in err
+    assert "add a rotation entry that accepts the work to the presets file" in err
+    assert "an entry's accepts" not in err
 
 
 def test_a_job_only_entries_out_of_rotation_take_is_added_with_a_warning(brief, capsys):

@@ -499,10 +499,15 @@ def _entries_ok(work: str, harnesses: Sequence[str] | None,
                 f"by {entry_words(others)}",
                 "give --harness with one of those entries' harnesses, or add the work to "
                 "an entry's accepts in the presets file", row="work")
+        if not any(item.harness in catalog.HARNESSES
+                   for item in rotation.entries(found)):
+            hint = "add a rotation entry that accepts the work to the presets file"
+        else:
+            hint = ("give a --work an entry accepts, or add the work to an entry's "
+                    "accepts in the presets file")
         raise QueueRefused(
             "no-entry-accepts", f"no entry of the presets takes work {work}, on any "
-            "harness", "give a --work an entry accepts, or add the work to an entry's "
-            "accepts in the presets file", row="work")
+            "harness", hint, row="work")
     if any(item.in_rotation for item in mine):
         return []
     said = (f"only entries out of rotation take work {work} on "
