@@ -1259,7 +1259,8 @@ def question_entry(holder: str, question: states.Question, state: states.State, 
                    on_closed: Callable[[str], bool] | None = None) -> dict:
     """A question of `state`, the log `holder` names, as an entry of what waits on the
     operator has it, in whatever state it reads now: open, parked, ruled, withdrawn or
-    moved. `prepared` is the newest answer prepared for it, None when there is none."""
+    moved. `prepared` is the newest answer prepared for it, None when there is none, and
+    `see` its references."""
     blocks = question.blocks
     return {"holder": holder, "id": question.id, "text": question.text,
             "from": question.origin,
@@ -1268,7 +1269,7 @@ def question_entry(holder: str, question: states.Question, state: states.State, 
             "state": questions.current(question, state, on_closed=on_closed),
             "by": question.by, "at": question.at, "until": question.until,
             "options": [{"key": key, "text": text} for key, text in question.options],
-            "prepared": questions.prepared_data(question)}
+            "prepared": questions.prepared_data(question), "see": list(question.see)}
 
 
 def ruling_of(question: states.Question, state: states.State) -> dict | None:

@@ -17,6 +17,12 @@
 - A launch or sign-in read asked from another machine also looks for the harness in the
   folders its installers use (`[catalog.search]`), after `PATH`.
 
+- The `__all__` of `api`, `cli`, `children`, `presets` and `selfrecycle`, the own-package
+  imports of `children` and `presets`, and the keyword-only parameters of
+  `selfrecycle.missing` and `_cannot` with the arguments of the two `_cannot` calls are
+  kept one per line in sorted order,
+  between `keep-sorted` marks; `tests/test_keep_sorted.py` checks them. Nothing they do
+  changes.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
   its next turn, carrying the firing's invocation when the child reports to its parent,
@@ -169,9 +175,9 @@
   `presets` lists them with where each came from, `presets show child.NAME` shows one
   resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
 - Every queue job end, including removal, is now told once to that job's notify name,
-  independently of the other jobs in its chain. The chain waits for every member,
-  including an older running job when an id is reused, then announces once with every
-  member's result.
+  independently of the other jobs in its chain. That notice is the job's only end
+  notice: a chain sends no summary of its members' results, and
+  `queue_store.last_chain_done` is removed.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`
