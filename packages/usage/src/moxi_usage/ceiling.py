@@ -421,7 +421,10 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         return point
 
     for record in batch.records:
-        if record.kind == "marker" and record.marker == "session_meta":
+        if (record.kind == "marker" and record.marker == "session_meta"
+                and _first_line(record)):
+            # Only line 1 is this thread's own; a later session_meta is carried from
+            # a parent and holds the parent's start.
             start = getattr(record, "extra", {}).get("subagent_history_start_ordinal")
             if _count(start) and start >= 0:
                 agent.history_start = start
@@ -547,6 +550,12 @@ def _text(value) -> str | None:
 
 def _count(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _first_line(record) -> bool:
+    """Whether `record` was read from its file's line 1."""
+    line = getattr(getattr(record, "at", None), "get", lambda _key: None)("line")
+    return _count(line) and line == 1
 
 
 def _measure(agent: _Agent, call, harness: str, session_id: str,

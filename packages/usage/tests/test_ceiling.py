@@ -309,6 +309,41 @@ def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(tmp_path
     assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
 
 
+def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(tmp_path):
+    """A child of a child carries its parent's line-1 `session_meta`, with the parent's
+    own, smaller history start. Only line 1's start counts, so the brief in the parent's
+    own range stays carried history and matches no scope."""
+    write_config(scope_config(default=True))
+    grandparent = "0190c000-0000-7000-8000-0000000004c2"
+    parent = "0190c000-0000-7000-8000-0000000004c3"
+    meta = spawn_meta(parent, depth=2)
+    meta["subagent_history_start_ordinal"] = 10
+    r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD, meta_fields=meta)
+    carried = spawn_meta(grandparent)
+    carried["subagent_history_start_ordinal"] = 2
+    assert r.line("session_meta", {"session_id": parent, "id": parent, **carried}) == 2
+    r.request(token_usage(input_tokens=5_000, cached=0), response_id="grandparent")
+    assert r.user("Brief for round example, stage N4, role build; "
+                  f"round folder {tmp_path}") == 5
+    r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
+    r.assistant("parent history")
+    r.assistant("parent history ends")
+    r.assistant("spawning")
+    assert r.event("agent_message", encrypted_content="gAAAA") == 11
+    r.request(token_usage(input_tokens=30_000, cached=0), response_id="child-1")
+    r.request(token_usage(input_tokens=700_000, cached=0), response_id="child-2")
+    r.write()
+    call = SimpleNamespace(harness="codex", session_id=parent, agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(r.path), env={})
+    assert isinstance(ceiling.judge(call), turns.Deny)
+    agent = ceiling._agent("codex", parent, THREAD)
+    assert agent.history_start == 10
+    assert agent.prompt is None
+    assert agent.scope is None and agent.scope_checked
+    assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
+
+
 @pytest.mark.parametrize("row,said", [
     ('name = "build"\nmatch = "["\nwarn_at = "1x"\nstop_at = "1.5x"',
      "invalid match"),
