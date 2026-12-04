@@ -138,7 +138,7 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
-        elif flag == "wall_clock_s":
+        elif flag in ("wall_clock_s", "run_limit_s", "run_limit_calls"):
             out[flag] = int(value)
         else:
             out[flag] = value
@@ -963,8 +963,6 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
         ("old-lead", "queue: j: j ended removed."),
         ("new-lead", f"queue: {new_id}: {new_id} ended done."),
     ]
-    if new_id == "j":
-        expected.append(("new-lead", f"queue: j done: 1 job(s): {new_id} done."))
     assert [(to[0], text) for _, to, text in teller.sent] == expected
     conn = store.connect()
     try:
@@ -980,7 +978,7 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
     assert "ended" in [event.kind for event in events]
     assert len(removed_notices) == 1
     assert all(event.told["state"] == "sent" for event in removed_notices)
-    assert len(notices) == (2 if new_id == "j" else 1)
+    assert len(notices) == 1
     assert all(event.told["state"] == "sent" for event in notices)
     assert queue.show(new_id).data["job"]["seq"] == job.seq
     ended_seqs = {row["seq"] for row in tick.listing().data["ended"]}
@@ -992,7 +990,7 @@ def test_a_job_readded_after_remove_gets_its_own_done_notice_once(
     ((3, 4, 5), ("failed", "failed", "failed")),
     ((3, 0, 0), ("failed", "done", "done")),
 ], ids=("all-success", "all-failure", "failure-first"))
-def test_each_chain_member_end_is_told_and_the_chain_announces_after_the_last(
+def test_each_chain_member_end_is_its_one_notice_and_the_chain_sends_no_summary(
         usage, brief, tmp_path, statuses, states):
     write_rotation(("a1", HARNESS_A, 3))
     for job_id in ("a", "b", "c"):
@@ -1004,175 +1002,60 @@ def test_each_chain_member_end_is_told_and_the_chain_announces_after_the_last(
     jobs = [find(job_id) for job_id in ("a", "b", "c")]
     assert all(job.state == "running" for job in jobs)
 
-    for position, (job, status) in enumerate(zip(jobs, statuses, strict=True)):
+    for job, status in zip(jobs, statuses, strict=True):
         before = len(teller.sent)
         end_row(job.request_id, status)
         run_tick(usage, comms=teller)
-        fresh = teller.sent[before:]
-        assert fresh[0][1] == [f"{job.job_id}-lead"]
-        if position < len(jobs) - 1:
-            assert len(fresh) == 1
-            assert not any("queue: shared done:" in text for _, _, text in fresh)
+        assert [sent[1] for sent in teller.sent[before:]] == [[f"{job.job_id}-lead"]]
 
-    summary = ("queue: shared done: 3 job(s): "
-               + "; ".join(f"{job_id} {state}"
-                            for job_id, state in zip(("a", "b", "c"), states,
-                                                     strict=True)) + ".")
-    end_sends = [(to[0], text) for _, to, text in teller.sent
-                 if "queue: shared done:" not in text]
-    assert [to for to, _ in end_sends] == ["a-lead", "b-lead", "c-lead"]
-    assert all(("ended done" in text) == (state == "done")
-               for (_, text), state in zip(end_sends, states, strict=True))
-    assert [(to[0], text) for _, to, text in teller.sent
-            if "queue: shared done:" in text] == [
-        ("a-lead", summary), ("b-lead", summary), ("c-lead", summary)]
+    assert [to for _, to, _ in teller.sent] == [["a-lead"], ["b-lead"], ["c-lead"]]
+    for (_, _, text), job_id, state in zip(teller.sent, ("a", "b", "c"), states,
+                                           strict=True):
+        assert text.startswith(f"queue: shared: {job_id} ")
+        assert ("ended done." in text) == (state == "done")
 
     conn = store.connect()
     try:
-        events = [event for job in queue_store.jobs(conn) for event in
-                  queue_store.events(conn, job.seq)]
+        notices = [event for job in queue_store.jobs(conn)
+                   for event in queue_store.events(conn, job.seq)
+                   if event.kind == "notice"]
     finally:
         conn.close()
-    chain_notices = sorted(
-        (event for event in events
-         if (event.once_key or "").startswith("chain-done:shared:")),
-        key=lambda event: event.id)
-    ends = [event for event in events if event.kind == "ended"]
-    assert len(chain_notices) == 1 and chain_notices[0].id > max(event.id for event in ends)
+    assert [event.job_id for event in notices] == ["a", "b", "c"]
+    assert [find(job_id).state for job_id in ("a", "b", "c")] == list(states)
     sent = list(teller.sent)
     run_tick(usage, comms=teller)
     assert teller.sent == sent
 
 
-@pytest.mark.parametrize("failure_last", [False, True], ids=("failure-before-last",
-                                                               "failure-last"))
-def test_readded_members_keep_independent_end_notices_until_the_chain_ends(
-        usage, brief, tmp_path, failure_last):
+def test_readded_members_of_a_chain_each_send_their_own_end_notice(
+        usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 2))
     add(brief, tmp_path, "--id", "A", "--chain", "shared", "--notify", "old-lead")
     queue.remove("A")
+    add(brief, tmp_path, "--id", "B", "--chain", "shared", "--notify", "b-lead")
 
     teller = Teller()
     run_tick(usage, comms=teller)
-    assert [(to[0], text) for _, to, text in teller.sent] == [
-        ("old-lead", "queue: shared: A ended removed."),
-    ]
-    first_cycle_sends = len(teller.sent)
-
-    add(brief, tmp_path, "--id", "B", "--chain", "shared", "--notify", "b-lead")
-    run_tick(usage, comms=teller)
     b = find("B")
-    readded = []
-    for number, status in ((1, 0), (2, 0)):
+    for number, status in ((1, 0), (2, 3)):
         queue.add(queue.Asked(again="A", job_id="A", chain="shared",
                               notify=f"a{number}-lead", caller_cwd=str(tmp_path)))
         run_tick(usage, comms=teller)
-        member = find("A")
-        readded.append(member)
-        end_row(member.request_id, status)
+        end_row(find("A").request_id, status)
         run_tick(usage, comms=teller)
-
-    queue.add(queue.Asked(again="A", job_id="A", chain="shared",
-                          notify="a3-lead", caller_cwd=str(tmp_path)))
-    run_tick(usage, comms=teller)
-    a3 = find("A")
-    readded.append(a3)
-    last = a3 if failure_last else b
-    first = b if failure_last else a3
-    end_row(first.request_id, 3 if first is a3 else 0)
-    run_tick(usage, comms=teller)
-    assert not any("queue: shared done:" in text
-                   for _, _, text in teller.sent[first_cycle_sends:])
-    end_row(last.request_id, 3 if last is a3 else 0)
+    end_row(b.request_id, 0)
     run_tick(usage, comms=teller)
 
-    cycle_sends = teller.sent[first_cycle_sends:]
-    end_sends = [(to[0], text) for _, to, text in cycle_sends
-                 if "queue: shared done:" not in text]
-    assert [to for to, _ in end_sends] == [
-        "a1-lead", "a2-lead", *( ["b-lead", "a3-lead"] if failure_last
-                                  else ["a3-lead", "b-lead"])]
-    assert sum("failed" in text for _, text in end_sends) == 1
-    summary = "queue: shared done: 4 job(s): B done; A done; A done; A failed."
-    assert [(to[0], text) for _, to, text in cycle_sends
-            if "queue: shared done:" in text] == [
-        (name, summary) for name in
-        ("b-lead", "a1-lead", "a2-lead", "a3-lead")]
-
-    conn = store.connect()
-    try:
-        events = [event for member in [queue_store.get(conn, b.seq), *readded]
-                  for event in queue_store.events(conn, member.seq)]
-        old = queue_store.jobs(conn)[0]
-        events += queue_store.events(conn, old.seq)
-    finally:
-        conn.close()
-    chain_notices = sorted(
-        (event for event in events
-         if (event.once_key or "").startswith("chain-done:shared:")),
-        key=lambda event: event.id)
-    ends = [event for event in events if event.kind in ("ended", "removed")]
-    assert len(chain_notices) == 2
-    assert chain_notices[-1].id > max(event.id for event in ends)
+    assert [(to[0], text.split(". ")[0]) for _, to, text in teller.sent] == [
+        ("old-lead", "queue: shared: A ended removed."),
+        ("a1-lead", "queue: shared: A ended done."),
+        ("a2-lead", "queue: shared: A failed (exit 3)"),
+        ("b-lead", "queue: shared: B ended done."),
+    ]
     sent = list(teller.sent)
     run_tick(usage, comms=teller)
     assert teller.sent == sent
-
-
-@pytest.mark.parametrize("chains", [("a", "A"), ("a", "a:b")],
-                         ids=("case", "colon"))
-def test_chain_boundaries_match_names_exactly_when_episodes_interleave(
-        usage, brief, tmp_path, chains):
-    write_rotation(("a1", HARNESS_A, 2))
-    failure_jobs = []
-    removal_jobs = []
-    for index, chain in enumerate(chains):
-        old_id = f"old-{index}"
-        add(brief, tmp_path, "--id", old_id, "--chain", chain,
-            "--notify", f"old-{index}-lead")
-        queue.remove(old_id)
-        failure_id = f"failure-{index}"
-        queue.add(queue.Asked(again=old_id, job_id=failure_id, chain=chain,
-                              notify=f"failure-{index}-lead", caller_cwd=str(tmp_path)))
-        failure_jobs.append(failure_id)
-
-    for index, chain in enumerate(chains):
-        removal_id = f"remove-{index}"
-        add(brief, tmp_path, "--id", removal_id, "--chain", chain,
-            "--notify", f"remove-{index}-lead")
-        queue.hold(removal_id)
-        removal_jobs.append(removal_id)
-
-    teller = Teller()
-    run_tick(usage, comms=teller)
-    failures = [find(job_id) for job_id in failure_jobs]
-    assert all(job.state == "running" for job in failures), [
-        (job.job_id, job.state, job.reason) for job in failures]
-    assert all(find(job_id).state == "held" for job_id in removal_jobs)
-    baseline = len(teller.sent)
-
-    for job in failures:
-        end_row(job.request_id, 3)
-        run_tick(usage, comms=teller)
-    other = 1
-    queue.remove(removal_jobs[other])
-    run_tick(usage, comms=teller)
-    queue.remove(removal_jobs[0])
-    run_tick(usage, comms=teller)
-
-    sends = teller.sent[baseline:]
-    for index, chain in enumerate(chains):
-        expected = (f"queue: {chain} done: 2 job(s): failure-{index} failed; "
-                    f"remove-{index} removed.")
-        chain_sends = [(to[0], text) for _, to, text in sends if f"queue: {chain} done:" in text]
-        assert chain_sends == [
-            (f"failure-{index}-lead", expected),
-            (f"remove-{index}-lead", expected),
-        ]
-        end_sends = [(to[0], text) for _, to, text in sends
-                     if text.startswith(f"queue: {chain}: failure-{index} ") or
-                     text.startswith(f"queue: {chain}: remove-{index} ")]
-        assert len(end_sends) == 2
 
 
 def test_a_run_ending_non_zero_fails_told_with_its_exit_and_run_log(
@@ -2309,6 +2192,68 @@ def test_an_entry_whose_bound_undercuts_the_jobs_run_limit_is_passed_over(usage,
     assert "row-refused a1: run_limit_s" in json.dumps(done.data)
 
 
+def write_limited(bound: int, limit: int) -> None:
+    """Entry a1 on claude at `bound` seconds, its own preset setting run_limit_s
+    `limit`: a pair `presets check` warns of."""
+    text = (f"\n[project.limited]\nharness = \"{HARNESS_A}\"\nrun_limit_s = {limit}\n"
+            f"\n[rotation.a1]\nharness = \"{HARNESS_A}\"\npreset = \"project.limited\"\n"
+            f"wall_clock_s = {bound}\n")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_a_jobs_own_bound_above_the_entrys_preset_limit_is_added_and_run_on_it(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j", "--wall-clock-s", "900")
+    launcher = Launcher()
+    done = run_tick(usage, launcher)
+    assert find("j").state == "running"
+    assert launcher.requests[0].wall_clock_s == 900
+    assert "a1: wall_clock_s 600 would end each run" in "\n".join(done.lines)
+
+
+def test_a_job_with_no_side_of_its_own_is_added_and_passed_over_on_a_warned_entry(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j")
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def test_a_jobs_own_bound_at_the_entrys_preset_limit_is_refused_at_add(brief, tmp_path):
+    write_limited(1200, 600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--wall-clock-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    assert "rotation entry a1" in str(refused.value)
+
+
+def test_a_jobs_own_run_limit_over_the_entrys_bound_is_refused_and_one_under_it_runs(
+        usage, brief, tmp_path):
+    write_bounded(600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "300", "--run-limit-calls", "40")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    typed = launcher.requests[0].typed
+    assert (typed["run_limit_s"], typed["run_limit_calls"]) == (300, 40)
+
+
+def test_a_rotation_change_after_add_passes_the_entry_over_at_the_pick(usage, brief,
+                                                                       tmp_path):
+    write_bounded(1200)
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    write_bounded(600)
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
 def test_wall_clock_cut_offs_in_a_row_end_the_job_at_the_cap(usage, brief, tmp_path,
                                                              monkeypatch):
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True,
@@ -2737,9 +2682,7 @@ def test_a_hand_end_never_overwrites_an_end_settled_meanwhile(usage, brief, tmp_
     run_tick(usage)
     settled = find("j")
     assert settled.state == "done"
-    from moxi_launcher import api
-
-    monkeypatch.setattr(api, "end_headless", lambda *a, **kw: pytest.fail("ended again"))
+    monkeypatch.setattr(queue, "end_tree", lambda *a, **kw: pytest.fail("ended again"))
     conn = store.connect()
     try:
         assert queue.end_run(conn, stale) == "its run had already ended"
@@ -2998,3 +2941,33 @@ def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, bri
     finally:
         conn.close()
     assert names == ["crew-lead", "crew-helper"]
+
+
+def test_a_slot_runs_waiter_calls_its_watch_with_the_row_while_the_run_lives(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    monkeypatch.setattr(tick, "slot_server_answers", lambda row: True)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    harness = sleeper()
+    try:
+        as_harness(job.request_id, harness, bound=600)
+        made, seen = [], []
+
+        def watch(conn, request_id):
+            made.append(request_id)
+
+            def call(row):
+                seen.append((row.request_id, row.pid))
+                harness.kill()
+                harness.wait(timeout=30)
+            return call
+
+        assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                                watch=watch) == codes.OK
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait(timeout=30)
+    assert made == [job.request_id]
+    assert seen == [(job.request_id, harness.pid)]
+    assert len(_ended(job.request_id)) == 1

@@ -1243,18 +1243,40 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 # --- index version 3: prompts -------------------------------------------------------------
 
 def to_version_3():
-    """Take the index back to version 3, before it kept skill loads."""
+    """Take the index back to version 3, before it kept carried-parent facts (version 4)
+    and skill loads (version 5)."""
     conn = store.connect()
     try:
         conn.execute("DROP VIEW claimed_loads")
         conn.execute("DROP TABLE loads")
         conn.execute("ALTER TABLE files DROP COLUMN loads_read")
+        conn.execute("ALTER TABLE files DROP COLUMN carried_read")
+        conn.execute("ALTER TABLE requests DROP COLUMN carried")
         conn.execute("UPDATE meta SET value = '3' WHERE key = 'index_version'")
         conn.execute("PRAGMA user_version = 3")
         conn.commit()
     finally:
         conn.close()
 
+
+def test_a_version_3_index_rereads_claude_files_for_carried_parent_facts(
+        readings, roots, monkeypatch):
+    t = transcript(roots["claude"], SESSION_A)
+    t.user("copied")
+    t.request(usage_block=usage(input_tokens=40_000, cache_read=30_000)).text(
+        "parent", forkedFrom={"sessionId": "parent", "messageUuid": "message"})
+    t.write()
+    run(readings)
+    to_version_3()
+    cursors = []
+    real = sessions.records_since
+    monkeypatch.setattr(sessions, "records_since", lambda source, cursor, **kw: (
+        cursors.append(cursor), real(source, cursor, **kw))[1])
+    result = run(readings)
+    assert result.migrated == (3, store.INDEX_VERSION) and result.read == 1
+    assert cursors == [None]
+    assert rows("SELECT sum(carried) AS carried FROM requests")[0]["carried"] == 1
+    assert rows("SELECT carried_read FROM files")[0]["carried_read"] == 1
 
 def to_version_2():
     """Take the index back to version 2, before it kept prompts."""
@@ -1332,7 +1354,8 @@ def test_a_version_2_index_migrates_and_reads_each_claude_file_once_more(reading
         reads.append((harness_of(source), cursor)), real(source, cursor, **kw))[1])
     result = run(readings)
     assert result.migrated == (2, store.INDEX_VERSION) and not result.rebuild
-    # every source from no cursor, for its loads; the imported rollout reused
+    # every source from no cursor, for its loads (the transcript for its carried-parent
+    # facts too); the imported rollout reused
     assert sorted((harness, cursor is None) for harness, cursor in reads) == [
         ("claude", True), ("codex", True), ("opencode", True)]
     assert result.reused == 1

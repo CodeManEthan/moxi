@@ -6,10 +6,10 @@
   beside the requests and keeps them in a new `loads` table that follows its files: held,
   replaced and deleted with them, and each load's id counted once by the same claim as a
   request, with a copy the harness marks never the one counted and a copy still waiting
-  for its outcome listed after the row that has it. The index moves to version 4; the
+  for its outcome listed after the row that has it. The index moves to version 5; the
   first pass after it, and after sessions raises the version of `skill_load`, reads every
   transcript again.
-- `moxi usage skills` and the `skills` report (interface 9, with `skills_answer`) count
+- `moxi usage skills` and the `skills` report (interface 10, with `skills_answer`) count
   each skill's loads in the last 30 days, once per skill per turn per agent, with the
   sessions that loaded it, and say whether every transcript in the window was read, and
   what was not, by code (`index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`,

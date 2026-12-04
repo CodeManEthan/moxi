@@ -8,13 +8,15 @@
 **Tables.** `files` holds one row per source the pass read (a transcript, a rollout, or one
 OpenCode session under the database's path), with its lane, rank, header facts, reuse
 keys and sessions' cursor. `requests` holds one row per request per file, keyed on
-`(file_id, key)`, with its token counts and the window the harness reported. An unknown
-count is NULL and its column is named in `unknown`; 0 means the harness wrote 0. `marks`
+`(file_id, key)`, with its token counts, the window the harness reported and whether a
+Claude fork carried it from its parent. An unknown count is NULL and its column is named
+in `unknown`; 0 means the harness wrote 0. `marks`
 holds the compaction markers the harness wrote, one row per `(file_id, seq, kind)`, and
 `files.marks_read` is 1 when the index holds every marker of the reads that gave the
 file's requests. `prompts` holds the prompt ids a Claude transcript wrote, one row per
 `(file_id, turn_id)`, a prompt that drew no request included, and `files.prompts_read` is
-1 when it holds every one the file's reads met. `loads` holds the skill loads a file's
+1 when it holds every one the file's reads met. `files.carried_read` is 1 when its
+requests were read with carried-parent detection. `loads` holds the skill loads a file's
 reads gave (sessions' `skill_load` records), one row per load per file, keyed on
 `(file_id, key)`; `files.loads_read` is the version of `skill_load` the file's loads were
 read at (sessions' `SKILL_LOAD_VERSION`), 0 before any. `meta` holds `index_version`, the
@@ -173,11 +175,20 @@ CREATE TABLE prompts (
 UPDATE files SET prompts_read = 1 WHERE excluded IS NOT NULL OR harness != 'claude';
 """
 
-#: Version 4: the skill loads each file's reads gave. Every row's `loads_read` starts at
+#: Version 4: whether Claude marked a request as copied parent history in a fork. A
+#: Claude file starts unsettled so its next pass rereads it from the beginning; files of
+#: other harnesses cannot carry Claude's marker and are settled at migration.
+SCHEMA_4 = """
+ALTER TABLE requests ADD COLUMN carried INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE files ADD COLUMN carried_read INTEGER NOT NULL DEFAULT 0;
+UPDATE files SET carried_read = 1 WHERE excluded IS NOT NULL OR harness != 'claude';
+"""
+
+#: Version 5: the skill loads each file's reads gave. Every row's `loads_read` starts at
 #: 0, below every version sessions serves, so the next read of each source is from no
 #: cursor and brings in every load. A row an import mark left out holds no loads and is
 #: never read for them.
-SCHEMA_4 = f"""
+SCHEMA_5 = f"""
 ALTER TABLE files ADD COLUMN loads_read INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE loads (
   file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -215,7 +226,13 @@ class Step:
 
 
 #: The schema steps, in order; the store's version is how many have run.
-STEPS: tuple[Step, ...] = (Step(SCHEMA_1), Step(SCHEMA_2), Step(SCHEMA_3), Step(SCHEMA_4))
+STEPS: tuple[Step, ...] = (
+    Step(SCHEMA_1),
+    Step(SCHEMA_2),
+    Step(SCHEMA_3),
+    Step(SCHEMA_4),
+    Step(SCHEMA_5),
+)
 INDEX_VERSION = len(STEPS)
 
 
@@ -364,7 +381,8 @@ def all_meta(conn: sqlite3.Connection) -> dict[str, str]:
 FILE_COLUMNS = ("lane", "harness", "path", "part", "rank", "kind", "session_id", "agent_id",
                 "parent_session", "cwd", "title", "origin", "originator", "project", "size",
                 "mtime_ns", "dev", "ino", "cursor", "first_ts", "last_ts", "excluded",
-                "held", "read_at", "marks_read", "prompts_read", "loads_read")
+                "held", "read_at", "marks_read", "prompts_read", "carried_read",
+                "loads_read")
 #: The columns that place a file in the claim's order or take it out of the claim.
 ORDER_COLUMNS = frozenset({"first_ts", "size", "rank", "path", "part", "excluded"})
 
@@ -493,6 +511,7 @@ class RequestRow(NamedTuple):
     agent_id: str | None
     unknown: str | None
     context_window: int | None = None
+    carried: int = 0
 
 
 #: The token columns and the sessions `Request` field each is read from.
@@ -521,7 +540,8 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
     else its `time`, else 0. A token count sessions reports unknown, or as null, is NULL
     and named in `unknown`; 0 stays 0. `context_window` is the window the harness
     reported, when it gave a whole number. Every other unknown fact is NULL, and an
-    unknown `sidechain` or `synthetic` is 0.
+    unknown `sidechain` or `synthetic` is 0. `carried` is 1 only when sessions mapped a
+    Claude transcript's `forkedFrom` object into the request's `extra`.
     """
     unknown = [column for column, name in TOKEN_COLUMNS.items()
                if not _is_count(getattr(request, name))]
@@ -542,6 +562,8 @@ def request_row(request: Request, *, lane: str, path: str) -> RequestRow:
         agent_id=_text(request.agent_id),
         unknown=",".join(unknown) or None,
         context_window=_count(request.context_window),
+        carried=1 if request.harness == "claude" and isinstance(request.extra, Mapping)
+        and isinstance(request.extra.get("forkedFrom"), Mapping) else 0,
     )
 
 
@@ -922,7 +944,7 @@ def bulk_load(conn: sqlite3.Connection) -> Iterator[None]:
 def check(conn: sqlite3.Connection) -> list[int]:
     """The keys whose stored claim differs from the `claimed` view, or a load's from the
     `claimed_loads` view, over the whole index, sorted; empty when they agree. An index
-    before version 4 has no loads to compare."""
+    before version 5 has no loads to compare."""
     loads = ("UNION "
              "SELECT key FROM (SELECT file_id, key FROM loads WHERE won = 1 "
              "                 EXCEPT SELECT file_id, key FROM claimed_loads) "

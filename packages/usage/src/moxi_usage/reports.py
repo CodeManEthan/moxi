@@ -1086,8 +1086,8 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
                  env: Mapping[str, str] | None = None) -> list | None:
     """One reader's calls as the index holds them, for the live restart point
     (`moxi_usage.thresholds.fold`): a `thresholds.Call` for each request row of the
-    reader's files with a whole prompt above 0, claimed or not, synthetic ones left out
-    and, for `main`, sidechain ones too. The files are the ones the `requests` report
+    reader's files with a whole prompt above 0, claimed or not, synthetic and carried
+    parent requests left out and, for `main`, sidechain ones too. The files are the ones the `requests` report
     reads for that agent (`main` is the session's main file), in their first request's
     order, and each file's rows in `seq` order; a request that two of them hold is read
     from the first. A row's 5-minute write is its whole write less its 1-hour one where
@@ -1157,7 +1157,8 @@ def _file_calls(conn: sqlite3.Connection, files: Iterable[int], agent: str) -> l
                 "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
                 " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
                 " FROM requests r"
-                " WHERE r.file_id = ? AND r.synthetic = 0 ORDER BY r.seq, r.key",
+                " WHERE r.file_id = ? AND r.synthetic = 0 AND r.carried = 0"
+                " ORDER BY r.seq, r.key",
                 (file_id,)).fetchall():
             if key in seen or agent == "main" and sidechain:
                 continue

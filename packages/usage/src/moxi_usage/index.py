@@ -58,6 +58,12 @@ whole in every read, so a read from the cursor places a marker where a whole rea
 the markers: a prompt that drew no request (`/exit`, a local command) is kept too, and one
 that two reads both meet is stored once. Codex and OpenCode reads give none.
 
+**Carried requests follow requests.** A Claude request's `forkedFrom` object becomes the
+indexed row's `carried` fact. `carried_read` stands at 0 after the schema gains that fact,
+so the file is read once from no cursor and every older row is classified. A held archive
+stays unsettled until it can be read; other harnesses settle at migration because they do
+not write Claude's marker.
+
 **Loads follow requests.** The pass asks sessions for `skill_load` records beside the
 requests and keeps them in `loads`: every path that writes, replaces, deletes or holds a
 source's requests does the same to its loads, in the same transaction, and their keys go
@@ -717,7 +723,7 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
             continue
         cursor = None
         if (row is not None and not run.rebuild and row["excluded"] is None
-                and row["marks_read"] and row["prompts_read"]
+                and row["marks_read"] and row["prompts_read"] and row["carried_read"]
                 and row["loads_read"] >= run.loads_version):
             cursor = row["cursor"]
         run.tasks.append((lane, entry, row, cursor))
@@ -755,11 +761,11 @@ def _reusable(lane: Lane, row: dict, entry: Any, excluded: str | None,
               loads_version: int) -> bool:
     """The row stands for the file as it is now: its reuse keys match, it was read (or
     skipped as imported), its import mark has not flipped and it holds its markers, its
-    prompts and its loads at the version sessions serves."""
+    prompts, its carried-parent facts and its loads at the version sessions serves."""
     if row["excluded"] != excluded:
         return False
     if excluded is None and (row["cursor"] is None or not row["marks_read"]
-                             or not row["prompts_read"]
+                             or not row["prompts_read"] or not row["carried_read"]
                              or row["loads_read"] < loads_version):
         return False
     names = ("size", "mtime_ns") if lane.archive else ("dev", "ino", "size", "mtime_ns")
@@ -777,12 +783,13 @@ def _entry_fields(lane: Lane, entry: Any) -> dict[str, Any]:
 def _write_excluded(run: _Pass, lane: Lane, entry: Any, row: dict | None,
                     touched: set[int]) -> None:
     """A rollout an import mark says was imported: its row, with no requests, marks,
-    prompts or loads, which holds every marker, prompt and load it could."""
+    prompts or loads, which holds every marker, prompt, carried-parent fact and load it
+    could."""
     fields = _entry_fields(lane, entry)
     fields.update(header_facts(entry.header))
     fields.update(excluded=IMPORTED, held=None, cursor=None, read_at=run.now,
                   first_ts=None, last_ts=None, marks_read=1, prompts_read=1,
-                  loads_read=run.loads_version)
+                  carried_read=1, loads_read=run.loads_version)
     file_id = store.upsert_file(run.conn, lane=lane.id, path=str(entry.source.path),
                                 touched=touched, **fields)
     store.delete_requests(run.conn, [file_id], touched=touched)
@@ -908,10 +915,12 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     if got.title is not None or whole:
         fields["title"] = got.title
     if whole:
-        # a read from the start holds every marker, prompt and load; one from a cursor
-        # keeps what it has, since a row below them is never read from its cursor
+        # A read from the start holds every marker, prompt, carried-parent fact and load.
+        # One from a cursor keeps what it has, since a row below them is never read from
+        # its cursor.
         fields["marks_read"] = 1
         fields["prompts_read"] = 1
+        fields["carried_read"] = 1
         fields["loads_read"] = run.loads_version
     file_id = store.upsert_file(conn, lane=lane.id, path=path, touched=touched, **fields)
     if row is not None and whole:
@@ -1012,7 +1021,7 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
             if rows.get(part) is None or change:
                 ids[part] = store.upsert_file(conn, lane=lane.id, path=db, part=part,
                                               touched=touched, read_at=run.now,
-                                              marks_read=1, prompts_read=1,
+                                              marks_read=1, prompts_read=1, carried_read=1,
                                               **_session_fields(lane, entry),
                                               **_new_loads_read(run, rows.get(part)))
             else:
@@ -1022,7 +1031,7 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
                 ids[part] = (rows[part]["id"] if part in rows else store.upsert_file(
                     conn, lane=lane.id, path=db, part=part, touched=touched,
                     harness=OPENCODE, rank=lane.rank, kind="main", session_id=part,
-                    read_at=run.now, marks_read=1, prompts_read=1,
+                    read_at=run.now, marks_read=1, prompts_read=1, carried_read=1,
                     loads_read=run.loads_version))
         if whole:
             held = [row["id"] for row in rows.values()]

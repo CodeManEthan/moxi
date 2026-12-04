@@ -378,7 +378,10 @@ context, and each call costs a cache read of a context that keeps growing. Each 
 (the main session, and each of its agents) works its own out from its own calls as they
 come, so a fresh install has marks from its first session and every reader is warned at
 its own point. A reader's calls are the requests on its own chain, in file order:
-sidechain and synthetic ones are left out of the main session's. They fall into cycles: a
+sidechain, synthetic, and a fork's `forkedFrom` parent requests are left out of the main
+session's. The first request the child owns still reports the whole prompt it sent,
+including the copied base context, so that request is the fork's starting context. The
+calls fall into cycles: a
 cycle starts at the first call, and again at a call whose context is under 60% of the
 call before (a compaction, or a clear that keeps the session). From them:
 
@@ -469,8 +472,10 @@ A launch can also set a stop mark past its warn-at mark (the launcher's `stop_at
 a multiple `<k>x`, k a decimal of at most two places and at least 1, such as `2.5x` or
 `3x`, on the same equation as the named marks: the mark `<k>x` is where the read cost per
 call has grown to k times the least it can be, so `1x`, `1.5x` and `2x` are the multiples
-1, 1.5 and 2. The launcher stamps it as `MOXI_USAGE_STOP_AT`, with the launch's handoff
-folder as `MOXI_USAGE_STOP_HANDOFFS`.
+1, 1.5 and 2. The launcher stamps it as `MOXI_USAGE_STOP_AT`. A self-relaunch stop carries
+the launch's handoff folder as `MOXI_USAGE_STOP_HANDOFFS`. A queue stop instead carries
+`MOXI_USAGE_STOP_WAY_OUT=queue` and its exact run hand-off file as
+`MOXI_USAGE_STOP_HANDOFF`; usage takes that file's parent as the sole hand-off root.
 
 The first time the main session's context is at or above the stop mark, the stop fires:
 usage writes a latch, `STATE/usage/stop/<harness>-<session>.json`, and tells the model in
@@ -498,6 +503,12 @@ A refusal gives `stop.deny_text`, its `{mark}` and `{folder}` filled in, and the
 in brackets. The guard runs only in a session whose launch set a stop mark, and
 only on Claude; a subagent's calls are not stopped, since only the main session's calls
 grow the context the stop measures.
+
+A queue stop keeps the same git, Markdown hand-off and comms wrap-up operations, but its
+words tell the model to return for the queue's next run. It permits neither `moxi
+launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already supplied
+the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
+words are unchanged.
 
 ## The worker ceiling
 
@@ -1100,9 +1111,9 @@ topics `limits` and `index`.
 app-server: the stream's poller pulls and publishes the `limits` topic. `window` and `restart-point` write nothing: `window` opens
 the readings store only when it exists, and `restart-point` reads the index and the
 model table. It reads every request of the session's main file (or its agent's files), in
-order, whether the index counts its tokens to that file or to another one: a fork's
-requests carried over from its parent count toward the fork's restart point, as they
-do for its warn-at marks. A session's `context` is the whole prompt of the newest request of its
+order, whether the index counts its tokens to that file or to another one, except a
+fork's `forkedFrom` parent requests. The first child request keeps the copied context as
+its whole prompt, matching the live warn-at fold. A session's `context` is the whole prompt of the newest request of its
 main file and the window it ran against, null when that is not known, and `resume`, what
 a cold resume would pay to write that context to the cache again: `{dollars, write, model,
 reason}`, the tokens at the cache-write price of the newest request's model, at that
@@ -1327,11 +1338,18 @@ api.mark(session_id, session_roots=roots)
 api.session_restart_point(session_id, session_roots=roots)
 
 # interface 9: modules.load("usage", interface=9)
+purposes = api.fired_purposes(session_id, harness="claude")
+purposes.purpose("notice").fired_at
+purposes.purpose("queue-stop").fired_at
+api.session_readers()                         # ("claude", "codex", "opencode")
+api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV, api.QUEUE_STOP_WAY_OUT
+
+# interface 10: modules.load("usage", interface=10)
 found = api.report("skills", tz="UTC")         # the last 30 days of skill loads
 api.skills_answer(found)                       # {tz, days, rows, sessions, complete, ...}
 ```
 
-usage offers interfaces 1 to 9. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 10. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1343,7 +1361,11 @@ Interface 7 is interface 6 plus `STATE_HOME_ENV`, the name that moves usage's st
 root. Interface 8 lets `context`, `mark`, and `session_restart_point` take
 `session_roots`, a mapping from harness name to transcript root. This lets a caller read
 a session under the profile recorded by its launch instead of the caller's current
-profile. Interface 9 adds the `skills` report kind and `skills_answer`, its answer as
+profile.
+Interface 9 adds the exact queue hand-off and stop-purpose stamp names,
+`session_readers`, and `fired_purposes`, which reads the notice and queue-stop
+timestamps independently.
+Interface 10 adds the `skills` report kind and `skills_answer`, its answer as
 one object (see Skill loads).
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
