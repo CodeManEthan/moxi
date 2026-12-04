@@ -1723,9 +1723,12 @@ walk gives a job such an entry, the job launches in that tick, and:
   bound, hand-off file, warning and settle, and records `fork_of` and its own
   `session_id`. A fork the launcher refuses (`reuse-mismatch`,
   `headless-fork-claude-only`) launches the same run fresh;
-- starts fresh while a base job builds (`its base is building`), while the build budget
-  is spent or the generation is latched (below), or in the 60 seconds after a failed
-  build (300 after a second failure in a row). None of these changes what is asked;
+- starts fresh while a base job builds (`its base is building`), while the entry's own
+  `wall_clock_s` is at or under the run limit its preset gives (a base job, with no bound
+  of its own, would be passed over there: `its base can't run on <entry>`), while the
+  build budget is spent or the generation is latched (below), or in the 60 seconds after
+  a failed build (300 after a second failure in a row). None of these changes what is
+  asked;
 - otherwise starts fresh and asks for a base: `no base yet`, or after a base that
   expired, is out of date, failed or was displaced. A ready base found not eligible is
   recorded `expired` there, with why, and the tick's output says so.
@@ -1741,11 +1744,14 @@ or runs, or while it waits and the tick's read of presets.toml shows that entry 
 (the entry is there, takes its work and keeps its table); at most one base counts per
 entry, for any of its tables. After every other job has been tried, the tick's base-only
 pass ends each waiting base job the read shows no entry accepts: `removed`
-(`no-entry-accepts <work>`), its build `displaced` with that why, its asker told. That is
-no failed build, so it adds nothing to the failure wait or the latch. It then makes one
-base job for an ask when no base counts for its entry, the entry has a free lane, no
-build of that base is waiting or running, the generation is not latched, the failure
-wait is over and the budget has room; otherwise the ask waits for a later tick. A tick
+(`no-entry-accepts <work>`), its build `displaced` with that why, its asker told; so does
+one whose entry's `wall_clock_s` has come to sit at or under its preset's run limit
+(`row-refused <entry>: run_limit_s`). That is no failed build, so it adds nothing to the
+failure wait or the latch. It then makes one base job for an ask when no base counts for
+its entry, the entry has a free lane, no build of that base is waiting or running, the
+entry's wall-clock bound is above its preset's run limit, the generation is not latched,
+the failure wait is over and the budget has room; otherwise the ask waits for a later
+tick. A tick
 that can't read presets.toml (not TOML, not valid, or missing) ends, counts and builds no
 base, and reads no ended build: base jobs wait as ordinary jobs wait. A second base job
 waiting on an entry where another counts (one released by hand) waits

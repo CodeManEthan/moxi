@@ -24,11 +24,12 @@ while reuse can't work here (`reuse_unavailable`: no stable-layout flag in the i
 Claude Code, no usage interface 8, turns or cache), or one in another repository or whose
 compared rows differ from the base's (`api.compared_rows`). Otherwise J forks an eligible
 base. A ready base that is not eligible is recorded `expired` with why. J then starts
-fresh naming why: its base is building; or the generation is latched, the table's
-`builds_per_day` is spent in the last 24 hours, or a failed build's wait (60 seconds
-after the first failure in a row, 300 after the second) has not passed; or there is no
-base, or it expired, is out of date, failed or was displaced, and J asks for one
-(`queue_store.demand`).
+fresh naming why: its base is building; or its entry's own wall-clock bound is at or
+under the run limit its preset gives, which would pass a base job over, the generation is
+latched, the table's `builds_per_day` is spent in the last 24 hours, or a failed build's
+wait (60 seconds after the first failure in a row, 300 after the second) has not passed;
+or there is no base, or it expired, is out of date, failed or was displaced, and J asks
+for one (`queue_store.demand`).
 
 **Building one** (`Bases.make_demanded`). A base job is a queue job like any other. It
 counts against its entry while it launches or runs, or while it waits and the tick's read
@@ -38,7 +39,9 @@ only after every ordinary job was tried: one base job per key asked for, where n
 counts for its entry, the entry has a free lane, no build of the key is waiting or
 running, and the latch, the failure wait and the budget allow; it walks only its entry and
 waits behind ordinary work. A read that shows no entry accepts a waiting base ends it
-(`no-entry-accepts <work>`, its build `displaced`): no failed build and no latch. A tick
+(`no-entry-accepts <work>`, its build `displaced`): no failed build and no latch; so
+does one its entry's wall-clock bound passes over (`row-refused <entry>: run_limit_s`),
+where no base is made or asked for while that pair stays warned. A tick
 that can't read its entries ends, reads and builds none. A base holds its lane and place
 only until an ordinary job needs them: the tick's displacement pass ends it (`displaced`)
 and asks for it again. No count of waiting jobs decides.
@@ -304,9 +307,10 @@ class Bases:
 
     def refusal(self, job: queue_store.Job) -> str | None:
         """Why no entry accepts base job `job` in the tick's read of the entries
-        (`no-entry-accepts <work>`), or None while its entry is there, takes its work and
-        keeps its table (one that reads broken now is kept). Only for a tick that read
-        its entries."""
+        (`no-entry-accepts <work>`), or its entry's wall-clock bound passes it over
+        (`row-refused <entry>: run_limit_s`); None while its entry is there, takes its
+        work, keeps its table (one that reads broken now is kept) and holds the pair.
+        Only for a tick that read its entries."""
         built = job.settings.get("base") or {}
         item = next((e for e in self.tick.entries if e.name == built.get("entry")), None)
         base_id = built.get("id")
@@ -314,7 +318,20 @@ class Bases:
         if item is None or not item.takes(job.work) or base is not None \
                 and self.table_for(item, base.work, base.common_dir) is None:
             return f"no-entry-accepts {job.work}"
+        if self.pair_refusal(item) is not None:
+            return f"row-refused {item.name}: run_limit_s"
         return None
+
+    def pair_refusal(self, item: rotation.Entry) -> str | None:
+        """Why a base job can't run on `item`: the entry's wall-clock bound at or under
+        the run limit its preset gives (`rotation.run_pair`; a base sets neither side of
+        its own), so the walk passes it over (`row-refused <entry>: run_limit_s`); None
+        when the pair holds."""
+        bound, limit = rotation.run_pair({}, item, self.tick.found)
+        if rotation.pair_holds(bound, limit):
+            return None
+        return (f"its base can't run on {item.name}: wall_clock_s {bound} is at or under "
+                f"run_limit_s {limit}")
 
     def _read_table(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
         common = common_dir(table.repo)
@@ -447,9 +464,12 @@ class Bases:
 
     def blocked(self, found: Sequence[queue_store.Base], now: Table,
                 job: queue_store.Job | None = None) -> str | None:
-        """Why no build of `now`'s generation may start now: the generation is latched,
+        """Why no build of `now`'s generation may start now: its entry's wall-clock
+        bound would pass the base job over (`pair_refusal`), the generation is latched,
         `builds_per_day` is spent (told once to `job`, when given), or a failed build's
         wait has not passed; None when one may."""
+        if (refused := self.pair_refusal(now.item)) is not None:
+            return refused
         streak = queue_store.failures_in_a_row(found, now.generation)
         if len(streak) >= queue_store.LATCH_FAILURES:
             return "generation latched"
@@ -482,8 +502,8 @@ class Bases:
                       ) -> list[tuple[queue_store.Job, queue_store.Base]]:
         """Make one base job for each key a job asked a base for, oldest ask first, when
         `may` allows it now (the tick: no base counts for its entry and the entry has a
-        free lane), no build of the key is waiting or running, and the latch, the
-        failure wait and the budget allow it. An ask whose entry is gone, no longer takes
+        free lane), no build of the key is waiting or running, and the entry's pair, the
+        latch, the failure wait and the budget allow it (`blocked`). An ask whose entry is gone, no longer takes
         its work or keeps its table, or whose base is ready, is dropped; one that may not
         build yet is kept. Only for a tick that read its entries."""
         if self.unavailable():

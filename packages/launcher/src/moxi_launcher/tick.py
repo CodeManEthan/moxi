@@ -41,7 +41,8 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    (`forkbase.Bases.decide`; the pick first reads the builds whose base jobs ended), the
    job forks an eligible base or starts fresh naming why on its run (`fresh_because`); no
    job waits for a base. Base jobs are not walked there: after every other job, the
-   base-only pass ends each waiting base that the read shows no entry accepts, makes the
+   base-only pass ends each waiting base that the read shows no entry accepts or whose
+   entry's wall-clock bound passes it over (`row-refused <entry>: run_limit_s`), makes the
    base jobs asked for where no base counts for the entry and it has a free lane, and
    walks the waiting ones, each only on its own entry (`_base_pass`). A tick that can't
    read presets.toml, or finds it missing, ends, counts and builds no base and reads no
@@ -681,7 +682,9 @@ class _Tick:
         only on its own entry. A base counts against its entry while it launches or runs,
         or while it waits and this tick's read of the entries shows that entry accepts
         it; at most one counts per entry, the first in walk order. A waiting base the
-        read shows no entry accepts ends (`no-entry-accepts <work>`), no failed build. A
+        read shows no entry accepts ends (`no-entry-accepts <work>`), as does one its
+        entry's wall-clock bound passes over (`row-refused <entry>: run_limit_s`), no
+        failed build. A
         base is made only where no base counts for its entry, the entry has a free lane
         and this tick displaced none of that key; a waiting base starts only where it is
         the one that counts and the walk finds a lane, room and its place. A tick that
@@ -732,14 +735,17 @@ class _Tick:
                 if job.settings.get("base")]
 
     def _unaccepted(self, job: queue_store.Job, why: str) -> None:
-        """End base job `job`, waiting or launching, which no entry accepts: `removed`
-        with `why`, its build `displaced` (no failed build, nothing asked again), and its
-        asker told."""
+        """End base job `job`, waiting or launching, which no entry accepts or its
+        entry's wall-clock bound passes over: `removed` with `why`, its build `displaced`
+        (no failed build, nothing asked again), and its asker told."""
         built = job.settings.get("base") or {}
         base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
+        said = ("its entry's wall_clock_s is at or under the run limit its preset gives, "
+                "so no run of it could start there; no base is asked for until that pair "
+                "holds" if why.startswith("row-refused ")
+                else "its entry no longer takes that work or keeps that table")
         text = (f"queue: {job.chain}: fork base {built.get('entry') or job.entry}/"
-                f"{job.work} job {job.job_id} was ended before it ran ({why}): its entry "
-                "no longer takes that work or keeps that table.")
+                f"{job.work} job {job.job_id} was ended before it ran ({why}): {said}.")
         new = queue_store.end_unaccepted(
             self.conn, base, job, why=why,
             events=[queue_store.NewEvent("removed", {"by": "queue", "cause": why}),

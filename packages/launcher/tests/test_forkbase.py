@@ -78,9 +78,11 @@ class World:
             f"{k} = {_toml(v)}\n" for k, v in values.items())
 
     def write(self, *, table: str | None = None, max_running: int = 20,
-              accepts: tuple[str, ...] = ("check", "build"), extra: str = "") -> None:
+              accepts: tuple[str, ...] = ("check", "build"), extra: str = "",
+              wall_clock_s: int | None = None) -> None:
         text = (f"[rotation.c1]\nharness = \"claude\"\nmax_running = {max_running}\n"
                 f"accepts = {_toml(list(accepts))}\n"
+                + (f"wall_clock_s = {wall_clock_s}\n" if wall_clock_s is not None else "")
                 + (self.table() if table is None else table) + extra)
         file = presets.path()
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -979,6 +981,62 @@ def test_a_base_no_entry_accepts_ends_with_no_failure_wait_or_latch(world):
     found = builds()[::-1]
     assert len(queue_store.failures_in_a_row(found[1:], found[0].generation)) == 2
     assert found[0].state == "building" and find(found[0].job_id).state == "running"
+
+
+#: A run limit that a 600 s entry bound would cut short: the pair a base job, which sets
+#: neither side of its own, is passed over on.
+PAIR = "\n[defaults]\nrun_limit_s = 600\n"
+UNDER = "its base can't run on c1: wall_clock_s 600 is at or under run_limit_s 600"
+
+
+def test_no_base_is_made_or_asked_for_while_the_entrys_bound_would_pass_it_over(world):
+    world.write(wall_clock_s=600, extra=PAIR)
+    # Its own bound lets the job run on the entry; a base job would have none.
+    world.add("a", wall_clock_s=900)
+
+    run()
+
+    job = find("a")
+    assert job.state == "running" and job.last_run["fresh_because"] == [UNDER]
+    assert builds() == [] and asked() == [] and base_job() is None
+    # Once the pair holds, the next job asks and its base is made and runs.
+    world.write(wall_clock_s=900, extra=PAIR)
+    world.add("b")
+    run(T0 + timedelta(seconds=60))
+    assert find("b").last_run["fresh_because"] == ["no base yet"]
+    [build] = builds()
+    assert build.state == "building" and find(build.job_id).state == "running"
+
+
+def test_a_waiting_base_its_entrys_bound_passes_over_ends_with_no_failure(world):
+    world.write(max_running=2, extra=LIMIT)
+    occupant = world.add("occupant", reuse=False, notify="lead-o")
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    stranded = builds()[-1]
+    assert find(stranded.job_id).state == "waiting"
+    world.write(max_running=2, wall_clock_s=600, extra=LIMIT + PAIR)
+
+    run(T0 + timedelta(seconds=60))
+
+    why = "row-refused c1: run_limit_s"
+    ended = find(stranded.job_id)
+    assert (ended.state, ended.reason) == ("removed", why)
+    assert (builds()[-1].state, builds()[-1].why) == ("displaced", why)
+    assert asked() == []
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
+    finally:
+        conn.close()
+    assert told.detail["to"] == ["lead-o"] and why in told.detail["text"]
+    assert "run limit" in told.detail["text"]
+    # A later job starts fresh naming the pair, and asks for no base.
+    world.add("late", wall_clock_s=900)
+    run(T0 + timedelta(seconds=90))
+    assert find("late").last_run["fresh_because"] == [UNDER]
+    assert [b.state for b in builds()] == ["displaced"] and asked() == []
 
 
 BROKEN = {"not-toml": "[rotation.c1\n", "invalid": "[bogus]\nx = 1\n", "missing": None}
