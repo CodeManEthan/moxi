@@ -27,6 +27,13 @@ class FakeComms:
         self.outcome: dict[str, str] = {}
         self.delivery: dict[str, str] = {}
         self.states: dict[str, str] = {}
+        self.owners: dict[str, str | None] = {}
+
+    def owner(self, session_id):
+        found = self.owners.get(session_id)
+        if found == "raises":
+            raise RuntimeError("daemon unreachable")
+        return SimpleNamespace(session_id=session_id, identity=found)
 
     def identity_state(self, name):
         state = self.states.get(name, "held")
@@ -583,3 +590,84 @@ def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal()
         "    fix: the lander holds no comms token: moxi doctor comms",
         "  landed: lead-a: tried again each pass (the daemon is down)",
     ]
+
+
+# -- queued build and updated builder telling --------------------------------------------
+
+def test_a_queued_build_is_told_through_the_comms_name_bound_to_its_claim_session(
+        repo, ready, lander_pass, comms, tmp_path, monkeypatch):
+    from moxi_rounds import acts, claiming, step_workers
+
+    monkeypatch.setattr(acts, "start_settler", lambda **_given: False)
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+    claiming.claim(ROUND, "B1", by="worker", role="builder",
+                   caller_=acts.Caller("claude", "sess-q1", sole=True))
+    comms.owners["sess-q1"] = "worker-q1"
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert {to for _module, _name, to, _text in comms.sent} == {
+        ("worker-q1",), ("lead-a",)}
+    assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}
+
+
+def test_a_queued_build_with_no_claim_tells_no_builder_and_says_so(
+        repo, ready, lander_pass, comms, tmp_path, write_config):
+    from moxi_rounds import step_workers
+
+    write_config(config_text(table='director = "dir-a"\n'))
+    ready()
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [to for _m, _n, to, _t in comms.sent] == [("dir-a",)]
+    assert "queued build: no builder claim yet" in comms.to("dir-a")[0]
+
+
+def test_a_queued_build_with_unbound_claim_session_tells_no_builder_and_says_so(
+        repo, ready, lander_pass, comms, tmp_path, write_config, monkeypatch):
+    from moxi_rounds import acts, claiming, step_workers
+
+    monkeypatch.setattr(acts, "start_settler", lambda **_given: False)
+    write_config(config_text(table='director = "dir-a"\n'))
+    ready()
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+    claiming.claim(ROUND, "B1", by="worker", role="builder",
+                   caller_=acts.Caller("claude", "sess-headless", sole=True))
+    comms.owners["sess-headless"] = None
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [to for _m, _n, to, _t in comms.sent] == [("dir-a",)]
+    assert "queued build: no comms name bound to session sess-headless" in comms.to(
+        "dir-a")[0]
+
+
+def test_a_build_marked_with_a_new_worker_is_told_at_the_new_name(
+        repo, ready, lander_pass, comms):
+    from moxi_rounds import step_workers
+
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    step_workers.mark(ROUND, "build", stage="B1", worker="alice", by="planner")
+
+    lander_pass()
+    lander_pass()
+
+    assert {to for _module, _name, to, _text in comms.sent} == {("alice",), ("lead-a",)}
+    assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}

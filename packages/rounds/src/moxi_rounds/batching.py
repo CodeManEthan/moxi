@@ -187,8 +187,11 @@ pass completes that cascade after a killed lander.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
-project's), and to its builder, the name its commission recorded, only while comms reads
-that name held by a running session; with no lead recorded, that is recorded. A notice
+project's), and to its builder (the build's current builder field, or for a build whose
+`queued` flag is set the comms name bound to its builder claim's session, read through
+comms' `owner`), only while comms reads that name held by a running session; with no
+claim or no bound name for a queued build, no builder is told and that reason is carried
+if the notice reaches nobody. With no lead recorded, that is recorded. A notice
 that reached no name (no lead, the builder not held, each send refused, failed or, once
 it is no longer tried, unsent) goes to the project's director once, naming who it could
 not reach and why. When a member
@@ -208,9 +211,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import (builds, check_line, checking, ci, drift, finish_gates, finish_lock, finishing,
-               folders, leads, places, queue_ci, queue_file, queue_log, rebuilding,
-               removal, telling, write)
+from . import (builds, check_line, checking, ci, claiming, drift, finish_gates, finish_lock,
+               finishing, folders, leads, places, queue_ci, queue_file, queue_log,
+               rebuilding, removal, step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -259,7 +262,7 @@ FAILURES, EXCUSED, EVIDENCE, COMPARISON = "failures", "excused", "evidence", "co
 GAVE_UP = "gave up"
 #: What a local run's event, and the `check.ran` written from it, say of the place of
 #: the machine's check lock the run held (`checking.lock_fields`).
-LOCK_FIELDS = ("check_lock", "available_mib", "need_mib")
+LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "reserved_mib")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
@@ -332,8 +335,7 @@ class _Pass:
         if self.ci is None and found is not None:
             self.ci = queue_ci.QueueCi(
                 found, local_log=queue_file.queue_dir(repo, env) / "local.log",
-                at_once=checking.lock_setting(settings, "at_once"),
-                need_mib=checking.lock_setting(settings, "need_mib"), env=env,
+                limits=checking.LockLimits(settings), env=env,
                 say=lambda line: say(f"lander of {repo}: {line}"))
         self.declared = found
         self.ref_template = None if found is None else found.ref
@@ -2183,22 +2185,49 @@ class _Pass:
         to = self.director()
         self.teller.tell(to, about, f"{key}:{to}", text, why_nobody="no director set")
 
-    def people(self, name: str, stage: str) -> tuple[str | None, str | None]:
-        """The build's builder, from its commission, and its round's lead; either None
-        when none is recorded or the round can't be read."""
+    def _builder_of(self, name: str, round_state: states.State,
+                    build: builds.Build) -> tuple[str | None, str | None]:
+        """The comms name to tell for `build`, and why none when a queued build has none
+        to tell."""
+        bw = step_workers.build_worker(round_state, build)
+        if not bw.queued:
+            return bw.builder or None, None
+        bid = workers.build_id(round_state, build)
+        claimed = [one for one in workers.read({name: round_state.history}).of(name, bid)
+                   if one["role"] == claiming.BUILDER
+                   and (one["ended"] is None or one["ended"]["why"] == workers.BUILD)]
+        if not claimed:
+            return None, "queued build: no builder claim yet"
+        session = claimed[0].get("session")
+        if not session:
+            return None, "queued build: builder claim has no session"
+        bound = self.teller.owner_of(session)
+        if not bound:
+            return None, f"queued build: no comms name bound to session {session}"
+        return bound, None
+
+    def people_detail(self, name: str, stage: str
+                      ) -> tuple[str | None, str | None, str | None]:
+        """The build's builder (or bound session name when queued), its round's lead,
+        and why no builder could be resolved when queued; each None when absent or when
+        the round can't be read."""
         try:
             project, _slug = folders.split(name)
             home = folders.home(project, self.settings)
             view = write.look(_where(name, self.settings), env=self.env)
         except RoundsError:
-            return None, None
+            return None, None, None
         build = builds.current(view.state, stage)
-        builder = None
-        if build is not None:
-            builder = next((one.get("builder") for one in view.state.history
-                            if one.get("n") == build.n), None)
+        builder, builder_why = (self._builder_of(name, view.state, build)
+                                if build is not None else (None, None))
         lead = leads.of(view.state, home.lead)
-        return builder or None, None if lead is None else lead["name"]
+        return builder or None, None if lead is None else lead["name"], builder_why
+
+    def people(self, name: str, stage: str) -> tuple[str | None, str | None]:
+        """The build's builder (or bound session name when queued), and its round's lead;
+        either None when none is recorded or the round can't be read."""
+        builder, lead, _why = self.people_detail(name, stage)
+        return builder, lead
 
     def tell_member(self, member: queue_file.Member, about: str, key: str,
                     text: str) -> None:
@@ -2207,7 +2236,7 @@ class _Pass:
         builder passed over is neither sent nor recorded. With no lead recorded, that is
         recorded. Then the director is told when no send reached a name
         (`tell_unreached`)."""
-        builder, lead = self.people(member.name, member.stage)
+        builder, lead, builder_why = self.people_detail(member.name, member.stage)
         passed = None
         if builder and builder != lead and not self.teller.can_receive(builder):
             passed, builder = builder, None
@@ -2218,7 +2247,7 @@ class _Pass:
             self.teller.tell(None, about, f"{key}:lead", text,
                              why_nobody=f"{member.name} has no lead recorded",
                              member=[member.name, member.stage])
-        self.tell_unreached(key, text, passed=passed)
+        self.tell_unreached(key, text, passed=passed, passed_why=builder_why)
 
     def tell_unsent(self, ended: dict) -> None:
         """After the send `ended` was recorded `unsent`: when it was a send of a
@@ -2227,21 +2256,24 @@ class _Pass:
         if not to or not member or len(member) != 2:
             return
         key = str(ended.get("key")).removesuffix(f":{to}")
-        builder, lead = self.people(str(member[0]), str(member[1]))
+        builder, lead, builder_why = self.people_detail(str(member[0]), str(member[1]))
         sent = {one.get("to") for one in self.sends(key)}
         passed = builder if builder and builder != lead and builder not in sent else None
-        self.tell_unreached(key, str(ended.get("text")), passed=passed)
+        self.tell_unreached(key, str(ended.get("text")), passed=passed,
+                            passed_why=None if passed or builder in sent else builder_why)
 
     def sends(self, key: str) -> list[dict]:
         """The newest record of each send of the member's notice `key`."""
         return [one for one in telling.sends_of(queue_file.read(self.repo, self.env), key)
                 if one.get("member")]
 
-    def tell_unreached(self, key: str, text: str, *, passed: str | None) -> None:
+    def tell_unreached(self, key: str, text: str, *, passed: str | None,
+                       passed_why: str | None = None) -> None:
         """When no send of the member's notice `key`, whose text is `text`, reached a
         name (none was a delivery, and none is still tried), tell the director once,
         under `<key>:director`, naming who was not reached and why; `passed` is the
-        builder passed over, never sent to."""
+        builder passed over, never sent to, and `passed_why` why a queued build had no
+        builder to send to."""
         tried = self.sends(key)
         if self.teller.comms is None or not tried or any(
                 one.get("delivery") not in telling.NOT_DELIVERED
@@ -2252,6 +2284,8 @@ class _Pass:
         if passed is not None:
             reasons.append(f"{passed}: not sent (comms reads no running session for it: "
                            f"{self.identity(passed)})")
+        elif passed_why is not None:
+            reasons.append(f"builder: not sent ({passed_why})")
         director = self.director()
         self.teller.tell(director, "director", f"{key}:director",
                          f"For the director of {self.repo}: {text} It reached nobody: "

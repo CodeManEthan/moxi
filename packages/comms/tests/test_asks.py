@@ -7,11 +7,14 @@ plugs in a stub provider, so comms is tested alone.
 
 from __future__ import annotations
 
+import logging
 import os
+from importlib.metadata import entry_points
 
 import pytest
 from conftest import wait_until, write_config
 
+from moxi import modules
 from moxi_comms import api, asks, sending
 from moxi_comms.claimhold import ClaimServer
 from moxi_comms.mcp import tools as mcp_tools
@@ -19,6 +22,9 @@ from moxi_comms.mcp import tools as mcp_tools
 PLANNER = dict(name="planner")
 BLOCK = ("Questions kept in rounds (answer by id):\nNew, recorded as this message is "
          "sent:\n- Which branch?")
+
+#: The group's real read, kept before the autouse fixture `no_asks_provider` stands it in.
+REAL_ENTRIES = asks._entries
 
 
 @pytest.fixture
@@ -456,6 +462,30 @@ def test_two_providers_are_none(monkeypatch):
     monkeypatch.setattr(asks, "_entries", lambda: [Entry(Stub()), Entry(Stub())])
     monkeypatch.setattr(asks, "_found", [])
     assert asks.provider() is None
+
+
+def test_a_provider_that_doesnt_load_is_none_and_says_why(monkeypatch, caplog):
+    missing = modules.Extension(module="rounds", name="rounds",
+                                target="moxi_no_such_provider:PROVIDER",
+                                distribution="moxi-rounds")
+    monkeypatch.setattr(asks, "_entries", lambda: [missing])
+    monkeypatch.setattr(asks, "_found", [])
+    with caplog.at_level(logging.WARNING, logger="comms.asks"):
+        assert asks.provider() is None
+    assert [r.getMessage() for r in caplog.records if r.name == "comms.asks"] == [
+        "moxi.comms.asks's provider rounds doesn't load: ModuleNotFoundError: No module "
+        "named 'moxi_no_such_provider'"]
+
+
+def test_the_installed_group_is_read_as_its_metadata_declares(monkeypatch):
+    """No stand-in: the entries are this environment's, and one that answers is used."""
+    monkeypatch.setattr(asks, "_entries", REAL_ENTRIES)
+    raw = list(entry_points(group=asks.GROUP))
+    assert [(e.name, e.target, e.distribution) for e in asks._entries()] == sorted(
+        (ep.name, ep.value, ep.dist.metadata["Name"]) for ep in raw)
+    monkeypatch.setattr(asks, "_found", [])
+    got = asks.provider()
+    assert got is (raw[0].load() if len(raw) == 1 else None)
 
 
 def test_a_provider_missing_a_function_is_none(monkeypatch):
