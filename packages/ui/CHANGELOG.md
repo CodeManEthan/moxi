@@ -12,9 +12,6 @@
   application/octet-stream`, and an upload route is never reached through the gateway.
   The shell's proxy sends it as an act, its body streamed. The export carries
   `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
-- The band of pages takes room under the top line while it is open, and the page moves
-  down under it. It was a layer over the page, and its lower edge cut through whatever
-  the page showed first, such as the Rounds page's `Go through in order`.
 - The band of pages is shown by default wider than a phone (above 720 px), and stays
   shown across a pick, Escape, a click on the page and a focus moving away. The page's
   name in the top line hides it and shows it again, and the browser keeps that choice
