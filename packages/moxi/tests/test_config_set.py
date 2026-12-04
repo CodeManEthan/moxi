@@ -556,7 +556,10 @@ def test_load_and_config_read_a_named_file_in_place(tmp_path):
 def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
     monkeypatch.setenv("MOXI_HOME", str(tmp_path))
     schema = config._core_schema()
-    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses", "time.zone",
+    assert list(schema.keys) == ["skills.form", "skills.harnesses", "harnesses",
+                                 "memory_cap.checks", "memory_cap.dev_scopes",
+                                 "memory_cap.required", "memory_cap.static_max_mib",
+                                 "memory_cap.tests", "memory_cap.tests_max_mib", "time.zone",
                                  "time.clock"]
     s = config.load("moxi", schema)
     assert s["skills.form"] == "auto"
@@ -564,6 +567,10 @@ def test_the_cores_schema_and_its_defaults(tmp_path, monkeypatch):
     assert s["harnesses"] == [{"name": "claude", "skills": "", "agents": ""},
                               {"name": "codex", "skills": "", "agents": ""}]
     assert (s["time.zone"], s["time.clock"]) == ("machine", "machine")
+    assert [s[key] for key in ("memory_cap.checks", "memory_cap.dev_scopes",
+                               "memory_cap.required", "memory_cap.static_max_mib",
+                               "memory_cap.tests", "memory_cap.tests_max_mib")] == [
+        False, False, False, 0, False, 0]
 
 
 def test_a_harness_row_is_added_to_the_cores_table(tmp_path, monkeypatch):

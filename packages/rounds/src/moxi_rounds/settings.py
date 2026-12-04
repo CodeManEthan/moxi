@@ -61,15 +61,17 @@ def schema() -> Schema:
     return _schema
 
 
-def load():
-    """rounds' settings as they stand. Raises `moxi.config.ConfigError`, or
-    `UnfencedTest` under a test whose rounds config directory no Moxi variable places:
-    the core reads the file through a layout of its own, so rounds' config directory is
-    resolved first, through `paths`."""
+def load(*, path=None):
+    """rounds' settings as they stand, read from `path` when given, else from rounds'
+    own config file. Raises `moxi.config.ConfigError`, or `UnfencedTest` under a test
+    whose rounds config directory no Moxi variable places: the core reads its own file
+    through a layout of its own, so rounds' config directory is resolved first, through
+    `paths`."""
     from moxi import config
 
-    paths.config_dir()
-    return check(config.load(MODULE, schema()))
+    if path is None:
+        paths.config_dir()
+    return check(config.load(MODULE, schema(), path=path))
 
 
 def check_text(text: str) -> None:

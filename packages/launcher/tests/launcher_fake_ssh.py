@@ -24,6 +24,15 @@ import subprocess
 import sys
 import time
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+#: The far `serve`. When the test hid the installed turns (`launcher_fake_turns.hide`), it
+#: is hidden there too, as in `launcher_child`: a far headless Codex launch is then
+#: `codex exec`, not turns' host waiting on a stand-in codex that never readies.
+FAR_SERVE = ("import os, sys\nsys.path.insert(0, sys.argv[1])\n"
+             "import launcher_fake_turns as fake_turns\n"
+             "if os.environ.get(fake_turns.HIDDEN):\n    fake_turns.hide_here()\n"
+             "from moxi_launcher import cli\nsys.exit(cli.main(['serve']))")
+
 
 def far_env(there: str) -> dict[str, str]:
     """The environment the far command runs in: this one's, its roots under `there`."""
@@ -104,10 +113,8 @@ def main(argv: list[str]) -> int:
         return 255
     there = entry["there"]
     os.makedirs(there, exist_ok=True)
-    done = subprocess.run([sys.executable, "-c",
-                           "import sys\nfrom moxi_launcher import cli\n"
-                           "sys.exit(cli.main(['serve']))"],
-                          input=stdin, capture_output=True, env=far_env(there), cwd=there)
+    done = subprocess.run([sys.executable, "-c", FAR_SERVE, HERE], input=stdin,
+                          capture_output=True, env=far_env(there), cwd=there)
     sys.stdout.write(done.stdout.decode("utf-8").replace("\n", end))
     sys.stderr.write(done.stderr.decode("utf-8", errors="replace"))
     return done.returncode
