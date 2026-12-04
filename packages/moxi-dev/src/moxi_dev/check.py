@@ -102,8 +102,9 @@ it there, before any step runs. Then, in order:
    starts with an even, contiguous share of the collection and, once it runs out, takes
    half of what the busiest worker has left, so a run of slow tests in neighbouring files
    is spread over the workers instead of waiting on one. A session that runs browser tests
-   takes at most `BROWSER_WORKERS` of them, since each of its workers drives its own
-   Chromium.
+   with declared browser tooling takes at most `BROWSER_WORKERS` of them, since each of
+   its workers drives its own Chromium; a package found only by its `browser` marker
+   keeps all N.
 
    Each package's run has a wall-clock bound, `SUITE_BOUND_S` (900 s) unless
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
@@ -268,8 +269,9 @@ SUITE_BOUND_S = 900.0
 #: takes half of what the busiest has left, so slow tests in neighbouring files are spread
 #: over the workers instead of queued on one.
 DIST_ARGS = ("--dist", "worksteal")
-#: The most workers a suite that runs browser tests takes. Under work stealing every
-#: worker of such a suite drives its own Chromium until it exits, so its memory grows
+#: The most workers a suite takes that runs browser tests with declared browser tooling
+#: (`declares_browser`). Under work stealing every worker of such a suite drives its own
+#: Chromium until it exits, so its memory grows
 #: with its workers; this many keeps a check's held memory where it was before the
 #: workers stole work.
 BROWSER_WORKERS = 6
@@ -320,6 +322,9 @@ class Package:
     path: Path
     requires: frozenset[str] = frozenset()   # the workspace packages it depends on
     browser: bool = False    # it has browser tests or declares browser test tooling
+    # its declarations name browser test tooling, whose fixtures start a Chromium in
+    # every worker of its session
+    declares_browser: bool = False
 
 
 def normalize(name: str) -> str:
@@ -363,14 +368,20 @@ def _requirements(data: dict) -> set[str]:
     return {name for name in map(requirement_name, _requirement_strings(data)) if name}
 
 
-def drives_a_browser(path: Path, data: dict) -> bool:
-    """Whether a package has a browser test or declares browser test tooling."""
+def declares_browser(data: dict) -> bool:
+    """Whether a package's declarations name Playwright, or moxi-ui with its `testing`
+    extra, whose fixtures start a Chromium in every worker that runs a browser test."""
     for requirement in _requirement_strings(data):
         name = requirement_name(requirement)
         if name in ("playwright", "pytest-playwright"):
             return True
         if name == "moxi-ui" and "testing" in requirement_extras(requirement):
             return True
+    return False
+
+
+def has_browser_marker(path: Path) -> bool:
+    """Whether a Python file under a package's `tests/` names the `browser` marker."""
     for test_path in (path / "tests").rglob("*.py"):
         try:
             if _BROWSER_MARK.search(test_path.read_bytes()):
@@ -399,12 +410,14 @@ def load_workspace(root: Path) -> list[Package]:
         except (KeyError, TypeError) as exc:
             raise CheckError(f"workspace member {member}: its pyproject.toml names no "
                              f"project") from exc
+        declared = declares_browser(package_data)
         loaded.append((path, normalize(name), _requirements(package_data),
-                       drives_a_browser(path, package_data)))
-    dists = {dist for _, dist, _, _ in loaded}
+                       declared or has_browser_marker(path), declared))
+    dists = {dist for _, dist, _, _, _ in loaded}
     return [Package(dir=path.name, dist=dist, path=path,
-                    requires=frozenset((requires & dists) - {dist}), browser=browser)
-            for path, dist, requires, browser in loaded]
+                    requires=frozenset((requires & dists) - {dist}), browser=browser,
+                    declares_browser=declared)
+            for path, dist, requires, browser, declared in loaded]
 
 
 # The check's own distribution. Every package lists it in its dev group, so picking
@@ -1075,8 +1088,9 @@ class _Steps:
 
     def suite_workers(self, package: Package) -> list[str]:
         """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`
-        when the package's browser tests run in it."""
-        if package.browser and package.dir not in self.result.no_browser:
+        when its browser tests run in it and its declared tooling starts a Chromium in
+        each worker."""
+        if package.declares_browser and package.dir not in self.result.no_browser:
             return ["-n", str(min(int(self.workers[1]), BROWSER_WORKERS))]
         return list(self.workers)
 

@@ -1348,6 +1348,30 @@ def test_it():
     assert "plain's browser tests are left out" in capsys.readouterr().err
 
 
+def test_with_chromium_a_package_found_by_its_marker_alone_keeps_every_worker(
+        browser_repo, monkeypatch):
+    (browser_repo / "packages" / "plain" / "tests" / "test_it.py").write_text("""\
+import pytest
+
+@pytest.mark.browser
+def test_it():
+    pass
+""")
+    monkeypatch.setattr(check, "cpu_count", lambda: 16)
+    loaded = {p.dir: (p.browser, p.declares_browser)
+              for p in check.load_workspace(browser_repo)}
+    assert loaded == {"ui": (True, True), "mod": (True, True), "plain": (True, False)}
+    runs = Runs()
+
+    result = run_check(browser_repo, runs, full=True, probe=Probe(),
+                       env={"PATH": "/usr/bin", "MOXI_TEST_WORKERS": "8"})
+
+    assert result.code == 0
+    suites = dict(runs.suites())
+    assert suites["plain"][3:] == ["-n", "8", *check.DIST_ARGS, "-m", check.WITH_BROWSER]
+    assert suites["ui"][3:] == ["-n", "6", *check.DIST_ARGS, "-m", check.WITH_BROWSER]
+
+
 def test_no_browser_package_picked_means_no_probe(browser_repo):
     git(browser_repo, "switch", "-q", "-c", "work")
     commit_file(browser_repo, "packages/plain/x.py")
