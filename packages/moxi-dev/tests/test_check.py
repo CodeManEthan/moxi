@@ -427,6 +427,40 @@ def test_requirement_names_are_normalized():
     assert check.requirement_name("  ") is None
 
 
+def declared_dependents(root: Path, dist: str) -> set[str]:
+    """The folders of `dist`'s package and of every package that declares an edge to one
+    of them, directly or through another: its dependencies, extras and dependency groups,
+    read from each member's pyproject.toml. An edge to the check counts for nothing."""
+    members = tomllib.loads((root / "pyproject.toml").read_text())[
+        "tool"]["uv"]["workspace"]["members"]
+
+    def name(requirement: str) -> str:
+        return re.sub(r"[-_.]+", "-", re.split(r"[\s\[;<>=!~(@,]", requirement.strip(),
+                                               maxsplit=1)[0]).lower()
+
+    dists, edges = {}, {}
+    for member in members:
+        data = tomllib.loads((root / member / "pyproject.toml").read_text())
+        project = data["project"]
+        strings = list(project.get("dependencies", []))
+        for extra in project.get("optional-dependencies", {}).values():
+            strings += extra
+        for group in data.get("dependency-groups", {}).values():
+            strings += [entry for entry in group if isinstance(entry, str)]
+        package_dir = Path(member).name
+        dists[package_dir] = name(project["name"])
+        edges[package_dir] = {name(s) for s in strings} - {"moxi-dev", dists[package_dir]}
+    reached = {package_dir for package_dir, own in dists.items() if own == dist}
+    grew = True
+    while grew:
+        grew = False
+        for package_dir, needs in edges.items():
+            if package_dir not in reached and needs & {dists[f] for f in reached}:
+                reached.add(package_dir)
+                grew = True
+    return reached
+
+
 def test_the_real_workspace_picks_by_the_same_rule():
     """The rule read against this repository's own pyproject files."""
     if not (REPO / "packages" / "sessions" / "pyproject.toml").is_file():
@@ -438,24 +472,30 @@ def test_the_real_workspace_picks_by_the_same_rule():
         return [p.dir for p in check.pick(packages, [path], with_dependents=True)]
 
     assert {"moxi", "sessions", "turns", "cache", "comms", "moxi-dev"} <= set(dirs)
-    # A root path a package's tests read picks that package; the rest of .github none.
-    assert "memory" in of("README.md") and "publishing" not in of("README.md")
+    # A root path a package's tests read picks that package and its dependents, not every
+    # package; the rest of .github none.
+    memory_dependents = declared_dependents(REPO, "moxi-memory")
+    assert "memory" in memory_dependents
+    assert set(of("README.md")) == memory_dependents
     assert "publishing" in of(".github/workflows/release.yml")
     assert of(".github/workflows/ci.yml") == of(".github/workflows/queue.yml") == [
         "moxi-dev"]
     assert of(".github/workflows/other.yml") == []
-    # cache depends on sessions, comms on cache through an extra, the launcher and rounds
-    # on comms, usage and memory on sessions directly, fleet on several of these through
-    # its dev group, and moxi-dev on launcher and memory for its incident fixture.
-    assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == {
-        "sessions", "cache", "comms", "launcher", "usage", "memory", "rounds", "fleet",
-        "moxi-dev"}
+    # A sessions change picks sessions and every package that declares an edge to a
+    # picked one, read here from the pyproject files themselves, so a dev group that
+    # gains a member moves the expected set with it.
+    sessions_dependents = declared_dependents(REPO, "moxi-sessions")
+    assert {"sessions", "cache", "usage", "memory"} <= sessions_dependents
+    assert set(of("packages/sessions/src/moxi_sessions/__init__.py")) == (
+        sessions_dependents)
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
     assert of("packages/moxi-dev/src/moxi_dev/check.py") == dirs
     assert of("uv.lock") == dirs
-    # Every package lists moxi-dev in its dev group, so only the edges to it would have
-    # carried these to every package.
-    assert len(of("packages/turns/src/moxi_turns/__init__.py")) < len(dirs)
+    # A turns change picks its declared dependents, which may reach every package through
+    # a dev-group edge from the core package. Every package lists moxi-dev in its dev
+    # group, so only the edges to it would have carried publishing to every package.
+    assert set(of("packages/turns/src/moxi_turns/__init__.py")) == declared_dependents(
+        REPO, "moxi-turns")
     assert len(of("packages/publishing/src/moxi_publishing/__init__.py")) < len(dirs)
     assert "connector" in of("packages/ui/src/moxi_ui/__init__.py")
 

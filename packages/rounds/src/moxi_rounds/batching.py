@@ -122,9 +122,13 @@ members, while the target's full run at `M` is not yet read green or red and mai
 known red, the lander ranks test ids against exact changed paths and each member's
 recorded `ci.reach`. One implicated member ends the parent as `diagnosing`: the rest
 are built together first and the suspect alone second. No implicated member, or
-several, ends it as `each-alone` and builds one source group per member. A job with no
-test id names nobody. Every group requests the target's full run at its own base when
-built.
+several, ends it as `halved` with two `half` groups (`failures.split`): in merge order
+when none is implicated, else with the implicated members dealt across the halves. Half
+one is built first, so it lands first when both are green. A half is an ordinary
+candidate: red with two or more members, it is ranked and halved again; red with one, it
+goes to the comparison below. The red path never makes one group per member. A job with
+no test id names nobody. Every group requests the target's full run at its own base when
+built. An `each-alone` group recorded before halving is finished as its role says.
 
 For one member, or when the target's full run at `M` is already read (green or red), or
 main is known red, the failures are compared with the target's full run at `M`
@@ -167,7 +171,10 @@ batch has been pushed and has no red, cancelled or absent reading. Source groups
 count against the cap and run alone: nothing stacks while one runs or remains unbuilt.
 A source group whose target moved, or that lost a member at the re-read, ends naming
 its remaining members as one group, which the next pass rebuilds on the target's head.
-Old join-order halves retain that regroup rule, but the red path creates no new halves.
+Role-less halves of an old split keep that regroup rule. A `half`, `each-alone` or
+`confirmation` group that ends with no verdict (absent, paused, a carry that failed, or
+a target that moved before a red group asked for its comparison) is rebuilt with its
+role and group id.
 While the queue is paused, a group with no urgent member is not built and keeps no
 urgent member waiting.
 
@@ -180,8 +187,11 @@ pass completes that cascade after a killed lander.
 
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
-project's), and to its builder, the name its commission recorded, only while comms reads
-that name held by a running session; with no lead recorded, that is recorded. A notice
+project's), and to its builder (the build's current builder field, or for a build whose
+`queued` flag is set the comms name bound to its builder claim's session, read through
+comms' `owner`), only while comms reads that name held by a running session; with no
+claim or no bound name for a queued build, no builder is told and that reason is carried
+if the notice reaches nobody. With no lead recorded, that is recorded. A notice
 that reached no name (no lead, the builder not held, each send refused, failed or, once
 it is no longer tried, unsent) goes to the project's director once, naming who it could
 not reach and why. When a member
@@ -201,9 +211,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import (builds, check_line, checking, ci, drift, finish_gates, finish_lock, finishing,
-               folders, leads, places, queue_ci, queue_file, queue_log, rebuilding,
-               removal, telling, write)
+from . import (builds, check_line, checking, ci, claiming, drift, finish_gates, finish_lock,
+               finishing, folders, leads, places, queue_ci, queue_file, queue_log,
+               rebuilding, removal, step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -230,12 +240,13 @@ PAUSED_WHY = "paused"
 RED_WHY = "red"
 SPLIT_WHY = "split"
 DIAGNOSING_WHY = "diagnosing"
-EACH_ALONE_WHY = "each-alone"
+HALVED_WHY = "halved"
 CONFIRM_WHY = "confirm"
 HELD_WHY = "held"
-#: Roles of source groups created by the red path.
-REST, SUSPECT, EACH_ALONE, CONFIRMATION, SURVIVORS = (
-    "rest", "suspect", "each-alone", "confirmation", "survivors")
+#: Roles of source groups created by the red path. `each-alone` is read only: the red
+#: path makes no such group, and one already recorded keeps its comparison and restart.
+REST, SUSPECT, HALF, EACH_ALONE, CONFIRMATION, SURVIVORS = (
+    "rest", "suspect", "half", "each-alone", "confirmation", "survivors")
 #: The `run` events' kinds: the push, the local run, a read, a rerun, a push refused
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
@@ -251,7 +262,7 @@ FAILURES, EXCUSED, EVIDENCE, COMPARISON = "failures", "excused", "evidence", "co
 GAVE_UP = "gave up"
 #: What a local run's event, and the `check.ran` written from it, say of the place of
 #: the machine's check lock the run held (`checking.lock_fields`).
-LOCK_FIELDS = ("check_lock", "available_mib", "need_mib")
+LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "reserved_mib")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
@@ -324,8 +335,7 @@ class _Pass:
         if self.ci is None and found is not None:
             self.ci = queue_ci.QueueCi(
                 found, local_log=queue_file.queue_dir(repo, env) / "local.log",
-                at_once=checking.lock_setting(settings, "at_once"),
-                need_mib=checking.lock_setting(settings, "need_mib"), env=env,
+                limits=checking.LockLimits(settings), env=env,
                 say=lambda line: say(f"lander of {repo}: {line}"))
         self.declared = found
         self.ref_template = None if found is None else found.ref
@@ -588,7 +598,7 @@ class _Pass:
             **({} if source is None else {"source": list(source)}),
             **({} if role is None else {"role": role}),
             **({} if group_id is None else {"group_id": group_id}),
-            **({} if role not in (REST, SUSPECT, EACH_ALONE, CONFIRMATION)
+            **({} if role not in (CONFIRMATION, EACH_ALONE, HALF, REST, SUSPECT)
                 else {"comparison": main}),
             **({} if on is None else {"on": on})}, self.env)
         for member, _build in merged:
@@ -1056,18 +1066,39 @@ class _Pass:
                              f"{suspect.name} {suspect.stage} is being tested alone as the "
                              "likely cause of the recorded failure.")
             return
-        groups = [self.group(batch, EACH_ALONE, [one]) for one in members]
-        self.end_batch(batch, EACH_ALONE_WHY, groups=groups, extra={"rank": rank})
+        self.halve(batch, members, record)
+
+    def halve(self, batch: queue_file.Batch, members: list[queue_file.Member],
+              record: dict) -> None:
+        """End a red group no failure pins on one member as two half groups
+        (`failures.split`), telling each member once unless the group is a half."""
+        rank = str(record["rank"])
+        implicated = failing.implicated(record) if rank == "several" else []
+        keys = [[one.name, one.stage] for one in members]
+        halves = [[one for one in members if [one.name, one.stage] in half]
+                  for half in failing.split(keys, implicated)]
+        groups = [{"id": f"{batch.id}:{HALF}:{index}", "role": HALF,
+                   "members": [[one.name, one.stage, one.tip] for one in half]}
+                  for index, half in enumerate(halves, start=1)]
+        self.end_batch(batch, HALVED_WHY, groups=groups,
+                       extra={"rank": rank,
+                              **({"implicated": implicated} if implicated else {})})
         found = ("several possible members" if rank == "several"
                  else "no failure names a member")
-        self.say(f"lander of {self.repo}: batch {batch.id}: {found}: testing each alone")
+        self.say(f"lander of {self.repo}: batch {batch.id}: {found}: halving into "
+                 f"{len(halves[0])} and {len(halves[1])}")
+        if batch.role == HALF:
+            return
         why = ("several builds may have caused the recorded failure" if rank == "several"
                else "no recorded failure names one build")
-        for member, group in zip(members, groups, strict=True):
-            self.tell_member(member, "each-alone",
-                             f"each-alone:{group['id']}:{member.line}",
-                             f"{member.name} {member.stage} is being tested alone because "
-                             f"{why}.")
+        for index, (half, group) in enumerate(zip(halves, groups, strict=True), start=1):
+            for member in half:
+                self.tell_member(
+                    member, "halved", f"halved:{group['id']}:{member.line}",
+                    f"{member.name} {member.stage} is being tested in half {index} of red "
+                    f"batch {batch.id} ({len(half)} of {len(members)} builds) because "
+                    f"{why}; a half that passes lands, and a half that fails is narrowed "
+                    "again.")
 
     @staticmethod
     def group(batch: queue_file.Batch, role: str,
@@ -1577,8 +1608,8 @@ class _Pass:
         return [group] if group else None
 
     def restart_groups(self, batch: queue_file.Batch) -> list[dict] | None:
-        """Keep an each-alone or confirmation role across an end with no verdict."""
-        if batch.role not in (EACH_ALONE, CONFIRMATION):
+        """Keep a half, each-alone or confirmation role across an end with no verdict."""
+        if batch.role not in (CONFIRMATION, EACH_ALONE, HALF):
             return None
         members = self.batch_members(batch)
         if not members:
@@ -2154,22 +2185,49 @@ class _Pass:
         to = self.director()
         self.teller.tell(to, about, f"{key}:{to}", text, why_nobody="no director set")
 
-    def people(self, name: str, stage: str) -> tuple[str | None, str | None]:
-        """The build's builder, from its commission, and its round's lead; either None
-        when none is recorded or the round can't be read."""
+    def _builder_of(self, name: str, round_state: states.State,
+                    build: builds.Build) -> tuple[str | None, str | None]:
+        """The comms name to tell for `build`, and why none when a queued build has none
+        to tell."""
+        bw = step_workers.build_worker(round_state, build)
+        if not bw.queued:
+            return bw.builder or None, None
+        bid = workers.build_id(round_state, build)
+        claimed = [one for one in workers.read({name: round_state.history}).of(name, bid)
+                   if one["role"] == claiming.BUILDER
+                   and (one["ended"] is None or one["ended"]["why"] == workers.BUILD)]
+        if not claimed:
+            return None, "queued build: no builder claim yet"
+        session = claimed[0].get("session")
+        if not session:
+            return None, "queued build: builder claim has no session"
+        bound = self.teller.owner_of(session)
+        if not bound:
+            return None, f"queued build: no comms name bound to session {session}"
+        return bound, None
+
+    def people_detail(self, name: str, stage: str
+                      ) -> tuple[str | None, str | None, str | None]:
+        """The build's builder (or bound session name when queued), its round's lead,
+        and why no builder could be resolved when queued; each None when absent or when
+        the round can't be read."""
         try:
             project, _slug = folders.split(name)
             home = folders.home(project, self.settings)
             view = write.look(_where(name, self.settings), env=self.env)
         except RoundsError:
-            return None, None
+            return None, None, None
         build = builds.current(view.state, stage)
-        builder = None
-        if build is not None:
-            builder = next((one.get("builder") for one in view.state.history
-                            if one.get("n") == build.n), None)
+        builder, builder_why = (self._builder_of(name, view.state, build)
+                                if build is not None else (None, None))
         lead = leads.of(view.state, home.lead)
-        return builder or None, None if lead is None else lead["name"]
+        return builder or None, None if lead is None else lead["name"], builder_why
+
+    def people(self, name: str, stage: str) -> tuple[str | None, str | None]:
+        """The build's builder (or bound session name when queued), and its round's lead;
+        either None when none is recorded or the round can't be read."""
+        builder, lead, _why = self.people_detail(name, stage)
+        return builder, lead
 
     def tell_member(self, member: queue_file.Member, about: str, key: str,
                     text: str) -> None:
@@ -2178,7 +2236,7 @@ class _Pass:
         builder passed over is neither sent nor recorded. With no lead recorded, that is
         recorded. Then the director is told when no send reached a name
         (`tell_unreached`)."""
-        builder, lead = self.people(member.name, member.stage)
+        builder, lead, builder_why = self.people_detail(member.name, member.stage)
         passed = None
         if builder and builder != lead and not self.teller.can_receive(builder):
             passed, builder = builder, None
@@ -2189,7 +2247,7 @@ class _Pass:
             self.teller.tell(None, about, f"{key}:lead", text,
                              why_nobody=f"{member.name} has no lead recorded",
                              member=[member.name, member.stage])
-        self.tell_unreached(key, text, passed=passed)
+        self.tell_unreached(key, text, passed=passed, passed_why=builder_why)
 
     def tell_unsent(self, ended: dict) -> None:
         """After the send `ended` was recorded `unsent`: when it was a send of a
@@ -2198,21 +2256,24 @@ class _Pass:
         if not to or not member or len(member) != 2:
             return
         key = str(ended.get("key")).removesuffix(f":{to}")
-        builder, lead = self.people(str(member[0]), str(member[1]))
+        builder, lead, builder_why = self.people_detail(str(member[0]), str(member[1]))
         sent = {one.get("to") for one in self.sends(key)}
         passed = builder if builder and builder != lead and builder not in sent else None
-        self.tell_unreached(key, str(ended.get("text")), passed=passed)
+        self.tell_unreached(key, str(ended.get("text")), passed=passed,
+                            passed_why=None if passed or builder in sent else builder_why)
 
     def sends(self, key: str) -> list[dict]:
         """The newest record of each send of the member's notice `key`."""
         return [one for one in telling.sends_of(queue_file.read(self.repo, self.env), key)
                 if one.get("member")]
 
-    def tell_unreached(self, key: str, text: str, *, passed: str | None) -> None:
+    def tell_unreached(self, key: str, text: str, *, passed: str | None,
+                       passed_why: str | None = None) -> None:
         """When no send of the member's notice `key`, whose text is `text`, reached a
         name (none was a delivery, and none is still tried), tell the director once,
         under `<key>:director`, naming who was not reached and why; `passed` is the
-        builder passed over, never sent to."""
+        builder passed over, never sent to, and `passed_why` why a queued build had no
+        builder to send to."""
         tried = self.sends(key)
         if self.teller.comms is None or not tried or any(
                 one.get("delivery") not in telling.NOT_DELIVERED
@@ -2223,6 +2284,8 @@ class _Pass:
         if passed is not None:
             reasons.append(f"{passed}: not sent (comms reads no running session for it: "
                            f"{self.identity(passed)})")
+        elif passed_why is not None:
+            reasons.append(f"builder: not sent ({passed_why})")
         director = self.director()
         self.teller.tell(director, "director", f"{key}:director",
                          f"For the director of {self.repo}: {text} It reached nobody: "

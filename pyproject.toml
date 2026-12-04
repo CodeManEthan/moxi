@@ -32,6 +32,7 @@ members = [
     "packages/directories",
     "packages/fleet",
     "packages/machines",
+    "packages/remote",
 ]
 
 [tool.uv.sources]
@@ -60,6 +61,7 @@ moxi-statusline = { workspace = true }
 moxi-directories = { workspace = true }
 moxi-fleet = { workspace = true }
 moxi-machines = { workspace = true }
+moxi-remote = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -102,6 +104,7 @@ not-ready = [
     "moxi-directories",
     "moxi-fleet",
     "moxi-machines",
+    "moxi-remote",
 ]
 ready = []
 check-workflow = "ci.yml"
