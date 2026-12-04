@@ -183,11 +183,12 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
 def duty_line(duty: Duty) -> str:
     """The start line telling the agent its report duty."""
     parts = [f"[turns: you are the child {duty.child!r}. Before you stop, run exactly "
-             "`moxi turns report '<text>'`; this command is admitted even if another "
-             "shell call was refused. Put the report in one single-quoted argument; it "
-             "cannot contain an apostrophe. It answers that the report is held: the check "
-             "runs when you stop, so stop without sending it again. A report that fails "
-             "refuses your stop with the reason; fix it and send it again."]
+             "`moxi turns report \"<text>\"`; this command is admitted even if another "
+             "shell call was refused. Put the report in one double-quoted argument; an "
+             "apostrophe needs no escape. Backslash-escape each backslash, dollar sign, "
+             "backtick or double quote inside it. It answers that the report is held: the "
+             "check runs when you stop, so stop without sending it again. A report that "
+             "fails refuses your stop with the reason; fix it and send it again."]
     if duty.fields:
         parts.append("It must hold a line starting with each of: "
                      + ", ".join(f"`{f}:`" for f in duty.fields) + ".")

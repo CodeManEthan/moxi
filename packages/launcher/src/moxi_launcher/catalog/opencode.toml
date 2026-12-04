@@ -1,0 +1,121 @@
+# The OpenCode flag catalog. One table per row, keyed by the launcher's name for it;
+# moxi_launcher.catalog documents the fields. OpenCode is a plain harness: the general
+# composer launches it from this file alone. Modes: interactive (opencode, its TUI, in a
+# terminal or a slot, with no first turn) and run (opencode run, headless, its first turn
+# as the message words). The launch's directory is the process's own. `moxi doctor`
+# checks the rows against the installed opencode --help and opencode run --help.
+
+[model]
+type = "string"
+default = ""
+doc = "The model, as provider/model."
+fork = "copy"
+group = "model"
+label = "Model"
+flag = "-m"
+aliases = ["--model"]
+modes = ["interactive", "run"]
+
+[variant]
+type = "string"
+default = ""
+doc = "The model's variant: its provider's reasoning effort."
+fork = "copy"
+group = "model"
+label = "Effort / reasoning"
+flag = "--variant"
+modes = ["run"]
+
+[agent]
+type = "string"
+default = ""
+doc = "The OpenCode agent the session runs as, by name: build, plan or the user's own."
+fork = "copy"
+group = "seat"
+sub = "Role"
+label = "Agent role"
+flag = "--agent"
+modes = ["interactive", "run"]
+
+[auto_approve]
+type = "bool"
+default = false
+posture = true
+doc = "Approve every permission ask that is not explicitly denied (dangerous)."
+fork = "copy"
+group = "access"
+sub = "Mode"
+label = "Auto-approve"
+flag = "--auto"
+modes = ["interactive", "run"]
+
+[title]
+type = "string"
+default = ""
+doc = "The session's title in OpenCode."
+fork = "drop"
+group = "seat"
+sub = "Name & notes"
+label = "Session title"
+flag = "--title"
+modes = ["run"]
+
+[output_format]
+type = "enum"
+default = ""
+values = ["default", "json"]
+doc = "The output format of a headless launch: OpenCode's formatted text, or raw JSON events."
+fork = "copy"
+group = "runs-in"
+label = "Output format"
+flag = "--format"
+modes = ["run"]
+
+[catalog]
+harness = "opencode"
+checked = "1.19.5"
+composer = "plain"
+command = "opencode"
+# Each would set what a row, the permission posture or the plugin load owns, past the
+# checks: a whole config object, more config files (a plugin list or a permission table
+# among them), more permission keys, or no plugin at all, so turns' guards don't run.
+env_remove = ["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR",
+              "OPENCODE_PERMISSION", "OPENCODE_PURE"]
+# OpenCode also reads Claude Code's folders unless it is told not to.
+reads = ["~/.config/opencode", ".opencode", "opencode.json", "opencode.jsonc", "AGENTS.md",
+         "~/.claude", ".claude", "CLAUDE.md"]
+
+[catalog.search]
+linux = ["~/.opencode/bin"]
+macos = ["~/.opencode/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+windows = ['%USERPROFILE%\.opencode\bin', '%APPDATA%\npm']
+
+[catalog.modes.interactive]
+words = "opencode"
+args = []
+targets = ["terminal", "slot"]
+
+[catalog.modes.run]
+words = "opencode run"
+args = ["run"]
+targets = ["headless"]
+prompt = "argv"
+
+[catalog.help.opencode]
+command = ["opencode", "--help"]
+modes = ["interactive"]
+others = [
+  "--continue", "--cors", "--fork", "--help", "--hostname", "--log-level", "--mdns",
+  "--mdns-domain", "--mini", "--no-replay", "--port", "--print-logs", "--prompt",
+  "--pure", "--replay-limit", "--session", "--version", "-c", "-h", "-s", "-v",
+]
+
+[catalog.help.run]
+command = ["opencode", "run", "--help"]
+modes = ["run"]
+others = [
+  "--attach", "--command", "--continue", "--dir", "--file", "--fork", "--help",
+  "--interactive", "--log-level", "--password", "--port", "--print-logs", "--pure",
+  "--session", "--thinking", "--username", "--version", "-c", "-f", "-h", "-i", "-p",
+  "-s", "-u", "-v",
+]

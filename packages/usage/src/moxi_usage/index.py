@@ -58,6 +58,12 @@ whole in every read, so a read from the cursor places a marker where a whole rea
 the markers: a prompt that drew no request (`/exit`, a local command) is kept too, and one
 that two reads both meet is stored once. Codex and OpenCode reads give none.
 
+**Carried requests follow requests.** A Claude request's `forkedFrom` object becomes the
+indexed row's `carried` fact. `carried_read` stands at 0 after the schema gains that fact,
+so the file is read once from no cursor and every older row is classified. A held archive
+stays unsettled until it can be read; other harnesses settle at migration because they do
+not write Claude's marker.
+
 **Rebuild.** `rebuild=True` reads every listed source again from no cursor, keeps held
 rows as they are and every row's `project`, and ends with one claim over every key. A
 rebuild, or a pass with more than `POOL_ABOVE` sources to read from no cursor, reads them
@@ -668,7 +674,7 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
             continue
         cursor = None
         if (row is not None and not run.rebuild and row["excluded"] is None
-                and row["marks_read"] and row["prompts_read"]):
+                and row["marks_read"] and row["prompts_read"] and row["carried_read"]):
             cursor = row["cursor"]
         run.tasks.append((lane, entry, row, cursor))
 
@@ -703,12 +709,12 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
 
 def _reusable(lane: Lane, row: dict, entry: Any, excluded: str | None) -> bool:
     """The row stands for the file as it is now: its reuse keys match, it was read (or
-    skipped as imported), its import mark has not flipped and it holds its markers and its
-    prompts."""
+    skipped as imported), its import mark has not flipped and it holds its markers,
+    prompts and carried-parent facts."""
     if row["excluded"] != excluded:
         return False
     if excluded is None and (row["cursor"] is None or not row["marks_read"]
-                             or not row["prompts_read"]):
+                             or not row["prompts_read"] or not row["carried_read"]):
         return False
     names = ("size", "mtime_ns") if lane.archive else ("dev", "ino", "size", "mtime_ns")
     return all(row[name] == getattr(entry, name) for name in names)
@@ -725,11 +731,12 @@ def _entry_fields(lane: Lane, entry: Any) -> dict[str, Any]:
 def _write_excluded(run: _Pass, lane: Lane, entry: Any, row: dict | None,
                     touched: set[int]) -> None:
     """A rollout an import mark says was imported: its row, with no requests, marks or
-    prompts, which holds every marker and prompt it could."""
+    prompts, which holds every marker, prompt and carried-parent fact it could."""
     fields = _entry_fields(lane, entry)
     fields.update(header_facts(entry.header))
     fields.update(excluded=IMPORTED, held=None, cursor=None, read_at=run.now,
-                  first_ts=None, last_ts=None, marks_read=1, prompts_read=1)
+                  first_ts=None, last_ts=None, marks_read=1, prompts_read=1,
+                  carried_read=1)
     file_id = store.upsert_file(run.conn, lane=lane.id, path=str(entry.source.path),
                                 touched=touched, **fields)
     store.delete_requests(run.conn, [file_id], touched=touched)
@@ -854,10 +861,11 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     if got.title is not None or whole:
         fields["title"] = got.title
     if whole:
-        # a read from the start holds every marker and prompt; one from a cursor keeps
-        # the 1s it has, since a row at 0 is never read from its cursor
+        # A read from the start holds every marker, prompt and carried-parent fact. One
+        # from a cursor keeps the 1s it has, since a row at 0 is never read from a cursor.
         fields["marks_read"] = 1
         fields["prompts_read"] = 1
+        fields["carried_read"] = 1
     file_id = store.upsert_file(conn, lane=lane.id, path=path, touched=touched, **fields)
     if row is not None and whole:
         store.delete_requests(conn, [file_id], touched=touched)
@@ -953,7 +961,7 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
             if rows.get(part) is None or change:
                 ids[part] = store.upsert_file(conn, lane=lane.id, path=db, part=part,
                                               touched=touched, read_at=run.now,
-                                              marks_read=1, prompts_read=1,
+                                              marks_read=1, prompts_read=1, carried_read=1,
                                               **_session_fields(lane, entry))
             else:
                 ids[part] = rows[part]["id"]
@@ -962,7 +970,7 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
                 ids[part] = (rows[part]["id"] if part in rows else store.upsert_file(
                     conn, lane=lane.id, path=db, part=part, touched=touched,
                     harness=OPENCODE, rank=lane.rank, kind="main", session_id=part,
-                    read_at=run.now, marks_read=1, prompts_read=1))
+                    read_at=run.now, marks_read=1, prompts_read=1, carried_read=1))
         if whole:
             held = [row["id"] for row in rows.values()]
             store.delete_requests(conn, held, touched=touched)
