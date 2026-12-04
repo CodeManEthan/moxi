@@ -246,8 +246,10 @@ def test_crlf_line_endings_are_kept(ws, uv):
     path = ws / "packages/a/CHANGELOG.md"
     pyproject = ws / "packages/a/pyproject.toml"
     for each in (path, pyproject):
-        each.write_bytes(each.read_bytes().replace(b"\n", b"\r\n"))
-    commit(ws)
+        each.write_bytes(each.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    git(ws, "add", "-A")
+    # Where text files are written with CRLF already, the fixture committed them so.
+    git(ws, "commit", "-q", "--allow-empty", "-m", "CRLF line endings")
     assert release.bump(str(ws), ["proj-a"], today="2026-02-03").code == 0
     assert b'version = "0.1.1"\r\n' in pyproject.read_bytes()
     assert path.read_bytes().startswith(
