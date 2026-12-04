@@ -386,7 +386,8 @@ def test_usage_offers_interfaces_1_to_10_and_no_other():
     assert api.ACCOUNT_ENV == "MOXI_USAGE_ACCOUNT"
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
-    assert api.session_readers() == ("claude", "codex", "opencode")
+    assert api.session_readers() == (
+        "claude", "codex", "opencode", "muse", "grok", "antigravity")
     assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
         "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
     assert api.QUEUE_STOP_WAY_OUT == "queue"

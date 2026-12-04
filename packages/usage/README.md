@@ -1283,7 +1283,7 @@ api.session_restart_point(session_id, session_roots=roots)
 purposes = api.fired_purposes(session_id, harness="claude")
 purposes.purpose("notice").fired_at
 purposes.purpose("queue-stop").fired_at
-api.session_readers()                         # ("claude", "codex", "opencode")
+api.session_readers()                         # all six session harnesses
 api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV, api.QUEUE_STOP_WAY_OUT
 
 # interface 10: modules.load("usage", interface=10)

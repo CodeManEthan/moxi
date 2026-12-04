@@ -407,6 +407,7 @@ marks = [{ window = "5h", percent = 90 }]
         )[1],
     )
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(tick.usage_client, "api", lambda: fake_usage)
     monkeypatch.setattr(room, "usage_api", lambda: fake_usage)
 
     status, said = post("/api/queue-tick", {})
