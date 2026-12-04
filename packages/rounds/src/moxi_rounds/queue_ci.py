@@ -13,8 +13,9 @@ takes any object with the same methods, so a test gives it a stand-in.
   check lock for the run, as a check's run does (`check_line.slot`), its ticket first in
   line (`first`), admitted beside running checks by `ci.local`'s own `memory_mib`; the
   waiting lines go to `say`. The command runs with the place's tag, its first process
-  named in the holder record, and everything it started is ended before the place is
-  let go. The `Local` it gives names the place it held (`Local.held`).
+  named in the holder record, its memory sampled into it (`check_line.sampling`), and
+  everything it started is ended before the place is let go. The `Local` it gives
+  names the place it held (`Local.held`).
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -123,16 +124,18 @@ def _said(argv: Sequence[str], *, cwd, timeout_s: float | None) -> Said:
 
 class QueueCi:
     """A queue project's candidate CI from its `ci` setting `found`, whose `local` output
-    goes to `local_log`. Its `local` run takes the machine's check lock with `at_once`
-    and `need_mib` (the `check_lock` settings), in rounds' folder of lock files as `env`
-    places it, and gives its waiting lines to `say`."""
+    goes to `local_log`. Its `local` run takes the machine's check lock, in rounds'
+    folder of lock files as `env` places it, by the figures `limits` gives at every poll
+    of its wait (`checking.LockLimits`), else by the fixed `at_once` and `need_mib`, and
+    gives its waiting lines to `say`."""
 
     def __init__(self, found: ci.Declared, *, local_log: Path, at_once: int = 1,
-                 need_mib: int = 0, env=None, say: Callable[[str], None] | None = None):
+                 need_mib: int = 0,
+                 limits: Callable[[], check_line.Limits] | None = None, env=None,
+                 say: Callable[[str], None] | None = None):
         self.found = found
         self.local_log = local_log
-        self.at_once = at_once
-        self.need_mib = need_mib
+        self.limits = limits or (lambda: check_line.Limits(at_once, need_mib))
         self.env = env
         self.say = say
 
@@ -154,18 +157,19 @@ class QueueCi:
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": ci.LOCAL, "repo": values.get("repo")}
         with check_line.slot(checking.lock_file(self.env), fields,
-                             memory_mib=self.found.local_memory_mib, at_once=self.at_once,
-                             need_mib=self.need_mib, first=True, say=self.say,
+                             memory_mib=self.found.local_memory_mib, limits=self.limits,
+                             first=True, say=self.say,
                              available=check_line.available_mib) as taken:
             check_line.update_holder(taken.path, output=str(self.local_log))
             began = time.monotonic()
             try:
-                done = proc.run(list(argv),
-                                timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
-                                env=gitreads.git_env(), cwd=place, output=self.local_log,
-                                tag=taken.tag,
-                                on_start=partial(check_line.name_first, taken.path),
-                                end_leftovers=True)
+                with check_line.sampling(taken.path):
+                    done = proc.run(list(argv),
+                                    timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
+                                    env=gitreads.git_env(), cwd=place,
+                                    output=self.local_log, tag=taken.tag,
+                                    on_start=partial(check_line.name_first, taken.path),
+                                    end_leftovers=True)
                 code: int | None = done.returncode
             except subprocess.TimeoutExpired:
                 code = None
