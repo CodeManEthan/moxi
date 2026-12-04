@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
 - Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
   the check's static, stamp, lint and touched-package test work as short memory-capped
@@ -14,6 +14,15 @@
   `moxi-dev check` clears it and every other selection variable inherited from its
   caller, so its package suites remain whole.
 
+- The release step reads a CHANGELOG's one `## Unreleased` section: it sits above
+  every version heading, the first version heading after it is dated, and the version
+  is the newest dated one or an undated one above it. Each other shape fails with its
+  fix. A CHANGELOG with no `## Unreleased` is read as before, but its fix no longer
+  suggests a new versioned heading. Where the check reads changed paths, a change that
+  alters a member's version or raises its floor on another member, in its dependencies
+  or an extra, fails, unless it is that member's release (`release.raise_problems`,
+  and `release.audit(root, fork=...)`); `check.fork_point` names the commit
+  compared. `moxi-dev new` writes a CHANGELOG that opens `## Unreleased`.
 - A test run keeps the Playwright driver and browser's temp in its owned directory only
   while `ui_browser` starts them, without moving the pytest process, another fixture or
   a test. A RAM run uses an owned directory on disk, killed runs leave it for the next
