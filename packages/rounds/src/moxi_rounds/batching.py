@@ -128,9 +128,13 @@ members, while the target's full run at `M` is not yet read green or red and mai
 known red, the lander ranks test ids against exact changed paths and each member's
 recorded `ci.reach`. One implicated member ends the parent as `diagnosing`: the rest
 are built together first and the suspect alone second. No implicated member, or
-several, ends it as `each-alone` and builds one source group per member. A job with no
-test id names nobody. Every group requests the target's full run at its own base when
-built.
+several, ends it as `halved` with two `half` groups (`failures.split`): in merge order
+when none is implicated, else with the implicated members dealt across the halves. Half
+one is built first, so it lands first when both are green. A half is an ordinary
+candidate: red with two or more members, it is ranked and halved again; red with one, it
+goes to the comparison below. The red path never makes one group per member. A job with
+no test id names nobody. Every group requests the target's full run at its own base when
+built. An `each-alone` group recorded before halving is finished as its role says.
 
 For one member, or when the target's full run at `M` is already read (green or red), or
 main is known red, the failures are compared with the target's full run at `M`
@@ -173,7 +177,10 @@ batch has been pushed and has no red, cancelled or absent reading. Source groups
 count against the cap and run alone: nothing stacks while one runs or remains unbuilt.
 A source group whose target moved, or that lost a member at the re-read, ends naming
 its remaining members as one group, which the next pass rebuilds on the target's head.
-Old join-order halves retain that regroup rule, but the red path creates no new halves.
+Role-less halves of an old split keep that regroup rule. A `half`, `each-alone` or
+`confirmation` group that ends with no verdict (absent, paused, a carry that failed, or
+a target that moved before a red group asked for its comparison) is rebuilt with its
+role and group id.
 While the queue is paused, a group with no urgent member is not built and keeps no
 urgent member waiting.
 
@@ -239,12 +246,13 @@ PAUSED_WHY = "paused"
 RED_WHY = "red"
 SPLIT_WHY = "split"
 DIAGNOSING_WHY = "diagnosing"
-EACH_ALONE_WHY = "each-alone"
+HALVED_WHY = "halved"
 CONFIRM_WHY = "confirm"
 HELD_WHY = "held"
-#: Roles of source groups created by the red path.
-REST, SUSPECT, EACH_ALONE, CONFIRMATION, SURVIVORS = (
-    "rest", "suspect", "each-alone", "confirmation", "survivors")
+#: Roles of source groups created by the red path. `each-alone` is read only: the red
+#: path makes no such group, and one already recorded keeps its comparison and restart.
+REST, SUSPECT, HALF, EACH_ALONE, CONFIRMATION, SURVIVORS = (
+    "rest", "suspect", "half", "each-alone", "confirmation", "survivors")
 #: The `run` events' kinds: the push, the local run, a read, a rerun, a push refused
 #: with no member named, a read that failed, a red candidate's failures, and the
 #: failures it lands with as the target's own.
@@ -624,7 +632,7 @@ class _Pass:
             **({} if source is None else {"source": list(source)}),
             **({} if role is None else {"role": role}),
             **({} if group_id is None else {"group_id": group_id}),
-            **({} if role not in (REST, SUSPECT, EACH_ALONE, CONFIRMATION)
+            **({} if role not in (CONFIRMATION, EACH_ALONE, HALF, REST, SUSPECT)
                 else {"comparison": main}),
             **({} if on is None else {"on": on})}, self.env)
         for member, _build in merged:
@@ -1128,18 +1136,39 @@ class _Pass:
                              f"{suspect.name} {suspect.stage} is being tested alone as the "
                              "likely cause of the recorded failure.")
             return
-        groups = [self.group(batch, EACH_ALONE, [one]) for one in members]
-        self.end_batch(batch, EACH_ALONE_WHY, groups=groups, extra={"rank": rank})
+        self.halve(batch, members, record)
+
+    def halve(self, batch: queue_file.Batch, members: list[queue_file.Member],
+              record: dict) -> None:
+        """End a red group no failure pins on one member as two half groups
+        (`failures.split`), telling each member once unless the group is a half."""
+        rank = str(record["rank"])
+        implicated = failing.implicated(record) if rank == "several" else []
+        keys = [[one.name, one.stage] for one in members]
+        halves = [[one for one in members if [one.name, one.stage] in half]
+                  for half in failing.split(keys, implicated)]
+        groups = [{"id": f"{batch.id}:{HALF}:{index}", "role": HALF,
+                   "members": [[one.name, one.stage, one.tip] for one in half]}
+                  for index, half in enumerate(halves, start=1)]
+        self.end_batch(batch, HALVED_WHY, groups=groups,
+                       extra={"rank": rank,
+                              **({"implicated": implicated} if implicated else {})})
         found = ("several possible members" if rank == "several"
                  else "no failure names a member")
-        self.say(f"lander of {self.repo}: batch {batch.id}: {found}: testing each alone")
+        self.say(f"lander of {self.repo}: batch {batch.id}: {found}: halving into "
+                 f"{len(halves[0])} and {len(halves[1])}")
+        if batch.role == HALF:
+            return
         why = ("several builds may have caused the recorded failure" if rank == "several"
                else "no recorded failure names one build")
-        for member, group in zip(members, groups, strict=True):
-            self.tell_member(member, "each-alone",
-                             f"each-alone:{group['id']}:{member.line}",
-                             f"{member.name} {member.stage} is being tested alone because "
-                             f"{why}.")
+        for index, (half, group) in enumerate(zip(halves, groups, strict=True), start=1):
+            for member in half:
+                self.tell_member(
+                    member, "halved", f"halved:{group['id']}:{member.line}",
+                    f"{member.name} {member.stage} is being tested in half {index} of red "
+                    f"batch {batch.id} ({len(half)} of {len(members)} builds) because "
+                    f"{why}; a half that passes lands, and a half that fails is narrowed "
+                    "again.")
 
     @staticmethod
     def group(batch: queue_file.Batch, role: str,
@@ -1649,8 +1678,8 @@ class _Pass:
         return [group] if group else None
 
     def restart_groups(self, batch: queue_file.Batch) -> list[dict] | None:
-        """Keep an each-alone or confirmation role across an end with no verdict."""
-        if batch.role not in (EACH_ALONE, CONFIRMATION):
+        """Keep a half, each-alone or confirmation role across an end with no verdict."""
+        if batch.role not in (CONFIRMATION, EACH_ALONE, HALF):
             return None
         members = self.batch_members(batch)
         if not members:
