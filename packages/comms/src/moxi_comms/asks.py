@@ -105,17 +105,15 @@ _found: list = []           # [provider or None], once read
 
 
 def _entries():
-    """The group's entry points. Never raises."""
-    try:
-        from importlib.metadata import entry_points
+    """The group's entries, each a `moxi.modules.Extension`. Never raises."""
+    from moxi import modules
 
-        return list(entry_points(group=GROUP))
-    except Exception as exc:  # noqa: BLE001 - a broken environment costs the provider
-        log.warning("reading the %s group failed: %s", GROUP, exc)
-        return []
+    return modules.extensions(GROUP)
 
 
 def _load():
+    from moxi import modules
+
     entries = _entries()
     if not entries:
         return None
@@ -127,8 +125,9 @@ def _load():
     try:
         target = entry.load()
     except Exception as exc:  # noqa: BLE001
+        cause = exc.__cause__ if isinstance(exc, modules.ExtensionError) else exc
         log.warning("%s's provider %s doesn't load: %s: %s", GROUP, entry.name,
-                    type(exc).__name__, exc)
+                    type(cause).__name__, cause)
         return None
     missing = [f for f in ("prepare", "record", "replied")
                if not callable(getattr(target, f, None))]

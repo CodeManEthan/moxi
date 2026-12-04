@@ -4443,6 +4443,8 @@ rounds	packages/rounds/src/moxi_rounds/state.py	that may answer it: the pointer 
 rounds	packages/rounds/src/moxi_rounds/state.py	mark = Mark(record=event.get("record"), words=event.get("words"),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/state.py	if question.id == event.get("id") and isinstance(event.get("record"), str):	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/state.py	put=(*question.put, event["record"]))	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	"round": found.name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	"round": summary.name,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/stepping.py	move, with `NAME` where the flow's name goes."""	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/stepping.py	step_up	name	actor	by
 rounds	packages/rounds/src/moxi_rounds/stepping.py	write.Where(home.project, home.folder, slug), actor=actor,	use	actor=	by=
@@ -5580,6 +5582,12 @@ rounds	packages/rounds/tests/test_stages.py	test_why_a_stage_stays_says_what_its
 rounds	packages/rounds/tests/test_state.py	assert [(one.id, one.repo, one.branch, one.round, one.after, one.why, one.version,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert after.ended == state.Ended(how="closed", by=None, record=None,	keep	closed	closed
 rounds	packages/rounds/tests/test_state.py	{"id": "B2", "round": "proj-a/a-child", "after": ["B1"]}],	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", "step": "build",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", "step": "build", "role": "builder",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", "step": "verify-build", "role": "checker",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design", "role": "lead",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "verify-design", "role": "checker",	keep	round	round
 rounds	packages/rounds/tests/test_step_reports.py	actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_step_reports.py	built	name	folder	round_dir
 rounds	packages/rounds/tests/test_step_reports.py	folded	name	folder	round_dir

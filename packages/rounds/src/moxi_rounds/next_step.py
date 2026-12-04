@@ -22,8 +22,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   re-check compares, and `instead`, what is done in place of a pass.
 - `ci`, `claim` and `owes`: in the `check` group of a build whose repo declares `ci`, its newest
   read of CI and what each form of the gate still owes at the tip. In the
-  `verify-build` group, `claim` is the command its checker runs first, naming the
-  step's role from the round's flow, so the build records who verifies it, and `owes`
+  `verify-build` group and in the groups for a round's own steps (`design`,
+  `verify-design`, `retro`), `claim` is the command its worker runs first, naming the
+  step's role from the round's flow, so the round records who works it, and `owes`
   says why the build's verification does not count at its
   tip, with the range a re-check reads, and once a report of the build is on record
   the group's tier is the one a re-check is held to. While the target's move owes the
@@ -182,10 +183,19 @@ def _stepped(state) -> dict | None:
                                        "marked": list(event["marked"])}
 
 
+def _step_claim(found: showing.Shown, step: steps.Step) -> dict:
+    """The `claim` command for a round's own step, naming its role from the flow."""
+    role = (step.entry or {}).get("by")
+    if isinstance(role, str) and role:
+        return {"claim": f"moxi rounds claim {found.name} --step {step.step} --role {role}"}
+    return {"claim": f"moxi rounds claim {found.name} --step {step.step}"}
+
+
 def _design(found: showing.Shown, step: steps.Step) -> dict:
     said = {"reads": _named(step),
             "write": f"{versions.DESIGN_FILE} in {found.round_dir}",
             "then": [f"moxi rounds fold {found.name}"],
+            **_step_claim(found, step),
             **_checklist_of(found, step, checklist.DRAFTING)}
     stepped = _stepped(found.state)
     if stepped is not None:
@@ -210,6 +220,7 @@ def _verify_design(found: showing.Shown, step: steps.Step) -> dict:
             "write": (f"a report in {found.round_dir} with the block from: moxi rounds "
                       f"next --schema {report_block.DESIGN}"),
             "then": [f"moxi rounds verdict {found.name} <your report>"],
+            **_step_claim(found, step),
             **_checklist_of(found, step, checklist.CHECKING, verifies=True)}
 
 
@@ -350,7 +361,8 @@ def _retro_uncounted(found: showing.Shown, step: steps.Step) -> dict:
                       f"the reports in {found.round_dir}", *_named(step)],
             "write": (f"a report in {found.round_dir} with the block from: moxi rounds "
                       f"next --schema {report_block.RETRO}"),
-            "then": [f"moxi rounds verdict {found.name} <your report>"]}
+            "then": [f"moxi rounds verdict {found.name} <your report>"],
+            **_step_claim(found, step)}
 
 
 #: Each step's own lines: the step's name -> what gives the group's `reads`, `write`

@@ -181,11 +181,19 @@ line = "At least 1. Above 1, a second check starts only when memory_mib and the 
 [check_lock.need_mib]
 type = "int"
 default = 0
-doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1."
+doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1. With check_lock.reserve_growth, the room kept for running checks to grow comes off the available memory first."
 read = "use"
 label = "Free memory a second check needs"
 line = "0 sums each run's memory_mib."
 unit = "MiB"
+
+[check_lock.reserve_growth]
+type = "bool"
+default = false
+doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last 20, kept in check.peaks.json beside the check lock); a running check with fewer than 5 recorded runs is expected to reach check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0."
+read = "use"
+label = "Leave room for running checks to grow"
+line = "Read only with at_once above 1 and need_mib above 0."
 
 [lanes]
 type = "table"
