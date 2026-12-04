@@ -1118,6 +1118,40 @@ def test_the_release_step_runs_whatever_the_change_picks(repo, capsys):
             "0.0.9, but project.version is 0.1.0;") in capsys.readouterr().out
 
 
+def bump_sessions(repo: Path) -> None:
+    """Commit sessions' version raised to 0.1.1, as a build that bumps would."""
+    manifest = repo / "packages/sessions/pyproject.toml"
+    commit_file(repo, "packages/sessions/pyproject.toml",
+                manifest.read_text().replace('version = "0.1.0"', 'version = "0.1.1"'))
+
+
+def test_a_scoped_check_refuses_a_version_changed_since_the_fork(repo, capsys):
+    bump_sessions(repo)
+    result = run_check(repo, Runs())
+    assert result.code == 1 and result.release == "fail"
+    assert ("moxi-dev check: packages/sessions: project.version: 0.1.0 at the fork, 0.1.1 "
+            "here; a build leaves the version alone") in capsys.readouterr().out
+
+
+def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
+    bump_sessions(repo)
+    commit_file(repo, "packages/sessions/CHANGELOG.md",
+                "# Changelog\n\n## 0.1.1 (2026-02-01)\n\n- next\n\n"
+                "## 0.1.0 (2026-01-01)\n\n- The first release.\n")
+    result = run_check(repo, Runs())
+    assert result.code == 0 and result.release == "pass"
+
+
+@pytest.mark.parametrize("mode", [{"full": True}, {"static": True}])
+def test_full_and_static_compare_nothing_with_a_fork(repo, mode):
+    bump_sessions(repo)
+    # The CHANGELOG reads the new shape, so the bump alone is what a fork would refuse.
+    commit_file(repo, "packages/sessions/CHANGELOG.md",
+                "# Changelog\n\n## Unreleased\n\n## 0.1.0 (2026-01-01)\n")
+    result = run_check(repo, Runs(), **mode)
+    assert result.release == "pass"
+
+
 def test_a_release_problem_fails_the_check_and_stops_it_before_the_packages(repo, capsys):
     commit_file(repo, "packages/sessions/README.md", "See [the guide](docs/guide.md).\n")
     runs = Runs()
@@ -1700,14 +1734,15 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
                              (check.machine_text, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
-                            lambda root, real=real, name=module.__name__:
-                            scanned.append(name) or real(root))
+                            lambda root, real=real, name=module.__name__, **kw:
+                            scanned.append((name, kw)) or real(root, **kw))
     runs = Runs()
     result = run_check(repo, runs, static=True)
     assert result.code == 0 and runs.calls == [], "no command runs: no lock, sync or suite"
-    assert scanned == ["moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming",
-                       "moxi_dev.ruff_check", "moxi_dev.release", "moxi_dev.pronouns",
-                       "moxi_dev.machine_text"]
+    assert [name for name, _ in scanned] == [
+        "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
+        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text"]
+    assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
