@@ -501,8 +501,14 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
     assert set(found.stores) == {"index", "index_lock", "readings", "marks", "ceiling",
                                  "stop", "restart_point", "snapshot", "notices"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
-    assert set(found.session_env) == {"MOXI_USAGE_WARN_AT", "MOXI_USAGE_CROSSING_AT",
-                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
+    assert set(found.session_env) == {
+        "MOXI_USAGE_CROSSING_AT",
+        "MOXI_USAGE_STOP_AT",
+        "MOXI_USAGE_STOP_HANDOFF",
+        "MOXI_USAGE_STOP_HANDOFFS",
+        "MOXI_USAGE_STOP_WAY_OUT",
+        "MOXI_USAGE_WARN_AT",
+    }
     assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets",
                                    "comms"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
