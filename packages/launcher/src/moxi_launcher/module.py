@@ -75,6 +75,10 @@ OPTIONAL = {
     "loadout": "Loadout's project placements: the doctor reads project_folders to say "
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
+    "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
+                "handed to the launcher on that recorded machine over ssh, and log "
+                "--all-machines lists every machine's launches together. Without it "
+                "--machine and --all-machines are refused.",
 }
 GATED = {}
 #: Each Moxi variable the launcher reads outside moxi.paths and moxi.config, and why: the
@@ -134,9 +138,11 @@ COMPONENTS = {
                                          "doc": "set by Home while the row is shown opened"}}},
     "queue": {"script": "queue.js", "title": "Queue", "contract": 1,
               "place": "block", "home": True,
-              "doc": "Queued agent and command jobs, with their current state",
+              "doc": "The run queue: rotation entries, queued agent and command jobs, "
+                     "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
-                                        "doc": "show ended jobs and folders too"}}},
+                                      "doc": "place usage's limits block beside the queue "
+                                             "when shown on the launcher panel"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},

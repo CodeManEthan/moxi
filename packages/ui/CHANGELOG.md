@@ -15,6 +15,19 @@
 - The band of pages takes room under the top line while it is open, and the page moves
   down under it. It was a layer over the page, and its lower edge cut through whatever
   the page showed first, such as the Rounds page's `Go through in order`.
+- The band of pages is shown by default wider than a phone (above 720 px), and stays
+  shown across a pick, Escape, a click on the page and a focus moving away. The page's
+  name in the top line hides it and shows it again, and the browser keeps that choice
+  (`localStorage` item `moxi-ui-band`) across moves and reloads. At a phone's width it
+  starts hidden on every page, opens from the page's name and hides again on a pick, and
+  nothing is kept; there it still closes on Escape, a click outside and a focus moving
+  away, quiets the list keys while open, and keeps Tab in the order it is seen. Wider
+  than a phone the list keys stay with the page, and Tab walks the band in the document's
+  order, after the top line.
+- The band of pages takes room under the top line while it is shown, at every width, and
+  the page moves down under it. It was a layer over the page, and its lower edge cut
+  through whatever the page showed first, such as the Rounds page's `Go through in
+  order`.
 - `moxi_ui.testing.browser.check_clipped`, the clipped-text check, and its fixture
   `ui_clip_check`: at 1280, 1440, 1920 and 390 px, with the band of pages hidden, shown,
   hidden again and shown again, no text or control is cut off by a box that clips it,
@@ -30,10 +43,10 @@
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
-- The open band of pages closes on a focus outside the top line and the band only when a
-  person's key or press moved that focus. A page that focuses itself as it arrives, such
-  as Home's launch box taking the caret, no longer closes a band opened in Home's first
-  moments; a Tab or a press out of the band still closes it.
+- The band of pages opened at a phone's width closes on a focus outside the top line and
+  the band only when a person's key or press moved that focus. A page that focuses itself
+  as it arrives, such as Home's launch box taking the caret, no longer closes a band
+  opened in Home's first moments; a Tab or a press out of the band still closes it.
 - Pages show times by the core's time settings. The shell's document carries
   `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
   gives each time it is served, and the gateway's document carries them beside its own

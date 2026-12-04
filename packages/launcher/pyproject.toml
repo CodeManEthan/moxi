@@ -21,9 +21,9 @@ classifiers = [
 ]
 # The launcher requires the core, and psutil, which reads a session's background shells
 # before exit-session ends it. Every other module it works with (turns, comms, slots,
-# projects, notes, cache, usage, ui, sessions, connector, secrets, fleet, loadout) is
-# an optional link it reaches through moxi.modules.load where a feature needs it, and
-# never imports.
+# projects, notes, cache, usage, ui, sessions, connector, secrets, fleet, loadout,
+# machines) is an optional link it reaches through moxi.modules.load where a feature needs
+# it, and never imports.
 dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
@@ -60,6 +60,9 @@ fleet = ["moxi-fleet>=0.1,<0.2"]
 # loadout's project_folders setting, which the doctor reads to name the repair for a
 # stale project placement.
 loadout = ["moxi-loadout>=0.1.5,<0.2"]
+# The machines record: a launch, show, log or signins on another recorded machine
+# (--machine NAME), and every machine's launches together (log --all-machines).
+machines = ["moxi-machines>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -112,7 +115,14 @@ moxi-launcher-queue = "moxi_launcher.tick:main"
 [dependency-groups]
 # moxi-ui's pytest plugin runs the launcher's page in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
-dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# tests/test_browser_home_child_presets.py imports moxi-memory for its shipped child.
+dev = [
+    "moxi-dev",
+    "moxi-memory",
+    "moxi-ui[testing]",
+    "playwright>=1.56,<2",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling>=1.27"]
