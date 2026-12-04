@@ -19,7 +19,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing (see below). It runs no `timed` test, in any
+  the change picks and runs nothing, and `--package NAME` runs one picked package's
+  steps alone (see both below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
@@ -183,6 +184,18 @@ workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr 
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
+
+`moxi-dev check --package NAME`, which may be given more than once, picks as the check
+does and then keeps only the named packages, by their folders under `packages/` as
+`--pick` prints them. It runs only the package steps: the environment sync, the named
+packages' import rules, their tests (chosen as the check chooses them) and the
+durations. The lock, the static steps, the build stamps and the web compare are left
+out and read `not run` in the summary line. A name the change doesn't pick stops the
+check with exit 2 and `moxi-dev check: --package NAME: the change does not pick it`.
+It goes with `--base`, `--with-dependents`, `--full` and `--finding`, and is a usage
+error with `--static`, `--only` or `--pick`. `queue.yml` runs each picked package in a
+job of its own this way, with `--with-dependents --base`, beside one job that runs the
+lock check and `--static` over the tree.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
