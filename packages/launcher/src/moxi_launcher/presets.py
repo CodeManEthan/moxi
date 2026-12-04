@@ -59,6 +59,7 @@ from types import MappingProxyType
 
 from moxi import exit as codes
 from moxi import files, modules, place
+from moxi import harnesses as harness_table
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
@@ -764,6 +765,11 @@ def defaults_problems(table: Mapping[str, object], *,
     return problems + _bare_launch(values, avail)
 
 
+def _article(word: str) -> str:
+    """The indefinite article before `word`: "an" before a vowel, else "a"."""
+    return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
+
+
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): the rules between rows, as
@@ -799,8 +805,9 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
         takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
-               else f"a {harnesses[0].capitalize()} launch with no preset")
+               else f"{_article(name)} {name} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
         out.append(Problem("defaults", key, words, hint, code, WARNING))
@@ -2933,10 +2940,11 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             available: Callable[[str], bool] | None = None) -> tuple[str, bool, list[str]]:
     """The command a launch composes, whether it goes with turns, and any warning line.
 
-    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `exec`
-    headless; in a terminal or slot `host` with turns, `interactive` without. A Codex
-    launch with turns but without turns' host installed runs as one without turns, with
-    a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
+    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `host` with
+    turns, in a terminal, a slot or headless (with no window); without turns
+    `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
+    installed, or headless where Python has no Unix sockets (Windows), runs as one without
+    turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
@@ -2967,14 +2975,18 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
                          "install moxi-turns with its codex extra, or launch without an "
                          "identity")
         return "host", True, []
-    if headless:
-        return "exec", False, []
     if not turns:
-        return "interactive", False, []
+        return ("exec" if headless else "interactive"), False, []
     if not _host_installed():
-        return "interactive", False, [f"turns' Codex host ({CODEX_HOST}) can't start "
-                                      "here, as it is not installed or turns lacks its "
-                                      "codex extra: launching codex without turns"]
+        return ("exec" if headless else "interactive"), False, [
+            f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
+            "or turns lacks its codex extra: launching codex without turns"
+            + (", so no steer reaches its turn" if headless else "")]
+    if headless and not unix_sockets():
+        return "exec", False, [
+            f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
+            "system has no Unix sockets for it: launching codex exec without turns, so no "
+            "steer reaches its turn"]
     return "host", True, []
 
 
@@ -3071,6 +3083,15 @@ def codex_host() -> str | None:
 
 def _host_installed() -> bool:
     return codex_host() is not None
+
+
+def unix_sockets() -> bool:
+    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
+    app-server. Python has none on Windows, so there the host can't run a headless launch,
+    and a headless Codex launch stays `codex exec`."""
+    import socket
+
+    return hasattr(socket, "AF_UNIX")
 
 
 def _named(request, found: Presets) -> Preset | None:

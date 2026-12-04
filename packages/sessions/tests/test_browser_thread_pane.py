@@ -246,9 +246,12 @@ def test_a_question_arriving_in_another_session_raises_a_toast_whose_show_opens_
     toasts.first.get_by_role("button", name="Show").click()
     expect(toasts).to_have_count(0)
     expect(pane(page).locator('[data-part="questions"] section.qgroup')).to_have_count(2)
+    expect(frame(page)).to_have_attribute("open", "")
 
-    # At 390 px too.
+    # At 390 px too. The shell's page band settles hidden after its width media query
+    # changes; until then its key handler owns Escape.
     page.set_viewport_size({"width": PHONE, "height": 844})
+    expect(page.locator("#moxi-pages")).to_be_hidden()
     page.keyboard.press("Escape")
     expect(pane(page)).to_have_count(0)
     stubs.questions = {NAME: 2, OTHER: 3}

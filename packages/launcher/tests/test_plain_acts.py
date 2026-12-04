@@ -322,9 +322,11 @@ def test_claude_and_codex_forms_offer_every_row_their_modules_allow(harness):
 
 
 def test_a_shared_row_line_names_the_harnesses_that_have_it():
-    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
+    assert defaults.read_by(["claude", "codex"]) == (
+        "Claude Code and Codex launches both read it.")
+    # A harness with no row in the harness table is named by its own name.
     assert defaults.read_by(["claude", "codex", "toy"]) == (
-        "Claude, Codex and Toy launches all read it.")
+        "Claude Code, Codex and toy launches all read it.")
 
 
 @pytest.mark.parametrize("meta, hint", [
