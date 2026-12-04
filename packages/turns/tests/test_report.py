@@ -107,9 +107,9 @@ def test_the_start_line_names_the_command_fields_kinds_and_nothing_found():
                              nothing_found="nothing relevant"))
     assert "moxi turns report" in line and "`Found:`" in line and "path" in line
     assert "'nothing relevant'" in line
-    assert "run exactly `moxi turns report '<text>'`" in line
+    assert 'run exactly `moxi turns report "<text>"`' in line
     assert "admitted even if another shell call was refused" in line
-    assert "single-quoted argument" in line and "cannot contain an apostrophe" in line
+    assert "double-quoted argument" in line and "apostrophe needs no escape" in line
 
 
 def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
@@ -386,14 +386,15 @@ def pair(make_endpoint, monkeypatch):
 def test_the_steps_through_real_endpoints_stay_inside_the_stop_bound(pair):
     parent, child, route = pair
     session = Session(child.address, child.session(), endpoint_dir=child.dir)
-    assert session.report("Found: it") == {"held": True, "reason": rp.HELD,
-                                           "invocation": "i1"}
+    text = "Found: the child's result"
+    assert session.report(text) == {"held": True, "reason": rp.HELD,
+                                    "invocation": "i1"}
     session.close()
     started = time.monotonic()
     assert child.on_stop(StopFacts()) is None
     took = time.monotonic() - started
     assert parent.invocations.state("i1") == {"state": IN_FLIGHT, "end": None}
-    assert route.posts == [("cred-g1", "i1", "Found: it")]
+    assert route.posts == [("cred-g1", "i1", text)]
     # The harness bounds a Stop by stop_handler.wait_ms plus 1 s on both harnesses.
     assert took < child.stop_wait_s + 1.0, took
 

@@ -19,6 +19,11 @@ that was shown under it.
 counted. A call that would leave fewer or more is refused whole.
 
 **When.** While the question is open or parked.
+
+**References.** The same call adds references to the question, `see`, alone or with
+options: only those it does not have already (`pointers.same`), so a call whose every
+reference is there and that changes no option writes nothing. They are checked as
+`asking.ask` checks them, the question's own counted with the new.
 """
 
 from __future__ import annotations
@@ -27,7 +32,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from . import ending, folders, questions, state, write
+from . import ending, folders, pointers, questions, state, write
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, Unmet
 
@@ -111,9 +116,10 @@ def how_many(count: int, fix: str) -> Unmet | None:
 
 @dataclass(frozen=True)
 class Filled:
-    """A question after its options changed: the `name` of the round or project whose
-    log holds it, the `question` as the log now has it, and the `event` written, None
-    when every option given was already there and nothing was. `failed` pairs each
+    """A question after its options or references changed: the `name` of the round or
+    project whose log holds it, the `question` as the log now has it, and the `event`
+    written, None when every option and reference given was already there and nothing
+    was. `failed` pairs each
     after-append callback that raised with what it raised."""
 
     name: str
@@ -123,14 +129,16 @@ class Filled:
 
 
 def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
-         retire: Sequence[str] = (), settings=None, wait_s: float = write.WAIT_S,
-         at: str | None = None) -> Filled:
+         retire: Sequence[str] = (), see: Sequence[str] = (), settings=None,
+         wait_s: float = write.WAIT_S, at: str | None = None) -> Filled:
     """Add options to the question `question_id` of `target`, a round `<project>/<slug>`
-    or a project's key, retire some, or both.
+    or a project's key, retire some, add references, or any of these together.
 
     - `options`: the options to add, each `K=TEXT`. One the question already offers,
       under the same key with the same line, is accepted and not written again.
     - `retire`: the keys to take out.
+    - `see`: references to add, each a pointer. One the question has already is
+      accepted and not written again.
     - `by`: who does it, the event's actor.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
@@ -140,8 +148,10 @@ def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
     `NoFolder` or `NoRound` for a round or project that can't be found, and `Refused`
     when the log has no such question, the question is ruled or withdrawn, a key is
     given with another line than it has or after it was retired, a key to retire is
-    not one the question offers, or the question would be left with fewer than `FEWEST`
-    options or more than `MOST`. A refusal leaves the log as it was.
+    not one the question offers, the question would be left with fewer than `FEWEST`
+    options or more than `MOST`, a reference has no pointer's shape, or the question
+    would hold more than `questions.SEE_MOST` references. A refusal leaves the log as it
+    was.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says whose question it is",
@@ -152,10 +162,12 @@ def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
                           "name a round's question as Q<n>, a project's as P<n>")
     adding = parse(options)
     retiring = parse_retired(retire)
-    if not adding and not retiring:
-        raise BadArgument("nothing says what to change of the question's options",
+    given = [str(one) for one in see]
+    if not adding and not retiring and not given:
+        raise BadArgument("nothing says what to change of the question's options or "
+                          "references",
                           "add options with --option K=TEXT, retire one with "
-                          "--retire K")
+                          "--retire K, add a reference with --see PTR")
 
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -180,7 +192,8 @@ def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
         if question is None or question.state in (questions.OPEN, questions.PARKED):
             return None
         return Unmet(f"{question_id} is {question.state}; options are added and "
-                     "retired only while a question is open or parked", listing)
+                     "retired, and references added, only while a question is open or "
+                     "parked", listing)
 
     def keys_keep_their_text(view):
         question = found(view)
@@ -223,13 +236,19 @@ def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
 
     def keeps_two_to_four(view):
         question = found(view)
-        if question is None:
+        if question is None or not (adding or retiring):
             return None
         keys = {key for key, _text in question.options}
         # What the event will leave: a key this call retires is not offered after
         # it, whether or not the call gives it again.
         left = len((keys | {key for key, _text in adding}) - set(retiring))
         return how_many(left, f"{again} --option K=TEXT... [--retire K]...")
+
+    def references_are_pointers(view):
+        question = found(view)
+        if question is None or not given:
+            return None
+        return questions.references_unmet(given, question.see, f"{again} --see PTR")
 
     def changed(view, result):
         question = found(view)
@@ -239,8 +258,11 @@ def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
             fields["options"] = new
         if retiring:
             fields["retired"] = list(retiring)
+        more = pointers.added(given, question.see)
+        if more:
+            fields["see"] = list(more)
         if len(fields) == 1:
-            # Every option given is offered already, line for line: nothing changed.
+            # Every option and reference given is there already: nothing changed.
             return None
         return write.Entry("question.changed", fields,
                            log=write.ROUND if slug is not None else write.PROJECT)
@@ -250,7 +272,7 @@ def fill(target: str, question_id: str, *, by: str, options: Sequence[str] = (),
             write.Where(home.project, home.rounds_dir, slug), by=by,
             gates=[ending.takes_new_work(name, "a change to a question's options"),
                    exists, still_asked, keys_keep_their_text, retires_what_is_offered,
-                   keeps_two_to_four],
+                   keeps_two_to_four, references_are_pointers],
             event=changed, wait_s=wait_s, at=at)
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
