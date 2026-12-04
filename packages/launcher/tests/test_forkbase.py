@@ -10,12 +10,13 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, cli, forkbase, live, presets, queue, queue_store,
-                           rotation, store, targets, tick)
+                           rotation, store, targets, tick, wrapup)
 from moxi_launcher import brief as brief_result
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -504,6 +505,57 @@ def test_a_base_job_never_continues(world):
     assert g.state == "running" and g.last_run["fresh_because"] == [
         "a failed build waits 60 s"]
     assert asked() == [] and len(builds()) == 1
+
+
+def test_a_wrap_mark_does_not_put_a_base_build_in_the_failure_wait_or_latch(
+        world, monkeypatch):
+    class WrapRoom(Room):
+        def room(self, harness, rule):
+            return {"has_room": True, "wrap": True, "reason": "room",
+                    "why": "5h at 85%"}
+
+    class Turns:
+        def __init__(self):
+            self.steers = []
+
+        def find(self, **where):
+            return self
+
+        def steer(self, text, **where):
+            self.steers.append(text)
+            return SimpleNamespace(wait_started=lambda timeout_s:
+                                   SimpleNamespace(KIND="started"))
+
+        def close(self):
+            pass
+
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    limit = ('\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
+             'wrap_marks = [{ window = "5h", percent = 80 }]\n')
+    world.write(extra=limit)
+    for job_id in "abcdef":
+        world.add(job_id)
+    tick.tick(room_api=WrapRoom(), teller=None, launch=None, at=T0)
+    base = base_job()
+    assert base is not None
+    if (find(base.job_id).last_run or {}).get(wrapup.EVENT):
+        # Model the failure from the drift probe: a steered base writes `state: left`.
+        finish(base, "left")
+    tick.tick(room_api=WrapRoom(), teller=None, launch=None,
+              at=T0 + timedelta(seconds=60))
+    found = builds()
+    # The ordinary jobs run beside the base and may be asked; the base never is.
+    assert not (find(base.job_id).last_run or {}).get(wrapup.EVENT)
+    assert len(found) == 1 and found[0].state == "building"
+    assert queue_store.failures_in_a_row(found, found[0].generation) == []
+    assert {find(job_id).state for job_id in "abcdef"} == {"running"}
+    conn = store.connect()
+    try:
+        assert not any((event.once_key or "").startswith("base-latched:")
+                       for event in queue_store.events_log(conn))
+    finally:
+        conn.close()
 
 
 # -- forks ----------------------------------------------------------------------------------
