@@ -193,6 +193,25 @@ modes = ["print"]
 harness = "claude"
 checked = "2.1.314"
 
+# Where Claude Code's own installers put it, tried after PATH for a launch or a sign-in
+# read asked from another machine, whose ssh session's PATH is often shorter.
+[catalog.search]
+windows = ['%USERPROFILE%\.local\bin', '%APPDATA%\npm']
+macos = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+linux = ["~/.local/bin"]
+
+# How its sign-in is read: `claude auth status` exits 0 signed in, 1 not, and spends no
+# model request. On macOS the sign-in sits in the login keychain, which an ssh session
+# can't open: its item is read for presence only.
+[catalog.signin]
+status = ["auth", "status"]
+login = "claude auth login"
+env = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK",
+       "CLAUDE_CODE_USE_VERTEX"]
+
+[catalog.signin.keychain]
+macos = "Claude Code-credentials"
+
 [catalog.modes.interactive]
 words = "claude"
 

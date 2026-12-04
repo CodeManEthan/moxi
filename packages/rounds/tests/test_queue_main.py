@@ -150,8 +150,8 @@ def test_a_green_landing_pushes_nothing_and_the_lander_settles(
 @pytest.mark.parametrize("word, others, end", [
     (ci.RED, False, queue_file.LANDED),
     (ci.GREEN, False, batching.CONFIRM_WHY),
-    (ci.GREEN, True, batching.EACH_ALONE_WHY),
-], ids=["lands", "confirms", "tests-each-alone"])
+    (ci.GREEN, True, batching.HALVED_WHY),
+], ids=["lands", "confirms", "halves"])
 def test_a_red_candidate_pushes_m_only_after_its_rerun_and_goes_on_once_ms_run_is_read(
         repo, ready, fake, lander_pass, with_ref, word, others, end):
     head = repo.rev("main")
@@ -172,14 +172,17 @@ def test_a_red_candidate_pushes_m_only_after_its_rerun_and_goes_on_once_ms_run_i
     lander_pass(3.0)
     assert main_pushes(fake) == [head]
     if others:
-        assert queue().batches[0].why == batching.EACH_ALONE_WHY
+        assert queue().batches[0].why == batching.HALVED_WHY
+        halves = queue().running_batches()
+        assert [one.role for one in halves] == [batching.HALF] * 2
+        assert {one.comparison for one in halves} == {head}
     else:
         assert queue().waiting_on["reason"] == f"the full run of main at {head[:12]}"
     fake.words[head] = word
     lander_pass(4.0)
     lander_pass(4.0 + batching.ABSENT_S)
     assert main_pushes(fake) == [head]
-    if end in (batching.CONFIRM_WHY, batching.EACH_ALONE_WHY):
+    if end in (batching.CONFIRM_WHY, batching.HALVED_WHY):
         assert queue().batches[0].why == end
         roles = {one.role for one in queue().running_batches()}
         expected = {batching.CONFIRMATION}

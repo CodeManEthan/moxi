@@ -25,6 +25,7 @@ repository holds all of them.
 | `packages/notes` | `moxi-notes` | Where each session keeps its notes, snapshots of the notes repository, and the secret checks that guard it |
 | `packages/projects` | `moxi-projects` | A list of named places: projects, their roots, kinds and agents |
 | `packages/publishing` | `moxi-publishing` | Keep private text out of a public git repo, and release its packages |
+| `packages/remote` | `moxi-remote` | Run commands on recorded machines, with work directories that clean up even when the sender stops |
 | `packages/repo` | `moxi-repo` | Git hooks run as declared pieces, and one shared committer |
 | `packages/rounds` | `moxi-rounds` | A piece of work tracked from design to landing: its design and the verdicts on it, its questions, the operator's rulings, its builds and their gates, and each project's standing rulings |
 | `packages/secrets` | `moxi-secrets` | Named pattern sets for credentials and personal data, and one way to scan text for them |

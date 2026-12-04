@@ -32,10 +32,9 @@ COMMS_INTERFACE = 2
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.
 LAUNCHER = "launcher"
 LAUNCHER_INTERFACE = 1
-#: The launcher interface the chat recall's headless route speaks: `launch`, `preview`,
-#: `prepare`, `child_env`, `settable_rows`, `continue_headless`, `run_log`,
-#: `end_headless`, `running` and a launch's `stamps`.
-LAUNCHER_HEADLESS_INTERFACE = 4
+#: The launcher interface a chat recall speaks: `launch_child`, which launches the
+#: chat-recall child preset for the recall tool, and `wait_report`, its checked report.
+LAUNCHER_CHILD_INTERFACE = 5
 #: The notes interface memory speaks: `notes_dir`, `root` and `NOTES_DIR_ENV`.
 NOTES = "notes"
 NOTES_INTERFACE = 1
@@ -86,10 +85,10 @@ def launcher() -> Link:
     return load(LAUNCHER, LAUNCHER_INTERFACE)
 
 
-def launcher_headless() -> Link:
-    """The link to the launcher that runs, continues and ends a headless launch, for a
-    chat recall."""
-    return load(LAUNCHER, LAUNCHER_HEADLESS_INTERFACE)
+def launcher_child() -> Link:
+    """The link to the launcher that launches a child preset for a caller and reads its
+    report back, for a chat recall."""
+    return load(LAUNCHER, LAUNCHER_CHILD_INTERFACE)
 
 
 def notes() -> Link:
@@ -98,6 +97,6 @@ def notes() -> Link:
 
 
 __all__ = ["READY", "NONE", "FAILING", "NO_INTERFACE", "COMMS", "COMMS_INTERFACE",
-           "LAUNCHER", "LAUNCHER_INTERFACE", "LAUNCHER_HEADLESS_INTERFACE", "NOTES",
-           "NOTES_INTERFACE", "Link", "load", "comms", "launcher", "launcher_headless",
+           "LAUNCHER", "LAUNCHER_INTERFACE", "LAUNCHER_CHILD_INTERFACE", "NOTES",
+           "NOTES_INTERFACE", "Link", "load", "comms", "launcher", "launcher_child",
            "notes"]

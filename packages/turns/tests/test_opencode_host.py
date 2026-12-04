@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import os
 import stat
 import sys
@@ -505,6 +506,147 @@ def test_a_child_list_that_cannot_be_read_is_not_complete(host):
     a = s.agents()
     assert a.complete is False and a.busy() is None
     assert s.facts().agents is None
+
+
+# -- resume and fork -----------------------------------------------------------------------
+
+def _routes(world):
+    return [(m, p) for m, p, _ in world.fake.requests]
+
+
+def test_resume_loads_the_named_session_and_creates_none(host):
+    s, h, world = host()
+    sid = h.session_id
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    end_endpoint(h.endpoint)
+    again, h2, _ = host(resume=sid)
+    assert h2.session_id == again.session_id == sid
+    assert ("GET", f"/session/{sid}") in _routes(world)
+    assert ("POST", "/session") not in _routes(world)
+    assert [m["info"]["role"] for m in world.fake.sessions[sid]["messages"]] == [
+        "user", "assistant"]
+
+
+def test_fork_hosts_a_new_copy_and_a_restart_reloads_the_copy(host):
+    s, h, world = host()
+    source = h.session_id
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    end_endpoint(h.endpoint)
+    forked, h2, _ = host(fork=source)
+    copy = h2.session_id
+    assert copy != source and forked.session_id == copy
+    assert world.fake.sessions[copy]["forked_from"] == source
+    assert len(world.fake.sessions[copy]["messages"]) == 2
+    world.servers[-1].kill()
+    assert until(lambda: len(world.servers) == 3 and h2.is_ready)
+    assert h2.session_id == copy
+    assert ("POST", f"/session/{copy}/fork") not in _routes(world)
+    assert forked.deliver("again", only_if_idle=True).wait_ended(5).outcome == "answer"
+
+
+@pytest.mark.parametrize("flag", ["resume", "fork"])
+def test_a_session_the_server_does_not_have_fails_the_launch(host, flag):
+    with pytest.raises(opencode.OpenCodeOffline, match="no such session"):
+        host(**{flag: "ses_missing"})
+
+
+@pytest.mark.parametrize("kwargs,words", [
+    ({"resume": "ses_a", "fork": "ses_b"}, "not both"),
+    ({"resume": " "}, "resume names a session id"),
+    ({"fork": ""}, "fork names a session id"),
+    ({"asks": "always"}, "asks is one of once, reject"),
+])
+def test_a_bad_session_or_ask_choice_is_refused_before_anything_starts(tmp_path, kwargs,
+                                                                       words):
+    world = World(tmp_path)
+    with pytest.raises(ValueError, match=words):
+        opencode.OpenCodeHarness(tmp_path, server_factory=world.factory, **kwargs)
+    assert world.made == 0
+
+
+# -- permission asks -----------------------------------------------------------------------
+
+def _settled(world, count):
+    return until(lambda: len(world.fake.answers) >= count)
+
+
+@pytest.mark.parametrize("asks", opencode.ASK_ANSWERS)
+def test_every_permission_ask_of_a_host_that_answers_is_answered_at_once_and_logged(
+        host, caplog, asks):
+    s, h, world = host(asks=asks)
+    sid = h.session_id
+    with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
+        asked = {world.fake.ask(sid, key, [f"{key}-pattern"]): key
+                 for key in opencode.PERMISSION_KEYS}
+        assert _settled(world, len(asked))
+    assert sorted(world.fake.answers) == sorted((rid, asks) for rid in asked)
+    assert world.fake.asks == {}
+    for rid, key in asked.items():
+        assert (f"answered the ask {rid} of session {sid}, {key} ({key}-pattern): "
+                f"{asks}") in caplog.text
+
+
+def test_a_child_sessions_ask_is_answered_and_another_sessions_is_not(host):
+    s, h, world = host(asks="reject")
+    stranger = world.fake.create_session()["id"]
+    child = world.fake.create_session(parent=h.session_id)["id"]
+    theirs = world.fake.ask(stranger, "bash")
+    ours = world.fake.ask(child, "edit")
+    assert _settled(world, 1)
+    assert world.fake.answers == [(ours, "reject")]
+    assert f"permission.asked/{theirs}" not in h._asks_done
+    assert theirs in world.fake.asks
+
+
+def test_a_question_of_a_host_that_answers_is_rejected(host, caplog):
+    s, h, world = host(asks="once")
+    with caplog.at_level(logging.INFO, logger="moxi.turns.opencode"):
+        rid = world.fake.ask_question(h.session_id)
+        assert _settled(world, 1)
+    assert world.fake.answers == [(rid, "reject")]
+    assert f"answered the ask {rid} of session {h.session_id}, a question: reject" in (
+        caplog.text)
+
+
+def test_a_host_that_answers_no_asks_leaves_them_open(host):
+    s, h, world = host()
+    rid = world.fake.ask(h.session_id, "bash")
+    question = world.fake.ask_question(h.session_id)
+    # A turn after the asks: the stream has carried them by the time it ends.
+    assert s.deliver("hello", only_if_idle=True).wait_ended(5).outcome == "answer"
+    assert world.fake.answers == [] and set(world.fake.asks) == {rid, question}
+    assert h._asks_done == {}
+
+
+def test_asks_the_stream_missed_are_answered_at_the_reconcile(host):
+    s, h, world = host(asks="reject")
+    rid = world.fake.ask(h.session_id, "bash", emit=False)
+    question = world.fake.ask_question(h.session_id, emit=False)
+    world.fake.close_streams()
+    assert _settled(world, 2)
+    assert sorted(world.fake.answers) == sorted([(rid, "reject"), (question, "reject")])
+
+
+def test_an_ask_answered_by_the_stream_is_not_answered_again_at_the_reconcile(host):
+    s, h, world = host(asks="reject")
+    rid = world.fake.ask(h.session_id, "bash")
+    assert _settled(world, 1)
+    with world.fake.lock:
+        # Listed again, as a server that kept it open would.
+        world.fake.asks[rid] = ("permission.asked", {"id": rid,
+                                                     "sessionID": h.session_id})
+    world.fake.close_streams()
+    assert until(lambda: len([r for m, r in _routes(world) if r == "/permission"]) >= 2)
+    assert world.fake.answers == [(rid, "reject")]
+
+
+def test_a_server_without_the_ask_routes_leaves_the_ask_and_says_so(host, caplog):
+    s, h, world = host(asks="reject")
+    world.fake.ask_routes = False
+    with caplog.at_level(logging.WARNING, logger="moxi.turns.opencode"):
+        rid = world.fake.ask(h.session_id, "bash")
+        assert until(lambda: "is left waiting" in caplog.text)
+    assert rid in caplog.text and world.fake.answers == []
 
 
 # -- posts that fail -----------------------------------------------------------------------

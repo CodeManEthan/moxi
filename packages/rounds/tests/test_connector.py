@@ -32,7 +32,7 @@ C = "proj-b/c-round"
 T1, T2, T3, T4 = (f"2026-01-02T03:04:0{second}Z" for second in range(1, 5))
 NOW = "2026-01-05T03:04:01Z"
 ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",
-             "lean", "asked_by", "from", "asked_at", "put", "since", "replied"}
+             "lean", "asked_by", "from", "see", "asked_at", "put", "since", "replied"}
 
 
 def plain(text: str, *, between=None) -> str:
@@ -113,13 +113,13 @@ def test_operator_items_reads_the_waiting_list_with_git_off(monkeypatch):
         {"project": "proj-a", "round": A, "id": "Q1", "text": "Which way?", "at": T1,
          "kind": "question", "blocks": "all",
          "options": [{"key": "a", "line": "First"}], "lean": "a",
-         "asked_by": "scout", "from": "comms:1", "asked_at": T1,
+         "asked_by": "scout", "from": "comms:1", "see": [], "asked_at": T1,
          "put": ["comms:2"],
          "since": question["since"], "replied": {"record": "comms:8"}},
         {"project": "proj-b", "round": None, "id": "P1", "text": "Which way?", "at": T2,
          "kind": "question", "blocks": "all",
          "options": [{"key": "a", "line": "First"}], "lean": "a",
-         "asked_by": "scout", "from": "comms:1", "asked_at": T2,
+         "asked_by": "scout", "from": "comms:1", "see": [], "asked_at": T2,
          "put": ["comms:2"],
          "since": question["since"], "replied": {"record": "comms:8"}}]
     assert got["decisions"] == [

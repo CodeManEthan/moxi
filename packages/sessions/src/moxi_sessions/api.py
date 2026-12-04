@@ -9,10 +9,12 @@ interface 6 is interface 5 plus the archive folders: `corpus`, `find`'s
 `shadowed`, `archive_dirs`, `archive_answers` and `ArchiveAnswer`, and `Retention`'s
 `archive_dirs`; interface 7 is interface 6 plus who wrote a message and what it opens
 with (`writer`, `WRITERS`, `OPENING`, `opening`, `OUTPUT_WRAPPERS`, `opens_with_output`,
-`opens_with_tag`) and the local-path cut (`cut_local`). Every call of interface 6 behaves
-as it did. Interface 8 is interface 7 plus the `SkillLoad` record and
-`SKILL_LOAD_VERSION`, which a caller that keeps loads uses to decide when to read every
-source again.
+`opens_with_tag`) and the local-path cut (`cut_local`); interface 8 is interface 7 plus
+the ordered harness roots (`roots`, `HarnessRoot`, `LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
+`ARCHIVE`, `HELD_IN`), `cowork_dirs()`, `session_of(harness, root, path)`, `Listing.held_in`,
+a row's `held_in`, `find` and `sources` reading a root handed in by its kind, and the
+`SkillLoad` record and `SKILL_LOAD_VERSION`, which a caller that keeps loads uses to
+decide when to read every source again. Every call of interface 7 behaves as it did.
 A caller loads sessions with the newest interface whose names it uses.
 
 The one shape (`moxi_sessions.shape`):
@@ -29,17 +31,22 @@ Finding sessions:
 
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
-  With no root it asks the live root only; `include_archives=True` asks the archive
-  folders after it (interface 6), and `Found.unknown` says a folder didn't answer.
+  With no root it asks every non-archive root; for Claude that is the reading process's
+  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  the live root and then its archive folders, one `Listing` each, a later folder leaving
+  its live roots and then its archive folders, one `Listing` each, a later folder leaving
   out the sessions an earlier one holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
-  each harness's root and where it came from.
+  each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
+  (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
+  `ARCHIVE`, `HELD_IN`); `cowork_dirs(env)`, each existing Cowork root when
+  `cowork.enabled` is true; `session_of(harness, root, path)`, the session a path under a
+  root belongs to (interface 8).
 
 Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
 
@@ -103,8 +110,8 @@ process has read; a caller in another process pays its own cold reads on its fir
 Writing records for tests:
 
 * `testing`: the builders other modules' tests write harness records with
-  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`), and `archive_tests` and
-  `forget_archive_answers`, which hold how sessions tests archive folders for a test's
+  (`ClaudeTranscript`, `CodexRollout`, `OpenCodeDb`, `CoworkAudit`), and `archive_tests`
+  and `forget_archive_answers`, which hold how sessions tests archive folders for a test's
   block (see `moxi_sessions.testing`). A test reaches them through this module, as it
   reaches every other name sessions offers.
 
@@ -169,10 +176,13 @@ _HOMES: dict[str, str] = {
                      "opens_with_output", "opens_with_tag"), "writer"),
     **dict.fromkeys(("cut_local",), "pathcut"),
     **dict.fromkeys(("Unreadable",), "errors"),
-    **dict.fromkeys(("Source", "Header", "root", "root_origin"), "source"),
+    **dict.fromkeys(("Source", "Header", "root", "root_origin", "roots", "HarnessRoot",
+                     "LIVE", "COWORK", "CLOUD", "UPLOADED", "ARCHIVE", "HELD_IN"),
+                    "source"),
+    **dict.fromkeys(("cowork_dirs",), "cowork"),
     **dict.fromkeys(("archive_dirs", "archive_answers", "ArchiveAnswer"), "archives"),
-    **dict.fromkeys(("find", "sources", "corpus", "subagents", "Found", "Probe", "Hit", "Listing",
-                     "Listed", "SubagentListing", "Subagent"), "find"),
+    **dict.fromkeys(("find", "sources", "corpus", "subagents", "session_of", "Found", "Probe",
+                     "Hit", "Listing", "Listed", "SubagentListing", "Subagent"), "find"),
     **dict.fromkeys(("records", "records_back", "last_request", "records_since",
                      "window", "Read", "Back", "LastRequest", "Batch", "Window",
                      "CURSOR_VERSION", "BLOCK", "BACK_LIMIT", "WINDOW_LIMIT"), "read"),

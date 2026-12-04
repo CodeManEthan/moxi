@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from moxi import config
 from moxi.paths import Layout
-from moxi_launcher import api, store
+from moxi_launcher import store, targets
 from moxi_memory import recall_chat
 
 
@@ -49,7 +49,7 @@ def test_the_incident_s_writes_land_inside_the_fence():
             by="fixture",
             state="acting",
         )
-    run_log = api.run_log("incident-run")
+    run_log = targets.run_log("incident-run")
     run_log.parent.mkdir(parents=True, exist_ok=True)
     run_log.write_text("started\n", encoding="utf-8")
     collected = recall_chat.collect("incident-chat", has_words=True, drop_after_s=60)

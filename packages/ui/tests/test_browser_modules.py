@@ -9,12 +9,15 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from moxi_ui.testing.browser import READING_MARK
+
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
 
 # Holds back every `ui.servers` event the push stream brings, keeping the last one, until
-# `releaseServers()` passes it on.
+# `releaseServers()` passes it on. Once `frozen` is set, it also drops every other topic's
+# event, so between the test's two looks no value but the servers list reaches the page.
 _HOLD_SERVERS = """(() => {
-  const held = window.heldServers = { on: true, frame: null, streams: [] };
+  const held = window.heldServers = { on: true, frozen: false, frame: null, streams: [] };
   const encoder = new TextEncoder();
   const fetched = window.fetch.bind(window);
   window.fetch = async (input, init) => {
@@ -34,8 +37,9 @@ _HOLD_SERVERS = """(() => {
           rest = frames.pop();
           let pass = "";
           for (const frame of frames) {
-            if (held.on && /^event: ui\\.servers$/m.test(frame)) held.frame = frame;
-            else pass += `${frame}\\n\\n`;
+            const servers = /^event: ui\\.servers$/m.test(frame);
+            if (held.on && servers) held.frame = frame;
+            else if (!held.frozen || servers) pass += `${frame}\\n\\n`;
           }
           if (pass) { controller.enqueue(encoder.encode(pass)); return; }
         }
@@ -60,8 +64,9 @@ _HOLD_SERVERS = """(() => {
 })()"""
 
 # The page box of every block, card, heading, line, link and button on the modules view,
-# through each placed block's shadow root, leaving out the page servers block; and whether
-# those boxes have held still for half a second.
+# through each placed block's shadow root, leaving out the page servers block; whether every
+# block has drawn its own data (no card still on its `Reading…` line, and no read out by the
+# page root's mark); and whether those boxes have held still for half a second.
 _BOXES = """(() => {
   const boxes = window.modulesBoxes = () => {
     const out = [];
@@ -80,13 +85,18 @@ _BOXES = """(() => {
     if (view?.shadowRoot) walk(view.shadowRoot);
     return out;
   };
+  window.modulesDrawn = () => {
+    const view = document.querySelector("#moxi-panel > moxi-ui-page");
+    return view?.shadowRoot?.querySelector("[data-line='reading']") === null
+      && !document.getElementById("moxi-panel").hasAttribute("%s");
+  };
   let last = "", since = 0;
   window.modulesStill = () => {
     const now = JSON.stringify(boxes().map((box) => box.slice(1)));
     if (now !== last) [last, since] = [now, performance.now()];
     return performance.now() - since > 500;
   };
-})()"""
+})()""" % READING_MARK
 
 
 def _moved(before, after):
@@ -112,8 +122,16 @@ def test_a_late_servers_list_moves_nothing_already_drawn_on_the_modules_view(ui_
     ui_page.wait_for_function(
         """() => (window.heldServers.frame ?? "").includes('"fixture"')""")
     # Every other block draws its own data as it comes; the servers list is the one late.
-    ui_page.wait_for_function("() => window.modulesStill()", polling="raf")
-    before = ui_page.evaluate("() => window.modulesBoxes()")
+    # Holding still alone is no sign a block is done: under load a block's script, read or a
+    # topic's first value can take longer than any stillness, so wait for all of them. The
+    # page counts a topic's first value as a read for at most 5 s, so the held servers list
+    # makes this wait about that long. A topic's value can still come later than that (usage's
+    # limits are gathered with a live Codex pull that may take as long again), and a block
+    # redraws for it on its own; so the push stream drops every value but the servers list
+    # from the first look to the last.
+    ui_page.wait_for_function("() => [window.modulesDrawn(), window.modulesStill()].every(Boolean)",
+                              polling="raf")
+    before = ui_page.evaluate("() => { window.heldServers.frozen = true; return window.modulesBoxes(); }")
     assert ui_page.evaluate("() => window.releaseServers()")
     expect(servers.locator("li[data-module='fixture']")).to_be_visible()
     ui_page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")

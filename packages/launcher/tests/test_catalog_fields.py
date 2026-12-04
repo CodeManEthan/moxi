@@ -52,8 +52,8 @@ def test_the_three_harness_lists_are_one():
 
 
 def test_a_name_no_catalog_ships_is_not_plain():
-    assert not catalog.plain("opencode")
-    assert catalog.linked("opencode") is None
+    assert not catalog.plain("kilo")
+    assert catalog.linked("kilo") is None
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex"])

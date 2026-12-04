@@ -603,17 +603,21 @@ const count = (n: number, one: string, many: string): string => `${fmtCount(n)} 
  * the row names one, else the folder's last segment. With a typed name: the name, and
  * where it runs as `where`. Without one: `<where it runs> · started <day> <time>`, where
  * it runs alone when the start was not read, and `<harness> session` in its place when
- * the folder was not read. Never an id, and never a title a harness made.
+ * the folder was not read. Never an id, and never a title a harness made. A row held in
+ * `cowork` or `uploaded` carries that mark after its name (in `where`).
  */
-export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project">, today: string,
-                        zone: Zone = LOCAL): { name: string; where: string | null } {
+export function rowName(row: Pick<ListRow, "harness" | "folder" | "name" | "started" | "project" | "held_in">,
+                        today: string, zone: Zone = LOCAL): { name: string; where: string | null } {
   const folder = typeof row.project === "string" && row.project !== "" ? row.project
     : typeof row.folder === "string" && row.folder !== "" ? lastSegment(row.folder) : null;
-  if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: folder };
+  const mark = row.held_in === "cowork" || row.held_in === "uploaded" ? row.held_in : null;
+  const withMark = (where: string | null): string | null =>
+    mark === null ? where : where !== null ? `${where} · ${mark}` : mark;
+  if (typeof row.name === "string" && row.name.trim() !== "") return { name: row.name.trim(), where: withMark(folder) };
   const what = folder ?? `${harnessWords(row.harness)} session`;
-  if (typeof row.started !== "number") return { name: what, where: null };
+  if (typeof row.started !== "number") return { name: what, where: mark };
   const day = dayWords(zone.day(row.started), today);
-  return { name: `${what} · started ${day} ${zone.clock(row.started)}`, where: null };
+  return { name: `${what} · started ${day} ${zone.clock(row.started)}`, where: mark };
 }
 
 /** `2 subagents`, the phrase leading line two; null when the session has none or they
@@ -659,6 +663,8 @@ export interface RowView {
   on: string;
   /** The opened row's `Cache` line, from the same source as `fact`; null for none. */
   cache: CacheLine | null;
+  /** The kind of root holding this session (`live`, `cowork`, `uploaded`, etc.). */
+  heldIn?: string;
 }
 
 /**
@@ -695,6 +701,7 @@ export function rowView(row: ListRow, on: string, today: string, open = false, z
     open,
     on,
     cache: null,
+    ...(row.held_in !== undefined && row.held_in !== "live" ? { heldIn: row.held_in } : {}),
   };
 }
 

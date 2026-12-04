@@ -1,5 +1,5 @@
 """moxi_ui.testing: the plugin's load, the test shell over the fixture module, the
-contract and width checks in a browser, and the time arrangements a page's times are
+contract, width and clipped-text checks in a browser, and the time arrangements a page's times are
 tested in."""
 
 from __future__ import annotations
@@ -26,6 +26,14 @@ import fixture_kit
 #: test's process past it. A test whose browser work runs in an inner pytest run is
 #: bounded by that run's own timeout instead, which kills the inner run and fails the test.
 IN_PAGE = pytest.mark.timeout(120, method="thread")
+
+
+def test_the_testing_sources_compile_without_warnings():
+    source_dir = Path(__file__).parents[1] / "src" / "moxi_ui" / "testing"
+    for path in sorted(source_dir.rglob("*.py")):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(path.read_bytes(), str(path), "exec")
 
 
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
@@ -112,6 +120,40 @@ def test_the_test_shell_serves_the_fixture_and_reaches_its_page_server(ui_shell)
         assert events.until(lambda name, data: name == "moxi.state"
                             and data["state"] == "up")[1]["module"] == "fixture"
     assert ui_shell.wait_server("fixture", lambda r: r["crashes"] >= 1)["crashes"] == 1
+
+
+def test_a_shell_call_tries_a_missed_proof_again_while_the_shell_runs(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    real, missed = api.call, []
+
+    def stalled(info, *args, **kwargs):
+        # The shell's first two proofs come too late, as under a memory stall.
+        if len(missed) < 2:
+            missed.append(kwargs["timeout"])
+            raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+        return real(info, *args, **kwargs)
+
+    monkeypatch.setattr(api, "call", stalled)
+    status, data = ui_shell.call("GET", "/m/ui/api/servers")
+    assert status == 200 and isinstance(data["servers"], list)
+    # Each try has what is left of the one timeout.
+    assert len(missed) == 2 and missed[1] <= missed[0]
+
+
+def test_a_shell_call_whose_proof_never_comes_fails_at_its_timeout(ui_shell, monkeypatch):
+    from moxi_ui.loopback import api
+
+    tries = []
+
+    def never(info, *args, **kwargs):
+        tries.append(kwargs["timeout"])
+        raise api.NotOurServer("no answer to /api/prove within 1.0 s")
+
+    monkeypatch.setattr(api, "call", never)
+    with pytest.raises(api.NotOurServer):
+        ui_shell.call("GET", "/m/ui/api/servers", timeout=0.2)
+    assert len(tries) >= 2 and all(left <= 0.2 for left in tries)
 
 
 def test_the_shells_reads_reuse_one_sign_in_so_a_browsers_session_outlives_them(ui_shell):
@@ -403,6 +445,101 @@ def test_the_width_check_names_what_no_scroll_container_inside_the_edge_holds(
     ui_page.evaluate(f"() => {{ {WIDTH_KIT} {script} }}")
     with pytest.raises(AssertionError, match=named):
         ui_width_check(ui_page)
+
+
+#: Builders the clipped-text cases below put together in the shell's panel, beside the
+#: width cases': a line of text that runs to 600 px, and a layer with a background.
+CLIP_KIT = WIDTH_KIT + """
+const line = (id) => {
+  const made = document.createElement("span");
+  made.id = id;
+  made.style.cssText = "display: inline-block; white-space: nowrap; font: 20px monospace";
+  made.textContent = "x".repeat(50);
+  return made;
+};
+const layer = (id, style) => box(id, "position: absolute; top: 0; left: 0; width: 400px; height: 400px; "
+  + "background: rgb(200, 0, 0); " + style);
+"""
+
+#: Text and controls the clipped-text check passes: whole, or cut on purpose.
+NOT_CLIPPED = {
+    "whole": 'panel.append(box("wrapper", "", line("text")));',
+    "short-ellipsis": """panel.append(box("wrapper", "width: 540px; overflow: hidden; white-space: nowrap; "
+                                           + "text-overflow: ellipsis; font: 20px monospace",
+                                           "x".repeat(50)));""",
+    "below-a-scroll-boxs-fold": """
+      const lines = box("wrapper", "height: 40px; overflow-y: auto");
+      for (let i = 0; i < 10; i += 1) lines.append(box("row" + i, "", "a row of the list " + i));
+      panel.append(lines);""",
+    "visually-hidden": """panel.append(box("wrapper", "position: absolute; width: 1px; height: 1px; "
+                                            + "overflow: hidden", "Only for a screen reader"));""",
+    "under-a-fixed-overlay": """panel.append(box("wrapper", "", line("text")));
+      document.body.append(layer("over", "position: fixed"));""",
+    "under-a-menu": """panel.style.position = "relative";
+      panel.append(box("wrapper", "", line("text")));
+      const menu = layer("over", "");
+      menu.setAttribute("role", "menu");
+      panel.append(menu);""",
+    "under-a-layer-with-no-background": """panel.style.position = "relative";
+      panel.append(box("wrapper", "", line("text")));
+      panel.append(box("over", "position: absolute; top: 0; left: 0; width: 400px; height: 400px"));""",
+}
+
+#: Text and controls the layout cuts off, and what the check says of them.
+CLIPPED = {
+    "hidden": ('panel.append(box("wrapper", "width: 200px; overflow: hidden", line("text")));',
+               r'span#text "x+" is cut off by the overflow of div#wrapper'),
+    "past-a-scroll-boxs-edge": (
+        'panel.append(box("wrapper", "width: 200px; overflow-x: auto", line("text")));',
+        r"span#text .* past the shown edge of the scroll box div#wrapper"),
+    "inside-a-shadow-root": (
+        'panel.append(shadow(box("wrapper", "width: 200px; overflow: clip", line("text"))));',
+        r"div > span#text .* cut off by the overflow of div > div#wrapper"),
+    "long-ellipsis": (
+        """panel.append(box("wrapper", "width: 200px; overflow: hidden; white-space: nowrap; "
+                                     + "text-overflow: ellipsis; font: 20px monospace", "x".repeat(50)));""",
+        r"div#wrapper hides \d+% of .* under an ellipsis of div#wrapper"),
+    "a-control-cut-in-half": (
+        """const button = document.createElement("button");
+        button.id = "act";
+        button.style.cssText = "height: 40px; margin-top: 20px";
+        button.textContent = "Go";
+        panel.append(box("wrapper", "height: 40px; overflow: hidden", button));""",
+        r"button#act .* cut off by the overflow of div#wrapper"),
+    "under-a-layer-of-the-layout": (
+        """panel.style.position = "relative";
+        panel.append(box("wrapper", "", line("text")));
+        panel.append(layer("over", ""));""",
+        r"span#text .* is covered by div#over, placed absolute and no overlay"),
+}
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("case", list(NOT_CLIPPED))
+def test_the_clip_check_passes_whole_text_and_what_is_cut_on_purpose(ui_page, ui_clip_check, case):
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {NOT_CLIPPED[case]} }}")
+    ui_clip_check(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("case", list(CLIPPED))
+def test_the_clip_check_names_what_the_layout_cuts_off(ui_page, ui_clip_check, case):
+    script, named = CLIPPED[case]
+    ui_page.evaluate(f"() => {{ {CLIP_KIT} {script} }}")
+    with pytest.raises(AssertionError, match=named):
+        ui_clip_check(ui_page, widths=(1280,), toggle_band=False)
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_the_clip_check_reads_each_width_with_the_band_hidden_and_shown(ui_page, ui_clip_check):
+    read = ui_clip_check(ui_page)
+    states = ["band hidden", "band shown", "band hidden again", "band shown again"]
+    assert [(one["width"], one["band"]) for one in read] == [
+        (width, state) for width in (1280, 1440, 1920, 390) for state in states]
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
 
 
 @pytest.mark.browser

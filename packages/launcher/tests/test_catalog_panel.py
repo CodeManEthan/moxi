@@ -31,11 +31,12 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
-    ("model", None): {"harness", "model", "effort", "max_budget_usd"},
+    ("model", None): {"harness", "model", "effort", "max_budget_usd", "variant"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
                            "disable_approval", "disable_sandbox", "sandbox_network",
-                           "mode", "terminal_sandbox", "skip_permissions"},
+                           "mode", "terminal_sandbox", "skip_permissions",
+                           "auto_approve"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
@@ -45,7 +46,7 @@ ASSIGNED = {
     ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file"},
-    ("seat", "Name & notes"): {"name", "native_name", "notes_dir"},
+    ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
     ("seat", None): {"handoff", "handoff_to"},
     ("runs-in", None): {"output_format", "emit_json"},
     ("runs-in", "Remote"): {"remote_control"},
@@ -53,7 +54,6 @@ ASSIGNED = {
     ("lifecycle", "Context"): {"warn_at", "recycle_at_limit", "stop_at"},
     ("lifecycle", "Cache"): {"keep_warm", "recycle_on_expiry"},
     ("lifecycle", "Headless"): {"headless_exit"},
-    ("lifecycle", "Memory"): {"subconscious", "subconscious_route"},
     ("lifecycle", "Run limit"): {"run_limit_s", "run_limit_calls"},
     ("config", "Layers"): {"profile", "config"},
     ("config", "Roots"): {"profile_dir", "usage_state_home"},
@@ -82,8 +82,7 @@ LABELS = {
     "name": "Session name", "notes_dir": "Notes folder", "warn_at": "Warn at context mark",
     "keep_warm": "Keep warm", "recycle_on_expiry": "Recycle on cache expiry",
     "recycle_at_limit": "Recycle at limit", "stop_at": "Stop mark",
-    "headless_exit": "Headless exit", "subconscious": "Subconscious",
-    "subconscious_route": "Subconscious route", "lead_fleet": "Fleet lead",
+    "headless_exit": "Headless exit", "lead_fleet": "Fleet lead",
     "agent": "Agent role", "tools": "Built-in tool set", "allowed_tools": "Allowed tools",
     "disallowed_tools": "Disallowed tools", "permission_mode": "Permission mode",
     "add_dir": "Extra folders", "remote_control": "Remote Control",
@@ -99,6 +98,8 @@ LABELS = {
     "max_model_steps": "Max model steps",
     "mode": "Mode", "terminal_sandbox": "Terminal sandbox",
     "skip_permissions": "Skip permissions",
+    "auto_approve": "Auto-approve", "title": "Session title",
+    "variant": "Effort / reasoning",
 }
 
 

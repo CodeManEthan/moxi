@@ -1,16 +1,17 @@
-"""The rounds read API, interface 1: what the rounds on this machine say, read in process.
+"""The rounds read API, interfaces 1 and 2: what the rounds on this machine say, read in
+process.
 
 A module that takes rounds as optional reaches this through the core, `available()`
 first and `load()` only on yes:
 
-    found = (moxi.modules.load("rounds", interface=1)
+    found = (moxi.modules.load("rounds", interface=2)
              if moxi.modules.available("rounds") else None)
     if found is None or not found.ok:
         ...  # the feature is off
     listing = found.api.rounds()
 
-Six calls. The first four each give the data its command prints with `--json`,
-computed by the same functions:
+Interface 1 offers six calls. The first four each give the data its command prints with
+`--json`, computed by the same functions:
 
 - `rounds(project=None, status="open")`: the rounds of every project, or of one, as
   `moxi rounds list [PROJECT] [--closed] --json` gives them.
@@ -20,12 +21,20 @@ computed by the same functions:
 - `questions(name, view=None)`: the questions of one round or one project written
   out, as `moxi rounds list ROUND|PROJECT --questions --json` gives them.
 
-and the last two have no command of their own:
+and the last two of interface 1 have no command of their own:
 
 - `builds(repo=None)`: the open builds of every project, or of one repo, each with its
   state read from git now.
 - `operator_items()`: what waits on the operator's answer, short, with no git read: the
   open questions and the decisions put to the operator as items, the rest as counts.
+
+Interface 2 adds two calls for launching round steps and pulling queued round work:
+
+- `queue_work()`: every step across every open round whose active worker record has
+  `queued` set and that `moxi rounds next` reports as ready with no waits.
+- `step_launch(name, step, stage=None)`: what a launch for one step of a round needs
+  (`cwd`, `branch`, `tier`, `models`, `default_model`, `role`, `lead` and `work`),
+  reusing `next`'s reads and tier.
 
 A read never writes: no log, no generated file, and not the index either. Where the
 index is behind a log, or there is none, the read works the answer out from the log
@@ -41,6 +50,7 @@ command exits with.
 from __future__ import annotations
 
 from . import export, listing, open_builds, showing, waits
+from . import step_launch as launch_reads
 from .errors import BadArgument
 
 #: The two listings of rounds, as `status` names them: the rounds that are open, and
@@ -76,7 +86,7 @@ def rounds(project: str | None = None, status: str = _OPEN) -> dict:
 def round_data(name: str) -> dict:
     """The round `name`, `<project>/<slug>`: its head (`name`, `project`, `slug`,
     `folder`, `notice`, `status`, `ended`, `description`, `lead`, `parent`,
-    `inherits`, `flow`, `steps`, `step`, `close`, `skips`, `stages`, `versions`,
+    `inherits`, `flow`, `steps`, `step`, `close`, `skips`, `stages`, `step_workers`, `step_claims`, `versions`,
     `standing`, `trace`, `threads`, `register_unreadable`) and its records (`builds`, `waits`, `decisions`,
     `questions`, `rulings`, `verdicts`, `history`). `close` is None for a round that has ended;
     for an open one it is `{"waits"}`, what its close waits for, a line each. The
@@ -175,7 +185,8 @@ def operator_items() -> dict:
     left out. Both keep `{"project", "round", "id", "text", "at"}`: `round` is the
     round, `<project>/<slug>`, or None for a question on the project's own list. Each
     open question also carries its kind, blocks, option keys and lines, current prepared
-    lean, asker, origin, asked time, records that put it to the operator, `since`
+    lean, asker, origin, references (`see`, empty when none), asked time, records that
+    put it to the operator, `since`
     rulings and newest unpaired `replied` mark. `jobs` holds each open waiting item only
     the operator can do (`B<n>.W<k>`), not a fix a rejected decision owes, as
     `{"holder", "id", "text", "at"}`. `answered` holds the open questions the operator
@@ -224,6 +235,7 @@ def _open_item(entry: dict) -> dict:
         "lean": lean,
         "asked_by": entry.get("by"),
         "from": entry.get("from"),
+        "see": list(entry.get("see") or ()),
         "asked_at": entry.get("at"),
         "put": list(entry.get("put") or ()),
         "since": entry.get("since"),
@@ -237,4 +249,36 @@ def _wait_item(entry: dict) -> dict:
             "at": entry.get("at")}
 
 
-__all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items"]
+def queue_work() -> list[dict]:
+    """Every step across every open round whose active worker record has `queued` set
+    and that `moxi rounds next` reports as ready with no waits (interface 2).
+
+    Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`,
+    where `brief` is a full path to the brief file and `harness` is the harness text as
+    given (or None). Writes nothing.
+    """
+    return launch_reads.queue_work()
+
+
+def step_launch(name: str, step: str, stage: str | None = None) -> dict:
+    """What a launch for `step` (on `stage` for a stage step, None for a round's own
+    step) of the round `name` needs (interface 2).
+
+    Returns `{"round", "stage", "step", "cwd", "branch", "tier", "models",
+    "default_model", "role", "lead", "work"}`. `cwd` is the build's worktree for a
+    stage step and the round's folder for a round's own step; `branch` is the build's
+    branch or None; `tier` and `work` come from `next`'s reads (`build`, `draft`,
+    `check`, `recheck`, or the step's own name); `models` maps each harness named for
+    that tier in `[models]` to its model name, and `default_model` holds the single
+    model when the tier is written as one string. Writes nothing.
+
+    Raises `BadArgument` or `BadName` for invalid arguments, `UnknownProject`,
+    `NoFolder`, `NoRound` or `Unreadable` for a round that can't be read, and `Refused`
+    for a step not in the round's flow, a mismatched stage, or a stage not commissioned
+    or already finished.
+    """
+    return launch_reads.step_launch(name, step, stage)
+
+
+__all__ = ["rounds", "round_data", "waiting", "questions", "builds", "operator_items",
+           "queue_work", "step_launch"]

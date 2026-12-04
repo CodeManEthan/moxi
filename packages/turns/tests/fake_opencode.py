@@ -10,14 +10,22 @@ the assistant message parented to it, its final update sent twice), `session.sta
 `session.idle`, `session.error`, `session.compacted`, `session.created`, and
 `message.part.updated` for a tool part when a test sends one (`tool_part`).
 `POST /session/:id/summarize` runs the loop busy, sends `session.compacted`, goes idle and answers `true`; with
-`summarize_route = False` it is an unknown route. An unknown route gets
+`summarize_route = False` it is an unknown route. `GET /session/:id` reads a session and
+`POST /session/:id/fork` copies one into a new session. A permission ask (`ask`) or a
+question (`ask_question`) is sent as `permission.asked` or `question.asked`, waits in
+`GET /permission` or `GET /question` until `POST /permission/:id/reply` or
+`POST /question/:id/reject` answers it, and each answer is kept in `answers`; with
+`ask_routes = False` those are unknown routes. An unknown route gets
 `missing_route_answer`: by default 1.18.34's, a 200 `text/html` web page, never a 404.
 Every id here is synthetic.
 
-As an executable (`install`), it answers `opencode serve ...` and `opencode --version`,
-driven by `FAKE_OPENCODE_DIR` (records: `events.jsonl`, and `sessions.json`, kept across
-restarts) and `FAKE_OPENCODE_AUTO` ("0" leaves turns running until a control call ends
-them). A control route on the server itself, `POST /__fake/<op>`, drives it.
+As an executable (`install`), it answers `opencode serve ...`, `opencode attach URL
+--session ID` and `opencode --version`, driven by `FAKE_OPENCODE_DIR` (records:
+`events.jsonl`, and `sessions.json`, kept across restarts) and `FAKE_OPENCODE_AUTO` ("0"
+leaves turns running until a control call ends them). A control route on the server
+itself, `POST /__fake/<op>`, drives it. `attach` records a `window` event and runs until
+`quit-window` appears in the records folder (exit 0, the person closed it) or its server
+stops answering (exit 1).
 """
 
 from __future__ import annotations
@@ -84,6 +92,12 @@ class FakeOpenCode:
         self.missing_route_answer = WEB_PAGE
         #: (status, body) to answer the next summarize posts with, in place of running.
         self.summarize_answers: list = []
+        #: False: the server has no ask routes.
+        self.ask_routes = True
+        #: The open asks by request id, each `(kind, properties)`.
+        self.asks: dict = {}
+        #: Every answer, in order: `(request id, reply)`, a question's reply `reject`.
+        self.answers: list = []
         if self.store and self.store.exists():
             # A session's status lives in the server's memory: a new server finds every
             # stored session idle.
@@ -188,6 +202,10 @@ class FakeOpenCode:
         if method == "POST" and path == "/session":
             return self.reply(handler, 200, self.create_session((body or {}).get("title")))
         parts = path.strip("/").split("/")
+        if self.ask_routes and parts[0] in ("permission", "question"):
+            answered = self.handle_ask(handler, method, parts, body)
+            if answered:
+                return None
         if len(parts) >= 2 and parts[0] == "session":
             sid = parts[1]
             with self.lock:
@@ -195,6 +213,10 @@ class FakeOpenCode:
             if session is None:
                 return self.reply(handler, 404, {"name": "NotFoundError", "data": {
                     "message": f"Session not found: {sid}"}})
+            if method == "GET" and parts[2:] == []:
+                return self.reply(handler, 200, {"id": sid, "title": session["title"]})
+            if method == "POST" and parts[2:] == ["fork"]:
+                return self.reply(handler, 200, self.fork(sid))
             if method == "GET" and parts[2:] == ["message"]:
                 with self.lock:
                     return self.reply(handler, 200, list(session["messages"]))
@@ -230,6 +252,58 @@ class FakeOpenCode:
                 return self.reply(handler, 200, body=True)
         status, content_type, text = self.missing_route_answer
         return self.reply(handler, status, raw=text, content_type=content_type)
+
+    def handle_ask(self, handler, method: str, parts: list, body) -> bool:
+        """The ask routes; False for a path that is none of them."""
+        kind = "permission.asked" if parts[0] == "permission" else "question.asked"
+        if method == "GET" and len(parts) == 1:
+            with self.lock:
+                listed = [props for k, props in self.asks.values() if k == kind]
+            self.reply(handler, 200, listed)
+            return True
+        verb = "reply" if kind == "permission.asked" else "reject"
+        if method != "POST" or len(parts) != 3 or parts[2] != verb:
+            return False
+        with self.lock:
+            found = self.asks.get(parts[1])
+            if found is None or found[0] != kind:
+                found = None
+            else:
+                del self.asks[parts[1]]
+                answer = (body or {}).get("reply") if verb == "reply" else "reject"
+                self.answers.append((parts[1], answer))
+        if found is None:
+            self.reply(handler, 404, {"name": "NotFoundError", "data": {
+                "message": f"no open ask {parts[1]}"}})
+            return True
+        replied = "permission.replied" if verb == "reply" else "question.rejected"
+        self.emit(replied, {"sessionID": found[1]["sessionID"], "requestID": parts[1],
+                            **({"reply": answer} if verb == "reply" else {})})
+        self.reply(handler, 200, body=True)
+        return True
+
+    def ask(self, sid, permission, patterns=("*",), *, emit=True) -> str:
+        """A permission ask of session `sid`, open until it is answered; returns its id.
+        With `emit` false it is only listed, as one the stream missed."""
+        rid = mint("per")
+        props = {"id": rid, "sessionID": sid, "permission": permission,
+                 "patterns": list(patterns), "metadata": {}, "always": []}
+        with self.lock:
+            self.asks[rid] = ("permission.asked", props)
+        if emit:
+            self.emit("permission.asked", props)
+        return rid
+
+    def ask_question(self, sid, *, emit=True) -> str:
+        """A question of session `sid`, open until it is answered; returns its id."""
+        rid = mint("que")
+        props = {"id": rid, "sessionID": sid, "questions": [
+            {"question": "Which one?", "header": "Pick", "options": []}]}
+        with self.lock:
+            self.asks[rid] = ("question.asked", props)
+        if emit:
+            self.emit("question.asked", props)
+        return rid
 
     def serve_events(self, handler):
         q = queue.Queue()
@@ -290,6 +364,19 @@ class FakeOpenCode:
         info = {"id": sid, **({"parentID": parent} if parent else {})}
         self.emit("session.created", {"sessionID": sid, "info": info})
         return {"id": sid, "title": self.sessions[sid]["title"]}
+
+    def fork(self, sid) -> dict:
+        """A new session holding a copy of `sid`'s messages."""
+        new = mint("ses")
+        with self.lock:
+            source = self.sessions[sid]
+            self.sessions[new] = {"title": f"{source['title']} (fork #1)",
+                                  "messages": json.loads(json.dumps(source["messages"])),
+                                  "status": "idle", "running": None, "parent": None,
+                                  "forked_from": sid}
+            self._save()
+        self.emit("session.created", {"sessionID": new, "info": {"id": new}})
+        return {"id": new, "title": self.sessions[new]["title"]}
 
     def _message(self, sid, info, text=""):
         with self.lock:
@@ -387,9 +474,18 @@ class FakeOpenCode:
             self.finish(sid, finish=body.get("finish", "stop"))
         elif op == "type":
             self.type(sid, body.get("text", "typed"))
+        elif op == "ask":
+            return {"id": self.ask(sid, body.get("permission", "bash"))}
+        elif op == "question":
+            return {"id": self.ask_question(sid)}
+        elif op == "answers":
+            with self.lock:
+                return {"answers": [list(a) for a in self.answers],
+                        "open": sorted(self.asks)}
         elif op == "sessions":
             with self.lock:
                 return {"sessions": {k: {"status": v["status"],
+                                         "forked_from": v.get("forked_from"),
                                          "messages": [m["info"] for m in v["messages"]]}
                                      for k, v in self.sessions.items()}}
         return {"ok": True}
@@ -428,12 +524,55 @@ def serve(argv) -> int:
     return 0
 
 
+def attach(argv) -> int:
+    """`opencode attach URL --session ID`: a window that records where it runs and stays
+    until `quit-window` appears in the records folder or its server stops answering."""
+    import urllib.error
+    import urllib.request
+
+    url, session = argv[1], argv[argv.index("--session") + 1]
+    value = os.environ.get("FAKE_OPENCODE_DIR")
+    records_dir = Path(value) if value else None
+    foreground = None
+    if hasattr(os, "tcgetpgrp"):
+        try:
+            foreground = os.tcgetpgrp(0) == os.getpgrp()
+        except OSError:
+            foreground = False
+    event("window", url=url, session=session, ppid=os.getppid(),
+          pgid=os.getpgrp() if hasattr(os, "getpgrp") else None,
+          sid=os.getsid(0) if hasattr(os, "getsid") else None,
+          stdin_tty=os.isatty(0), foreground=foreground,
+          password=bool(os.environ.get("OPENCODE_SERVER_PASSWORD")))
+    password = os.environ.get("OPENCODE_SERVER_PASSWORD") or ""
+    token = base64.b64encode(f"opencode:{password}".encode()).decode()
+    misses = 0
+    while True:
+        if records_dir is not None and (records_dir / "quit-window").exists():
+            (records_dir / "quit-window").unlink()
+            event("window-exit", url=url, status=0)
+            return 0
+        request = urllib.request.Request(f"{url}/global/health",
+                                         headers={"authorization": f"Basic {token}"})
+        try:
+            urllib.request.urlopen(request, timeout=1).read()
+            misses = 0
+        except (OSError, urllib.error.URLError):
+            misses += 1
+            if misses >= 3:
+                event("window-exit", url=url, status=1)
+                return 1
+        time.sleep(0.1)
+
+
 def main(argv) -> int:
     if "--version" in argv:
         print(VERSION)
         return 0
     if argv[:1] == ["serve"]:
         return serve(argv)
+    if argv[:1] == ["attach"]:
+        return attach(argv)
     print(f"fake opencode: unknown arguments {argv}", file=sys.stderr)
     return 2
 

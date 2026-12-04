@@ -9,7 +9,8 @@ from moxi import cli
 from moxi.config import COMMON_MAX, Schema
 
 #: The keys the settings page shows before More, in schema order.
-COMMON = ["claude.projects", "codex.sessions", "opencode.database", "guard.transcript_read"]
+COMMON = ["claude.projects", "codex.sessions", "opencode.database", "guard.transcript_read",
+          "cowork.enabled"]
 
 
 def show_json(capsys) -> dict:

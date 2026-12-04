@@ -1122,3 +1122,13 @@ test("a shown row is found by its key among a group's rows and a day's opened pr
                                                      rows: [row("p1", NOW - 90100, { by_program: true })] });
   assert.equal(shownRow(added.state, "claude/p1").session, "p1");
 });
+
+test("a cowork or uploaded row carries its root kind mark after its name", () => {
+  const cw = row("s1", NOW, { folder: "/sessions/vm/mnt/outputs", held_in: "cowork" });
+  assert.equal(rowName(cw, TODAY, UTC).where, "cowork");
+  assert.equal(rowView(cw, TODAY, TODAY, false, UTC).heldIn, "cowork");
+  const named = row("s2", NOW, { folder: "/sessions/vm/mnt/outputs", name: "Brief", held_in: "cowork" });
+  assert.deepEqual(rowName(named, TODAY, UTC), { name: "Brief", where: "outputs · cowork" });
+  const up = row("s3", NOW, { folder: "/other/app", held_in: "uploaded" });
+  assert.equal(rowName(up, TODAY, UTC).where, "uploaded");
+});

@@ -172,17 +172,21 @@ def test_a_name_both_harnesses_have_is_one_row_with_each_doc():
         assert (claude.type, claude.default) == (grok.type, grok.default)
     listed = rows()
     assert listed["add_dir"]["line"] == (
-        "Claude, Codex, Grok and Antigravity launches all read it. Claude: Another "
-        "directory the "
+        "Claude Code, Codex, Grok Build and Antigravity launches all read it. Claude Code: "
+        "Another directory the "
         "session's tools may reach; may be given more than once. Codex: Another directory "
-        "the session may write to; may be given more than once. Grok: Another directory "
-        "the session's tools may reach; may be given more than once. Antigravity: Another "
-        "directory the session's tools may reach; may be given more than once.")
+        "the session may write to; may be given more than once. Grok Build: Another "
+        "directory the session's tools may reach; may be given more than once. "
+        "Antigravity: Another directory the session's tools may reach; may be given more "
+        "than once.")
+    # Each harness is named as a person knows it, OpenCode included.
     assert listed["model"]["line"].startswith(
-        defaults.read_by(["claude", "codex", "grok", "muse", "antigravity"])
-        + " Claude: The model: ")
+        "Claude Code, Codex, Grok Build, Muse Code, Antigravity and OpenCode launches all "
+        "read it. Claude Code: The model: ")
+    assert " OpenCode: The model, as provider/model." in listed["model"]["line"]
     # A name only Claude and Codex have keeps the line both read.
-    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
+    assert defaults.read_by(["claude", "codex"]) == (
+        "Claude Code and Codex launches both read it.")
 
 
 def test_the_seven_rows_with_no_group_sit_under_start(conditions):
@@ -429,11 +433,12 @@ def test_relaunch_and_a_slot_target_save_in_either_order(order, conditions):
     assert presets.read().defaults == values
     row = rows(RECYCLES)["recycle_at_limit"]
     assert row["refused"] is None
-    # A Claude launch with no preset relaunches itself; a Codex one can't.
-    assert row["warning"] == ("recycle_at_limit relaunch does nothing on a Codex launch "
-                              "with no preset: it is a codex launch, and only a Claude "
-                              "session can be exited and relaunched; launch the seat on "
-                              "Claude.")
+    # A Claude launch with no preset relaunches itself; a Codex or an OpenCode one can't.
+    assert row["warning"] == " ".join(
+        f"recycle_at_limit relaunch does nothing on {who} launch with no preset: it is a "
+        f"{harness} launch, and only a Claude session can be exited and relaunched; launch "
+        "the seat on Claude." for who, harness in (("a Codex", "codex"),
+                                                  ("an OpenCode", "opencode")))
 
 
 def test_clearing_a_slot_target_answers_the_relaunch_line_it_brings_back(conditions):

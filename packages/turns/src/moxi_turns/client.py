@@ -541,7 +541,7 @@ class Session:
     def report(self, text: str) -> dict[str, Any]:
         """Hand this session's report to its endpoint, which keeps it for the check at
         the session's Stop. Answers `{held, reason, invocation}`: `held` true with
-        `reason` `held for check`, or false with `no-report-owed`. Raises `TurnsError`."""
+        `reason` the held answer (`report.HELD`), or false with `no-report-owed`. Raises `TurnsError`."""
         raw = self._read(self._short, "report", READ_S, {"text": text})
         if not isinstance(raw, dict) or not isinstance(raw.get("held"), bool):
             raise TurnsError(f"the endpoint at {self.address} answered report with "
@@ -591,10 +591,15 @@ class Session:
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, ref: str | None = None,
                 by: str | None = None, senders: Iterable[str] = (),
-                keep: bool = False, report: str | None = None) -> Delivery:
+                keep: bool = False, report: str | None = None,
+                invocation: str | None = None) -> Delivery:
         """Hand `text` to the session as the next input. `report` is the invocation id of
         a child's accepted report this text carries: the endpoint places it by that id
-        (into the prompt holding for it) and may settle the delivery at once. With `only_if_idle` it starts a
+        (into the prompt holding for it) and may settle the delivery at once.
+        `invocation`, on a reporting child that lives with its parent, is the invocation
+        id of a later brief this text is: the endpoint puts the child's duty line ahead
+        of it, and the duty moves to that invocation when its turn starts; a session
+        that owes no report refuses it (invalid params). With `only_if_idle` it starts a
         turn only when none is open, and `if_turn_number`, `refuse_draft` and
         `refuse_agents` add their checks; without it those are a `ValueError`. `ref` is
         the caller's own name for the delivery (at most 256 bytes as UTF-8), echoed on
@@ -619,6 +624,8 @@ class Session:
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents)
         if report is not None:
             params["report"] = report
+        if invocation is not None:
+            params["invocation"] = invocation
         return self._hand("deliver", params, ref, keep=keep)
 
     def steer(self, text: str, *, ref: str | None = None, by: str | None = None,
@@ -1434,7 +1441,9 @@ def wait_ready(*, session_id: str | None = None, pid: int | None = None,
                        descendant_of_pid=descendant_of_pid, proc=proc)
         if session is not None:
             try:
-                if session.facts().ready is not None:
+                facts = session.facts()
+                if facts.ready is not None and facts.session_id is not None:
+                    session._info["session_id"] = facts.session_id
                     return session
             except TurnsError as exc:
                 log.debug("wait_ready read no facts yet: %s", exc)
@@ -1492,6 +1501,18 @@ def ack(ref: str, *, session_id: str) -> bool:
         return session.ack(ref)
 
 
+def kept_report(invocation: str, *, session_id: str) -> dict[str, Any] | None:
+    """The kept end of an invocation that session `session_id`, a child reporting to its
+    caller, kept for its caller: `{end, reason, text, child, settled_at}`, `text` the
+    accepted report for `passed` and None otherwise. None while it keeps none: the child
+    is still running, or ended keeping nothing. It is read from turns' state folder,
+    where the child writes it before its stop passes, so it reads the same after the
+    session has ended. `ack(invocation, session_id=...)` removes it."""
+    from .invocations import check_id
+
+    return turns_kept.report_end(check_id(invocation), session_ids=(session_id,))
+
+
 __all__ = ["CONNECT_S", "READ_S", "LIVE_READ_S", "MCP_RELOAD_S", "EXIT_BOUND_S",
            "NOT_EXITED", "WHYS", "TurnsError", "VersionError", "Session", "Delivery", "Watch", "StopHandler",
-           "runtime_dir", "sessions", "find", "wait_ready", "wait_ref", "ack"]
+           "runtime_dir", "sessions", "find", "wait_ready", "wait_ref", "ack", "kept_report"]

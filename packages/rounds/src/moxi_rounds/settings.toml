@@ -181,11 +181,19 @@ line = "At least 1. Above 1, a second check starts only when memory_mib and the 
 [check_lock.need_mib]
 type = "int"
 default = 0
-doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1."
+doc = "The free memory, in MiB, a run needs to start beside running ones, read as psutil's available memory. 0 means the sum of the memory_mib of the run and of every run holding the check lock. At least 0. Read only when check_lock.at_once is above 1. With check_lock.reserve_growth, the room kept for running checks to grow comes off the available memory first."
 read = "use"
 label = "Free memory a second check needs"
 line = "0 sums each run's memory_mib."
 unit = "MiB"
+
+[check_lock.reserve_growth]
+type = "bool"
+default = false
+doc = "Whether a run starting beside running ones also leaves room for each of them to grow to the highest memory its last runs reached (its repo and step's last 20, kept in check.peaks.json beside the check lock); a running check with fewer than 5 recorded runs is expected to reach check_lock.need_mib. Read only when check_lock.at_once is above 1 and check_lock.need_mib is above 0."
+read = "use"
+label = "Leave room for running checks to grow"
+line = "Read only with at_once above 1 and need_mib above 0."
 
 [lanes]
 type = "table"
@@ -208,7 +216,7 @@ hurts = { when = "off", says = "turns this guard off", confirm = "From the next 
 [projects]
 type = "table"
 default = {}
-doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s and memory_mib, the most memory one run holds, in MiB), ci (and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included; timeout_s is a number of seconds above 0 and defaults to 300; with no reach a moved target ends a batch as before), finish, shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (globs of paths the drift gate leaves out, relative to the repo's root, with /; a carry does not read this list), keep_branch, lock_ref, brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as drift_ignore's are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per lane of [lanes] the project sends checks to, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the most memory one run there holds, in MiB, which fills {memory_mib} in the lane's words) and preflight (command lines run there before each run; each must exit 0)."
+doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s and memory_mib, the most memory one run holds, in MiB; and the pre-check's precheck_run, the command line moxi rounds precheck runs for one part of a build's pre-check, {base} and {part} filled in with the merge-base and the part, settings, the command line whose last line, a JSON object, makes with this machine's name the settings fingerprint a part's result is recorded under, which come together, and precheck_from, the commit, written as its 40 hex digits, a build's merge-base must hold for the pre-check to apply to it), ci (and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included; timeout_s is a number of seconds above 0 and defaults to 300; with no reach a moved target ends a batch as before), finish, shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (globs of paths the drift gate leaves out, relative to the repo's root, with /; a carry does not read this list), keep_branch, lock_ref, brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as drift_ignore's are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per lane of [lanes] the project sends checks to, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the most memory one run there holds, in MiB, which fills {memory_mib} in the lane's words) and preflight (command lines run there before each run; each must exit 0)."
 read = "use"
 label = "Each project's own settings"
 line = "[projects.<key>] tables: any key of defaults, and the project's own dir, into, land, check, finish, checklist, watched_paths, verifier_brief and more."

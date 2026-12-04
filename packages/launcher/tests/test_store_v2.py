@@ -128,9 +128,10 @@ def test_a_version_3_log_moves_to_4_with_fork_of_and_keeps_its_park_entries(
         conn.close()
 
 
-def test_a_fresh_log_is_made_at_version_8_with_queue_and_child_columns(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8 == len(store.STEPS)
+def test_a_fresh_log_is_made_at_version_9_with_queue_child_and_base_parts(conn):
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9 == len(store.STEPS)
     assert conn.execute("SELECT count(*) FROM queue_jobs").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM queue_bases").fetchone()[0] == 0
     columns = [r[1] for r in conn.execute("PRAGMA table_info(launches)")]
     assert columns[-5:] == ["fork_of", "declaration", "child_of", "child", "lifetime"]
     assert conn.execute("SELECT count(*) FROM park_entries").fetchone()[0] == 0
@@ -568,7 +569,7 @@ def test_no_launcher_code_reads_or_writes_pending_compacts_but_prune():
     assert text.count("FROM pending_compacts") == body.count("FROM pending_compacts") == 2
 
 
-def test_a_version_6_log_moves_to_8_with_no_child_launch(tmp_path, monkeypatch):
+def test_a_version_6_log_moves_to_9_with_no_child_launch(tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
         patched.setattr(store, "STEPS", store.STEPS[:6])
@@ -579,7 +580,7 @@ def test_a_version_6_log_moves_to_8_with_no_child_launch(tmp_path, monkeypatch):
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
         assert snapshot(conn) == before
         assert set(conn.execute("SELECT child_of, child, lifetime FROM launches")) \
             == {(None, None, None)}
@@ -594,7 +595,7 @@ def test_a_version_6_log_moves_to_8_with_no_child_launch(tmp_path, monkeypatch):
         conn.close()
 
 
-def test_a_version_7_log_moves_to_8_with_child_columns_and_rows_kept(
+def test_a_version_7_log_moves_to_9_with_child_columns_and_rows_kept(
         tmp_path, monkeypatch):
     db = version_1(tmp_path / "launcher.db")
     with monkeypatch.context() as patched:
@@ -616,7 +617,7 @@ def test_a_version_7_log_moves_to_8_with_child_columns_and_rows_kept(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8 == len(store.STEPS)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9 == len(store.STEPS)
         assert snapshot(conn) == before
         assert conn.execute("SELECT job_id, state FROM queue_jobs").fetchall() == [
             ("job-7", "waiting")]
@@ -631,9 +632,9 @@ def test_a_version_7_log_moves_to_8_with_child_columns_and_rows_kept(
         conn.close()
 
 
-def test_the_schema_stays_at_version_8(conn):
-    assert len(store.STEPS) == 8
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+def test_the_schema_stays_at_version_9(conn):
+    assert len(store.STEPS) == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
 
 
 def test_a_version_4_log_moves_to_5_keeping_every_pick_and_allowing_taken(
@@ -709,7 +710,7 @@ def test_a_version_6_log_moves_to_8_keeping_every_row_with_an_empty_queue(
             conn.close()
     conn = store.connect(db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
         assert snapshot(conn) == before
         for table in ("queue_jobs", "queue_events"):
             assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0

@@ -1,0 +1,662 @@
+"""The run queue's fork bases: a Claude session that has done the reading every job of
+one kind of work in one repository shares, which those jobs fork instead of starting
+fresh.
+
+A base is configured by a rotation entry's `fork_base` table (`rotation.ForkBase`) and is
+off without one; Moxi ships none. A job uses only a base of its own rotation entry, work
+and repository: the registry (`queue_store.Base`) is keyed by entry, work and the
+repository's canonical Git common directory (`common_dir`), so sibling worktrees of one
+repository share a base. Paths compare by file identity where the system gives one, else
+by their real path, without case on Windows and macOS.
+
+**A base is a queue job.** The tick makes a base job, settings `base`, with the table's
+work, `repo` as its folder, the materialized base brief (`base_brief`) and nothing else:
+no preset, model, effort, folders, budget, declaration or bound of its own, so it
+resolves exactly as a job of that work with no settings of its own resolves on the
+entry. It passes every gate a job passes, walks only its own entry, never continues, and
+ends one build: `ready` when it ended `done` and the readings below find it eligible,
+else `failed`.
+
+**Which jobs use it.** After the walk gives job J an entry with a table for J's work
+(`Bases.decide`): a job with reuse off (`queue add --no-reuse`) starts fresh; so does
+every job while reuse can't work here (`reuse_unavailable`: no stable-layout flag in the
+installed Claude Code, or no usage interface 8 or turns), or one in another repository or
+whose compared rows differ from the base's (`api.compared_rows`). Otherwise J forks an
+eligible base; else holds `base-building <job>` while a build runs; else starts fresh
+when the generation is latched, the table's `builds_per_day` is spent in the last 24
+hours, or a failed build's wait (60 seconds after the first failure in a row, 300 after
+the second) has not passed; else, when at least `min_jobs` candidates wait, makes the base
+job at J's place and holds for it; else starts fresh. A candidate is a waiting or
+continuing job with reuse on, no unmet `after`, the table's work and repository, rows
+equal to the base's, and the table's entry as the first entry its harness order and the
+rotation reach that accepts its work and does not refuse its rows, capacity ignored. A
+job held for a build that then failed starts fresh.
+
+**Eligibility** (`Bases.eligible`): the build is `ready` and its session still resolves;
+it ended less than `max_age_s` ago; the ref still names its commit; the inputs' digest
+and the resolved rows' digest are unchanged; and, where cache is installed, cache reads
+the session `warm` through `recycle.cache_read` under the base launch's own roots (a
+cache that can't be loaded, or any other reading, makes it ineligible). A changed commit,
+inputs or rows is a new generation; age or a reading other than `warm` is expiry, which
+is no failure.
+
+**Budget and failures.** Every build, for any cause (`first`, `expiry`, `generation`,
+`retry`), spends one of the table's `builds_per_day`; the first job sent fresh by a spent
+budget is told once per window. Three failed builds of one generation in a row latch it:
+its jobs start fresh, told once, until the commit, inputs or rows change.
+
+`gate` reads the paired measurement of fresh checks against forked ones.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from moxi import modules
+from moxi.config import ConfigError
+
+from . import api, catalog, presets, queue_store, rotation, store
+
+#: How long a git read of a repository's identity may take, in seconds.
+GIT_WAIT_S = 10.0
+#: How long after a failed build the next build of its generation waits, in seconds: after
+#: the first failure in a row, then after the second.
+FAILURE_WAITS_S = (60, 300)
+#: The rolling window `builds_per_day` counts in, in seconds.
+BUDGET_WINDOW_S = 86400
+#: The hold a job waiting on a base build gives.
+HOLD = "base-building"
+#: The usage and turns interfaces a fork needs for its context warning.
+USAGE_INTERFACE, TURNS_INTERFACE = 8, 2
+#: The gate's pass marks: forked writes and reads per check, as a share of fresh ones.
+GATE_WRITE_SHARE, GATE_READ_SHARE = 0.80, 0.95
+
+
+# -- identity -------------------------------------------------------------------------------
+
+
+def canonical(path: str) -> str:
+    """`path`'s real path, without case on Windows and macOS, whose folders are named
+    without case."""
+    real = os.path.realpath(path)
+    if sys.platform in ("win32", "darwin"):
+        return os.path.normcase(real).casefold()
+    return real
+
+
+def common_dir(path: str) -> str | None:
+    """The canonical Git common directory of the repository holding `path`, shared by all
+    its worktrees; None outside a repository or when git can't read it."""
+    try:
+        found = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"],
+                               capture_output=True, text=True, timeout=GIT_WAIT_S,
+                               check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = found.stdout.strip()
+    if found.returncode != 0 or not text:
+        return None
+    return canonical(text if os.path.isabs(text) else os.path.join(path, text))
+
+
+def same_dir(one: str, other: str) -> bool:
+    """Whether two directories are one: by file identity where both exist and the system
+    gives one, else by canonical path."""
+    try:
+        return os.path.samefile(one, other)
+    except (OSError, ValueError):
+        return canonical(one) == canonical(other)
+
+
+# -- digests --------------------------------------------------------------------------------
+
+
+def base_brief(table: rotation.ForkBase) -> str:
+    """The base job's brief: the table's brief file, the inputs to read, and the ask to
+    write `state: done`. It holds nothing of any queued job."""
+    text = Path(table.brief_file).read_text(encoding="utf-8-sig").rstrip()
+    lines = [text, ""]
+    if table.inputs:
+        lines += ["Read each of these files in full:", *(f"- {p}" for p in table.inputs), ""]
+    lines.append("When the reading and setup are done, write `state: done` as the first "
+                 "line of this run's hand-off file, then return. Start no other work.")
+    return "\n".join(lines) + "\n"
+
+
+def inputs_digest(table: rotation.ForkBase, brief: str) -> str:
+    """SHA-256 over the materialized base brief and each input's canonical path and
+    bytes."""
+    digest = hashlib.sha256(brief.encode("utf-8"))
+    for path in table.inputs:
+        digest.update(b"\0" + canonical(path).encode("utf-8") + b"\0")
+        digest.update(Path(path).read_bytes())
+    return digest.hexdigest()
+
+
+def rows_digest(rows: Mapping[str, object]) -> str:
+    """SHA-256 over compared rows, as `api.compared_rows` gives them."""
+    text = json.dumps(dict(rows), sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def generation_of(oid: str, inputs: str, rows: str) -> str:
+    return hashlib.sha256(f"{oid}\0{inputs}\0{rows}".encode()).hexdigest()
+
+
+# -- what reuse needs ------------------------------------------------------------------------
+
+
+def reuse_unavailable() -> str | None:
+    """Why no fork base can serve here, or None: the installed Claude Code lacks the
+    stable-layout flag, or usage interface 8 or turns (which carry the context warning a
+    fork needs) can't be loaded."""
+    from . import tick
+
+    if not tick.claude_stable_prefix_supported():
+        return "Claude Code here lacks " + tick.CLAUDE_STABLE_PREFIX_FLAG
+    for name, interface in (("usage", USAGE_INTERFACE), ("turns", TURNS_INTERFACE)):
+        found = modules.load(name, interface=interface)
+        if not found.ok:
+            return f"{name} interface {interface} can't be loaded"
+    return None
+
+
+def cache_kind(row: store.LaunchRow, session_id: str,
+               env: Mapping[str, str] | None) -> str | None:
+    """Cache's reading of a base session under its launch's roots: its kind (`warm`,
+    `cold` ...), `load-failed` for an installed cache that can't be loaded, or None
+    without cache."""
+    from . import recycle
+
+    if not modules.available("cache"):
+        return None
+    found = modules.load("cache", interface=1)
+    if not found.ok or found.api is None:
+        return "load-failed"
+    try:
+        clock = recycle.cache_read(found.api, row, session_id,
+                                   dict(os.environ if env is None else env))
+    except Exception:  # noqa: BLE001 -- a failed reading is no warmth
+        return "unknown"
+    return str(getattr(clock, "kind", None) or "unknown")
+
+
+# -- one tick's decisions --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Table:
+    """One fork-base table as it reads now: its key and current generation."""
+
+    item: rotation.Entry
+    table: rotation.ForkBase
+    common: str
+    oid: str
+    brief: str
+    inputs: str
+    rows: Mapping[str, object]
+    rows_digest: str
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.item.name, self.table.work, self.common)
+
+    @property
+    def generation(self) -> str:
+        return generation_of(self.oid, self.inputs, self.rows_digest)
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What a job under a fork-base table does: `fresh` (with why), `fork` (the build),
+    `hold` (the base job it waits on) or `made` (the base job just made, which it waits
+    on)."""
+
+    kind: str
+    why: tuple[str, ...] = ()
+    base: queue_store.Base | None = None
+    job: queue_store.Job | None = None
+
+
+@dataclass
+class _View:
+    common: str | None
+    rows: Mapping[str, object] = field(default_factory=dict)
+    digest: str = ""
+
+
+class Bases:
+    """The fork-base decisions of one tick, its readings kept for the tick."""
+
+    def __init__(self, ticking: Any) -> None:
+        self.tick = ticking
+        self.conn, self.env = ticking.conn, ticking.env
+        self.at: datetime = ticking.at
+        self._tables: dict[tuple[str, rotation.ForkBase], Table | str] = {}
+        self._views: dict[tuple[int, str], _View | None] = {}
+        self._unavailable: str | None | bool = False
+
+    # -- readings -------------------------------------------------------------------------
+
+    def unavailable(self) -> str | None:
+        if self._unavailable is False:
+            self._unavailable = reuse_unavailable()
+        return self._unavailable  # type: ignore[return-value]
+
+    def table_now(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
+        """The table's key and generation now, or why it can't be read, said once a tick
+        on the tick's lines."""
+        mark = (item.name, table)
+        if mark not in self._tables:
+            now = self._tables[mark] = self._read_table(item, table)
+            if isinstance(now, str):
+                self.tick.lines.append(f"fork base {item.name}/{table.work} in "
+                                       f"{table.repo}: {now}; its jobs start fresh")
+        return self._tables[mark]
+
+    def table_for(self, item: rotation.Entry, work: str, common: str | None
+                  ) -> Table | str | None:
+        """The table of `item` for `work` whose repository is `common` (a canonical Git
+        common directory) as it reads now; else why a table for `work` can't be read, or
+        None when `item` has none for `work` or none in that repository."""
+        broken = None
+        for table in item.fork_bases_for(work):
+            now = self.table_now(item, table)
+            if isinstance(now, str):
+                broken = broken or now
+            elif common is not None and same_dir(common, now.common):
+                return now
+        return broken
+
+    def _read_table(self, item: rotation.Entry, table: rotation.ForkBase) -> Table | str:
+        common = common_dir(table.repo)
+        if common is None:
+            return f"{table.repo} is not in a git repository"
+        oid = rotation.ref_commit(table.repo, table.ref)
+        if oid is None:
+            return f"{table.ref} names no commit in {table.repo}"
+        try:
+            brief = base_brief(table)
+            inputs = inputs_digest(table, brief)
+        except (OSError, UnicodeDecodeError) as exc:
+            return f"the base's brief or inputs can't be read: {exc}"
+        probe = self._base_job(item, table, brief, job_id="fork-base-probe")
+        rows = self._rows(probe, item)
+        if rows is None:
+            return "the base's request does not resolve"
+        return Table(item, table, common, oid, brief, inputs, rows, rows_digest(rows))
+
+    def _base_job(self, item: rotation.Entry, table: rotation.ForkBase, brief: str, *,
+                  job_id: str) -> queue_store.Job:
+        now = store.stamp(self.at)
+        return queue_store.Job(
+            seq=0, job_id=job_id, created_at=now, actor="queue", work=table.work,
+            harness=item.harness, chain=job_id, notify=None, cwd=table.repo,
+            state="waiting", reason=None, brief=brief,
+            settings=base_settings(item, table), runs=(), entry=None, request_id=None,
+            place=None, updated_at=now, ended_at=None)
+
+    def _rows(self, job: queue_store.Job, item: rotation.Entry
+              ) -> Mapping[str, object] | None:
+        from . import tick
+
+        request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
+                                      first=not job.runs, run_n=len(job.runs) + 1)
+        try:
+            return api.compared_rows(request, env=self.env)
+        except (catalog.Refused, ConfigError, ValueError):
+            return None
+
+    def view(self, job: queue_store.Job, item: rotation.Entry) -> _View | None:
+        """A job's repository and compared rows on `item`, or None when its request does
+        not resolve."""
+        mark = (job.seq, item.name)
+        if mark not in self._views:
+            self._views[mark] = self._read_view(job, item)
+        return self._views[mark]
+
+    def _read_view(self, job: queue_store.Job, item: rotation.Entry) -> _View | None:
+        from . import tick
+
+        request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
+                                      first=not job.runs, run_n=len(job.runs) + 1)
+        try:
+            resolved = presets.resolve(request, env=self.env)
+            rows = api.compared_rows(request, env=self.env)
+        except (catalog.Refused, ConfigError, ValueError):
+            return None
+        cwd = str(resolved.values.get("cwd") or job.cwd)
+        return _View(common_dir(cwd), rows, rows_digest(rows))
+
+    def eligible(self, base: queue_store.Base, now: Table) -> str | None:
+        """Why build `base` can't be forked now, or None when it can."""
+        if base.state != "ready" or not base.session_id or not base.request_id:
+            return f"its build is {base.state}"
+        row = store.get(self.conn, base.request_id)
+        if row is None or store.resolve(self.conn, base.session_id) is None:
+            return "its session no longer resolves"
+        ended = store.parse_time(base.ended_at or base.started_at)
+        if (self.at - ended).total_seconds() >= now.table.max_age_s:
+            return f"it is past max_age_s {now.table.max_age_s}"
+        if base.oid != now.oid:
+            return f"{now.table.ref} moved from {base.oid[:12]} to {now.oid[:12]}"
+        if base.inputs_digest != now.inputs:
+            return "its brief or inputs changed"
+        if base.rows_digest != now.rows_digest:
+            return "its resolved rows changed"
+        kind = cache_kind(row, base.session_id, self.env)
+        if kind is not None and kind != "warm":
+            return f"cache reads it {kind}"
+        return None
+
+    def entry_by_order(self, job: queue_store.Job) -> rotation.Entry | None:
+        """The first entry `job`'s harness order and the rotation reach that accepts its
+        work and does not refuse its rows, capacity ignored."""
+        from . import tick
+
+        usable = self.tick._usable()  # noqa: SLF001 -- the tick's own reading
+        for name in job.harnesses or [None]:
+            for item in usable:
+                if name is not None and item.harness != name:
+                    continue
+                if item.takes(job.work) and not tick.row_refused(job, item,
+                                                                  self.tick.found):
+                    return item
+        return None
+
+    def candidates(self, now: Table) -> list[queue_store.Job]:
+        """The jobs waiting now that could choose the table's base."""
+        out = []
+        for job in queue_store.walk_order(queue_store.jobs(self.conn,
+                                                           queue_store.PICKABLE)):
+            if job.is_command or job.settings.get("base") or reuse_off(job) \
+                    or job.work != now.table.work:
+                continue
+            if any(h.split(" ", 1)[0] in ("after", "after-failed", "after-unknown")
+                   for h in self.tick._after(job)):  # noqa: SLF001 -- the tick's own hold
+                continue
+            first = self.entry_by_order(job)
+            if first is None or first.name != now.item.name:
+                continue
+            mine = self.view(job, now.item)
+            if mine is None or mine.common is None or not same_dir(mine.common, now.common) \
+                    or mine.digest != now.rows_digest:
+                continue
+            out.append(job)
+        return out
+
+    # -- the decision ---------------------------------------------------------------------
+
+    def decide(self, job: queue_store.Job, item: rotation.Entry) -> Decision | None:
+        """What `job`, walked to `item`, does about a fork base; None when no table of
+        `item` serves its work."""
+        if item.harness != "claude" or not item.fork_bases_for(job.work) \
+                or job.is_command or job.settings.get("base"):
+            return None
+        if reuse_off(job):
+            return Decision("fresh", ("reuse off",))
+        if why := self.unavailable():
+            return Decision("fresh", (why,))
+        mine = self.view(job, item)
+        now = self.table_for(item, job.work, mine.common if mine is not None else None)
+        if isinstance(now, str):
+            return Decision("fresh", (now,))
+        if now is None or mine is None:
+            return Decision("fresh", ("another repository",))
+        if mine.digest != now.rows_digest:
+            names = sorted(k for k in set(now.rows) | set(mine.rows)
+                           if now.rows.get(k) != mine.rows.get(k))
+            return Decision("fresh", tuple(names) or ("rows",))
+        if (failed := self._held_for_failed(job)) is not None:
+            return Decision("fresh", (f"its base build {failed} failed",))
+        found = queue_store.bases(self.conn, now.key)
+        newest = found[0] if found else None
+        if newest is not None and newest.state == "ready" \
+                and self.eligible(newest, now) is None:
+            return Decision("fork", base=newest)
+        if newest is not None and newest.state == "building":
+            return Decision("hold", base=newest)
+        streak = queue_store.failures_in_a_row(found, now.generation)
+        if len(streak) >= queue_store.LATCH_FAILURES:
+            return Decision("fresh", ("generation latched",))
+        window = [b for b in found if (self.at - store.parse_time(b.started_at))
+                  .total_seconds() < BUDGET_WINDOW_S]
+        if len(window) >= now.table.builds_per_day:
+            self._spent(job, now, window)
+            return Decision("fresh", ("builds_per_day spent",))
+        if streak:
+            wait_s = FAILURE_WAITS_S[min(len(streak), len(FAILURE_WAITS_S)) - 1]
+            ended = store.parse_time(streak[0].ended_at or streak[0].started_at)
+            if (self.at - ended).total_seconds() < wait_s:
+                return Decision("fresh", (f"a failed build waits {wait_s} s",))
+        count = len(self.candidates(now))
+        if count < now.table.min_jobs:
+            return Decision("fresh", (f"{count} of min_jobs {now.table.min_jobs} jobs wait",))
+        cause = ("first" if newest is None else
+                 "generation" if newest.generation != now.generation else
+                 "retry" if newest.state == "failed" else "expiry")
+        made, base = self.make(now, cause, made_by=job)
+        return Decision("made", base=base, job=made)
+
+    def _held_for_failed(self, job: queue_store.Job) -> str | None:
+        """The base job `job` was last held for, when that build failed."""
+        reason = job.reason or ""
+        if not reason.startswith(HOLD + " "):
+            return None
+        held_for = reason[len(HOLD) + 1:].split(";", 1)[0].strip()
+        base_job = queue_store.find(self.conn, held_for)
+        built = (base_job.settings.get("base") or {}) if base_job is not None else {}
+        base = queue_store.get_base(self.conn, int(built["id"])) if built.get("id") else None
+        return held_for if base is not None and base.state == "failed" else None
+
+    def make(self, now: Table, cause: str, *, made_by: queue_store.Job | None = None
+             ) -> tuple[queue_store.Job, queue_store.Base]:
+        """Add a base job for `now`'s table, and its build; it walks at `made_by`'s
+        place."""
+        job_id = f"fork-base-{now.table.work}-{uuid.uuid4().hex[:8]}"
+        return queue_store.add_base(
+            self.conn, key=now.key, generation=now.generation, oid=now.oid,
+            inputs_digest=now.inputs, rows_digest=now.rows_digest, cause=cause,
+            job_id=job_id, harness=now.item.harness, cwd=now.table.repo,
+            brief=now.brief, settings=base_settings(now.item, now.table),
+            made_by=made_by, at=store.stamp(self.at))
+
+    def _spent(self, job: queue_store.Job, now: Table,
+               window: Sequence[queue_store.Base]) -> None:
+        from . import tick
+
+        oldest = min(window, key=lambda b: b.started_at)
+        frees = store.parse_time(oldest.started_at) + timedelta(seconds=BUDGET_WINDOW_S)
+        causes = {}
+        for base in window:
+            causes[base.cause] = causes.get(base.cause, 0) + 1
+        said = ", ".join(f"{n} {cause}" for cause, n in sorted(causes.items()))
+        text = (f"queue: fork base {now.item.name}/{now.table.work} in {now.table.repo}: "
+                f"{len(window)} builds in 24 hours ({said}) spent builds_per_day "
+                f"{now.table.builds_per_day}; its jobs start fresh until "
+                f"{store.stamp(frees)[:19]}Z, when the oldest build leaves the window.")
+        tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
+                          f"base-budget:{':'.join(now.key)}:{oldest.started_at}")
+
+    # -- ended builds -----------------------------------------------------------------------
+
+    def reconcile(self) -> list[queue_store.Base]:
+        """Read every build whose base job has ended as `ready` or `failed`; latch a
+        generation at its third failure in a row, told once."""
+        out = []
+        for base in queue_store.building(self.conn):
+            job = queue_store.get(self.conn, base.job_seq) if base.job_seq else None
+            if job is not None and not job.ended:
+                continue
+            ended = self._end(base, job)
+            if ended is not None:
+                out.append(ended)
+                if ended.state == "failed":
+                    self._latch(ended, job)
+        return out
+
+    def _end(self, base: queue_store.Base, job: queue_store.Job | None
+             ) -> queue_store.Base | None:
+        at = store.stamp(self.at)
+        if job is None:
+            return queue_store.end_base(self.conn, base.id, "failed",
+                                        why="its base job is gone", at=at)
+        run = job.last_run or {}
+        request_id = run.get("request_id") or job.request_id
+        row = store.get(self.conn, request_id) if request_id else None
+        session_id = row.session_id if row is not None else None
+        if job.state != "done":
+            return queue_store.end_base(
+                self.conn, base.id, "failed", why=f"its base job ended {job.state}"
+                + (f" ({job.reason})" if job.reason else ""), request_id=request_id,
+                session_id=session_id, at=at)
+        why = None
+        if row is None or not session_id:
+            why = "its launch recorded no session"
+        elif row.values.get(api.STABLE_PREFIX) is not True:
+            why = "its launch did not record the stable layout"
+        else:
+            item = next((e for e in self.tick.entries if e.name == base.entry), None)
+            now = self.table_for(item, base.work, base.common_dir) \
+                if item is not None else None
+            if now is None:
+                why = "its fork-base table is gone"
+            elif isinstance(now, str):
+                why = now
+            else:
+                ready = queue_store.Base(**{**base.as_json(), "state": "ready",
+                                            "request_id": request_id,
+                                            "session_id": session_id, "ended_at": at})
+                why = self.eligible(ready, now)
+        return queue_store.end_base(self.conn, base.id, "failed" if why else "ready",
+                                    why=why, request_id=request_id,
+                                    session_id=session_id, at=at)
+
+    def _latch(self, base: queue_store.Base, job: queue_store.Job | None) -> None:
+        from . import tick
+
+        found = queue_store.bases(self.conn, base.key)
+        streak = queue_store.failures_in_a_row(found, base.generation)
+        if len(streak) < queue_store.LATCH_FAILURES or job is None:
+            return
+        text = (f"queue: fork base {base.entry}/{base.work}: {len(streak)} builds of one "
+                f"generation failed in a row, the last because {base.why}; reuse is off for "
+                "that generation, and its jobs start fresh until the ref's commit, the "
+                "brief, the inputs or the resolved rows change.")
+        tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
+                          f"base-latched:{':'.join(base.key)}:{base.generation}")
+
+
+def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, Any]:
+    """A base job's queue settings: its entry's harness, its table's folder, and nothing
+    of its own."""
+    return {"harness": [item.harness], "target": None, "one_per": "repo",
+            "cwd": table.repo, "caller_cwd": table.repo, "after": []}
+
+
+def reuse_off(job: queue_store.Job) -> bool:
+    """Whether `job` was queued with `--no-reuse`."""
+    return job.settings.get("reuse") is False
+
+
+def held_for(conn, job: queue_store.Job) -> list[queue_store.Job]:
+    """The jobs holding for base job `job` now."""
+    mark = f"{HOLD} {job.job_id}"
+    return [other for other in queue_store.jobs(conn, queue_store.PICKABLE)
+            if (other.reason or "").split(";", 1)[0].strip() == mark]
+
+
+# -- the paired gate ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GateRun:
+    """One run of the paired gate, as usage's `requests` report reads it: its check
+    (`A` to `F`, none for a base build), its side (`fresh`, `fork` or `base`), its session
+    and its sums. A fork-side run that started fresh names why (`fresh_because`)."""
+
+    check: str | None
+    side: str
+    session_id: str
+    requests: int
+    cache_read: int
+    cache_write: int
+    started_at: str
+    ended_at: str
+    fresh_because: tuple[str, ...] = ()
+    base_cause: str | None = None
+
+
+def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[str, Any]:
+    """The paired gate's record: per-check fresh and forked reads and writes (every base
+    build and every fork-side fresh fallback charged to the forked side), the pair
+    deltas, counts of builds by cause, forks and fresh fallbacks, and the verdict:
+    `pass`, `fail`, or `inconclusive` when the commit, ref, brief or inputs changed
+    during the window (more than one of `generations`), a check lacks its pair, or the
+    phases (controls A to C, then the fork side and its bases, then controls D to F)
+    overlap. An inconclusive gate is reported and never retried."""
+    fresh = {r.check: r for r in runs if r.side == "fresh"}
+    forked = {r.check: r for r in runs if r.side == "fork"}
+    bases = [r for r in runs if r.side == "base"]
+    checks = sorted(set(fresh) | set(forked))
+    out: dict[str, Any] = {"runs": [r.__dict__ for r in runs]}
+    problems = []
+    if len(set(generations)) > 1:
+        problems.append("the commit, ref, brief or inputs changed during the window")
+    if checks != list("ABCDEF") or set(fresh) != set(forked):
+        problems.append("the gate needs checks A to F, each once fresh and once forked")
+    if not problems:
+        early = [fresh[c] for c in "ABC"]
+        middle = [forked[c] for c in "ABCDEF"] + bases
+        late = [fresh[c] for c in "DEF"]
+        if max(r.ended_at for r in early) > min(r.started_at for r in middle) \
+                or max(r.ended_at for r in middle) > min(r.started_at for r in late):
+            problems.append("the phases overlap")
+    causes: dict[str, int] = {}
+    for base in bases:
+        causes[base.base_cause or "unknown"] = causes.get(base.base_cause or "unknown", 0) + 1
+    out.update(base_builds=len(bases), rebuilds=max(0, len(bases) - 1),
+               builds_by_cause=causes,
+               forks=sum(1 for r in forked.values() if not r.fresh_because),
+               fresh_fallbacks=[{"check": r.check, "session_id": r.session_id,
+                                 "fresh_because": list(r.fresh_because)}
+                                for r in forked.values() if r.fresh_because])
+    if problems:
+        out.update(verdict="inconclusive", why=problems)
+        return out
+    n = len(checks)
+    figures = {
+        "fresh_read_per_check": sum(fresh[c].cache_read for c in checks) / n,
+        "fresh_write_per_check": sum(fresh[c].cache_write for c in checks) / n,
+        "fork_read_per_check": (sum(b.cache_read for b in bases)
+                                + sum(forked[c].cache_read for c in checks)) / n,
+        "fork_write_per_check": (sum(b.cache_write for b in bases)
+                                 + sum(forked[c].cache_write for c in checks)) / n,
+    }
+    out.update(figures)
+    out["pairs"] = {c: {"read_delta": forked[c].cache_read - fresh[c].cache_read,
+                        "write_delta": forked[c].cache_write - fresh[c].cache_write}
+                    for c in checks}
+    passed = (figures["fork_write_per_check"]
+              <= GATE_WRITE_SHARE * figures["fresh_write_per_check"]
+              and figures["fork_read_per_check"]
+              <= GATE_READ_SHARE * figures["fresh_read_per_check"])
+    out["verdict"] = "pass" if passed else "fail"
+    return out
+
+
+__all__ = ["BUDGET_WINDOW_S", "FAILURE_WAITS_S", "GATE_READ_SHARE", "GATE_WRITE_SHARE",
+           "GIT_WAIT_S", "HOLD", "TURNS_INTERFACE", "USAGE_INTERFACE", "Bases", "Decision",
+           "GateRun", "Table", "base_brief", "base_settings", "cache_kind", "canonical",
+           "common_dir", "gate", "generation_of", "held_for", "inputs_digest",
+           "reuse_off", "reuse_unavailable", "rows_digest", "same_dir"]

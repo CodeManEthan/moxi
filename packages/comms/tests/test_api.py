@@ -182,7 +182,7 @@ def test_the_send_and_check_signatures():
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
                                 "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "on"], fn
+                                "asks", "see", "on"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -190,7 +190,8 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
-        assert [params[n].default for n in ("ask", "asks", "on")] == [(), (), None]
+        assert [params[n].default for n in ("ask", "asks", "see", "on")] == [
+            (), (), (), None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():

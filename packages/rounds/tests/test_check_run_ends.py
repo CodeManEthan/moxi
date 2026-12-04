@@ -379,6 +379,69 @@ def test_a_run_beside_another_records_its_place_the_reading_and_the_need(
 
     [event] = ran(path)
     assert (event["check_lock"], event["available_mib"], event["need_mib"]) == (2, 5000, 200)
+    assert "reserved_mib" not in event
+
+
+def test_a_run_beside_another_while_reserving_records_reserved_mib(
+        build, write_config, holder, monkeypatch, tmp_path):
+    path, _tree, _made = build
+    lock_config(write_config, tmp_path, PASS,
+                "at_once = 2\nneed_mib = 4096\nreserve_growth = true")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 9000)
+    other = hold(holder, 1, memory_mib=7168)
+    record = check_line.read_holder(checking.lock_file())
+    holder_path().write_text(json.dumps({**record, "expect_mib": 5000, "use_mib": 1000}),
+                             encoding="utf-8")
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    other.stdin.close()
+
+    [event] = ran(path)
+    assert (event["check_lock"], event["available_mib"], event["need_mib"],
+            event["reserved_mib"]) == (2, 9000, 4096, 4000)
+
+
+def lock_config(write_config, tmp_path, code: str, lock_lines: str):
+    """Write rounds' config: `proj-a`'s check a script holding `code`, with
+    `memory_mib = 7168`, and `[check_lock]` holding `lock_lines`; its modification time
+    moved on, so a file system whose clock is coarse still shows a rewrite."""
+    script = tmp_path / "check.py"
+    script.write_text(textwrap.dedent(code), encoding="utf-8")
+    line = shlex.join([PY, str(script)])
+    path = write_config(f"[check_lock]\n{lock_lines}\n\n[projects.proj-a]\n"
+                        f"check = {{ command = {json.dumps(line)}, memory_mib = 7168 }}\n")
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+
+
+def test_a_waiting_check_starts_when_need_mib_is_lowered_in_the_file(
+        build, write_config, holder, monkeypatch, tmp_path):
+    import threading
+
+    path, _tree, _made = build
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.02)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 12000)
+    lock_config(write_config, tmp_path, PASS, "at_once = 2\nneed_mib = 14592")
+    other = hold(holder, 1, memory_mib=7168)
+    said: list[str] = []
+    done: list = []
+    waiter = threading.Thread(target=lambda: done.append(
+        checking.check(ROUND, "B1", by="coder", say=said.append)), daemon=True)
+    waiter.start()
+    try:
+        wait_for(lambda: said, PROC_WAIT_S, what="the waiting line")
+        assert "a second check needs 14.2G" in said[0]
+
+        lock_config(write_config, tmp_path, PASS, "at_once = 2\nneed_mib = 10240")
+        waiter.join(PROC_WAIT_S)
+        assert done and done[0].passed
+    finally:
+        other.stdin.close()
+
+    [event] = ran(path)
+    assert (event["check_lock"], event["need_mib"], event["available_mib"]) == (
+        2, 10240, 12000)
+    assert said[-1].endswith("(11.7G available, 10.0G needed)")
 
 
 def test_no_wait_with_both_places_held_is_refused_naming_each_holder(

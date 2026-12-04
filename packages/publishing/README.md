@@ -492,14 +492,36 @@ included, which covers them.
 A build writes its CHANGELOG lines under `## Unreleased` and leaves `version` alone; the
 release sets the version. `moxi publishing bump PACKAGE... [--part patch|minor|major]`
 (default `patch`), run on a build branch, makes one commit's worth of edits and leaves them
-unstaged: each package's `[project] version` goes to the next one; its CHANGELOG's
+unstaged: each package's `[project] version` goes to the release's; its CHANGELOG's
 `## Unreleased` heading becomes `## <version> (<today>)` under a new empty `## Unreleased`;
 each README link into the repository moves from the old release tag to the new one; then
-`uv lock` runs. It refuses, changing nothing, a CHANGELOG with no `## Unreleased` heading
-or with more than one (a merge can leave two, when both sides opened the section; join
-them), and a requirement another package places on a bumped one (a ceiling such as
-`<0.2`) that admits the old version but not the new; change that requirement in the same
-commit.
+`uv lock` runs.
+
+The version comes from the CHANGELOG. When `project.version` is the version of the newest
+dated heading (`## V (YYYY-MM-DD)`), the release raises it by `--part`. When it is above
+that heading, or nothing is dated yet, it is *undated*, and the release takes it as it
+stands, or the newest dated version raised by `--part` when that is higher. A version a
+heading dates is never dated again. When the dated version has no release tag here, the
+run still releases the next one and says the dated one stays untagged; if that version's
+release commit is still waiting for its tag, discard the edits and tag it first.
+
+It refuses, changing nothing:
+
+- a `project.version` below the newest dated heading;
+- a package the tag gate's check 4 would refuse (on `not-ready`, or, where the table keeps
+  `ready`, on neither list or both), with check 4's text, since its tag could never be
+  made;
+- a CHANGELOG with no `## Unreleased` heading or with more than one (a merge can leave
+  two, when both sides opened the section; join them), or whose section is empty: write
+  what the release changes;
+- a requirement another package places on a bumped one (a ceiling such as `<0.2`) that
+  admits the old version but not the new; change that requirement in the same commit;
+- a cycle in the `dependencies` of the packages named, which no tag order can release.
+
+Last it prints the order to tag the packages in once the commit is on main, read over
+`dependencies` only: each package after the packages of the run it requires, with a line
+to wait until those are on the package index, since the gate's check 5 refuses a tag until
+each sibling it requires is published. Extras don't order the run.
 
 ### Making a release tag
 

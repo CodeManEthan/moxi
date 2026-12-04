@@ -38,9 +38,17 @@
 // Reads: every one at the page's open, on `Refresh` and when its tab is shown again, and
 // every 30 s while the tab is shown. Then each topic reads only its own: launcher's
 // running launches and cache's clocks follow their topics; a turn's start or end on turns'
-// topic reads the records, the head, and comms' mail and senders; comms' topic `roster`
-// reads the names again when the name's row changes and the mail and senders when the
-// mail waiting for it does; rounds' topic `rounds` reads rounds' read of the name.
+// topic reads the records, the head, comms' mail and senders, and turns' kept hook results;
+// comms' topic `roster` reads the names again when the name's row changes and the mail and
+// senders when the mail waiting for it does; rounds' topic `rounds` reads rounds' read of
+// the name. `Earlier` reads the mail and the kept hook results back to its records.
+//
+// Hooks: an OpenCode session's store marks no refusal, so where turns is installed and
+// offers its page, the page reads the refusals turns' plugin kept for the session's own id
+// (`/m/turns/api/hooks`) since the oldest turn read, and draws each as a Hooks item after
+// its call, or by its time where its call isn't read: in the thread, or among the records
+// of a session the list does not hold (an OpenCode child session). Every other harness's
+// hook records come with the session's own records.
 //
 // With launcher installed, opening a Claude Code session asks launcher once whether a
 // launch holds it (`/api/state`); where launcher refuses it as never launched and its head
@@ -55,13 +63,13 @@ import { api, components, gateway, installed, listKeys, navigate, place, setAddr
 import type { FrameElement, ListKeys, SwitchChange } from "/m/ui/client.js";
 
 import {
-  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hookWords,
-  JUST_THE_CHAT, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS, LEVELS_ITEM,
-  LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseLevels, parseMailPage,
-  parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly, spanBounds, startHooksOf,
-  startWords, threadOf, toolsWords, toWords,
+  bgWords, chatOnly, chatPressed, countsOf, deliveryWords, firstLine, freshKeys, HIDE_LEVELS, HIDE_ONLY, hideOnly, hooksPath,
+  hookWords, JUST_THE_CHAT, keptAmong, keptCut, KIND_COLOURS, KIND_NAMES, KIND_WORDS, KINDS, kindOf, LEVEL_CHOICES, levelOf, LEVELS,
+  LEVELS_ITEM, LEVELS_NOTE, loadedFrom, MAIL_PAGES, MAIL_STATE_PATH, mailPath, namedPath, openQuestions, parseKept,
+  parseLevels, parseMailPage, parseNamed, parseOperators, roundNowWords, roundWords, SHOW_EVERYTHING, SHOW_ONLY, showOnly,
+  spanBounds, startHooksOf, startWords, threadOf, toolsWords, toWords,
 } from "./activity.ts";
-import type { Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
+import type { KeptHook, Kind, Level, Mail, Named, ThreadItem } from "./activity.ts";
 
 import { clockOf, clocksRead, clocksTopic, CLOCKS_PATH, CLOCKS_TOPIC, serverNow } from "./clocks.ts";
 import type { Clocks } from "./clocks.ts";
@@ -263,6 +271,12 @@ const BUMP_MS = 2600;
  * not the gateway's). */
 const readsTurns = (): boolean => installed("turns") && !gateway();
 
+/** Whether the page reads the hook results turns keeps for `target`'s session: an OpenCode
+ * session's (whose store marks no refusal), where turns is read and offers its page. */
+const readsKept = (target: Target): boolean =>
+  target.harness === "opencode" && target.agent === null && readsTurns()
+  && components("turns").some((one) => one.place === "page");
+
 /** The levels kept in the browser's storage, or the defaults where it holds none or
  * can't be read. */
 function readLevels(): Record<Kind, Level> {
@@ -339,6 +353,11 @@ export class SessionThread extends SessionView {
   #named: Kept<{ span: Span; named: Named }[]> = null;
   /** The oldest record's time the mail was last read back to. */
   #activityFrom: number | null = null;
+  /** turns' kept hook results for the session, the oldest record's time they were last read
+   * back to, and the reads made. */
+  #kept: Kept<KeptHook[]> = null;
+  #keptFrom: number | null = null;
+  #keptReads = 0;
   /** Whether the records are drawn as the thread (a session the list holds). */
   #threading = false;
   /** The cards opened or closed by hand, by key. */
@@ -350,7 +369,7 @@ export class SessionThread extends SessionView {
   #tintFrom: number | null = null;
   /** Whether comms' mail and rounds' read have been drawn in the thread yet: what a read
    * brings the first time it answers was there before the page opened, and is not new. */
-  #drawn = { mail: false, rounds: false };
+  #drawn = { mail: false, rounds: false, kept: false };
   /** The name the agent's replies are drawn under. */
   #agentName: string | null = null;
   /** How many items of each kind the thread drawn last holds; null when it drew none. */
@@ -454,13 +473,16 @@ export class SessionThread extends SessionView {
     this.#turn = null;
     this.#bumped = new Map();
     this.#activityFrom = null;
+    this.#kept = null;
+    this.#keptFrom = null;
+    this.#keptReads += 1;
     this.#mailReads += 1;
     this.#roundReads += 1;
     this.#senderReads += 1;
     this.#cards = new Map();
     this.#seen = null;
     this.#tintFrom = null;
-    this.#drawn = { mail: false, rounds: false };
+    this.#drawn = { mail: false, rounds: false, kept: false };
     const path = target !== null ? headPath(target) : null;
     if (path !== null) this.#head = new Feed<SessionAnswer>(() => api("sessions", path), parseSession, () => this.requestUpdate());
     this.#byHand = null;
@@ -517,6 +539,7 @@ export class SessionThread extends SessionView {
         if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
       });
     }
+    void this.#readKept();
   }
 
   /** Reads the names comms bound to the session, then everything that hangs on them. */
@@ -534,8 +557,9 @@ export class SessionThread extends SessionView {
   }
 
   /** What turns says of the session now. A turn's start or end, seen on turns' topic,
-   * reads the session's records and head again, and comms' mail and senders for its name,
-   * since a turn's end is when the mail the agent sent in it is complete. */
+   * reads the session's records and head again, comms' mail and senders for its name,
+   * since a turn's end is when the mail the agent sent in it is complete, and the hook
+   * results turns kept for it. */
   #takeLive(live: Live | null, follow: boolean): void {
     const target = this.target;
     if (target === null || target.agent !== null) return;
@@ -550,6 +574,7 @@ export class SessionThread extends SessionView {
       void this.#head?.refresh();
       void this.#readMail();
       void this.#readSenders();
+      void this.#readKept();
     }
     this.requestUpdate();
   }
@@ -573,8 +598,31 @@ export class SessionThread extends SessionView {
 
   protected loaded(): void {
     const from = loadedFrom(this.loadedRows);
-    if (from === null || !this.#spans?.length) return;
+    if (from === null) return;
+    if (this.#keptFrom === null || from < this.#keptFrom) void this.#readKept();
+    if (!this.#spans?.length) return;
     if (this.#activityFrom === null || from < this.#activityFrom) void this.#readMail();
+  }
+
+  /** Reads the hook results turns kept for the session since its oldest record read, which
+   * is the start of the oldest turn read; an OpenCode child session's by its own id. Where
+   * the page doesn't read them, or before any record is read, there are none; a read that
+   * fails drops only these. */
+  async #readKept(): Promise<void> {
+    const target = this.target;
+    const from = loadedFrom(this.loadedRows);
+    const read = ++this.#keptReads;
+    if (target === null || !readsKept(target) || from === null) {
+      this.#kept = null;
+      this.#keptFrom = null;
+      return;
+    }
+    this.#keptFrom = from;
+    const still = this.#still();
+    const answer = await api("turns", hooksPath(target.harness, target.session, from));
+    if (!still() || this.#keptReads !== read) return;
+    this.#kept = answer.status === 200 ? parseKept(answer.data) : null;
+    this.requestUpdate();
   }
 
   /** Reads comms' mail for each span the session held its name in, back to the oldest
@@ -918,7 +966,7 @@ export class SessionThread extends SessionView {
   #items(shown: Pages, rows: readonly Row[]): ThreadItem[] {
     return threadOf({
       rows, items: shown.items, atStart: shown.startLine !== null, startHooks: startHooksOf(this.#head?.value ?? null),
-      mail: this.#mail, operators: new Set(this.#operators ?? []), named: this.#named,
+      kept: this.#kept, mail: this.#mail, operators: new Set(this.#operators ?? []), named: this.#named,
       subagents: this.listed?.entries ?? null,
     });
   }
@@ -1074,7 +1122,17 @@ export class SessionThread extends SessionView {
   }
 
   protected renderRecords(shown: Pages, rows: readonly Row[]): unknown {
-    if (!this.#threading) return super.renderRecords(shown, rows);
+    if (!this.#threading) {
+      // A session drawn as its records (an OpenCode child session) still shows the hook
+      // results turns kept for it, among its records, at the Hooks level.
+      const kept = this.#kept;
+      if (kept === null || !kept.length) return super.renderRecords(shown, rows);
+      const levels = this.levels;
+      return html`<ol data-part="records" aria-label="Records, oldest first">
+        ${repeat(keptAmong(rows, shown.items, kept), (item) => item.key, (item) => item.type === "record"
+          ? this.renderItem(item.item)
+          : levels.hook !== "hidden" ? this.#threadItem(item, levels, new Set(), false) : nothing)}</ol>`;
+    }
     const operators = new Set(this.#operators ?? []);
     const items = this.#items(shown, rows);
     this.#counts = countsOf(items);
@@ -1087,8 +1145,10 @@ export class SessionThread extends SessionView {
     const landing = new Set<ThreadItem["type"]>([
       ...(this.#mail !== null && !this.#drawn.mail ? ["mail", "yours"] as const : []),
       ...(this.#named !== null && !this.#drawn.rounds ? ["round", "question"] as const : []),
+      ...(this.#kept !== null && !this.#drawn.kept ? ["kept"] as const : []),
     ]);
-    this.#drawn = { mail: this.#drawn.mail || this.#mail !== null, rounds: this.#drawn.rounds || this.#named !== null };
+    this.#drawn = { mail: this.#drawn.mail || this.#mail !== null, rounds: this.#drawn.rounds || this.#named !== null,
+                    kept: this.#drawn.kept || this.#kept !== null };
     const fresh = freshKeys(items, this.#seen, this.#tintFrom, landing);
     this.#seen = new Set([...(this.#seen ?? []), ...items.map((item) => item.key)]);
     return html`<ol class="thread" data-part="records" aria-label="The thread, oldest first">
@@ -1146,6 +1206,13 @@ export class SessionThread extends SessionView {
         return this.#kindItem(item, "hook", levels.hook, fresh, `delivered between turns: ${firstLine(this.#text(item.item))}`,
                               item.at, () => this.#exact(this.#text(item.item), item.item.type === "message"
                                 ? item.item.row.text_bytes ?? null : null, false));
+      case "kept": {
+        const hook = item.hook;
+        return this.#kindItem(item, "hook", levels.hook, fresh, this.#hookSum(hook), item.at, () => html`
+          <dl><dt>Event</dt><dd>${hook.event ?? "not said"}</dd>${hook.tool !== null
+            ? html`<dt>Tool</dt><dd>${hook.tool}</dd>` : nothing}</dl>
+          ${this.#exact(hook.text, hook.text_bytes, keptCut(hook) ?? false)}`);
+      }
       case "start":
         return this.#kindItem(item, "hook", levels.hook, fresh, startWords(item.hooks), item.at, () => html`
           <ul class="inj">${item.hooks.map((hook) => html`<li><details><summary>${hookWords(hook)}</summary>
@@ -1190,19 +1257,22 @@ export class SessionThread extends SessionView {
     }
   }
 
-  #hookSum(row: Row) {
-    const words = hookWords(row);
-    return row.outcome === "refused" ? html`<strong class="word">${words}</strong>` : words;
+  #hookSum(hook: Row | KeptHook) {
+    const words = hookWords(hook);
+    return hook.outcome === "refused" ? html`<strong class="word">${words}</strong>` : words;
   }
 
   #text(item: Item): string | null {
     return item.type === "message" ? textView(item.row, true).shown : null;
   }
 
-  /** A hook's or a message's exact text, with its size in bytes. */
-  #exact(text: string | null, bytes: number | null, cut: boolean) {
-    return html`${bytes !== null ? html`<p class="dim">Exact text · ${fmtBytes(bytes)}${cut ? " · cut where the page server cut it" : ""}</p>`
-      : nothing}<pre class="box">${text ?? "(hidden)"}</pre>`;
+  /** A hook's or a message's exact text, with its size in bytes; `cut` says it was cut where
+   * the page server cut it, or in its own words where it was cut. */
+  #exact(text: string | null, bytes: number | null, cut: boolean | string) {
+    const size = bytes === null ? null
+      : typeof cut === "string" ? `Exact text · ${cut}`
+      : `Exact text · ${fmtBytes(bytes)}${cut ? " · cut where the page server cut it" : ""}`;
+    return html`${size !== null ? html`<p class="dim">${size}</p>` : nothing}<pre class="box">${text ?? "(hidden)"}</pre>`;
   }
 
   async #copy(key: string, text: string): Promise<void> {

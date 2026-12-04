@@ -36,7 +36,13 @@ Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev"]
+# tests/test_doctor_run.py reaches these modules through modules.load.
+dev = [
+    "moxi-cache",
+    "moxi-comms",
+    "moxi-dev",
+    "pytest",
+]
 
 # Import names that differ from their distribution's name. pytest's own modules are
 # imported as `_pytest`.
