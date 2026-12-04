@@ -169,6 +169,13 @@ removes the whole basetemp at the run's end, failed tests' files and browser tra
 with it; the basetemp and each worker's are recorded so a later sweep can remove them
 if the run is killed. On disk pytest's own retention stands.
 
+Only while the session fixture named `ui_browser` sets up, the kit points the driver's
+temp variables at that process's owned short directory, then restores them. A `ram` run
+uses a second owned short directory on disk for the browser. This keeps Playwright's
+profiles, traces and artifacts out of the system temp folder without changing pytest's
+process, another fixture or a test. Inside a marked remote run, a regular
+`moxi-work.marker` above the run's temp leaves the driver there for the run to remove.
+
 Symlinks: Windows lets an account make one only with the symlink privilege or with
 Developer Mode on. `can_symlink()` tries a real one once per process and keeps the
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
@@ -358,6 +365,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -368,7 +376,7 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 import pytest
-from moxi import _harness_rows, writes
+from moxi import _harness_rows, modules, names, writes
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
                         publish_real_places, register_fence)
@@ -598,8 +606,6 @@ _P = TypeVar("_P", bound=PurePath)
 _UV_NO_DOWNLOADS = {"UV_PYTHON_DOWNLOADS": "never"}
 
 _KEPT_PREFIXES = ("LC_",)
-_GROUP = "moxi.modules"
-_MODULE_NAME = re.compile(r"[a-z0-9]+")
 _REAL_FSYNC = os.fsync
 _REAL_FDATASYNC = getattr(os, "fdatasync", None)
 
@@ -835,11 +841,17 @@ def _make_test_short_dir(root: str) -> Path:
 
 
 def _modules() -> list[str]:
-    """The installed Moxi modules, by their `moxi.modules` entry points."""
-    from importlib import metadata
+    """The installed Moxi modules, by their `moxi.modules` entry points.
 
-    found = {ep.name for ep in metadata.entry_points(group=_GROUP)}
-    return sorted(name for name in found if _MODULE_NAME.fullmatch(name))
+    A declaring distribution whose metadata lacks its name or version still counts, as
+    in the raw entry-point read: Python warns (`DeprecationWarning`) on reading a missing
+    field, which a run that turns warnings into errors would raise at configure."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        found = modules.installed()
+    return sorted({entry.name for entry in found if names.is_module_name(entry.name)})
 
 
 def _spelled_long(path: _P) -> _P:
@@ -1509,6 +1521,25 @@ _TMP_PATH = pytest.StashKey[Path]()
 _FAILED = pytest.StashKey[bool]()
 
 
+def _inside_marked_work(env: Mapping[str, str]) -> bool:
+    """Whether the process temp is inside a folder with a regular work marker."""
+    name = "TEMP" if WINDOWS else "TMPDIR"
+    value = env.get(name) or (env.get("TMP") if WINDOWS else None)
+    if not value:
+        return False
+    current = Path(os.path.realpath(value))
+    while True:
+        try:
+            if stat.S_ISREG(os.lstat(current / "moxi-work.marker").st_mode):
+                return True
+        except OSError:
+            pass
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
 def _workers(config: pytest.Config) -> int:
     """The run's xdist worker count, 1 without workers."""
     count = getattr(config.option, "numprocesses", None)
@@ -1529,6 +1560,7 @@ class _TempRun:
         self.choice = choice
         self.swept = swept
         self.process_dir: temp.Held | None = None
+        self.browser_dir: temp.Held | None = None
         self.basetemp: temp.Held | None = None
 
     @classmethod
@@ -1586,6 +1618,52 @@ class _TempRun:
             lines.append(f"moxi-dev temp: {removed}")
         return lines
 
+    def _browser_temp_dir(self) -> Path:
+        """The owned directory Playwright's driver inherits from this process."""
+        if self.choice.mode != temp.RAM:
+            assert self.process_dir is not None
+            return self.process_dir.path
+        if self.browser_dir is None:
+            self.browser_dir = temp.make_process_dir(temp.disk_short_root())
+        return self.browser_dir.path
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_fixture_setup(self, fixturedef: Any,
+                             request: pytest.FixtureRequest) -> Iterator[Any]:
+        """Give only `ui_browser`'s setup an owned temp directory.
+
+        The driver and browser inherit the temporary environment at their spawn. A
+        marked remote run keeps the browser temp and removes it with the run.
+        """
+        if self.choice.is_nested or fixturedef.argname != "ui_browser" \
+                or _inside_marked_work(os.environ):
+            return (yield)
+        tempfile.gettempdir()          # fill the process's cache before the environment moves
+        before_temp = os.environ.get("TEMP") if WINDOWS else None
+        before_tmp = os.environ.get("TMP") if WINDOWS else None
+        before_tmpdir = os.environ.get("TMPDIR") if not WINDOWS else None
+        browser_temp = str(self._browser_temp_dir())
+        try:
+            if WINDOWS:
+                os.environ["TEMP"] = os.environ["TMP"] = browser_temp
+            else:
+                os.environ["TMPDIR"] = browser_temp
+            return (yield)
+        finally:
+            if WINDOWS:
+                if before_temp is None:
+                    os.environ.pop("TEMP", None)
+                else:
+                    os.environ["TEMP"] = before_temp
+                if before_tmp is None:
+                    os.environ.pop("TMP", None)
+                else:
+                    os.environ["TMP"] = before_tmp
+            elif before_tmpdir is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = before_tmpdir
+
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_setup(self, item: pytest.Item) -> Iterator[None]:
         try:
@@ -1619,6 +1697,9 @@ class _TempRun:
             if is_controller:
                 _drop_user_dir(self.basetemp.path)
             self.basetemp = None
+        if self.browser_dir is not None:
+            self.browser_dir.release()
+            self.browser_dir = None
         if self.process_dir is not None:
             self.process_dir.release()
             self.process_dir = None
