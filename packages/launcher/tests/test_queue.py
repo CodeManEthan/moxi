@@ -528,7 +528,7 @@ def test_a_run_limit_the_bound_would_cut_short_is_refused(tmp_path):
     with pytest.raises(queue.QueueRefused) as own:
         check({"run_limit_s": 900, "wall_clock_s": 900}, ["claude"], "build", None)
     assert own.value.code == "wall-clock-under-run-limit"
-    assert "rotation entry long" in str(own.value)
+    assert "rotation entry claude" in str(own.value)
     check({"run_limit_s": 900, "wall_clock_s": 901}, ["claude"], "build", None)
     with pytest.raises(queue.QueueRefused) as entry:
         check({"run_limit_s": 900}, None, "build", None)
