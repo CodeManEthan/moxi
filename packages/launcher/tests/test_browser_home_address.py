@@ -254,7 +254,6 @@ def test_a_name_address_followed_in_the_document_fills_that_name_and_applies_no_
     body = json.loads(posted.value.post_data)
     assert body["values"]["identity"] == "planner", body
     assert "seat" not in body and "project_preset" not in body, body
-    page.locator("#moxi-pages-button").click()
     expect(page.locator('#moxi-pages a[aria-current="page"]')).to_have_text("Home")
 
 

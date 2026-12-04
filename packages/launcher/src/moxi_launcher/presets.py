@@ -59,12 +59,20 @@ from types import MappingProxyType
 
 from moxi import exit as codes
 from moxi import files, modules, place
+from moxi import harnesses as harness_table
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
 
-from . import catalog, fence, slots
-from .catalog import BadValue, NeedsModule, Owned, Refused
+# keep-sorted start
+from . import catalog
+from . import fence
+from . import slots
+from .catalog import BadValue
+from .catalog import NeedsModule
+from .catalog import Owned
+from .catalog import Refused
+# keep-sorted end
 
 MODULE = "launcher"
 FILE = "presets.toml"
@@ -275,7 +283,8 @@ class Presets:
     projects: Mapping[str, Preset]
     #: The user's child presets (`[child.NAME]`), name to keys.
     children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
-    #: `[defaults.child.NAME]`, name to keys: children on for every launch.
+    #: `[defaults.child.NAME]`, name to keys: children on for every launch, save one that
+    #: reports to its caller, for which it is the layer `launch_child` reads.
     default_children: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: The run queue's rotation entries, `name: values`, in the file's order; checked by
     #: `rotation`, not here.
@@ -482,7 +491,9 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
     harness. Those contexts also reach a definition named by one level of `from`; an
     unattached definition is checked for the defaults harness. Each effective attachment
     is then resolved with defaults below the preset, exactly as a launch resolves it.
-    An attachment may not contain `from`, including one written by hand. In per-where
+    An attachment may not contain `from`, including one written by hand. A definition
+    that reports to its caller, and its `[defaults]` attachment, are checked as
+    `launch_child` checks them; that attachment turns it on for no preset. In per-where
     form a refusal is kept once per where, child, code and problem, however many
     harness contexts reach the definition that holds it."""
     from . import children
@@ -509,21 +520,24 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             out.append(Problem(where, None, exc.problem, exc.hint, code=exc.code,
                                child=exc.child))
 
-    def collect(where: str, name: str, values, harness: str, origin: str):
+    def collect(where: str, name: str, values, harness: str, origin: str, *,
+                caller: bool = False):
         """Every problem of one resolved child in one context, added under `where`;
         the `Child` when it has none. `check_child` runs first, so a refusal it
-        raises is kept beside the rest `check_child_problems` finds."""
+        raises is kept beside the rest `check_child_problems` finds. `caller` checks
+        it as `launch_child` does."""
         conditions = lambda condition, h=harness: (  # noqa: E731 -- bound harness
             catalog.CONDITIONS[condition](h) is None)
         try:
             return children.check_child(name, values, harness, available=avail,
-                                        conditions=conditions, origin=origin)
+                                        conditions=conditions, origin=origin,
+                                        caller=caller)
         except children.ChildRefused as exc:
             add(where, exc)
             skipped_first = False
             for extra in children.check_child_problems(
                     name, values, harness, available=avail, conditions=conditions,
-                    origin=origin):
+                    origin=origin, caller=caller):
                 if not skipped_first and (extra.child, extra.code, extra.problem) == \
                         (exc.child, exc.code, exc.problem):
                     skipped_first = True
@@ -566,10 +580,12 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
                     catalog.CONDITIONS[condition](h) is None)
                 for own_exc in children.check_child_problems(
                         name, own.values, harness, available=avail,
-                        conditions=conditions, origin=own.origin):
+                        conditions=conditions, origin=own.origin,
+                        caller=children.reports_to_caller(own.values)):
                     add(f"child.{name}", own_exc)
                 continue
-            collect(f"child.{name}", name, saved.values, harness, saved.origin)
+            collect(f"child.{name}", name, saved.values, harness, saved.origin,
+                    caller=children.reports_to_caller(saved.values))
 
     effective = [("defaults", {}, base_harness), *preset_contexts]
     for where, nested_preset, harness in effective:
@@ -608,6 +624,11 @@ def _child_problems(found: Presets, base_harness: str, avail, *,
             values = children.merge(
                 children.merge(saved.values, found.default_children.get(name, {})),
                 nested_preset.get(name, {}))
+            if name not in nested_preset and children.reports_to_caller(values):
+                # On for no launch: the layer launch_child reads, checked as it checks.
+                if where == "defaults":
+                    collect(where, name, values, harness, saved.origin, caller=True)
+                continue
             child = collect(where, name, values, harness, saved.origin)
             if child is not None:
                 passed.append(child)
@@ -744,6 +765,11 @@ def defaults_problems(table: Mapping[str, object], *,
     return problems + _bare_launch(values, avail)
 
 
+def _article(word: str) -> str:
+    """The indefinite article before `word`: "an" before a vowel, else "a"."""
+    return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
+
+
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): the rules between rows, as
@@ -779,8 +805,9 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     out = []
     for (key, is_refused, problem, hint, code), harnesses in met.items():
         takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
-               else f"a {harnesses[0].capitalize()} launch with no preset")
+               else f"{_article(name)} {name} launch with no preset")
         words = (f"{who} is refused: {problem}" if is_refused else
                  f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
         out.append(Problem("defaults", key, words, hint, code, WARNING))
@@ -2913,10 +2940,11 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             available: Callable[[str], bool] | None = None) -> tuple[str, bool, list[str]]:
     """The command a launch composes, whether it goes with turns, and any warning line.
 
-    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `exec`
-    headless; in a terminal or slot `host` with turns, `interactive` without. A Codex
-    launch with turns but without turns' host installed runs as one without turns, with
-    a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
+    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `host` with
+    turns, in a terminal, a slot or headless (with no window); without turns
+    `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
+    installed, or headless where Python has no Unix sockets (Windows), runs as one without
+    turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
@@ -2947,14 +2975,18 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
                          "install moxi-turns with its codex extra, or launch without an "
                          "identity")
         return "host", True, []
-    if headless:
-        return "exec", False, []
     if not turns:
-        return "interactive", False, []
+        return ("exec" if headless else "interactive"), False, []
     if not _host_installed():
-        return "interactive", False, [f"turns' Codex host ({CODEX_HOST}) can't start "
-                                      "here, as it is not installed or turns lacks its "
-                                      "codex extra: launching codex without turns"]
+        return ("exec" if headless else "interactive"), False, [
+            f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
+            "or turns lacks its codex extra: launching codex without turns"
+            + (", so no steer reaches its turn" if headless else "")]
+    if headless and not unix_sockets():
+        return "exec", False, [
+            f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
+            "system has no Unix sockets for it: launching codex exec without turns, so no "
+            "steer reaches its turn"]
     return "host", True, []
 
 
@@ -3051,6 +3083,15 @@ def codex_host() -> str | None:
 
 def _host_installed() -> bool:
     return codex_host() is not None
+
+
+def unix_sockets() -> bool:
+    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
+    app-server. Python has none on Windows, so there the host can't run a headless launch,
+    and a headless Codex launch stays `codex exec`."""
+    import socket
+
+    return hasattr(socket, "AF_UNIX")
 
 
 def _named(request, found: Presets) -> Preset | None:
@@ -3216,20 +3257,78 @@ def _show(value: object) -> str:
 
 
 __all__ = [
-    "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
-    "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
-    "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
-    "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
-    "Preset", "Presets", "ChildTable", "ChildSaved",
-    "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
-    "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
-    "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
-    "check_resume_brief", "comms_api", "inbox_dir", "make_inbox",
+    # keep-sorted start
+    "Agent",
+    "BadPreset",
+    "CACHE_TIMER_ROWS",
+    "CODEX_START_CEILING",
+    "COLD_GAP",
+    "COMMS_INTERFACE",
+    "ChildSaved",
+    "ChildTable",
+    "ERROR",
+    "FILLED",
+    "HEADLESS_EXIT",
+    "INBOX",
+    "INLINE_TEXT",
+    "KINDS",
+    "LEFT_OUT",
+    "Layered",
+    "NeedsProjects",
+    "NotYet",
+    "NotesUnreadable",
+    "OffPosture",
+    "PER_SEAT",
+    "PLACE",
+    "PLACE_ROWS",
+    "PostureBrief",
+    "Preset",
+    "PresetChanged",
+    "PresetExists",
+    "Presets",
+    "PresetsBusy",
+    "Problem",
+    "ProjectsBusy",
+    "ProjectsUnreadable",
+    "Request",
+    "Resolved",
+    "Saved",
+    "ScratchNotes",
+    "UNSPELLED",
+    "UnknownPreset",
+    "UnknownProject",
+    "Unsaved",
+    "WARNING",
+    "check",
+    "check_preset",
+    "check_resume_brief",
+    "comms_api",
     "comms_bind_wait",
-    "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
-    "comms_headless", "defaults_problems", "harness_of",
-    "layered", "mode_of", "needed", "off_posture_rows", "path", "project_agents",
-    "projects_api", "read", "remove", "remove_child",
-    "resolve", "roles", "save", "save_child", "schema", "spelling",
+    "comms_codex",
+    "comms_codex_resume",
+    "comms_ends_on_bind_timeout",
+    "comms_has_policy",
+    "comms_headless",
+    "defaults_problems",
+    "harness_of",
+    "inbox_dir",
+    "layered",
+    "make_inbox",
+    "mode_of",
+    "needed",
+    "off_posture_rows",
+    "path",
+    "project_agents",
+    "projects_api",
+    "read",
+    "remove",
+    "remove_child",
+    "resolve",
+    "roles",
+    "save",
+    "save_child",
+    "schema",
+    "spelling",
     "typed_child_values",
+    # keep-sorted end
 ]

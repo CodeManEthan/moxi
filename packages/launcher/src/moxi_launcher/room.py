@@ -181,6 +181,29 @@ def expected(room_at: Any) -> str:
     return times.moment(room_at)
 
 
+def pulls(harness: str, *, api: Any = ..., turns_installed: bool | None = None) -> bool:
+    """Whether usage pulls readings for `harness` on its own, so an early clear such as
+    a banked reset shows at the next tick. Checks an optional `pulls` hook on usage's
+    API first; otherwise only Codex with turns installed is pulled."""
+    if api is ...:
+        api = usage_api()
+    if api is None:
+        return False
+    hook = getattr(api, "pulls", None)
+    if callable(hook):
+        try:
+            return bool(_bounded(lambda: hook(harness), ASK_S))
+        except Exception:  # noqa: BLE001 -- unreadable hook counts as not pulled
+            return False
+    if harness != "codex":
+        return False
+    if turns_installed is None:
+        from . import first
+
+        turns_installed = first.turns_api(quiet=True) is not None
+    return bool(turns_installed)
+
+
 def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[str]]:
     """usage's `check_rule`, bounded; raises `UsageMissing` when usage can't check."""
     if api is ...:
@@ -197,4 +220,4 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
 
 __all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
            "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
-           "rule_checker", "usage_api"]
+           "pulls", "rule_checker", "usage_api"]

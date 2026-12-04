@@ -173,7 +173,7 @@ def test_a_command_runs_without_a_rotation_entry_and_zero_ends_done(tmp_path):
     assert "failed (exit" not in notices[0].detail["text"]
 
 
-def test_missing_commands_each_end_once_and_announce_their_chain(tmp_path):
+def test_missing_commands_each_end_once_with_no_chain_summary(tmp_path):
     for job_id in ("first", "second"):
         work_dir = tmp_path / job_id
         work_dir.mkdir()
@@ -191,18 +191,17 @@ def test_missing_commands_each_end_once_and_announce_their_chain(tmp_path):
     finally:
         conn.close()
     notices = [event for event in events if event.kind == "notice"]
-    assert len(notices) == 3
-    assert sum("command ./missing failed (not-found" in event.detail["text"]
-               for event in notices) == 2
-    assert [event.detail["text"] for event in notices
-            if "queue: missing-chain done:" in event.detail["text"]] == [
-                "queue: missing-chain done: 2 job(s): first failed; second failed."
-            ]
+    assert len(notices) == 2
+    assert [(event.job_id, event.detail["to"]) for event in notices] == [
+        ("first", ["first-lead"]), ("second", ["second-lead"])]
+    assert all(event.detail["text"].startswith(
+        f"queue: missing-chain: {event.job_id} command ./missing failed (not-found")
+        for event in notices)
     run_tick()
     conn = store.connect()
     try:
         assert sum(event.kind == "notice" for job in queue_store.jobs(conn)
-                   for event in queue_store.events(conn, job.seq)) == 3
+                   for event in queue_store.events(conn, job.seq)) == 2
     finally:
         conn.close()
 

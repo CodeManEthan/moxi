@@ -139,6 +139,8 @@ PARSES = [
     (["clear-expired", "--dry-run", "--json"], {"dry_run": True, "json": True}),
     (["clear-expired", "--session", SID, "--dry-run"], {"session": SID, "dry_run": True}),
     (["show"], {"verb": "show", "session_id": None, "json": False}),
+    (["watch"], {"verb": "watch", "dry_run": False, "json": False}),
+    (["watch", "--dry-run", "--json"], {"verb": "watch", "dry_run": True, "json": True}),
     (["show", SID, "--json"], {"session_id": SID, "json": True}),
     (["log", "--table", "runs"], {"verb": "log", "table": "runs"}),
     (["log"], {"table": "launches"}),
@@ -191,6 +193,7 @@ REFUSED = [
     ["clear-expired", "--session"],
     ["clear-expired", "--sess", SID],
     ["show", SID, OTHER],
+    ["watch", SID],
     ["log", "--table", "nope"],
 ]
 

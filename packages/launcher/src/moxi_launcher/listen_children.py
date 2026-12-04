@@ -3,6 +3,9 @@
 Each runs in the session's turns endpoint, for a launch this endpoint holds
 (`listeners.claim`):
 
+- `start`, in a parent: one line for each child on for the launch with `trigger =
+  "none"`, which starts only when asked, telling the agent it may start it with `moxi
+  launcher child NAME "<text>"`.
 - `prompt`, in a parent: each child on for the launch (its row's `children`) with
   `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
   mints the firing's invocation id, starts the detached firing process
@@ -17,8 +20,8 @@ Each runs in the session's turns endpoint, for a launch this endpoint holds
 - `wait_ms`, the `prompt` row's own bound, read once at the session's start: the longest
   hold among its children that fire at prompts, in milliseconds (a `timed` child's
   `hold_s`; an `until-report` child's `hold_cap_s` plus turns' flight bound).
-- `turn`, in a child with `lifetime = "until-report"`: its turn ended, so the child ends
-  (`firing.start_end`).
+- `turn`, in a child with `lifetime = "until-report"`, a parent's or a caller's with no
+  parent: its turn ended, so the child ends (`firing.start_end`).
 - `invocation`, in a parent: an invocation ended; under `until-report` its child ends.
 - `gone`, in a parent: each of its children still running ends.
 
@@ -42,6 +45,8 @@ log = logging.getLogger("moxi.launcher.listen_children")
 
 #: The child's trigger that fires it at a prompt.
 PROMPT_SUBMIT = "prompt-submit"
+#: The child's trigger that fires it only when asked.
+NO_TRIGGER = "none"
 #: The lifetime that ends a child with its first turn or its invocation.
 UNTIL_REPORT = "until-report"
 
@@ -159,29 +164,28 @@ def trigger_problem(child: Mapping[str, Any], row) -> str | None:
     if report.get("to") == "parent" and child.get("route") == "session" \
             and not getattr(row, "identity", None):
         return "the session has no comms name for its report to reach"
-    if child.get("route") == "subagent":
+    if child.get("route") == "subagent" or not child.get("target"):
         return None
-    target = child.get("target") or []
-    if target and target[0] == "slot":
-        from . import catalog
+    from . import catalog, firing, slots
 
-        why = catalog.CONDITIONS["slots-here"](row.harness)
-        if why is not None:
-            return f"no slot can be made here: {why}"
+    if firing.place(child, row.harness) is None:
+        why = (catalog.CONDITIONS["slots-here"](row.harness) if slots.links("slots")
+               else "slots isn't installed")
+        return f"no slot can be made here: {why or 'its target names no place that runs here'}"
     return None
 
 
 def _launch_s(child: Mapping[str, Any], flight_s: float) -> float:
     """The most the firing may take to give word of its launch: the brief builder's bound,
-    the launcher's wait for a started session, and the flight bound for an earlier child's
-    report it may wait out first."""
-    from . import children, settings
+    the launcher's wait for a started session, and for an earlier child it ends first, the
+    flight bound for its report and the grace it gets to end (`firing.end_grace_s`)."""
+    from . import children, firing, settings
 
     try:
         ready_s = float(settings.current()["ready.wait_s"])
     except Exception:  # noqa: BLE001 -- the shipped default stands in
         ready_s = 60.0
-    return children.brief_bound_s(child) + ready_s + flight_s
+    return children.brief_bound_s(child) + ready_s + flight_s + firing.end_grace_s()
 
 
 def prompt(event):
@@ -245,6 +249,33 @@ def prompt(event):
     return out or None
 
 
+def start_line(child: Mapping[str, Any]) -> str:
+    """The line that tells the agent it may start a child that starts only when asked."""
+    name = _name(child)
+    reports = (child.get("report") or {}).get("to") == "parent"
+    return (f"child {name}: `moxi launcher child {name} \"<text>\"` starts it, the text "
+            "as its prompt" + (", and it sends you its report" if reports else "")
+            + ". It starts only when asked; each start spends tokens.")
+
+
+def start(event) -> str | None:
+    """The `start` row: a line for each child on for the launch that starts only when
+    asked (`trigger = "none"`), or None when it has none."""
+    if event.event != "start":
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    lines = [start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER]
+    return "\n".join(lines) or None
+
+
 def _end(row, event) -> None:
     from . import firing
 
@@ -258,7 +289,8 @@ def _end(row, event) -> None:
 
 
 def turn(event) -> None:
-    """The `turn` row: a child that lives until its report ends with its turn."""
+    """The `turn` row: a child that lives until its report ends with its turn, a caller's
+    child with no parent among them."""
     conn = listeners.open_store()
     if conn is None:
         return None
@@ -266,7 +298,7 @@ def turn(event) -> None:
         row = listeners.claim(event, conn)
     finally:
         conn.close()
-    if row is not None and row.child_of and row.lifetime == UNTIL_REPORT:
+    if row is not None and (row.child_of or row.child) and row.lifetime == UNTIL_REPORT:
         _end(row, event)
     return None
 
@@ -313,5 +345,6 @@ def gone(event) -> None:
     return None
 
 
-__all__ = ["PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names", "invocation",
-           "prompt", "recent_turns_wanted", "trigger_problem", "turn", "wait_ms"]
+__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names",
+           "invocation", "prompt", "recent_turns_wanted", "start", "start_line",
+           "trigger_problem", "turn", "wait_ms"]
