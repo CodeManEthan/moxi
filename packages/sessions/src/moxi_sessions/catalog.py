@@ -1368,9 +1368,11 @@ class Catalog:
                     unread.append(Unread(harness, None, str(exc)))
                     unsure.append(None)
                     continue
-                targets = [(hr.path, origin.configured if hr.held_in == LIVE else True,
-                            hr.held_in)
-                           for hr in all_roots if hr.held_in != ARCHIVE]
+                targets = [
+                    (hr.path,
+                     origin.configured if position == 0 and hr.held_in == LIVE else True,
+                     hr.held_in)
+                    for position, hr in enumerate(all_roots) if hr.held_in != ARCHIVE]
             harness_seen: set[str] = set()
             for root_path, named, _kind in targets:
                 if not named and _absent(root_path):

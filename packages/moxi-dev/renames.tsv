@@ -1244,6 +1244,7 @@ comms	packages/comms/tests/test_asks.py	assert prep[1]["on"] == "moxi" and prep[
 comms	packages/comms/tests/test_asks.py	client.notify("activity", {"folder": str(tmp_path / "elsewhere")})	keep	folder	folder
 comms	packages/comms/tests/test_asks.py	assert prep[1]["folder"] == str(tmp_path) != os.getcwd()	keep	folder	folder
 comms	packages/comms/tests/test_asks.py	assert stub.of("prepare")[-1][1]["folder"] == str(tmp_path)	keep	folder	folder
+comms	packages/comms/tests/test_asks.py	assert refused.outcome == "refused" and refused.refusal.code == "ask-shape"	keep	refused	refused
 connector	packages/connector/src/moxi_connector/app.py	"ms": round((time.monotonic() - self.started) * 1000, 1),	keep	round	round
 connector	packages/connector/src/moxi_connector/app.py	None, lambda: log_.write(row, durable=durable, collapse=collapse))	keep	durable	durable
 connector	packages/connector/src/moxi_connector/app.py	Tools.call_tool	name	e	exc
@@ -4442,6 +4443,8 @@ rounds	packages/rounds/src/moxi_rounds/state.py	that may answer it: the pointer 
 rounds	packages/rounds/src/moxi_rounds/state.py	mark = Mark(record=event.get("record"), words=event.get("words"),	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/state.py	if question.id == event.get("id") and isinstance(event.get("record"), str):	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/state.py	put=(*question.put, event["record"]))	keep	record	record
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	"round": found.name,	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/step_launch.py	"round": summary.name,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/stepping.py	move, with `NAME` where the flow's name goes."""	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/stepping.py	step_up	name	actor	by
 rounds	packages/rounds/src/moxi_rounds/stepping.py	write.Where(home.project, home.folder, slug), actor=actor,	use	actor=	by=
@@ -5578,6 +5581,12 @@ rounds	packages/rounds/tests/test_stages.py	test_why_a_stage_stays_says_what_its
 rounds	packages/rounds/tests/test_state.py	assert [(one.id, one.repo, one.branch, one.round, one.after, one.why, one.version,	keep	round	round
 rounds	packages/rounds/tests/test_state.py	assert after.ended == state.Ended(how="closed", by=None, record=None,	keep	closed	closed
 rounds	packages/rounds/tests/test_state.py	{"id": "B2", "round": "proj-a/a-child", "after": ["B1"]}],	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", "step": "build",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", "step": "build", "role": "builder",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": "B1", "step": "verify-build", "role": "checker",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "design", "role": "lead",	keep	round	round
+rounds	packages/rounds/tests/test_step_launch.py	"round": ROUND, "stage": None, "step": "verify-design", "role": "checker",	keep	round	round
 rounds	packages/rounds/tests/test_step_reports.py	actor="planner")	use	actor=	by=
 rounds	packages/rounds/tests/test_step_reports.py	built	name	folder	round_dir
 rounds	packages/rounds/tests/test_step_reports.py	folded	name	folder	round_dir
@@ -7810,8 +7819,8 @@ ui	packages/ui/tests/test_settings.py	assert (typo["clear_only"], typo["refused"
 ui	packages/ui/tests/test_settings.py	assert (typo["clear_only"], typo["refused"], typo["changed"]) == (True, "typo is not a row.",	keep	refused	refused
 ui	packages/ui/tests/test_settings.py	assert item["table_file"].startswith("~") and not item["changed"]	keep	changed	changed
 ui	packages/ui/tests/test_settings_save.py	assert run.writes[-1][0][5:] == ["set", "--by", "ui", "--json", "--", "demo",	keep	set	set
-launcher	packages/launcher/src/moxi_launcher/selfrecycle.py	"RECYCLE_AT_LIMIT", "RELAUNCH", "SCRATCH", "SLOT", "SLOTS", "WARN_AT", "missing",	keep	RELAUNCH	RELAUNCH
-launcher	packages/launcher/src/moxi_launcher/selfrecycle.py	"RECYCLE_AT_LIMIT", "RELAUNCH", "SCRATCH", "SLOT", "SLOTS", "WARN_AT", "missing",	keep	WARN_AT	WARN_AT
+launcher	packages/launcher/src/moxi_launcher/selfrecycle.py	"RELAUNCH",	keep	RELAUNCH	RELAUNCH
+launcher	packages/launcher/src/moxi_launcher/selfrecycle.py	"WARN_AT",	keep	WARN_AT	WARN_AT
 launcher	packages/launcher/src/moxi_launcher/target.py	names, or by a replacement for it (below), else refused `changed`.	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/target.py	parent is refused `changed`, with `reclaim_pending` set when the held endpoint is gone,	keep	changed	changed
 launcher	packages/launcher/src/moxi_launcher/wake.py	__all__ = ["CALLS", "GUARD_ID", "Live", "Looked", "MATCH", "NAME", "Proc", "Procs",	keep	NAME	NAME
@@ -8391,6 +8400,7 @@ rounds	packages/rounds/src/moxi_rounds/api.py	return {"holder": entry["round"], 
 rounds	packages/rounds/src/moxi_rounds/connector.py	"round": {"type": "string", "minLength": 1,	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/connector.py	else one.get("round") or one.get("project") or "")	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/connector.py	round_name = args.get("round")	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/connector.py	holder = one.get("round")	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	ITEM_KEYS = {"project", "round", "id", "text", "at", "kind", "blocks", "options",	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	"waits": [{"round": A, "id": "B1.W1", "text": "Choose a name", "at": T2},	keep	round	round
 rounds	packages/rounds/tests/test_connector.py	{"round": C, "id": "B1.W2", "text": "Approve access", "at": T3},	keep	round	round

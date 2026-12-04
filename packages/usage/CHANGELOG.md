@@ -2,7 +2,7 @@
 
 ## 0.2.2 (unreleased)
 
-- Usage accounts now provide launcher-safe home selection, and interface 7 brackets
+- Usage accounts now provide launcher-safe home selection, and interface 10 brackets
   queued runs with durable, account-scoped passive observations. The doctor prints the
   canonical usage store and checks the launcher's last observation.
 - Every time usage shows follows the core's time zone and clock settings: the limits

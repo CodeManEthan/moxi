@@ -10,6 +10,15 @@ label = "Claude Code transcripts"
 line = "Not set: the folder Claude Code itself uses."
 common = true
 
+[claude.account_dirs]
+type = "list"
+items = "str"
+default = []
+doc = "The Claude Code account folders on this machine, each containing a projects folder. The reading process's own account is read first, then the other accounts in this order, then archive folders; an account named twice is read once. Empty keeps only the reading process's own account. sessions never writes, moves or deletes anything in them."
+read = "use"
+label = "Claude Code account folders"
+line = "Other signed-in Claude Code accounts whose sessions can be read; none by default."
+
 [codex.sessions]
 type = "path"
 default = ""

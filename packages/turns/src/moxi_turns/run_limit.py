@@ -1,9 +1,10 @@
 """Per-turn time and tool-call limits for stamped sessions.
 
 A launcher stamps `RUN_LIMIT_ENV` with `{"s": seconds, "calls": calls}`. Zero means no
-limit of that kind. The `turns.run-limit` guard counts calls for the open turn in the
-endpoint process and refuses every call after either bound with `REFUSAL`. A reporting
-child's listed `moxi turns report` shell command remains available so it can finish.
+limit of that kind. The `turns.run-limit` guard checks calls for the open turn, and the
+guard runner counts one only after every guard admits it. The guard refuses every call
+after either bound with `REFUSAL`. A reporting child's listed `moxi turns report` shell
+command remains available so it can finish.
 The guard fails closed: `on_error = "deny"`, and a stamped session whose table lacks the
 guard refuses every call other than that safe report command by its stand-in
 (`guards.run.GuardRunner`, and the Claude runner's own copy).
@@ -100,7 +101,30 @@ def _report_call(call) -> bool:
 
 
 def judge(call):
-    """Refuse a call after the stamped turn's seconds or admitted-call limit."""
+    """Refuse a call after the stamped turn's seconds or admitted-call limit, without
+    counting it. `admit` counts it after every guard admits the call."""
+    from .guards import Deny
+
+    if _report_call(call):
+        return None
+    limit = read_stamp((call.env or {}).get(RUN_LIMIT_ENV))
+    if limit is None:
+        return Deny(BAD_STAMP)
+    key = _turn_key(call)
+    if key is None:
+        return Deny(NO_TURN)
+    elapsed = max(0, int(_clock() - key[1]))
+    with _lock:
+        calls = _counts.get(key, 0)
+        if (limit.calls and calls >= limit.calls) or \
+                (limit.seconds and elapsed >= limit.seconds):
+            return Deny(REFUSAL.format(calls=calls, seconds=elapsed))
+    return None
+
+
+def admit(call):
+    """Count `call` atomically after every guard admitted it, or refuse it if a bound was
+    reached since `judge` checked it."""
     from .guards import Deny
 
     if _report_call(call):
@@ -150,4 +174,4 @@ def _reset() -> None:
 
 __all__ = ["RUN_LIMIT_ENV", "GUARD_ID", "STAND_IN", "REPORT_COMMAND", "REFUSAL",
            "BAD_STAMP", "NO_TURN", "NO_GUARD", "Stamp", "run_limit_stamp", "read_stamp",
-           "stamped", "stand_in_admits", "stand_in_judge", "judge"]
+           "stamped", "stand_in_admits", "stand_in_judge", "judge", "admit"]

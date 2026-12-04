@@ -7,14 +7,27 @@
 #: Interface 5 is 4 plus the page's reads of a window and a session: `readings`,
 #: `per_percent`, `periods` and `session_resume`. Interface 6 is 5 plus the room answer:
 #: `room`, `check_rule`, `rule`, `windows`, and the types `Room`, `WindowRoom`, `Rule`,
-#: `LimitMark` and `RuleError`. Interface 7 is 6 plus the passive job-observation
-#: protocol and launcher account contract: `begin_job`, `finish_job`, `JobStart`,
-#: `JobResult`, `account_home`, `state_home`, `AccountHome`, `ACCOUNT_ENV` and
-#: `STATE_HOME_ENV`. Interface 8 is 7 plus `session_roots` on `context`, `mark` and
+#: `LimitMark` and `RuleError`. Interface 7 is 6 plus `STATE_HOME_ENV`, the name that
+#: moves usage's state root. Interface 8 adds `session_roots` to `context`, `mark` and
 #: `session_restart_point`, so a caller can read a launch under its recorded transcript
-#: root. A caller that needs a name asks for the interface that adds it or a later one;
-#: one written against 1 still loads.
-INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8})
+#: root. Interface 9 adds the queue stop's stamps and public fired-purpose reading.
+#: Interface 10 is 9 plus the passive job-observation protocol and launcher account
+#: contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`,
+#: `state_home`, `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and
+#: `room`. A caller that needs a name asks for the interface that adds it or a later
+#: one; one written against 1 still loads.
+INTERFACES = frozenset({
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+})
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
@@ -41,23 +54,27 @@ GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.
 INTERNAL_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
-    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
+    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
 #: Per-session variables a launcher stamps for usage, so it scrubs them from what a launch
 #: inherits.
 SESSION_ENV = {
     "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
-    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
+    "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
 SETTINGS = "settings.toml"
 #: The send-only name the notice timer uses through comms' teller.

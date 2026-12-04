@@ -139,7 +139,7 @@ def _copy_requests(source_conn: sqlite3.Connection, target_conn: sqlite3.Connect
         values.setdefault("context_window", None)
         for name in store.RequestRow._fields:
             if name not in values:
-                values[name] = 0 if name in {"sidechain", "synthetic"} else None
+                values[name] = 0 if name in {"sidechain", "synthetic", "carried"} else None
         out.append(store.RequestRow(**values))
     return store.upsert_requests(target_conn, new_file, out, touched=touched)
 

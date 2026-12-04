@@ -32,17 +32,18 @@ Finding sessions:
 
 * `find(harness, session_id, *, root=None, include_archives=False)`: where a harness keeps
   a session's records, with every root asked and its outcome (`Found`, `Probe`, `Hit`).
-  With no root it asks the live root only; `include_archives=True` asks the archive
-  folders after it (interface 6), and `Found.unknown` says a folder didn't answer.
+  With no root it asks every non-archive root; for Claude that is the reading process's
+  account, then `claude.account_dirs`. `include_archives=True` asks the archive folders
+  afterwards (interface 6), and `Found.unknown` says a folder didn't answer.
 * `sources(harness, *, root=None, modified_since=None, heads=True)`: every source under a
   root, with its reuse keys (`Listing`, `Listed`).
 * `corpus(harness, *, since=None, heads=True)` (interface 6): every folder of a harness,
-  the live root and then its archive folders, one `Listing` each, a later folder leaving
+  its live roots and then its archive folders, one `Listing` each, a later folder leaving
   out the sessions an earlier one holds.
 * `subagents(source)`: a session's subagents, `listed`, `none`, `unreadable` or
   `unsupported` (`SubagentListing`, `Subagent`).
 * `Source`, `Header`, `Unreadable`; `root(harness, environ)` and `root_origin(harness)`,
-  each harness's live root and where it came from; `roots(harness, env)` and `HarnessRoot`
+  each harness's first live root and where it came from; `roots(harness, env)` and `HarnessRoot`
   (`path`, `held_in`), every root in shadowing order (`LIVE`, `COWORK`, `CLOUD`, `UPLOADED`,
   `ARCHIVE`, `HELD_IN`); `cowork_dirs(env)`, each existing Cowork root when
   `cowork.enabled` is true; `session_of(harness, root, path)`, the session a path under a

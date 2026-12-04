@@ -7,8 +7,9 @@ session facts a read found beside its records, taken from the same snapshot as t
 **The roots.** Each harness has one root a read starts from when its caller hands none in:
 Claude Code's projects root, Codex's sessions root and OpenCode's database. Each is the
 config key that names it when one does, else the harness's own default over the
-environment the caller hands in (this process's when it hands in none). No reader reaches a
-root its caller did not give or configure.
+environment the caller hands in (this process's when it hands in none). Claude can then
+have more live projects roots, one for each account folder in `claude.account_dirs`.
+No reader reaches a root its caller did not give or configure.
 """
 
 from __future__ import annotations
@@ -611,6 +612,16 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
     ordered: list[HarnessRoot] = [HarnessRoot(root(harness, env), LIVE)]
     seen: set[str] = {_norm_path(ordered[0].path)}
     if harness == CLAUDE:
+        from .settings import claude_account_dirs
+
+        roots_env = os.environ if env is None else env
+        home = _home(roots_env)
+        for account_dir in claude_account_dirs():
+            account_root = _expand(account_dir, home) / "projects"
+            key = _norm_path(account_root)
+            if key not in seen:
+                seen.add(key)
+                ordered.append(HarnessRoot(account_root, LIVE))
         cowork_roots = (cowork.cowork_dirs(env) if existing_cowork_only
                         else cowork.cowork_candidate_dirs(env))
         for cowork_root in cowork_roots:
@@ -629,8 +640,8 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
 def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRoot, ...]:
     """Every root sessions reads `harness` from, in shadowing order, testing nothing:
 
-    * `claude`: live root; each existing Cowork root when `cowork.enabled` is true; each
-      archive folder.
+    * `claude`: the reading process's live root; each other configured account's live
+      root; each existing Cowork root when `cowork.enabled` is true; each archive folder.
     * `codex`: live root; each archive folder.
     * `opencode`: live database.
 
