@@ -78,7 +78,8 @@ def test_queue_runs_only_on_a_candidate_s_branch():
 
 def test_no_job_of_queue_is_named_linux():
     found = jobs("queue.yml")
-    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser"}
+    assert set(found) == {"pick", "scoped-tree", "scoped-first", "scoped", "web",
+                          "browser"}
     for key, block in found.items():
         assert not key.startswith("linux")
         named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
@@ -99,6 +100,8 @@ def test_the_pick_job_reads_the_base_from_the_branch_and_prints_the_pick():
                      re.MULTILINE)
     assert 'echo "picked for scoped (*): $scoped"' in pick
     assert 'echo "scoped=$scoped" >> "$GITHUB_OUTPUT"' in pick
+    assert 'scoped_first: ${{ steps.pick.outputs.scoped_first }}' in pick
+    assert 'scoped_rest: ${{ steps.pick.outputs.scoped_rest }}' in pick
 
 
 def scoped_first() -> list[str]:
@@ -106,13 +109,25 @@ def scoped_first() -> list[str]:
                      re.MULTILINE).group(1).split()
 
 
-def test_the_scoped_matrix_runs_one_job_per_picked_package_and_skips_when_none():
+def test_the_slowest_scoped_package_finishes_before_the_remaining_matrix_starts():
+    first = jobs("queue.yml")["scoped-first"]
+    assert "    needs: pick\n" in first
+    assert "needs.pick.outputs.scoped_first != ''" in first
+    assert "    name: scoped (${{ needs.pick.outputs.scoped_first }})" in first
+    assert "BASE: ${{ needs.pick.outputs.base }}" in first
+    assert ('run: uv run --locked moxi-dev check --with-dependents --base "$BASE" '
+            "--package ${{ needs.pick.outputs.scoped_first }}") in first
+    assert "timeout-minutes: 60" in first
+
+
+def test_the_remaining_scoped_matrix_runs_one_job_per_package_and_skips_when_empty():
     scoped = jobs("queue.yml")["scoped"]
-    assert "    needs: pick\n" in scoped
-    assert ("    if: ${{ !github.event.deleted && needs.pick.outputs.scoped != '[]' }}"
+    assert "    needs: [pick, scoped-first]\n" in scoped
+    assert ("    if: ${{ !cancelled() && !github.event.deleted && "
+            "needs.pick.outputs.scoped_rest != '[]' }}"
             in scoped)
     assert "      fail-fast: false\n" in scoped
-    assert "        package: ${{ fromJSON(needs.pick.outputs.scoped) }}" in scoped
+    assert "        package: ${{ fromJSON(needs.pick.outputs.scoped_rest) }}" in scoped
     assert "BASE: ${{ needs.pick.outputs.base }}" in scoped
     assert ('run: uv run --locked moxi-dev check --with-dependents --base "$BASE" '
             "--package ${{ matrix.package }}") in scoped

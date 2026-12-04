@@ -18,9 +18,10 @@
 # `moxi-dev check --static`, the steps of the check that read the whole tree. The scoped
 # jobs, one per picked package and named `scoped (<package>)`, each run
 # `moxi-dev check --with-dependents --base B --package <package>`: that package's sync,
-# import rules and tests. The slowest suites start first: the packages on the pick's
-# SCOPED_FIRST line, in its order, then the rest in the workspace's order. With none
-# picked the scoped job is skipped. The web job runs as ci.yml runs it on a ci/ branch,
+# import rules and tests. The first picked package gets its own job; the remaining
+# matrix waits for it, so the slowest suite starts before the rest. SCOPED_FIRST orders
+# the preferred first package, then the rest of that list and the workspace's order.
+# With none picked the scoped jobs are skipped. The web job runs as ci.yml runs it on a ci/ branch,
 # on Linux only; it also checks the build stamps. The browser jobs run, in Chromium and
 # Firefox, the browser tests of the picked packages that ci.yml's browser jobs run; with
 # none picked the browser job is skipped.
@@ -55,6 +56,8 @@ jobs:
       base: ${{ steps.base.outputs.base }}
       browser: ${{ steps.pick.outputs.browser }}
       scoped: ${{ steps.pick.outputs.scoped }}
+      scoped_first: ${{ steps.pick.outputs.scoped_first }}
+      scoped_rest: ${{ steps.pick.outputs.scoped_rest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -100,6 +103,8 @@ jobs:
                + [$picked[] | select(. as $p | $f | any(.[]; . == $p) | not)]')"
           echo "picked for scoped (*): $scoped"
           echo "scoped=$scoped" >> "$GITHUB_OUTPUT"
+          echo "scoped_first=$(jq -r '.[0] // ""' <<< "$scoped")" >> "$GITHUB_OUTPUT"
+          echo "scoped_rest=$(jq -c '.[1:]' <<< "$scoped")" >> "$GITHUB_OUTPUT"
 
   scoped-tree:
     # The check's whole-tree steps, the lock and the static steps; it needs no pick.
@@ -119,14 +124,35 @@ jobs:
       - name: the static steps over the tree
         run: uv run --locked moxi-dev check --static
 
-  scoped:
-    # One job per picked package, the check's package steps for it alone.
+  scoped-first:
+    # The slowest picked package starts and finishes before the remaining matrix.
     needs: pick
-    if: ${{ !github.event.deleted && needs.pick.outputs.scoped != '[]' }}
+    if: ${{ !github.event.deleted && needs.pick.outputs.scoped_first != '' }}
+    name: scoped (${{ needs.pick.outputs.scoped_first }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9  # v9.0.0
+        with:
+          version: "0.12.19"
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: check the package against main's head
+        env:
+          BASE: ${{ needs.pick.outputs.base }}
+        run: uv run --locked moxi-dev check --with-dependents --base "$BASE" --package ${{ needs.pick.outputs.scoped_first }}
+
+  scoped:
+    # One job per remaining picked package, after the slowest package has finished.
+    needs: [pick, scoped-first]
+    if: ${{ !cancelled() && !github.event.deleted && needs.pick.outputs.scoped_rest != '[]' }}
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.pick.outputs.scoped) }}
+        package: ${{ fromJSON(needs.pick.outputs.scoped_rest) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
