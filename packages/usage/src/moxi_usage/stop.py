@@ -2,9 +2,12 @@
 session to wrap-up.
 
 A launch with a stop mark stamps `MOXI_USAGE_STOP_AT`, the mark (a multiple `<k>x`,
-`moxi_usage.thresholds.cost_multiple`), `MOXI_USAGE_STOP_HANDOFFS`, the launch's
-handoff folder, and may stamp `MOXI_USAGE_STOP_ROOT`, the one round folder its run may
-also write its notes in. usage's warn-at listener (`moxi_usage.mark`) measures the main session
+`moxi_usage.thresholds.cost_multiple`). A self-relaunch stop stamps
+`MOXI_USAGE_STOP_HANDOFFS`, the launch's handoff folder. A queue stop stamps
+`MOXI_USAGE_STOP_WAY_OUT=queue` and `MOXI_USAGE_STOP_HANDOFF`, its exact run hand-off
+file; that file's parent is its sole hand-off root. Either may stamp
+`MOXI_USAGE_STOP_ROOT`, the one round folder its run may also write its notes in.
+usage's warn-at listener (`moxi_usage.mark`) measures the main session
 against the mark's threshold, and the first reading at or above it fires the stop: it
 writes the latch, `STATE/usage/stop/<harness>-<session_id>.json`, and adds one line for
 the model, the stop text. A fired stop never re-arms: a compaction that shrinks the context
@@ -18,11 +21,11 @@ nothing on any other. Its judge reads the latch: one `stat` per call until the f
 there, then held in memory. With no latch it allows. Latched, it allows only:
 
 * what the allowlist (`moxi_usage.allowlist`) allows with the run's hand-in roots
-  (`hand_in_roots`: the stamped handoff folder, and the stamped round folder when it is
-  an existing absolute folder) and no work root: git's wrap-up forms in the session's
+  (`hand_in_roots`: the mode's hand-off root, `handoff_roots`, and the stamped round
+  folder when it is an existing absolute folder) and no work root: git's wrap-up forms in the session's
   working directory, `Write`, `Edit` and bounded `Read` of `.md` files under a root,
-  Codex's `apply_patch` of such files, and the commands `COMMANDS` and those
-  `stop.allow_commands` lists (default none), where `<handoff>` is a path under a root
+  Codex's `apply_patch` of such files, and the mode's commands (`COMMANDS`, or
+  `QUEUE_COMMANDS` for a queue stop) and those `stop.allow_commands` lists (default none), where `<handoff>` is a path under a root
   by the hand-off rule and `<work-paths>` one or more paths under the folder the command
   runs in;
 * comms' MCP tools (server `comms`, `mcp__comms__<tool>` on Claude and in Codex's
@@ -38,12 +41,14 @@ there, then held in memory. With no latch it allows. Latched, it allows only:
   and none of whose files forks. A skill with no file found (Claude Code's own bundled
   skills, a managed or `--add-dir` one) can't be told, and is refused.
 
-Everything else is refused with `stop.deny_text`, its `{mark}` and `{folder}` filled in,
-and the allowlist's reason in brackets. A subagent's calls are not the guard's: the stop
+Everything else is refused with the mode's words and the allowlist's reason in brackets.
+Self-relaunch keeps `stop.deny_text`, its `{mark}` and `{folder}` filled in. Queue mode
+tells the model to return for a new queue run and omits self-relaunch from its command
+allowlist. A subagent's calls are not the guard's: the stop
 measures the main context, which only the main loop's calls grow.
 
-With no round folder stamped and no commands listed, the allowance is the handoff
-folder's and `COMMANDS` alone.
+With no round folder stamped and no commands listed, the allowance is the mode's
+hand-off root and its commands alone.
 
 **The hand-in a caller reads.** `hand_in` reads a run's record for its hand-in steps,
 the calls this guard would let it make once stopped, judged by the same allowlist with
@@ -63,7 +68,8 @@ from __future__ import annotations
 import _thread
 import os
 
-from .mark import STOP_AT_ENV, STOP_HANDOFFS_ENV, safe_id
+from .mark import (QUEUE_STOP_WAY_OUT, STOP_AT_ENV, STOP_HANDOFF_ENV, STOP_HANDOFFS_ENV,
+                   STOP_WAY_OUT_ENV, safe_id)
 
 #: The launcher's stamp of the one round folder a stopped run may also write notes in.
 STOP_ROOT_ENV = "MOXI_USAGE_STOP_ROOT"
@@ -93,6 +99,11 @@ COMMANDS = (
     ("moxi", "launcher", "relaunch", "--self", "--handoff", "<handoff>"),
     ("moxi", "repo", "rules"),
 )
+#: The commands a queue-stopped session may run. The queue owns the next run, so it has
+#: no self-relaunch command and already knows the exact hand-off file.
+QUEUE_COMMANDS = (("moxi", "repo", "rules"),)
+#: Stop purposes stamped by the launcher.
+QUEUE, RELAUNCH = QUEUE_STOP_WAY_OUT, "relaunch"
 #: What the stop text names as the handoff folder when the launch stamped none.
 NO_HANDOFF_DIR = "the folder `moxi launcher handoff dir` names"
 #: The logger a problem goes to.
@@ -161,7 +172,7 @@ def latched(harness: str, session_id: str, env=None) -> dict | None:
 
 
 def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: int,
-          model: str | None, at: float, env=None) -> bool:
+          model: str | None, at: float, purpose: str = RELAUNCH, env=None) -> bool:
     """Write the session's latch unless a readable one is there; True only for the call
     that wrote it. The latch is held in memory either way."""
     path = latch_file(harness, session_id, env)
@@ -172,7 +183,8 @@ def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: i
     from moxi.files import update
 
     body = {"schema": SCHEMA, "harness": harness, "session_id": session_id, "mark": mark,
-            "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at}
+            "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at,
+            "purpose": purpose if purpose in (QUEUE, RELAUNCH) else RELAUNCH}
     made: list[bool] = []
 
     def create(old: bytes | None) -> bytes:
@@ -267,19 +279,18 @@ def deny_text(env=None) -> str:
     return _settings(env)[0]
 
 
-def commands(env=None) -> tuple[tuple[str, ...], ...]:
-    """The commands a stopped session may run: `COMMANDS`, then `stop.allow_commands`."""
-    return COMMANDS + _settings(env)[1]
+def commands(env=None, session_env=None) -> tuple[tuple[str, ...], ...]:
+    """The commands a stopped session with the stamps `session_env` may run: its mode's
+    (`QUEUE_COMMANDS` for a queue stop, else `COMMANDS`), then `stop.allow_commands`."""
+    queue = session_env is not None and way_out(session_env) == QUEUE
+    return (QUEUE_COMMANDS if queue else COMMANDS) + _settings(env)[1]
 
 
 def hand_in_roots(session_env) -> tuple[str, ...]:
-    """The folders a stopped session may write its `.md` notes in: the stamped handoff
-    folder when absolute, and the stamped round folder when it is an existing absolute
+    """The folders a stopped session may write its `.md` notes in: its mode's hand-off
+    root (`handoff_roots`), and the stamped round folder when it is an existing absolute
     folder."""
-    roots = []
-    handoffs = session_env.get(STOP_HANDOFFS_ENV)
-    if isinstance(handoffs, str) and os.path.isabs(handoffs):
-        roots.append(handoffs)
+    roots = list(handoff_roots(session_env))
     root = session_env.get(STOP_ROOT_ENV)
     if isinstance(root, str) and os.path.isabs(root) and os.path.isdir(root):
         roots.append(root)
@@ -289,8 +300,31 @@ def hand_in_roots(session_env) -> tuple[str, ...]:
 def stop_text(session_env, env=None) -> str:
     """The stop text for a session with the stamps `session_env`: `stop.deny_text` with
     the mark and the handoff folder filled in."""
-    return fill(deny_text(env), mark=session_env.get(STOP_AT_ENV) or "unknown",
+    mark = session_env.get(STOP_AT_ENV) or "unknown"
+    if way_out(session_env) == QUEUE:
+        handoff = session_env.get(STOP_HANDOFF_ENV) or "the queue run's hand-off file"
+        return (f"This queue run is past its stop mark ({mark}). Only wrap-up works now: "
+                "finish allowed wrap-up, commit when the slice rule permits it, write "
+                f"the queue hand-off at {handoff}, send what you owe on comms, then "
+                "return. The queue starts a fresh run for work that remains.")
+    return fill(deny_text(env), mark=mark,
                 handoff_dir=session_env.get(STOP_HANDOFFS_ENV) or NO_HANDOFF_DIR)
+
+
+def way_out(session_env) -> str:
+    """The stop's purpose: `queue` only when stamped, else the existing `relaunch`."""
+    return QUEUE if session_env.get(STOP_WAY_OUT_ENV) == QUEUE else RELAUNCH
+
+
+def handoff_roots(session_env) -> tuple[str, ...]:
+    """The stop mode's sole hand-off root, or none when its stamp cannot name one."""
+    if way_out(session_env) == QUEUE:
+        handoff = session_env.get(STOP_HANDOFF_ENV)
+        if isinstance(handoff, str) and os.path.isabs(handoff) and handoff.endswith(".md"):
+            return (os.path.dirname(handoff),)
+        return ()
+    handoff_dir = session_env.get(STOP_HANDOFFS_ENV)
+    return (handoff_dir,) if isinstance(handoff_dir, str) and os.path.isabs(handoff_dir) else ()
 
 
 def fill(text: str, *, mark: str, handoff_dir: str) -> str:
@@ -352,7 +386,7 @@ def decide(call, *, env=None) -> str | None:
 
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
                       handoff_roots=hand_in_roots(session_env), work_roots=(),
-                      commands=commands(env), home=home)
+                      commands=commands(env, session_env), home=home)
     if ok:
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
@@ -795,7 +829,7 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
 
     session_env = stamps
     home = session_env.get("HOME")
-    roots, listed = hand_in_roots(session_env), commands(env)
+    roots, listed = hand_in_roots(session_env), commands(env, session_env)
     calls, ends, where = [], {}, None
     kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ())
     try:
@@ -922,4 +956,9 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "hand_in",
            "hand_in_roots",
            "stop_state",
-           "timeout_limit"]
+           "timeout_limit",
+           "QUEUE",
+           "QUEUE_COMMANDS",
+           "RELAUNCH",
+           "handoff_roots",
+           "way_out"]

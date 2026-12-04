@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 9, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 10, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -19,10 +19,12 @@ loads usage with `interface=7`.
 Interface 8 adds `session_roots` to the three session transcript reads: a mapping from
 harness name to the root that launch recorded. A caller that reads a session under a
 recorded root loads usage with `interface=8`.
-Interface 9 is interface 8 plus the stop's hand-in, marked below: `STOP_ROOT_ENV`,
+Interface 9 adds the queue stop's stamps and way-out value, `session_readers`, and
+`fired_purposes`, an independent typed read of a session's notice and queue-stop firing.
+Interface 10 is interface 9 plus the stop's hand-in, marked below: `STOP_ROOT_ENV`,
 `hand_in` with `HandIn` and `HandInStep`, and `stop_state` with `StopState`. A caller
 that stamps a round folder for a stopped session, or reads a run's hand-in, loads usage
-with `interface=9`.
+with `interface=10`.
 
 Model facts (`moxi_usage.models`):
 
@@ -140,13 +142,19 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   with a `Crossing`), each mark's live threshold for the session, its current
   context and each purpose's state, `armed`, `fired` with when, or `off`, as a
   `MarkState`; its agents' fired notices in `agents`.
+* Under interface 9, `fired_purposes(session_id, *, harness=None, env=None)`: the notice
+  and queue-stop purpose as typed `PurposeFiring` values, each with its independent
+  `fired_at`. A self-relaunch stop is not queue-stop evidence.
+* Under interface 9, `session_readers()`: the harnesses whose context, restart point and
+  fired purposes usage can read.
 * `WARN_AT_ENV` and `CROSSING_AT_ENV`: the names of the launcher's stamps for the notice
   and the crossing. Under interface 3, `STOP_AT_ENV` and `STOP_HANDOFFS_ENV`: the stop's
-  mark and the handoff folder a stopped session may still write in (`moxi_usage.stop`).
-  Under interface 9, `STOP_ROOT_ENV`: the one round folder a stopped session may also
+  mark and the self-relaunch handoff folder. Interface 9 adds `STOP_HANDOFF_ENV` and
+  `STOP_WAY_OUT_ENV` for a queue stop's exact hand-off file and purpose.
+  Under interface 10, `STOP_ROOT_ENV`: the one round folder a stopped session may also
   write its `.md` notes in.
 
-The stop's hand-in (`moxi_usage.stop`), under interface 9:
+The stop's hand-in (`moxi_usage.stop`), under interface 10:
 
 * `hand_in(session_id, *, harness, stamps=None, cwd=None, record_path=None, env=None,
   session_roots=None)`: the hand-in steps the run's record shows, as `HandIn`: each
@@ -234,10 +242,26 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint", "threshold", "Threshold", "stamp",
                      "MARKS"), "thresholds"),
-    **dict.fromkeys(("mark", "MarkState", "PurposeState", "session_restart_point",
-                     "SessionPoint"), "marks"),
-    **dict.fromkeys(("WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV"),
-                    "mark"),
+    **dict.fromkeys((
+        "FiredPurposes",
+        "MarkState",
+        "PurposeFiring",
+        "PurposeState",
+        "SessionPoint",
+        "fired_purposes",
+        "mark",
+        "session_readers",
+        "session_restart_point",
+    ), "marks"),
+    **dict.fromkeys((
+        "CROSSING_AT_ENV",
+        "QUEUE_STOP_WAY_OUT",
+        "STOP_AT_ENV",
+        "STOP_HANDOFF_ENV",
+        "STOP_HANDOFFS_ENV",
+        "STOP_WAY_OUT_ENV",
+        "WARN_AT_ENV",
+    ), "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
     **dict.fromkeys(("HandIn", "HandInStep", "STOP_ROOT_ENV", "StopState", "hand_in",
                      "stop_state"), "stop"),

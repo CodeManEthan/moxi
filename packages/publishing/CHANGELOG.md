@@ -2,6 +2,12 @@
 
 ## 0.1.0 (unreleased)
 
+- `tags` holds the readers a release and `moxi-dev check` share: `read_changelog`
+  (the `## Unreleased` headings, the section under the first, the version headings
+  above the newest dated one, and that dated heading), `requirement_floor` (a
+  requirement's floor, and whether it has a clause other than `>=` and `<`),
+  `release_commit` (the commit of a member's local release tag at a version) and
+  `why_not_ready`, which the gate's check 4 now calls.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 The first version.
 

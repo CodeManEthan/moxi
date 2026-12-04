@@ -79,9 +79,16 @@ def bash(where, command, **kwargs):
     return call(where, "Bash", {"command": command}, **kwargs)
 
 
-def latch():
+def latch(*, purpose=stop.RELAUNCH):
     assert stop.latch("claude", SESSION, mark="2.5x", tokens=400_000, threshold=399_000,
-                      model="claude-opus-5-5", at=NOW)
+                      model="claude-opus-5-5", at=NOW, purpose=purpose)
+
+
+def queue_stamps(where):
+    handoff = os.path.join(where.root, "state", "queue", "job-1", "1.md")
+    os.makedirs(os.path.dirname(handoff), exist_ok=True)
+    return {"MOXI_USAGE_STOP_AT": "1.5x", "MOXI_USAGE_STOP_HANDOFF": handoff,
+            "MOXI_USAGE_STOP_WAY_OUT": "queue", "HOME": where.home}
 
 
 def skill_call(where, name, **kwargs):
@@ -162,6 +169,41 @@ def test_latched_only_wrap_up_runs(where, tool, tool_input):
     filled = {k: v.format(handoffs=where.handoffs) if isinstance(v, str) else v
               for k, v in tool_input.items()}
     assert stop.decide(call(where, tool, filled)) is None
+
+
+def test_queue_mode_uses_the_run_dir_words_and_no_self_relaunch(where):
+    env = queue_stamps(where)
+    handoff = env["MOXI_USAGE_STOP_HANDOFF"]
+    latch(purpose=stop.QUEUE)
+    text = stop.stop_text(env)
+    assert text == ("This queue run is past its stop mark (1.5x). Only wrap-up works "
+                    "now: finish allowed wrap-up, commit when the slice rule permits "
+                    f"it, write the queue hand-off at {handoff}, send what you owe on "
+                    "comms, then return. The queue starts a fresh run for work that "
+                    "remains.")
+    assert stop.handoff_roots(env) == (os.path.dirname(handoff),)
+    assert stop.decide(call(where, "Write", {"file_path": handoff, "content": "state: left"},
+                            env=env)) is None
+    assert stop.decide(call(where, "Write", {
+        "file_path": os.path.join(os.path.dirname(handoff), "notes.md"), "content": "done"},
+        env=env)) is None
+    assert stop.decide(bash(where, "moxi repo rules", env=env)) is None
+    for command in ("moxi launcher handoff dir",
+                    f"moxi launcher relaunch --self --handoff {handoff}"):
+        reason = stop.decide(bash(where, command, env=env))
+        assert reason.startswith("This queue run is past its stop mark (1.5x).")
+        assert reason.endswith("(moxi is not a wrap-up command)")
+
+
+def test_queue_mode_with_no_valid_file_allows_no_markdown_write(where):
+    env = {"MOXI_USAGE_STOP_AT": "1.5x", "MOXI_USAGE_STOP_HANDOFF": "relative.md",
+           "MOXI_USAGE_STOP_WAY_OUT": "queue", "HOME": where.home}
+    latch(purpose=stop.QUEUE)
+    assert stop.handoff_roots(env) == ()
+    reason = stop.decide(call(where, "Write", {
+        "file_path": os.path.join(where.handoffs, "left.md"), "content": "state: left"},
+        env=env))
+    assert reason.endswith("(the hand-off file is outside every hand-off root)")
 
 
 @pytest.mark.parametrize("tool,tool_input,why", [
@@ -611,6 +653,32 @@ def test_the_listed_commands_run_on_codex_too(where):
     codex_latch()
     assert stop.decide(codex_call(where, "Bash", {
         "command": f"{CAPPED_TEXT} packages/usage/tests/test_stop.py"})) is None
+
+
+def test_a_queue_stop_keeps_its_round_dir_and_listed_commands_but_no_self_relaunch(
+        where, tmp_path):
+    allow(CAPPED, *CHECK)
+    latch(purpose=stop.QUEUE)
+    r = rounds(where)
+    env = {**queue_stamps(where), stop.STOP_ROOT_ENV: r.mine}
+    handoff = env["MOXI_USAGE_STOP_HANDOFF"]
+    assert stop.hand_in_roots(env) == (os.path.dirname(handoff), r.mine)
+    assert stop.commands(session_env=env) == (*stop.QUEUE_COMMANDS,
+                                              *(tuple(c) for c in (CAPPED, *CHECK)))
+    assert write(where, f"{r.mine}/build-report.md", env) is None
+    assert write(where, f"{where.handoffs}/handoff.md", env).endswith(
+        "(the hand-off file is outside every hand-off root)")
+    assert stop.decide(bash(where, "moxi rounds check", env=env)) is None
+    relaunch = f"moxi launcher relaunch --self --handoff {handoff}"
+    assert stop.decide(bash(where, relaunch, env=env)).endswith(
+        "(moxi is not a wrap-up command)")
+    run = Claude(tmp_path / "projects")
+    run.use("Bash", {"command": relaunch})
+    run.use("Write", {"file_path": handoff, "content": "state: left"})
+    run.use("Bash", {"command": "moxi rounds check"})
+    got = stop.hand_in(SESSION, harness="claude", stamps=env, cwd=where.work,
+                       record_path=run.path())
+    assert [step.kind for step in got.steps] == ["write", "check"]
 
 
 def test_an_entry_that_is_not_a_list_of_words_lists_nothing(where):

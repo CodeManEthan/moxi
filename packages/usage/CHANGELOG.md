@@ -9,7 +9,7 @@
   as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
   `stop.allow_commands` lists (none by default). A listed command's new word
   `<work-paths>` stands for one or more paths under the folder the command runs in.
-- Module interface 9 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+- Module interface 10 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
   shows with each step's own limit, and `stop_state`, whether a run has passed its stop
   mark.
 - Every time usage shows follows the core's time zone and clock settings: the limits
