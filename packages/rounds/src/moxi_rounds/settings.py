@@ -767,19 +767,53 @@ def _check_check(file, where, value, *,
         _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
 
 
+#: The keys of a project's own check table.
+PROJECT_CHECK_KEYS = (
+    "command",
+    "memory_mib",
+    "pick",
+    "precheck_from",
+    "precheck_run",
+    "scoped",
+    "settings",
+    "timeout_s",
+)
+#: The keys of a project's check table that turn the pre-check on, which come together.
+PRECHECK_KEYS = ("precheck_run", "settings")
+
+
 def _check_project_check(file, where, value) -> None:
-    _check_check(file, where, value, keys=(
-        "command",
-        "memory_mib",
-        "pick",
-        "scoped",
-        "timeout_s",
-    ))
-    if isinstance(value, dict) and "pick" in value:
+    """The project's own check: a check (`_check_check`) that may also name `scoped`, a
+    scoped check's `pick`, and the pre-check's command lines, `precheck_run` and
+    `settings`, which come together, with `precheck_from`, the commit of the repo the
+    pre-check applies from, which needs them."""
+    _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
+    if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], extra=(PICK_DIR_KEY,))
         pick = value["pick"]
         if isinstance(pick, dict) and PICK_DIR_KEY in pick:
             _check_pick_dir(file, f"{where}.pick.{PICK_DIR_KEY}", pick[PICK_DIR_KEY])
+    for key in PRECHECK_KEYS:
+        if key in value:
+            _check_command_line(file, f"{where}.{key}", value[key])
+    named = [key for key in PRECHECK_KEYS if key in value]
+    if named and len(named) != len(PRECHECK_KEYS):
+        missing = next(key for key in PRECHECK_KEYS if key not in value)
+        raise ConfigError(file, f"{where}.{missing}",
+                          f"is missing, and {named[0]} needs it",
+                          "the pre-check's precheck_run and settings come together: "
+                          "name both, or neither")
+    if "precheck_from" in value:
+        commit = value["precheck_from"]
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ConfigError(file, f"{where}.precheck_from",
+                              f"is {commit!r}, not a commit written as 40 hex digits",
+                              "give the whole id of the commit the pre-check applies "
+                              "from, as git rev-parse prints it")
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_from",
+                              "names a commit for a pre-check the table doesn't run",
+                              "name precheck_run and settings too, or remove it")
 
 
 def _check_command_line(file, where, command) -> None:
@@ -1242,4 +1276,6 @@ __all__ = ["MODULE", "SCHEMA_RESOURCE", "schema", "load", "check_text", "check",
            "round_setting", "build_setting", "project_setting", "project_table",
            "finish_actions", "has_notes_dir", "memory_mib", "fill_memory",
            "LANES_KEY", "LANE_KEYS", "PROJECT_LANE_KEYS", "LANE_DEFAULTS", "lane",
-           "project_lanes", "lane_notes"]
+           "project_lanes", "lane_notes",
+           "PRECHECK_KEYS",
+           "PROJECT_CHECK_KEYS"]
