@@ -176,12 +176,12 @@ def test_a_crashed_slot_with_nothing_to_restore_is_settled_with_the_reason(conn,
     assert rig.calls("hold") == []
 
 
-def test_a_crashed_slot_whose_launch_was_a_recalls_fork_is_settled(conn, rig):
-    launch_row(conn, env={"MOXI_MEMORY_SUBCONSCIOUS_FORK": "recall-1"})
+def test_a_crashed_slot_whose_launch_was_a_callers_child_is_settled(conn, rig):
+    launch_row(conn, child="chat-recall", lifetime="until-report")
     rig.plan(slots={"3": crashed()})
     [found] = discover(conn)
     assert found.action == "settle"
-    assert found.why == "launch r3 was a recall's fork, which nothing brings back"
+    assert found.why == "launch r3 was a caller's child, which nothing brings back"
     assert store.open_entries(conn) == [] and rig.calls("hold") == []
     [settle] = rig.calls("settle")
     assert settle["why"] == found.why

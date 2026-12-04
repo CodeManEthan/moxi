@@ -17,10 +17,11 @@ and tells every session at its start that the search is there.
 4. **It keeps up as sessions run.** An ended turn and an ending session each start a
    background read of that session's new lines, and a catch-up walk picks up what no
    trigger saw.
-5. **It can recall for the agent.** In a session launched with the subconscious on, a
-   second agent searches past sessions and notes for each prompt, or for a topic the
-   agent names, and its points come back to the main agent as it finds them (below). A
-   chat in the Claude apps can have one too, through the connector's `recall` tool.
+5. **It can recall for the agent.** memory ships the `subconscious` child preset: in a
+   session launched with it on, a fork of the session searches past sessions and notes
+   at each prompt, or for a topic the agent names, and reports what it found before the
+   agent reads the prompt (below). A chat in the Claude apps can have one too, through
+   the connector's `recall` tool. Both run through the launcher.
 
 It writes nothing to a transcript, and its index holds nothing the transcripts can't give
 back: it can be deleted and built again from them.
@@ -40,14 +41,10 @@ moxi doctor memory
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
 | `moxi memory status [--json]` | print the index's state (below) |
-| `moxi memory subconscious list [--session ID] [--json]` | print the subconscious's log of recalls (below) |
-| `moxi memory subconscious recall TOPIC [--json]` | start a recall on TOPIC, from an agent's shell in an on-demand session (below) |
-| `moxi memory subconscious discard RECALL_ID` | end a recall's line whose answer memory still holds to send (below) |
 
 Exit codes: 0 a search that ran, with or without a hit, an ingest or rebuild asked for, and a
 status with an index; 1 no index, or one that can't be read; 2 bad arguments or a setting
-memory can't use; 3 a `subconscious recall` or `subconscious discard` refused, with the
-reason.
+memory can't use.
 
 ### Search
 
@@ -288,7 +285,7 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - A turn of the main loop ended: that session's new lines, at most once a minute per
   session.
 - A session's endpoint is ending: that session to its end, then a catch-up walk.
-- A catch-up walk lists each folder of each harness (its root, then its archive folders)
+- A catch-up walk lists each folder of each harness (its live roots, then its archive folders)
   and reads every transcript changed since that folder's last walk. It is what reads a
   Codex session started outside turns, and a session killed before it ended. A turn's or
   an endpoint's read asks the root only, and waits on no archive folder.
@@ -297,6 +294,9 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
 
 ### Archive folders
+
+Claude Code account folders come from sessions' `claude.account_dirs`; memory reads the
+same ordered roots through sessions' `corpus()` and keeps no account list of its own.
 
 Older transcripts can be kept outside a harness's own root, copied out before its cleanup
 deletes them or kept on another disk. They are sessions' feature: name them in sessions'
@@ -361,7 +361,7 @@ reindexes by itself.
 
 Not indexed: system and developer messages; other messages the harness says it added
 itself, or flags as meta (sessions' writer `harness`), and compaction summaries; the
-subconscious's recall answers (below); reasoning; this module's own start line and
+answers of the recall forks the old recall log names ("The old log", below); reasoning; this module's own start line and
 reminder; markers, requests and rate-limit readings; whole tool results; subagent tool
 results; and Codex threads that Codex imported from another harness, whose original is
 that harness's transcript.
@@ -372,10 +372,10 @@ user messages in Codex and OpenCode are in tier 1, and a program's text submitte
 user turn there can't be told apart from a person's.
 
 Subagents are Claude Code's subagent files, the threads a Codex thread spawned, and
-OpenCode's child sessions. A subagent that ran as a subconscious recall's fork is never
-indexed, even with `index.include_subagents` on: it holds a copy of its parent's
-conversation. memory knows it by the fork id in its recall log, and takes out any rows
-of it read before that id was written.
+OpenCode's child sessions. A subagent that ran as an earlier memory's recall fork is
+never indexed, even with `index.include_subagents` on: it holds a copy of its parent's
+conversation. memory knows it by the fork id in the old recall log, and takes out any
+rows of it read before that id was written.
 
 A terminal recall's answers are not indexed either. On Claude Code each answer reaches
 the main session as a background task's notice (`<task-notification>`) whose
@@ -516,121 +516,46 @@ longer open it.
 
 Setup prints these lines for each harness, and the doctor's `retention` row repeats them.
 
-## The subconscious
+## Recall
 
-The subconscious is memory's second way to recall. Where search waits for the agent to
-ask, a recall runs beside the agent: a second agent reads past sessions and notes for
-what the prompt is about and sends the main agent the points worth knowing, while the
-main agent works. Each recall spends tokens, so it is off unless a launch turns it on.
+A recall runs beside the agent: a second agent reads past sessions and notes for what a
+prompt is about and reports the points worth knowing, while the main agent works. memory
+starts no agent for it. It writes the recall's brief and ships the two child presets that
+run one through the launcher (`presets.toml`): `subconscious`, a fork of a session at
+each of your prompts ("The shipped child preset", below), and `chat-recall`, for a chat
+in the Claude apps ("In a chat", below). Each recall spends tokens, so both are off until
+you turn them on. Without the launcher neither runs; search still works.
 
-**Turning it on.** The launcher's `subconscious` row sets it for one launch, or for every
-launch of a preset that sets it:
+**The brief.** Both presets take their brief from `memory.recall`, the brief builder
+memory registers with the launcher. For the prompt, or the text the caller gave when
+there is no prompt, it:
 
-```sh
-moxi launcher run --subconscious automatic
-moxi launcher run --subconscious on-demand
-```
+1. reads the text's keywords (common words left out) and runs a first search in
+   `recall.scope`, keeping the best `recall.prefetch_hits` hits, leaving out the
+   session itself, subagents and fork launches, plus up to three Markdown notes files
+   that hold the most of the keywords (with notes installed), each shown line cut at
+   200 characters. Under `project-first` the search has two parts, both run every time:
+   the project's best hits and its notes directory's best files, then the whole index's
+   best hits and the notes root's best files that the project's part didn't already
+   show, each part under its own heading in the brief. The notes are read whole,
+   however many files there are, and a notes directory that doesn't exist counts as
+   none. A text with no keyword gets no first search;
+2. writes the brief with those hits, where the recall may look further, and how it
+   answers: as soon as it has one useful point (from the first search alone when that
+   holds one), at most `recall.max_points` points, or the single word `NOTHING`.
 
-The launch stamps the mode in the session's environment (`MOXI_MEMORY_SUBCONSCIOUS`). A
-session with no stamp, such as one started by hand, has it off. The launcher's
-`subconscious_route` row selects `subagent`, the only terminal route, and the launch
-stamps it beside the mode (`MOXI_MEMORY_SUBCONSCIOUS_ROUTE`). The separate
-`child.subconscious` preset runs a fork in a slot; it is described below.
+With neither a prompt nor a caller's text there is no brief, and the child doesn't
+start. The brief reads memory's config at each firing; a config in error refuses the
+brief, and the launcher says so.
 
-- `automatic`: each prompt `subconscious.trigger` counts starts a recall. By default that
-  is the user's own prompts.
-- `on-demand`: the agent starts one with `moxi memory subconscious recall "<topic>"`, at
-  most `subconscious.on_demand_per_prompt` times between two counted prompts. The session
-  gets one line at its start that names the command. The command returns at once; the
-  points come back to the agent as the recall finds them. It exits 3 with the reason
-  when it refuses: the subconscious off or automatic in this session, the count used up,
-  memory's config file in error, or the session itself a recall's fork.
+**What a recall may do** is the preset's, for the launcher and turns to enforce, not
+memory's: its tool list, its run limits (60 seconds and 8 tool calls a turn) and its
+hold cap. Change them in the launcher's presets ("The shipped child preset").
 
-**Where it runs.** A terminal recall runs on Claude Code as a `subagent`: a subagent
-forked from the session through turns' `fork`, so it starts from the session's own
-conversation and reads its prompt cache. Each answer reaches the main agent the way any
-subagent's answer does. A Claude Code session whose turns endpoint offers no `fork` has
-no fallback. Codex has no terminal route in memory; use the `subconscious` child preset
-for a child in a slot.
-
-A session where no route can run has the subconscious off. memory checks this at every
-try, not once. When a try finds no route, it writes an `off` line to its log with the
-reason, at the first such try and again only when the reason changes, the on-demand
-command's refusal says it, and memory's doctor names each live session it holds for.
-The reasons include no turns `fork`, Codex having no turns fork, and an unknown launch
-route. A session that still carries the retired `slot` stamp gets `slot route moved to
-the subconscious preset`.
-
-**One recall.** memory's prompt listener returns at once and starts a detached child,
-so a recall never holds the prompt. The child:
-
-1. reads the prompt's keywords (common words left out) and runs a first search in
-   `recall.scope`, keeping the best `recall.prefetch_hits` hits, leaving out
-   this session, subagents and fork launches, plus up to three Markdown notes files that
-   hold the most of the keywords (with notes installed), each shown line cut at 200
-   characters. Under `project-first` the search has two parts, both run every time: the
-   project's best hits and its notes directory's best files, then the whole index's best
-   hits and the notes root's best files that the project's part didn't already show,
-   each part under its own heading in the brief. The notes are read whole, however many
-   files there are, and a notes directory that doesn't exist counts as none. A prompt
-   with no keyword gets no first search;
-2. writes the fork's brief with those hits, the rules below and this session's id;
-3. forks the session with the brief. The fork answers as soon as it has
-   one useful point (from the first search alone when that holds one), at most
-   `recall.max_points` points, or `NOTHING`;
-4. asks for further rounds, each a turn of the same fork, until an answer is `NOTHING`
-   or ends `End of recall.`, `subconscious.max_rounds` rounds have run, the fork has made
-   `subconscious.max_tools` tool calls over all its rounds, or `subconscious.limit_s` has
-   passed. Each round is bounded at `limit_s` plus 30 seconds from its own send.
-
-**What the fork may do.** turns guards hold every terminal recall fork to reads. A fork
-may call Read, Grep and Glob, and the shell only for a plain read: one command, or a
-pipeline of commands joined by `|`, each starting with an entry of
-`subconscious.fork_commands` word for word, in the foreground with no timeout of its
-own. Anything the guard can't see whole (`;`, `&`, redirection, substitution, a comment,
-quoting tricks and the like) is refused. Only Claude Code's `Bash` tool counts as the
-shell: its `PowerShell` tool (on Windows) and `Monitor` are refused, so a fork with no
-`Bash` reads with Read, Grep and Glob alone. Every permission ask a recall fork raises
-is refused rather than shown to you; a fault in that guard refuses the ask too. Once
-the recall's tool calls or time are used up, every further call is refused with a line
-telling the fork to answer from what it has.
-
-The guards run in a session launched on the subagent route (`MOXI_MEMORY_SUBCONSCIOUS_ROUTE`
-unset or `subagent`). A fork's calls are known by its agent id once the child has
-written it. Before that, a subagent call from an unknown agent id is judged as the fork
-of the newest recall still waiting for its fork (newest by the order the records were
-written). A recall waits only while the process that holds it, named on its record
-from its first write (the starter, then the child), still runs, and at most
-`subconscious.limit_s` plus 60 seconds from its start (120 seconds at the defaults); a
-record whose holder could not be named waits 30 seconds. On Linux these ages and the
-holder's liveness are read on clocks a wall-clock step doesn't move; elsewhere on the
-wall clock, a record's start later than now read as now.
-
-**The log.** `moxi memory subconscious list` prints one line per recall (its id, state,
-start, session, how it started, the head of its prompt or topic, its route, rounds and
-the reason of a `lost` state) and one per stretch a session's subconscious was `off`.
-`--session ID` keeps one session's lines and prints each round's answer. A line is
-`open` while its round runs, `back` once an answer came, `lost` when none did,
-`discarded` or `off`. A `lost` line shows its reason and its error. The reason is
-`config` (the child's read of memory's config was refused), `spawn` (the child could not
-be started), `hurried` (a newer recall of the session started before this one asked its
-fork), `gone` (the fork went away with no answer, or its child died and turns kept no
-end), or otherwise the first word of turns' own reason for the round: `denied` (the
-harness refused to start the fork), `untied`, `expired`, `unanswered`, or a refusal such
-as `busy-agents`. Each round's end stays with turns
-until memory's line holds it. If a recall's child dies, the next recall child of any
-session, or a taker memory starts when that session ends, finishes its line from what
-turns kept. A recall's working record is removed after a day unless its line still
-waits on turns. The log itself is never swept: memory leaves each recall's fork out of
-its index by the fork id the log holds, and the answers it hands back too, so a sweep
-added later must keep those ids. Each
-recall child and each read of a subagent transcript reads the whole log, so that work
-grows with every session that ever ran the subconscious.
-
-A stored line from the retired comms route can still read `sending`.
-`moxi memory subconscious discard RECALL_ID` marks that old line `discarded`; memory
-creates no new `sending` lines. On the subagent route the harness brings every answer
-back itself, so no current line waits and the command refuses each one.
+**The old log.** An earlier memory ran its recalls itself and logged each one under
+`subconscious/log/` in memory's state folder. Nothing writes that log now. memory's
+index still reads it, so those recalls' forks and chat-recall agents stay out of search;
+a recall run as a child preset is left out by its launch kind, `child`.
 
 ### In a chat
 
@@ -639,7 +564,7 @@ A chat in the Claude apps gets a recall of its own through the connector's `reca
 tokens:
 
 ```sh
-moxi config set memory subconscious.chat.enabled true
+moxi config set memory recall.chat.enabled true
 ```
 
 A chat recall never blocks the chat. The chat calls `recall` at the start of every turn
@@ -647,7 +572,7 @@ with the user's words and a short context; the call hands back the pieces earlie
 of the conversation found, starts a recall for the new words, and returns. memory starts
 no session for it: each recall is the launcher's `chat-recall` child preset, which memory
 ships beside the subconscious (`presets.toml`), launched with the launcher's
-`launch_child` (interface 5) in memory's `subconscious/chat` folder. It is the
+`launch_child` (interface 5) in the `subconscious/chat` folder of memory's state folder. It is the
 subconscious's preset, started fresh and headless with the words, then the chat's
 context, as its context; its brief is memory's recall brief for that text, after a first
 search of every project. It reports to the tool that launched it: turns checks its report
@@ -682,9 +607,13 @@ refused`, with the launcher's words in `notes`.
 **Its transcript stays out of search.** Its launch kind is `child`, which default search
 leaves out with forks (`--forks` finds it).
 
-**Its bounds.** At most `subconscious.chat.running_max` recalls of one conversation run
+**Its bounds.** At most `recall.chat.running_max` recalls of one conversation run
 at once, and at most 4 over every conversation, counted under one start lock; past that
-a call answers `skipped: busy`.
+a call answers `skipped: busy`. A recall counts until a call reads its report, or until
+the launcher answers that its child's session has ended (the launcher's `alive`), so a
+conversation no call comes back to holds no place for long. With no such answer (a
+launcher without `alive`, or one that can't say) it counts until its state entry is a
+day old.
 
 ## Setup
 
@@ -738,40 +667,35 @@ effect at the next read.
 | `redact.sets` | `["credentials", "broad"]` | the secrets sets every stored text is redacted with; at least one |
 | `reminder.enabled` | `true` | send the reminder at each prompt |
 | `ingest.timer.enabled` | `false` | run a catch-up walk every hour, outside sessions |
-| `subconscious.trigger` | `user` | which prompts count as new work: `user`, the user's own; `user-and-comms`, those and comms deliveries. In automatic mode each starts a recall; in on-demand mode each resets the agent's count |
-| `subconscious.limit_s` | `60` | how long a recall may run, all its rounds, in seconds, 1 to 3600; each round is also bounded at this plus 30 |
-| `subconscious.max_tools` | `8` | the most tool calls a recall's fork may make over all its rounds; at least 1 |
-| `subconscious.max_rounds` | `4` | how many rounds a recall may run, each answer delivered; at least 1 |
-| `subconscious.on_demand_per_prompt` | `2` | in on-demand mode, the most recalls between two counted prompts; 0 refuses every one |
 | `recall.scope` | `project-first` | where a recall looks: `project`; `project-first`, every search covering the project and everything beyond it, the project's results first; or `everywhere`; a session with no project label (its folder unknown) searches everywhere under each |
 | `recall.max_points` | `5` | the most points the brief allows in one answer; at least 1 |
 | `recall.prefetch_hits` | `8` | how many hits the first search puts in the brief from each of its parts (the project's, and under `project-first` the one beyond it); 0 runs none |
-| `subconscious.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
-| `subconscious.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; past it a call starts none (`busy`) |
-| `subconscious.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
-| `subconscious.chat.model` | `""` | not read: a chat recall's model is the `chat-recall` child preset's `model` |
-| `subconscious.fork_commands` | `moxi memory search`, `moxi sessions read`, `grep`, `cat`, `head`, `tail`, `ls`, `wc`, `cut` | the shell commands a recall's fork may run; a program you add must not run another from its arguments |
+| `recall.chat.enabled` | `false` | whether the connector's `recall` tool starts recalls for a chat in the Claude apps; each recall spends tokens |
+| `recall.chat.running_max` | `2` | the most chat recalls of one conversation running at once, 1 to 5; past it a call starts none (`busy`) |
+| `recall.chat.drop_after_s` | `900` | how long a chat recall's piece waits to be handed over before it is dropped, in seconds, 60 to 86400 |
 
-A config that still sets `subconscious.scope`, `subconscious.prefetch_hits` or
-`subconscious.max_points` is refused. Set `recall.scope`, `recall.prefetch_hits` and
-`recall.max_points`.
+A config that still sets a retired key is refused, with what to set instead:
+
+| retired key | instead |
+|---|---|
+| `subconscious.scope`, `subconscious.prefetch_hits`, `subconscious.max_points` | `recall.scope`, `recall.prefetch_hits`, `recall.max_points` |
+| `subconscious.chat.enabled`, `subconscious.chat.running_max`, `subconscious.chat.drop_after_s` | `recall.chat.enabled`, `recall.chat.running_max`, `recall.chat.drop_after_s` |
+| `subconscious.chat.model` | `model` in the launcher's `[defaults.child.chat-recall]` |
+| `subconscious.trigger` | the `subconscious` child preset, turned on with `--child subconscious` or a `[seat.NAME.child.subconscious]` table; for `user-and-comms`, its `trigger_prompts = "own-and-deliveries"` |
+| `subconscious.limit_s`, `subconscious.max_tools` | the preset's `run_limit_s` and `run_limit_calls` |
+| `subconscious.max_rounds` | none: a recall sends one checked report |
+| `subconscious.on_demand_per_prompt` | `moxi launcher child subconscious TOPIC` ("The shipped child preset"), with no cap on asks between prompts |
+| `subconscious.fork_commands` | the preset's `tool_limit_list` |
 
 A change to `index.include_subagents`, `index.tail_chars` or `redact.sets` applies to what is read
 after it; `moxi memory reindex` applies it to everything. To turn the start line and
-lists off, take `memory` off turns' `start.order`. A recall runs on the settings memory's
-listener last read cleanly: a config file edited into error leaves running sessions on
-the last good settings (on the defaults when none read cleanly yet), the listener logs
-the error as a warning, once per error, and a recall child that must read the
-file itself and can't stops with its line `lost` (`config`).
+lists off, take `memory` off turns' `start.order`.
 
-memory reads three environment variables of its own: `MOXI_MEMORY_SUBCONSCIOUS` and
-`MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, which the launcher stamps on a session launched with
-the subconscious on (its mode, and its route; unset means `subagent`), and
-`MOXI_MEMORY_SUBCONSCIOUS_FORK`, which marks a recall's fork. Its folders move with the core's, like
+memory reads no environment variable of its own. Its folders move with the core's, like
 every module's: the session table, the writer lock and the rebuild lock in its state
-folder (`~/.local/state/moxi/memory` by default), with the subconscious's log and
-records under `subconscious/` there, the index in the `index` folder of its
-cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
+folder (`~/.local/state/moxi/memory` by default), with the recall folder, `subconscious/`
+(the chat recall's state and the old log), there, and the index in the `index` folder
+of its cache folder (`~/.cache/moxi/memory/index`). `moxi paths memory` prints both.
 
 ## The shipped child preset
 
@@ -789,12 +713,25 @@ A report's session reference is written `[session <id>]`, with any further note 
 a comma or a space. It is real when memory's index holds that id. A path reference is
 a backticked path, which turns checks.
 
+**A recall on a topic.** With the child on, an agent asks a recall on a topic of its
+own with `moxi launcher child subconscious "TOPIC"`; the brief takes TOPIC as its text.
+No cap counts its asks between prompts. For recalls only when the agent asks, turn the
+child on with no trigger, and the session's start context names the command:
+
+```toml
+[seat.NAME.child.subconscious]
+trigger = "none"
+```
+
+Its run limits, tool list and model are the preset's: change them for every launch in
+the launcher's `[defaults.child.subconscious]`, as "In a chat" shows for chat recall.
+
 ## The optional links
 
 | Link | Extra | With it | Without it |
 |---|---|---|---|
 | comms | `comms` (`moxi-comms`) | each session's comms identity (`name`, or `name@scope`), read from comms' local claim socket at start; the agent's own list; agents named in the project list | no identities: no agent list, and the project list names each session's harness |
-| launcher | `launcher` (`moxi-launcher`) | each session's launch kind; scratch sessions searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork in a list; the `subconscious` and `subconscious_route` rows; chat recalls, as its `chat-recall` child preset | no kinds: every session is searched by default and may be listed; no session is launched with the terminal subconscious on, and chat recalls cannot run |
+| launcher | `launcher` (`moxi-launcher`) | the subconscious and chat recall, as the child presets memory ships; each session's launch kind, so scratch sessions are searched only with `--scratch` and fork and child launches only with `--forks`, and neither scratch nor fork is in a list | neither the subconscious nor chat recall runs; no kinds: every session is searched by default and may be listed |
 | notes | `notes` (`moxi-notes`) | a recall's first search reads notes files too | a recall reads past sessions only |
 
 Two sessions share an identity only when comms' qualified names are the same, so
@@ -816,15 +753,15 @@ Two sessions share an identity only when comms' qualified names are the same, so
 | `links` | whether comms, the launcher and notes load, and what memory does without one installed without the interface memory speaks; left out when none of the three is installed | `warn` when one is installed but fails to load |
 | `<m> link` | not given while module `<m>` is installed | `off` for each of comms, the launcher and notes that isn't installed, saying what memory does without it; `--json` gives it `needs`, naming the module |
 | `retention` | each harness's retention, from sessions | `warn` where sessions warns |
-| `subconscious` | how many live sessions have the subconscious on, and that a recall fork's permission asks are refused; or that none has it on | `warn` for a live session launched with it on where no route can run now, with the reason (fix: `moxi memory subconscious list`); while memory's config is in error, for the recalls it stopped since the config last read cleanly for a recall, with the newest error (fix: `moxi config memory`); for a recall line whose child and taker are gone, with its age, until the next recall child or session end takes it; for a stored line from the retired comms route still `sending`, which can be ended with `moxi memory subconscious discard RECALL_ID`; for recalls in the last day whose child could not start (reason `spawn`), with the newest error; for a recall `starting` or `hurried` 30 seconds on with no fork and no log line naming its child (the child gone before it wrote its line, or with no identity of its own to write); and for one on the subagent route whose holder still runs past its wait for the fork's id, with its state and age. Last, the chat recall: off, or on; `warn` while it is on and none can start, with the reason (`no-launcher` when the launcher doesn't offer interface 5) |
+| `recall` | the chat recall: off, or on, as the launcher's `chat-recall` child preset; left out while memory's config can't be read | `warn` while it is on and none can start, with the reason (`no-launcher` when the launcher doesn't offer interface 5) |
 
 A `config` row fails when memory's config can't be read, and a `record ingest` row shows a
 failed ingest child.
 
 ## Library
 
-`moxi_memory.api` offers interface 1; another module loads it with
-`moxi.modules.load("memory", interface=1)`.
+`moxi_memory.api` offers interface 2; another module loads it with
+`moxi.modules.load("memory", interface=2)`.
 
 - `search(query, *, project=None, since=None, harness=None, results=False,
   subagents=False, scratch=False, forks=False, limit=10) -> Result`. `since` is epoch
@@ -842,8 +779,6 @@ failed ingest child.
 - `status() -> Status`: what `moxi memory status` prints, as fields. It doesn't raise for
   a missing index: `Status.index` is `ok`, `missing` or `unreadable`.
 - `cut(query)`: the tokens a query is searched for.
-- `SUBCONSCIOUS_ENV`: the name of the variable a launch stamps with the session's
-  subconscious mode, which the launcher's `subconscious` row reads here.
 
 A search only reads: it never takes the lock an ingest writes under, and a rebuild that
 switches the index under it leaves the old one for it to read to the end.
@@ -852,7 +787,7 @@ switches the index under it leaves the old one for it to read to the end.
 
 With its `connector` and `secrets` extras, memory serves two tools to the Claude apps
 through the connector, Moxi's public MCP host: `search_memory`, which only reads, and
-`recall`, a chat's subconscious:
+`recall`, a chat's recall:
 
 ```sh
 moxi install memory --with connector,secrets
@@ -990,7 +925,7 @@ and a `memory redaction` row (whether the chat sets load, and secrets' engine).
 matched only text the redaction hid or a path the cut shortened), `unscanned`, `redactions`, `cut` and `refusal`. It
 never holds the words searched for, text read or a session id.
 
-**`recall`** gives a chat the subconscious ("In a chat" under "The subconscious"). The
+**`recall`** gives a chat a recall of its own ("In a chat" under "Recall"). The
 chat calls it at the start of every turn. Inputs: `conversation` (required: a label the
 chat makes up once per conversation, from its topic and the time, 8 to 40 lowercase
 letters, digits and hyphens, such as `kiosk-approver-1530`), `words` (what the user just
@@ -1011,7 +946,7 @@ pieces come at later calls.
 A piece is handed once: when the answer is written, its pieces are marked handed; when
 it isn't, they wait for the next call. A line handed in the conversation in the last six
 hours is cut from later pieces. A piece not
-handed within `subconscious.chat.drop_after_s` is dropped. At most 20 pieces go in one
+handed within `recall.chat.drop_after_s` is dropped. At most 20 pieces go in one
 answer; `notes` says how many more wait.
 
 Every piece, its words and each note go through secrets' `chat_redact` with sessions'
@@ -1021,7 +956,7 @@ piece that comes back unscanned is held back with a note and tried again at the 
 call, and so is every piece while the sessions installed can't cut paths. It refuses `bad-input`, `not-started`, `redaction-off` and `config`
 (memory's config can't be read), collecting and starting nothing; a recall that can't
 start is never a refusal. The tool is listed whether the chat recall is on or off, and
-each call reads `subconscious.chat.enabled` afresh, so turning it on needs no restart.
+each call reads `recall.chat.enabled` afresh, so turning it on needs no restart.
 
 It returns at once. Its calls run under a limit of their own, so a slow `search_memory`
 never delays one: two at once, a third waiting up to 5 seconds, each ended at 20

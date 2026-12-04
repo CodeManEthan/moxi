@@ -126,20 +126,22 @@ Then, in any order:
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
         its `/ask/context` answer) or after a call of the row's listener. It replaces the
         map the runner holds.
-    {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n}
+    {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n, "name"?: "…"}
         Start a fork of the main loop with `text` as its task (the `fork` request). The
         runner spawns it with `$.agent.spawn({subagentType: "fork", prompt: <warm-up>,
-        description: "subconscious"})`, where the warm-up is the runner's own one-line
-        task asking for one word and saying the task follows, so that the task runs as
-        the fork's first resumed round: Claude Code announces a resumed round's answer to
-        the main loop and not the first answer of a fork a plugin spawned. A spawn
-        answered `{deny}`, or one that throws or names no agent, reports `fork.lost`
-        `denied: …`. Else the runner holds the fork's agent id, reports `fork.started`,
-        and waits for the fork's first `turn.complete`, at most `WARM_UP_WAIT_MS`
-        (30 s); it reports nothing of the warm-up's answer. A warm-up that does not
-        complete in that time, or ends other than `answer`, reports `fork.lost`
-        `gone: …`. Then it sends `text` with `$.session.send({to: {agentId}, text})`; a
-        send that throws or is not delivered reports `fork.lost` `gone: …`. The round's
+        description: <name>})`, the line's `name` labelling the agent in the session's
+        agent list (the subagent type when the line has none). The warm-up is the
+        runner's own one-line task asking for one word and saying the task follows, so
+        that the task runs as the fork's first resumed round: Claude Code announces a
+        resumed round's answer to the main loop and not the first answer of a fork a
+        plugin spawned. A spawn answered `{deny}`, or one that throws or names no agent,
+        reports `fork.lost` `denied: …`. Else the runner holds the fork's agent id,
+        reports `fork.started`, and waits for the fork's first `turn.complete`, at most
+        `WARM_UP_WAIT_MS` (30 s); it reports nothing of the warm-up's answer. A warm-up
+        that does not complete in that time, or ends other than `answer`, reports
+        `fork.lost` `gone: …`. Then it sends `text` with
+        `$.session.send({to: {agentId}, text})`; a send that throws or is not delivered
+        reports `fork.lost` `gone: …`. The round's
         `turn.complete`, within `round_timeout_ms` (the asker's bound, a positive number;
         absent, `ROUND_WAIT_MS`, 120 s), reports `fork.done`; none in that time reports
         `fork.lost` `gone: …`.
