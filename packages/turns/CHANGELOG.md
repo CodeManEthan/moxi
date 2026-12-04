@@ -2,6 +2,45 @@
 
 ## 0.2.11 (unreleased)
 
+- A run-limit call count advances only after every guard admits the call, so a tool-list
+  refusal leaves the child's call budget unchanged. A listed report command accepts a
+  safe double-quoted argument, so a report may contain an apostrophe; the single-quoted
+  form still works. Claude's runner is 0.3.13.
+- turns' OpenCode host runs as a process of its own, `moxi-turns-opencode-host`, as
+  Codex's does: `--resume SESSION` loads a session and `--fork SESSION` forks one on
+  its server's fork route, `opencode attach` shows the session in the host's terminal
+  and the host ends when it closes, and with `--no-window` the host answers every
+  permission ask of its session and its child sessions at once, `reject`, or `once` with
+  `--auto-approve`, and rejects their questions, so no ask is left waiting. Each answer
+  is logged. `turns.opencode.launch` takes `resume`, `fork`, `window` and `asks`;
+  `turns.opencode.launch_args` reads the entry's flags, and
+  `turns.opencode_host_available()` says whether the host can start (an `opencode`
+  binary, and Unix sockets). On Windows the server's stop ends its process tree.
+- Claude's runner labels a fork in the agent list with the name its request gives, and
+  with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
+  names none, where it said `subconscious`. The runner is 0.3.12.
+- A reporting child that lives with its parent takes each later brief as a turn of its
+  own: `deliver` takes `invocation`, the endpoint puts the duty line ahead of the text,
+  and the child's report duty moves to that invocation when its turn starts, with a
+  fresh check and tries. An earlier invocation still open then ends `failed`.
+
+- A reporting child is told that its report is checked when it stops: the duty line says
+  so, and `moxi turns report` answers `report held: the check runs when you stop. Stop
+  now.` in place of `held for check`, which children read as a failure and resent.
+- A Claude Code run nobody attends runs the full endpoint (`moxi-turns-endpoint
+  --headless`) in place of the guards-only one: its listeners, its Stop, a reporting
+  child's check and callers all reach it, and only question mode stays out. The runner
+  is 0.3.11. `--guards-only` is still taken and runs the same way. In a `claude -p` run a
+  reporting child's duty line goes with its first prompt, since its start context comes
+  too late.
+- A child's report may go to its caller (`MOXI_TURNS_REPORT`'s target `caller`, no parent
+  needed): the child's endpoint keeps the invocation's end in turns' state folder before
+  its stop passes, and `turns.kept_report(invocation, session_id=...)` reads it.
+- A child's report placed into a held prompt just as the hold's wait ran out no longer
+  goes missing: the invocation's end and the placement are one step, so the hold sees
+  both or neither.
+- Claude's runner is 0.3.10 so installing this release replaces the 0.3.9 cache with
+  the runner that enforces launch run limits.
 - Every time turns shows follows the core time zone and clock settings: the panel's
   since-times, start times, `Last read` and `can't read since`, through ui's shared
   formatter, and `moxi turns reports` and the doctor's `codex limits` row through
@@ -32,7 +71,7 @@
   `late_report`. `Fired` carries both, and wire method `invocation.register`
   (`Session.register_invocation`) registers a firing made outside a prompt.
 - A fork request may carry a tool list (`Session.fork(tools=)`), enforced on the
-  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.9. A lapsed
+  fork's agent id by turns' tool-list guard; the Claude runner is 0.3.10. A lapsed
   round (or a cancel whose stop fails) keeps that list while the fork's agent still
   runs: it drops only when the agent's own round ends. The runner's tool-call catch
   counts a fork's tool-list guard too, so a fork agent's call fails closed there as
@@ -98,6 +137,11 @@
   session until its table holds the guard. A map's column also answers what refuses a
   list there (`Column.problems`), the stamp's value (`Column.stamp`) and `read-only`'s
   list (`Column.read_only`), which the launcher composes from.
+- A launch can bound each Claude Code turn's elapsed seconds and admitted tool calls in
+  `MOXI_TURNS_RUN_LIMIT`: the new `turns.run-limit` guard refuses every later call at
+  either bound with the calls and whole elapsed seconds, then starts both again on the
+  next turn. A reporting child's listed `moxi turns report` command remains available.
+  Library: `RUN_LIMIT_ENV` and `run_limit_stamp(seconds, calls)`.
 - `moxi_turns.find` and `wait_ready` accept `harness_pid` for an exact harness-process
   match, without the ancestor walk used by `pid`, and `descendant_of_pid` for the nearest
   harness strictly below a launcher process.

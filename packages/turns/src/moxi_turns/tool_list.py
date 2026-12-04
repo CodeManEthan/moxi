@@ -38,8 +38,10 @@ background), and every command of the pipeline is admitted by an entry: `read` a
 leading words are those words. A call that asks to run in the background or with a
 timeout of its own (`run_in_background`, `timeout`) is not admitted, nor one whose
 command is not text. One narrow exception lets the listed `moxi turns report` command
-take exactly one single-quoted argument. That argument may contain any character except
-an apostrophe, including newlines; no other command or argument may follow it.
+take exactly one quoted argument. A single-quoted argument keeps the old form. A
+double-quoted argument may hold apostrophes and uses a backslash before a backslash,
+dollar sign, backtick or double quote so the shell treats it as report text. No other
+command or argument may follow it.
 
 **Paths.** `edit` admits a write call only when every file it touches (`touched_files`,
 and a `NotebookEdit`'s `notebook_path`) resolves, against the call's directory, inside
@@ -61,6 +63,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import Iterable, Mapping
@@ -87,8 +90,9 @@ SEARCH_COMMANDS = ("grep", "ls")
 REFUSED_CHARS = frozenset(";&<>(){}`$\\!")
 #: The refusals.
 REFUSAL = "not in this session's tool list: {tool}"
-REPORT_REFUSAL = ("a report's text goes in one single-quoted argument and cannot contain "
-                  "an apostrophe")
+REPORT_REFUSAL = ("a report's text goes in one quoted argument: single quotes, or double "
+                  "quotes with each backslash, dollar sign, backtick and double quote "
+                  "backslash-escaped")
 BAD_STAMP = "this session's tool list does not read, so every call is refused"
 NO_GUARD = ("turns' tool-list guard didn't load, so this session's tool list can't be "
             "checked; nothing ran")
@@ -100,6 +104,10 @@ NOT_YET = "not-yet"
 #: The marks of turns' shell reader a plain pipeline may hold: a glob and a tilde, which the
 #: shell expands to names only. A lone `|` is the one operator.
 _PLAIN_MARKS = frozenset({"glob", "tilde"})
+#: A listed report command with one literal single-quoted argument, or one double-quoted
+#: argument whose shell-active characters are backslash-escaped.
+_REPORT_COMMAND_RE = re.compile(
+    r'''^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")[ \t]*\Z''')
 
 
 @dataclass(frozen=True)
@@ -319,24 +327,16 @@ def _command_admitted(argv: list[str], entries: Iterable[str]) -> bool:
 
 
 def _report_admitted(command: object, entries: Iterable[str]) -> bool:
-    """Whether `command` is the report command with its one safe text argument."""
+    """Whether `command` is the report command with its one safe quoted text argument."""
     if not isinstance(command, str):
         return False
     report = ("moxi", "turns", "report")
     if not any(tuple(command_words(entry)) == report for entry in entries):
         return False
-    from .guards.shell import read_shell
-
-    read = read_shell(command)
-    if read.marks or len(read.commands) != 1:
-        return False
-    one = read.commands[0]
-    return (not one.redirects and not one.ended_by and len(one.words) == 4
-            and tuple(word.text for word in one.words[:3]) == report
-            and one.words[3].quote == "single")
+    return _REPORT_COMMAND_RE.fullmatch(command) is not None
 
 
-def _report_attempt(command: object, entries: Iterable[str]) -> bool:
+def report_attempt(command: object, entries: Iterable[str]) -> bool:
     """Whether text appears to invoke the listed report command."""
     if not isinstance(command, str):
         return False
@@ -346,13 +346,21 @@ def _report_attempt(command: object, entries: Iterable[str]) -> bool:
     return command.lstrip().startswith("moxi turns report")
 
 
+def report_admitted(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
+    """Whether a shell call with `tool_input` is the listed report command in its one safe
+    quoted form, with no backgrounding or custom timeout."""
+    if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
+        return False
+    return _report_admitted(tool_input.get("command"), entries)
+
+
 def shell_admits(tool_input: Mapping[str, object], entries: Iterable[str]) -> bool:
     """Whether a shell call with input `tool_input` is admitted by the shell part of the
     list `entries`."""
     if tool_input.get("run_in_background") or tool_input.get("timeout") is not None:
         return False
     entries = list(entries)
-    if _report_attempt(tool_input.get("command"), entries):
+    if report_attempt(tool_input.get("command"), entries):
         return _report_admitted(tool_input.get("command"), entries)
     commands = plain_pipeline(tool_input.get("command"))
     if commands is None:
@@ -435,7 +443,7 @@ def judge(call):
     column = tool_map(call.harness, env=call.env)
     if column is None or not admits(call, the_stamp, column):
         if column is not None and call.tool == column.shell \
-                and _report_attempt((call.input or {}).get("command"), the_stamp.entries):
+                and report_attempt((call.input or {}).get("command"), the_stamp.entries):
             return Deny(REPORT_REFUSAL)
         if column is not None and call.tool == column.shell:
             return Deny(_shell_refusal(call.tool, the_stamp.entries))
@@ -448,4 +456,5 @@ __all__ = ["TOOLS_ENV", "GUARD_ID", "STAND_IN", "KINDS", "COMMAND_PREFIX", "READ
            "REPORT_REFUSAL", "BAD_STAMP",
            "NO_GUARD", "ENTRY", "UNMAPPED", "NOT_YET", "Column", "tool_map", "entry_kind",
            "command_words", "entry_problem", "list_problems", "Stamp", "stamp",
-           "read_stamp", "stamped", "plain_pipeline", "shell_admits", "admits", "judge"]
+           "read_stamp", "stamped", "plain_pipeline", "report_admitted", "report_attempt",
+           "shell_admits", "admits", "judge"]

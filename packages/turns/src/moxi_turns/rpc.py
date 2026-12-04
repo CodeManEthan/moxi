@@ -162,12 +162,25 @@ class Rpc:
         placed = self._place(params, text, "deliver", ref)
         if placed is not None:
             return self._handed(placed)
+        invocation = params.get("invocation")
+        if invocation is not None:
+            try:
+                invocation = invocations.check_id(invocation)
+            except ValueError as exc:
+                raise invalid(f"invocation: {exc}") from None
         # Recorded, checked and handed to the worker before this handler's first await.
         with _kept_ref_invalid():
-            d = self.ep.deliver(text, ref=ref, only_if_idle=only_if_idle,
-                                if_turn_number=if_turn_number, refuse_draft=refuse_draft,
-                                refuse_agents=refuse_agents, by=_by(params),
-                                senders=_senders(params), keep=keep)
+            try:
+                d = self.ep.deliver(text, ref=ref, only_if_idle=only_if_idle,
+                                    if_turn_number=if_turn_number,
+                                    refuse_draft=refuse_draft,
+                                    refuse_agents=refuse_agents, by=_by(params),
+                                    senders=_senders(params), keep=keep,
+                                    invocation=invocation)
+            except ValueError as exc:
+                if invocation is None:
+                    raise
+                raise invalid(str(exc)) from None
         await self._hook("deliver", d)
         return self._handed(d)
 

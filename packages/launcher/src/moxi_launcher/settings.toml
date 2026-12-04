@@ -85,6 +85,15 @@ label = "Park waits for each session to be quiet"
 group = "Waits"
 unit = "seconds"
 
+[child.end_grace_s]
+type = "int"
+default = 15
+doc = "How long a child session still in its turn gets to end after it is asked to, before its process tree is ended, in seconds."
+read = "use"
+label = "A child still in its turn gets"
+group = "Waits"
+unit = "seconds"
+
 [runs.keep_days]
 type = "int"
 default = 30
@@ -312,10 +321,10 @@ hurts = { when = "on", says = "starts the run queue", confirm = "Every minute th
 type = "enum"
 values = ["wrap", "finish"]
 default = "wrap"
-doc = "What a running queued job does when the queue's switch is turned off. For now running jobs finish either way: wrap, the wrap-up a later version asks once of each running job, is not asked yet; finish lets it run to its end."
+doc = "What a running queued job does when the queue's switch is turned off: wrap asks it once, through turns, to stop at a consistent point, commit and write its hand-off, and it continues once the switch is on again; finish lets it run to its end. A run turns can't reach finishes either way."
 read = "use"
 label = "When the queue is turned off"
-choices = { wrap = "ask running jobs to wrap up (not yet: they finish)", finish = "let running jobs finish" }
+choices = { wrap = "ask running jobs to wrap up and hand off", finish = "let running jobs finish" }
 group = "Queue"
 
 [queue.stall_notice_minutes]
@@ -372,7 +381,7 @@ group = "Queue"
 [queue.notify_default]
 type = "string"
 default = ""
-doc = "The comms name told about a queued job added with no --notify: its failure, a cut-off, a missing dependency, its chain's end and a long stall."
+doc = "The comms name told about a queued job added with no --notify: its end, a cut-off, a missing dependency and a long stall."
 read = "use"
 needs = "comms"
 label = "Tell this agent about queued jobs"

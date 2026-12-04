@@ -103,9 +103,9 @@ def test_typed_rows_are_checked_by_the_catalog(brief, capsys):
 
 @pytest.mark.parametrize("argv, code, exit_code", [
     (["--target", "terminal"], "no-terminal", codes.USAGE),
-    (["--run-limit-s", "60"], "not-yet", codes.REFUSED),
-    (["--run-limit-calls", "9"], "not-yet", codes.REFUSED),
-    (["--keep-open"], "not-yet", codes.REFUSED),
+    (["--harness", "codex", "--run-limit-s", "60"], "not-yet", codes.REFUSED),
+    (["--harness", "claude,codex", "--run-limit-calls", "9"], "not-yet", codes.REFUSED),
+    (["--harness", "claude", "--run-limit-s", "-1"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "59"], "bad-value", codes.USAGE),
     (["--wall-clock-s", "86401"], "bad-value", codes.USAGE),
     (["--cwd", "no-such-folder-here"], "no-cwd", codes.REFUSED),
@@ -296,7 +296,7 @@ def test_a_running_job_is_removed_only_with_end(brief, capsys, monkeypatch):
         conn.close()
     refused(capsys, "remove", "j", code="running")
     asked = []
-    monkeypatch.setattr(api, "end_headless", lambda rid, env=None: asked.append(rid))
+    monkeypatch.setattr(queue, "end_tree", lambda row: asked.append(row.request_id))
     assert run("remove", "j", "--end") == codes.OK
     [job] = jobs()
     assert (job.state, job.runs[-1]["ended_by_hand"]) == ("removed", True)
@@ -452,19 +452,32 @@ def test_show_prints_each_runs_hand_off_and_its_first_line(brief, capsys):
 
 
 def test_a_run_limit_the_bound_would_cut_short_is_refused(tmp_path):
-    """The check behind `wall-clock-under-run-limit`, run directly: the run limit itself
-    is refused at add until it is built."""
-    write_presets(PRESETS + "\n[rotation.short]\nharness = \"codex\"\nwall_clock_s = 600\n"
-                  "\n[rotation.long]\nharness = \"claude\"\nwall_clock_s = 3600\n")
+    """The check behind `wall-clock-under-run-limit`, run directly: each side the job's
+    own where it sets it, else the entry's; a job that sets neither is not refused."""
+    write_presets(PRESETS + "\n[project.limited]\nharness = \"claude\"\nrun_limit_s = 900\n"
+                  "\n[rotation.short]\nharness = \"codex\"\nwall_clock_s = 600\n"
+                  "\n[rotation.long]\nharness = \"claude\"\nwall_clock_s = 3600\n"
+                  "\n[rotation.warned]\nharness = \"claude\"\npreset = \"project.limited\"\n"
+                  "wall_clock_s = 900\n")
     check = queue._bound_over_run_limit
     with pytest.raises(queue.QueueRefused) as own:
         check({"run_limit_s": 900, "wall_clock_s": 900}, ["claude"], "build", None)
     assert own.value.code == "wall-clock-under-run-limit"
+    assert "rotation entry long" in str(own.value)
     check({"run_limit_s": 900, "wall_clock_s": 901}, ["claude"], "build", None)
     with pytest.raises(queue.QueueRefused) as entry:
         check({"run_limit_s": 900}, None, "build", None)
     assert "rotation entry short" in str(entry.value)
-    check({"run_limit_s": 900}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused) as warned:
+        check({"run_limit_s": 900}, ["claude"], "build", None)
+    assert "rotation entry warned" in str(warned.value)
+    check({"run_limit_s": 600, "wall_clock_s": 901}, ["claude"], "build", None)
+    check({"wall_clock_s": 901}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused):
+        check({"wall_clock_s": 900}, ["claude"], "build", None)
+    with pytest.raises(queue.QueueRefused):
+        check({"preset": "project.limited"}, ["claude"], "build", None)
+    check({"run_limit_s": 0}, None, "build", None)
     check({}, None, "build", None)
 
 
@@ -487,7 +500,7 @@ def test_remove_end_keeps_a_job_whose_run_still_runs_until_its_end(brief, capsys
                            runs=[{"n": 1, "request_id": "r-1"}])
     finally:
         conn.close()
-    monkeypatch.setattr(api, "end_headless", lambda rid, env=None: None)
+    monkeypatch.setattr(queue, "end_tree", lambda row: "ended")
     monkeypatch.setattr(queue, "end_run", lambda conn, job, env=None: (
         queue_store.update(conn, job.seq, runs=[{**job.runs[-1], "ended_by_hand": True}]),
         "asked")[1])

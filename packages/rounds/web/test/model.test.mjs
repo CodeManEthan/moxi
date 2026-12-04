@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import {
   addressRoute, ageWord, arrange, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdOf, isOpenNow,
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
-  recentMotion, recordQuery, revealing, roundSession, rulingQuery, sessionRoute, sinceWords, sheetMarks, sheetQuestions,
+  recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
+  sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
   timeWord, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
-/** A clock in UTC that writes `HH:MM`. */
-const UTC = {
-  time: (at) => new Date(at * 1000).toISOString().slice(11, 16),
-  day: (at) => new Date(at * 1000).toISOString().slice(0, 10),
-};
+/** The shared forms pinned to UTC and a 24-hour clock. */
+const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const NOW = Date.parse("2026-11-21T12:00:00Z") / 1000;
 
 const COLUMNS = [
@@ -66,6 +66,22 @@ test("times: a clock time today, a date before, and ages in m, h and d", () => {
   assert.equal(ageWord("2026-11-19T12:00:00Z", NOW), "2d");
   assert.equal(ageWord(null, NOW), "");
   assert.equal(ageWord("2026-11-21T11:00:00Z", null), "");
+});
+
+test("shown times follow the shared zone and each clock", () => {
+  for (const [clock, expected] of [["12-hour", "7:33 PM"], ["24-hour", "19:33"]]) {
+    const shown = timeWord("2026-11-21T14:03:00Z", "2026-11-21",
+                           timesFor({ zone: "Asia/Kolkata", clock }));
+    assert.equal(shown, expected);
+    noRawTimes(shown, clock);
+  }
+});
+
+test("today stays today east of UTC+12", () => {
+  for (const [zone, expected] of [["Pacific/Auckland", "16:00"], ["Pacific/Kiritimati", "17:00"]]) {
+    const shown = timeWord("2026-12-01T03:00:00Z", "2026-12-01", timesFor({ zone, clock: "24-hour" }));
+    assert.equal(shown, expected);
+  }
 });
 
 test("a marker's accessible name says the step, stage, round and state", () => {
@@ -299,7 +315,8 @@ test("an address's record query, and what the foot says when it is no longer ope
 test("a step record's sections in order, with CI red first and green folded", () => {
   const record = {
     round: "kestrel/a", column: "check", stage: "B1", state: "failed", word: "red",
-    facts: [{ key: "builder", value: "builder-1" }, { key: "worktree", value: "/home/u/w/a" }],
+    facts: [{ key: "builder", value: "builder-1" }, { key: "worktree", value: "/home/u/w/a" },
+            { key: "commissioned", value: "2026-11-21T11:40:00Z" }],
     ci: { commit: "0123456789ab", at: "2026-11-21T11:00:00Z", reading: "red",
           jobs: [{ name: "lint", reading: "green" },
                  { name: "linux", reading: "red", url: "https://github.com/o/r/actions/runs/446/job/135" },
@@ -334,6 +351,7 @@ test("a step record's sections in order, with CI red first and green folded", ()
   assert.equal(plain[0].rows[0][0].session, undefined);
   assert.equal(plain[1].rows[0][1].session, undefined);
   assert.equal(sections[2].rows[1][1].text, "~/w/a");
+  assert.equal(sections[2].rows[2][1].text, "11:40");
   assert.deepEqual(sections[3].rows.map((row) => row.map((one) => one.text).join("")),
                    ["red linux  run 446 job 135", "pending mac"]);
   assert.deepEqual(sections[3].folds.map((one) => one.label), ["1 green job"]);
@@ -386,7 +404,7 @@ test("a question's popover: holds and age, its options, its passage and the comm
   assert.deepEqual(view, {
     title: "Question Q2", sub: "a", text: "Keep landing?", lines: ["Holds B1; asked 11h ago."],
     options: [{ key: "a", text: "keep" }, { key: "b", text: "pause" }],
-    passage: { from: "From versions/design-v3.md", text: "1. Compare with main." },
+    passage: { from: "From versions/design-v3.md", text: "1. Compare with main." }, see: "",
     answer: "moxi rounds rule kestrel/a Q2 --chose K --record PTR",
   });
   assert.equal(pointerPath("file:versions/design-v1.md#Q1"), "versions/design-v1.md");
@@ -404,6 +422,20 @@ test("a question's popover says the reply not yet paired and the rulings made si
   assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired.",
                                 "Ruled since it was asked: a C9, C8, kestrel S4 (and 2 more)."]);
   assert.equal(sinceWords({ count: 0, newest: [] }), "");
+});
+
+test("a question's popover gives its references apart, to be drawn after the origin", () => {
+  const view = itemView({
+    what: "question", answer: "x", passage: "1. Compare with main.",
+    item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
+            from: "file:design.md#landing", replied: { record: "comms:12" },
+            see: ["file:design.md#rule", "comms:41", "0a1b2c3d@2026-01-02T03:04Z"] },
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired."]);
+  assert.equal(view.see, "See: file:design.md#rule, comms:41, 0a1b2c3d@2026-01-02T03:04Z.");
+  assert.equal(view.passage?.from, "From design.md");
+  assert.equal(seeWords([]), "");
+  assert.equal(seeWords(undefined), "");
 });
 
 test("a decision's, a job's and a ruling's popover words", () => {

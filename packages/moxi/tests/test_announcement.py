@@ -618,6 +618,8 @@ def test_an_extension_that_fails_to_load_raises_extension_error(site):
     with pytest.raises(modules.ExtensionError) as info:
         bad.load()
     assert info.value.name == "comms" and "RuntimeError: broken listener" in info.value.reason
+    assert isinstance(info.value.__cause__, RuntimeError)
+    assert str(info.value.__cause__) == "broken listener"
     with pytest.raises(modules.ExtensionError):
         gone.load()
 

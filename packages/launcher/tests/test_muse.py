@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi_launcher import catalog, compose, presets, store, targets
+from moxi_launcher import catalog, compose, presets, startup, store, targets
 from moxi_launcher.compose import Context, common, plain
 from moxi_launcher.presets import Request
 
@@ -49,7 +49,8 @@ def test_muse_is_in_the_three_harness_lists():
     assert cat.links == ("slots", "projects") and cat.passthrough
     assert cat.env_remove == ("META_API_KEY",)
     assert list(cat.modes) == ["interactive", "exec"]
-    assert cat.modes["interactive"].targets == ("terminal",)
+    assert cat.modes["interactive"].targets == ("terminal", "slot")
+    assert dict(cat.modes["interactive"].target_values["slot"]) == {"trust_cwd": True}
     assert [help_.name for help_ in cat.helps] == ["muse", "exec"]
     assert catalog.MODES["muse"] == ("interactive", "exec")
     assert catalog.COMMANDS["muse", "interactive"] == "muse"
@@ -132,16 +133,25 @@ def test_a_posture_row_off_its_default_needs_off_posture(work, target, row, valu
     composed(work, brief="hi", target=target, off_posture=True, **{row: value})
 
 
-def test_a_slot_launch_is_refused_no_mode():
-    with pytest.raises(plain.NoMode) as caught:
-        plain.mode_of("muse", "slot")
-    assert caught.value.code == "no-mode"
-    assert caught.value.hint == "launch with --target headless or --target terminal"
+def test_a_slot_launch_settles_workspace_trust_on_its_argv(work):
+    got = composed(work, brief="hi", target="slot")
+    text = common.first_turn("ann", brief="hi")
+    assert got.mode == "interactive" and got.target == "slot"
+    assert list(got.argv) == ["muse", text, *DEFAULTS, "--trust-workspace"]
+    assert got.values["trust_cwd"] is True
 
 
-def test_a_slot_launch_is_refused_as_it_resolves(work):
-    with pytest.raises(plain.NoMode):
-        composed(work, brief="hi", target="slot")
+def test_a_slot_launch_refuses_an_explicit_no_trust_choice(work):
+    with pytest.raises(plain.FixedTargetValue) as caught:
+        composed(work, brief="hi", target="slot", trust_cwd=False)
+    assert caught.value.code == "not-taken"
+    assert caught.value.row == "trust_cwd"
+    assert caught.value.hint == "leave trust_cwd out, or launch muse in another target"
+
+
+def test_a_muse_slot_launch_has_no_screen_left_to_watch():
+    assert startup.listed("muse", object(), {}) == []
+    assert "muse" not in startup.SCREENS
 
 
 def test_a_headless_launch_takes_muse_cmd(monkeypatch, work):

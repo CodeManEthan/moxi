@@ -11,9 +11,12 @@ where `--resume` resumes it. What the fork copies is each catalog row's `fork` c
 (`catalog.forked`): the rows that shape the request the harness sends are copied as the
 parent ran them, since a fork that sends another prefix misses the parent's prompt cache;
 the rows about who the session is, what its first turn says and how it lives and ends are
-dropped, since a fork is a short, nameless reader; the rows the launcher composes for each
-launch are composed again. So a fork has no comms name, no start posture and no preset;
-a headless fork may carry its own brief. Its row records `fork_of`, the session id it
+dropped, since a fork is a short reader of its own; the rows the launcher composes for
+each launch are composed again. So a fork has no start posture and no preset, and a
+headless fork may carry its own brief. A fork made by hand of a session with a comms name
+takes a name of its own, the session's with `-fork-` and a tag of its request id
+(`api._fork_name`), so the children it keeps start as in any session; a child's fork
+takes none. Its row records `fork_of`, the session id it
 copies, which makes its launch kind `fork`.
 
 **Its model** is the one the session forked runs, so the fork shares its prompt cache: the
@@ -55,14 +58,10 @@ id is minted, and for a Codex fork into a slot once its host is ready.
 **A child session** is a fork a child preset fired (`firing.launch_child`): `start`
 with `child`, an `api.ChildMark`, gives it the child preset's rows, its session name,
 turns' report duty among its stamps, and a brief as its first turn, and its row records
-`child_of`, `child` and `lifetime` (`child_launch`).
-
-**A recall's slot fork** (`recall_fork`) is a launch whose recorded environment carries
-memory's fork stamp (`SUBCONSCIOUS_FORK_ENV`, read from memory's API): memory forked it
-to answer one recall and ends it when the recall ends. Park leaves it running, crash
-discovery settles its slot and restore drops its entry, so its slot is never reserved
-for it and it is never brought back. Where memory can't be loaded, no launch counts as
-one.
+`child_of`, `child` and `lifetime`. A caller's child launched with no parent records
+`child` alone. Either mark makes the row a child launch (`child_launch`): park leaves
+it running, crash discovery settles its slot and restore drops its entry, so its slot is
+never reserved for it and it is never brought back.
 """
 
 from __future__ import annotations
@@ -92,26 +91,11 @@ CODEX_FORK_TURNS = "0.2.6"
 UNSTAMPED = ("launcher", "turns")
 
 
-def recall_fork(row: store.LaunchRow | None) -> bool:
-    """Whether `row` launched a recall's slot fork: its recorded environment carries
-    memory's fork stamp."""
-    if row is None:
-        return False
-    found = moxi_modules.load("memory", interface=1)
-    name = getattr(found.api, "SUBCONSCIOUS_FORK_ENV", None) if found.ok else None
-    if not name:
-        return False
-    try:
-        env = row.env
-    except ValueError:
-        return False
-    return isinstance(env, Mapping) and bool(env.get(name))
-
-
 def child_launch(row: store.LaunchRow | None) -> bool:
-    """Whether `row` launched a child session (`child_of` set), which ends with its parent
-    and is never brought back."""
-    return row is not None and bool(row.child_of)
+    """Whether `row` launched a child session: one of a parent (`child_of` set) or a
+    caller's child with no parent (`child` alone). Either ends on its own or with its
+    parent, and is never brought back."""
+    return row is not None and bool(row.child_of or row.child)
 
 
 def fork(session_id: str, *, target: str = "terminal", slot: int | str | None = None,
@@ -291,4 +275,4 @@ def _learned(result: Any, conn: sqlite3.Connection | None) -> Any:
 
 
 __all__ = ["CODEX_FORK_TURNS", "Refused", "Result", "TARGETS", "UNSTAMPED", "fork",
-           "child_launch", "host_refusal", "recall_fork", "refusal", "stamp_refusal", "start"]
+           "child_launch", "host_refusal", "refusal", "stamp_refusal", "start"]

@@ -193,14 +193,26 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     expect(skills.locator("[data-line=key]")).to_have_text("skills.harnesses")
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
-    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harnesses")
+    expect(more.locator("[data-line=more]")).to_have_text(
+        "8 settings: memory caps, how skills are placed, harnesses")
     expect(_row(view, "skills.form")).to_have_count(0)
+    expect(_row(view, "memory_cap.checks")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
+    expect(pane.locator(".subh")).to_have_text(["Memory caps"])
+    assert _keys(pane.locator(".set[data-key^='memory_cap.']")) == [
+        "memory_cap.checks",
+        "memory_cap.dev_scopes",
+        "memory_cap.required",
+        "memory_cap.static_max_mib",
+        "memory_cap.tests",
+        "memory_cap.tests_max_mib",
+    ]
     expect(_row(view, "skills.form").locator("[data-line=label]")).to_have_text("How skills are placed")
     more.get_by_role("button", name="Hide").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings")
     expect(_row(view, "skills.form")).to_have_count(0)
+    expect(_row(view, "memory_cap.checks")).to_have_count(0)
     expect(pane.locator("[data-part=foot] [data-line=file]")).to_have_text(
         _kept_in("moxi", "config.toml"))
     expect(pane.locator("[data-part=foot] a")).to_have_count(0)
@@ -1256,13 +1268,14 @@ def test_a_control_sits_at_the_right_of_its_label_and_more_keeps_show_on_its_fir
     show = more.get_by_role("button", name="Show")
     assert _same_line(show, more.locator("b"))
     assert _right(show) == pytest.approx(_right(more), abs=1)
-    # Look is its pick and a caret at the row's right, not a boxed list.
+    # Look is its pick at the row's right with its caret inset inside the border.
     view = _settings(page, "settings/ui")
     look = _row(view, "theme.palette")
     pick = look.locator("select[data-control='theme.palette']")
     assert pick.evaluate("el => getComputedStyle(el).appearance") == "none"
+    assert _right(pick) == pytest.approx(_right(look), abs=1)
     expect(look.locator(".caret")).to_have_text("▾")
-    assert _right(look.locator(".caret")) == pytest.approx(_right(look), abs=3)
+    assert _right(look.locator(".caret")) == pytest.approx(_right(pick) - 6, abs=2)
 
 
 def test_the_small_install_lists_the_core_and_ui_and_has_no_phone_group(ui_shells, ui_contexts):

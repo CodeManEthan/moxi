@@ -235,9 +235,9 @@ def test_a_save_refused_by_the_checker_answers_its_problems_word_for_word(monkey
 
 def test_the_presets_read_answers_a_hand_edited_childs_problems_as_the_checker_words_them():
     write('[child.later]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
-          'lifetime = "with-parent"\n')
+          'context = "prompt"\n')
     status, read, _ = get("/api/presets")
     expected = [problem.as_json() for problem in presets.check(
         available=pagehandlers._available())]
     assert status == 200 and read["problems"] == expected
-    assert [(p["code"], p["child"]) for p in expected] == [("not-yet", "later")]
+    assert [(p["code"], p["child"]) for p in expected] == [("child-key", "later")]

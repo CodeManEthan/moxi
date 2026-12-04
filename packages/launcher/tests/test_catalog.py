@@ -39,7 +39,8 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "profile_dir",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
                  "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at",
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
-                 "lead_fleet", "tool_limit", "tool_limit_list"}
+                 "lead_fleet", "tool_limit", "tool_limit_list", "run_limit_s",
+                 "run_limit_calls"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -56,7 +57,7 @@ FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "post
                 "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
                 "headless_exit", "name", "native_name", "remote_control", "notes_dir",
-                "subconscious", "stop_at", "subconscious_route", "lead_fleet"}
+                "subconscious", "stop_at", "subconscious_route", "lead_fleet", "title"}
 FORK_OWN = {("launcher", "target"), ("launcher", "slot"), ("claude", "session_id"),
             ("claude", "resume"), ("claude", "plugin_dir"),
             ("claude", "append_system_prompt_file")}
@@ -72,8 +73,8 @@ def test_every_shipped_row_has_its_fork_class(harness):
 
 
 def test_an_unknown_harness_has_no_catalog():
-    with pytest.raises(ValueError, match="opencode"):
-        catalog.load("opencode")
+    with pytest.raises(ValueError, match="kilo"):
+        catalog.load("kilo")
 
 
 def test_every_harness_row_composes_only_in_its_harness_modes():
@@ -104,6 +105,7 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("antigravity", "mode", ""),
     ("antigravity", "terminal_sandbox", False),
     ("antigravity", "skip_permissions", False),
+    ("opencode", "auto_approve", False),
 ])
 def test_the_posture_rows_and_their_shipped_defaults(harness, name, default):
     row = catalog.load(harness)[name]
@@ -120,7 +122,8 @@ def test_only_the_posture_rows_are_posture():
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
                        ("antigravity", "mode"), ("antigravity", "terminal_sandbox"),
-                       ("antigravity", "skip_permissions")}
+                       ("antigravity", "skip_permissions"),
+                       ("opencode", "auto_approve")}
 
 
 def test_the_owned_rows():

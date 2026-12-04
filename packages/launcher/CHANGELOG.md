@@ -12,6 +12,89 @@
   one. A key an earlier install wrote into the config file counts as answered and is not
   asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
   setting needs an absent module alone.
+- The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
+  TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
+  headless, with the first turn as its message. Its rows are `model`, `agent`,
+  `auto_approve` (`--auto`, the permission posture) and, headless only, `variant`,
+  `title` and `output_format`. A launch refuses `--pure`, the server's flags,
+  `--dir` (it runs in the launch's folder) and OpenCode's own resume and fork flags
+  (`--continue`, `--session`, `--fork`), and refuses OpenCode's hidden `--yolo` and
+  `--dangerously-skip-permissions` like `auto_approve`. The same refusal applies to every
+  key yargs derives from another spelling, including `--dangerouslySkipPermissions`,
+  `--mdnsDomain`, `--yolo.x`, `--continue.x`, negated flags, aliases and short groups. A
+  TUI launch also refuses a word passed on that OpenCode would read as its project folder,
+  or as its `serve`, `web` or `attach` command; a word after a `--` it reads as neither,
+  and passes on. A caller's
+  `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`,
+  `OPENCODE_PERMISSION` and `OPENCODE_PURE` never reach the child.
+- The launch defaults' lines and the check's warnings name each harness as its
+  harness-table row does ("Claude Code", "OpenCode"), not by its name capitalized.
+- A session can be launched on another machine of machines' record: `moxi launcher run
+  --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
+  launcher serve`), which launches it as one typed there, headless or in a slot, and
+  `--request-id ID` asks again without starting it twice. Its `--declaration ID` is
+  checked on this machine and not sent. `show` (with a launch's id), `log` and `signins`
+  take `--machine NAME`, and `log --all-machines` lists every machine's launches together,
+  each run read on the machine it runs on as the run queue reads it. machines is the new
+  `machines` extra.
+- `moxi launcher signins` reads whether each harness is installed and signed in with its
+  own status command (`[catalog.signin]`); a launch from another machine reads it before
+  writing anything, refuses a harness that is missing or signed out there, and on macOS
+  starts a harness whose sign-in sits in the login keychain in the desktop session.
+- A launch or sign-in read asked from another machine also looks for the harness in the
+  folders its installers use (`[catalog.search]`), after `PATH`.
+
+- The `__all__` of `api`, `cli`, `children`, `presets` and `selfrecycle`, the own-package
+  imports of `children` and `presets`, and the keyword-only parameters of
+  `selfrecycle.missing` and `_cannot` with the arguments of the two `_cannot` calls are
+  kept one per line in sorted order,
+  between `keep-sorted` marks; `tests/test_keep_sorted.py` checks them. Nothing they do
+  changes.
+- A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
+  refused `not-yet`: a later firing hands the running child its brief through turns as
+  its next turn, carrying the firing's invocation when the child reports to its parent,
+  and the child's report duty moves to it when that turn starts; a child that reports to
+  no one takes the brief as a plain turn. A child whose endpoint can't be reached is ended and launched
+  anew. `launch_child` refuses one with no parent (`child-no-parent`). A subagent child
+  ends with its round, so one left at `with-parent` is refused `not-yet`: it sets
+  `lifetime = "until-report"`.
+- A session's start context names each child on for its launch with `trigger = "none"`,
+  a line apiece, with `moxi launcher child NAME "<text>"`, the command that starts it.
+- `fork.recall_fork` is removed: a launch that carries memory's old recall fork stamp is
+  an ordinary launch to park, restore, crash discovery and exit. A caller's child
+  launched with no parent counts as a child session there (`fork.child_launch` reads its
+  `child` mark as well as `child_of`): park leaves it alone, restore drops its entry and
+  crash discovery settles its slot. Park's line for a child reads `a child session, which
+  the launcher ends; left alone`.
+
+- Muse can launch in a slot. A slot launch passes Muse's per-run workspace-trust flag,
+  so its trust screen does not hold the session or write a saved trust choice; an
+  explicit no-trust choice is refused for that target. Grok's startup probe found only
+  its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
+  session of its own launches a child preset, its invocation minted and turns' report
+  duty stamped with the target `caller`, and reads its checked report with
+  `wait_report(request_id, timeout_s=...)` (`passed`, `nothing-found`, `failed`,
+  `child-gone` or `pending`) through turns' kept end. A child that reports to its caller
+  runs only this way; a fork, or a child that reports to a parent, is refused with no
+  parent. Its `[defaults.child.NAME]` turns it on for no launch and changes only the
+  keys `launch_child` launches it with.
+- Interface 5 adds `alive(session_id)`: whether a session still runs, True or False for
+  the launch that holds the id (the newest that resumed it), read from the launch log and
+  the process table, and None when no launch holds it.
+- A child preset's `headless` target is built: a session child runs in the first place
+  of its `target` list that can run here, so `["slot", "headless"]` is a slot where slots
+  run and headless elsewhere. A headless child that claimed its turns endpoint gets
+  `child.end_grace_s` to end on its own before its process tree is ended; one that never
+  claimed it is ended through its process tree at once.
+- The launcher ends a process tree with the core's `moxi.proc.end_tree`; its own copy is
+  gone.
+- Interface 4's headless resume and end are removed: `continue_headless`, `run_log`,
+  `end_headless`, `Ended` and `NotHeadless`, and the `headless` module. A caller reads a
+  headless child's answer through `launch_child` and `wait_report` instead. Interface 4
+  keeps a request's `stamps` (still kept in the launch's values), `turn_result_path`,
+  `child_env` and `settable_rows`. `moxi launcher queue remove --end` ends a headless
+  run's tree with `queue.end_tree`.
 - `GET /api/sessions` accepts `request` alone to return one launch's past-session entry,
   and an opened ended resumable row of Home's Launches list offers `Resume`, opening Home's
   box on that session without launching anything itself.
@@ -24,6 +107,11 @@
   not expand the tilde.
 - The doctor warns when a launcher catalog has no harness-table row with a program or
   tool mark, and the shipped catalogs are checked against the core's built-in rows.
+- The `subconscious` and `subconscious_route` rows are retired: memory's subconscious is
+  its child preset (`--child subconscious`). Setting either row is refused with that
+  hint, and a stored launch with one replays without it. A launch no longer stamps
+  `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
+  is gone, since nothing of the launcher needs memory now.
 
 ## 0.1.4 (unreleased)
 
@@ -97,6 +185,12 @@
   (`tool-list-unmapped`) is refused at check, as is a limit typed beside the rows it
   composes; both forms on Codex are refused `not-yet`. A child that owes a report always
   has `command:moxi turns report` in its list. Library: `moxi_launcher.tool_limit`.
+- Run limits: a child preset's `run_limit_s` and `run_limit_calls` rows bound each turn's
+  elapsed seconds and admitted tool calls. Zero means no limit of that kind. A Claude
+  Code launch stamps either nonzero limit for turns' run-limit guard; a reporting child
+  can still run its listed report command after the bound. The rows need turns, and a
+  nonzero value on another harness is refused `not-yet`. Library:
+  `moxi_launcher.run_limit`.
 - Child presets: a `[child.NAME]` table in `presets.toml` saves a session another
   session launches, and a module can ship them in the `moxi.launcher.presets` entry point
   group. A seat, project or `[defaults]` turns one on with a nested
@@ -108,9 +202,9 @@
   `presets` lists them with where each came from, `presets show child.NAME` shows one
   resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
 - Every queue job end, including removal, is now told once to that job's notify name,
-  independently of the other jobs in its chain. The chain waits for every member,
-  including an older running job when an id is reused, then announces once with every
-  member's result.
+  independently of the other jobs in its chain. That notice is the job's only end
+  notice: a chain sends no summary of its members' results, and
+  `queue_store.last_chain_done` is removed.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`

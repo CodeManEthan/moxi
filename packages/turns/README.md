@@ -50,7 +50,14 @@ launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
 of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet.
+experimental: no real run has confirmed it yet. It too runs in its caller or as a process
+of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
+one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
+`opencode attach` in its terminal unless it runs with `--no-window`. With no window it
+answers every permission ask of its session and its subagents' at once, `reject`
+(`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
+waits on one; with a window the person answers them. It needs Unix sockets, which some
+Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
@@ -90,11 +97,12 @@ install with no setup run, and many can start at once.
 ## The guards
 
 A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-three, each off until you turn it on. `moxi install turns` asks about each at a terminal,
-suggesting the removal guard on (`[Y/n]`, so pressing Enter turns it on) and the
-no-nested-agents guard and question mode off (`[y/N]`); with no one at the keyboard it
-asks nothing and each stays off. Afterwards set its switch, for example `moxi config set turns guards.removal
-true`:
+five. Three have switches and are off until you turn one on; the other two run only in a
+session whose launch stamps their limit. `moxi install turns` asks about the three with
+switches at a terminal, suggesting the removal guard on (`[Y/n]`, so pressing Enter
+turns it on) and the no-nested-agents guard and question mode off (`[y/N]`); with no one
+at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
+example `moxi config set turns guards.removal true`:
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
   shell command that Claude Code's own dangerous-removal check would stop for your
@@ -131,10 +139,23 @@ true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A refused shell call also names the plain-pipeline rule and every admitted
-  shell form, or says that there are none. It fails closed: a broken judge refuses, and
-  a stamped session whose guard table lacks it refuses every call. Codex's column is
-  written but not yet live, so a tool list on Codex is refused at launch.
+  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
+  or one double-quoted argument with its shell-active characters backslash-escaped; the
+  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
+  command entries at launch. A refused shell call also names the plain-pipeline rule and
+  every admitted shell form, or says that there are none. It fails closed: a broken
+  judge refuses, and a stamped session whose guard table lacks it refuses every call.
+  Codex's column is written but not yet live, so a tool list on Codex is refused at
+  launch.
+
+- **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code
+  session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
+  `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts
+  only after every guard admits it. At either bound every later call is refused with
+  `run limit reached (<calls> calls, <seconds> s): finish now`. A new turn starts both
+  again. A reporting child's listed `moxi turns report` shell command remains available
+  after the bound. The guard fails closed when its stamp or turn start cannot be read.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -218,12 +239,12 @@ the table decides, except where a guard that is on didn't load: the runner then 
 what that guard covers by the same rules and reasons.
 
 A Claude Code run nobody attends (`claude -p`, a scheduled job, an Agent SDK run: Claude
-Code says the session isn't interactive) is guarded too. The runner starts the endpoint
-with `--guards-only`, which loads the guards that are on, sends the table and answers the
-runner's guard questions, and does nothing else: no other module hears of the session, it
-gets no start context, and no caller can find it. With nobody watching, question mode is
-left out, and the removal, no-nested-agents and ask-step guards refuse a call when they
-can't check it in time. Such a run's first call often comes at once, so a call the rules
+Code says the session isn't interactive) runs the full endpoint too, started with
+`--headless`: its listeners hear the session, a caller finds it as any other, its Stop is
+asked, and a reporting child's check runs there. In a `claude -p` run the start context
+comes too late to reach the agent, so a reporting child's duty line goes with its first
+prompt. With nobody watching, question mode is left out, and the removal,
+no-nested-agents and ask-step guards refuse a call when they can't check it in time. Such a run's first call often comes at once, so a call the rules
 above would refuse waits up to 2 s for the endpoint's table before it is refused. A guard
 turned on during the run reaches the next run. An Agent SDK run is guarded only where its
 Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
@@ -341,20 +362,36 @@ and sends the report itself:
     moxi turns report --file report.md
 
 The command hands the text to the session's own endpoint, which holds it for the check
-(`held for check`); nothing is sent yet. At each Stop the endpoint checks it: the fields
-it must hold (lines starting `<field>:`) and the references that must point to something
-real (`path`: a backticked path, relative to the child's folder; a module can register
-more kinds in `moxi.turns.reference_kinds`). A failing report refuses the stop with the
-reason, up to `tries` times; after that the stop goes through and the report fails,
-loudly. A passing one is announced to the parent's endpoint and, once it answers, posted
-through the report route a module registers in `moxi.turns.report_routes` (comms, for a
-session child), all before the stop goes through. A report that is exactly the
-nothing-found text is accepted and only logged.
+and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
+and the references that must point to something real (`path`: a backticked path, relative
+to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
+A failing report refuses the stop with the reason, up to `tries` times; after that the
+stop goes through and the report fails, loudly. A passing one is announced to the
+parent's endpoint and, once it answers, posted through the report route a module
+registers in `moxi.turns.report_routes` (comms, for a session child), all before the stop
+goes through. A report that is exactly the nothing-found text is accepted and only
+logged.
+
+A child that lives with its parent owes one report per firing. A later firing is handed
+in as a turn of its own carrying its invocation id (`Session.deliver(text,
+invocation=...)`): the endpoint puts the duty line ahead of the brief, and when that turn
+starts the duty moves to the new invocation, with a fresh check and tries. The grant is
+the launch's, so the same sending name posts each report.
+
+A child may report to its caller instead (the stamp's target `caller`, with no parent
+needed): a module that launched it with no session of its own. Then nothing travels: the
+child's endpoint keeps the invocation itself and, before the stop goes through, writes its
+end to turns' state folder under the invocation's id: `passed` with the report's text,
+`nothing-found` or `failed` with none, and `child-gone` when the endpoint ends owing it.
+The caller reads it with `turns.kept_report(invocation, session_id=...)`, after the
+session has ended too, and removes it with `turns.ack(invocation, session_id=...)`.
 
     moxi turns reports [SESSION] [--json]
 
 lists the outcomes of a session's children (`passed`, `nothing-found`, `failed`,
-`undeliverable`, `late`, `parent-gone`), with the stops each took.
+`undeliverable`, `late`, `parent-gone`, and `child-gone` for a caller's), with the stops
+each took.
 
 A prompt may hold for a child it fired in three ways (`Fired`'s `hold`): `none`, the
 prompt goes on at once; `timed`, it waits up to its seconds and a later report is
@@ -522,7 +559,7 @@ the panel.
   the page server reads every session again within 30 s.
 - **Reading.** The list follows the shell's push channel as sessions start, turn and end,
   is read again when the tab is shown, and is redrawn once a minute for its day words.
-  A Claude Code run with no window (headless) has no caller socket and is not listed.
+  A Claude Code run with no window (headless) has a caller socket too and is listed.
 
 ### The sessions route
 

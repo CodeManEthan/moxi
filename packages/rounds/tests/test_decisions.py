@@ -10,7 +10,7 @@ import json
 import pytest
 
 from moxi_rounds import (api, closing, decisions, export, log, opening, rendering,
-                         ruling, showing, state, verdicts, waits)
+                         ruling, showing, state, step_workers, verdicts, waits)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
 
@@ -343,6 +343,20 @@ def test_a_majors_report_by_a_builder_or_of_a_stage_never_built_is_refused(built
     assert "have a checker who built none of B1 write it" in by_builder
     assert "B2 of proj-a/a-round was never commissioned" in never
     assert raw(round_dir) == before
+
+
+def test_a_later_build_worker_mark_controls_who_may_write_a_majors_report(built):
+    round_dir, _tree = built
+    step_workers.mark(ROUND, "build", stage="B1", worker="next-builder", by="planner")
+
+    by_builder = refused(verdicts.record, ROUND,
+                         majors(round_dir, by="next-builder"), by="next-builder")
+    recorded = verdicts.record(
+        ROUND, majors(round_dir, by="coder", name="former-builder-majors.md"),
+        by="coder")
+
+    assert "the report is by next-builder, who built B1" in by_builder
+    assert recorded.event["by"] == "coder"
 
 
 def test_a_new_decision_takes_an_id_no_earlier_report_of_its_stage_used(built):
