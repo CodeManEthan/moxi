@@ -49,6 +49,8 @@ from . import flows, paths
 from .paths import MODULE
 
 SCHEMA_RESOURCE = "settings.toml"
+#: The public key of a pick's relative package path template.
+PICK_DIR_KEY = "folder"
 
 _schema: Schema | None = None
 
@@ -766,7 +768,18 @@ def _check_check(file, where, value, *,
 
 
 def _check_project_check(file, where, value) -> None:
-    _check_check(file, where, value, keys=("command", "scoped", "timeout_s", "memory_mib"))
+    _check_check(file, where, value, keys=(
+        "command",
+        "memory_mib",
+        "pick",
+        "scoped",
+        "timeout_s",
+    ))
+    if isinstance(value, dict) and "pick" in value:
+        _check_reach(file, f"{where}.pick", value["pick"], extra=(PICK_DIR_KEY,))
+        pick = value["pick"]
+        if isinstance(pick, dict) and PICK_DIR_KEY in pick:
+            _check_pick_dir(file, f"{where}.pick.{PICK_DIR_KEY}", pick[PICK_DIR_KEY])
 
 
 def _check_command_line(file, where, command) -> None:
@@ -998,19 +1011,39 @@ def _check_ci(file, where, value) -> None:
         _check_reach(file, f"{where}.reach", value["reach"])
 
 
-def _check_reach(file, where, value) -> None:
-    """`ci.reach`: the command that names the packages a change reaches, and how long it
-    may run. Absent, a moved target ends a batch as before."""
+def _check_reach(file, where, value, *, extra=()) -> None:
+    """A package-list command: the command that names packages, how long it may run,
+    and the keys its caller adds."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           'write it as { command = "tool {base}", timeout_s = 300 }')
+    keys = tuple(sorted((*_REACH_KEYS, *extra)))
     for other in value:
-        if other not in _REACH_KEYS:
+        if other not in keys:
             raise ConfigError(file, f"{where}.{other}", "is not a key of reach",
-                              "remove it; reach takes `command` and `timeout_s`")
+                              "remove it; this command takes "
+                              + ", ".join(f"`{key}`" for key in keys))
     _check_reach_command(file, f"{where}.command", value.get("command"))
     if "timeout_s" in value:
         _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])
+
+
+def _check_pick_dir(file, where, pick_dir) -> None:
+    """A folder template for one picked package, relative to the run's root, with
+    `{name}` standing for the package name."""
+    if not isinstance(pick_dir, str):
+        raise ConfigError(file, where, "is not a string",
+                          'give a relative folder with `{name}`, as "packages/{name}"')
+    if "{name}" not in pick_dir:
+        raise ConfigError(file, where, "does not hold `{name}`",
+                          'give a relative folder with `{name}`, as "packages/{name}"')
+    example = pick_dir.replace("{name}", "package")
+    parts = example.split("/")
+    if (pick_dir.startswith(("/", "~")) or "\\" in pick_dir
+            or (len(pick_dir) > 1 and pick_dir[1] == ":")
+            or any(part in ("", ".", "..") for part in parts)):
+        raise ConfigError(file, where, "is not a relative folder",
+                          'give a folder relative to the run\'s root, as "packages/{name}"')
 
 
 def _check_reach_command(file, where, command) -> None:

@@ -38,6 +38,20 @@ print((here / f"{kind}.json").read_text())
 """
 
 
+def test_run_packages_generalises_reach_without_changing_its_result(tmp_path):
+    command = shlex.join([PY, "-c", 'import json; print(json.dumps({"packages": '
+                            '["a", "b"]}))', "{base}"])
+    words, timeout_s = ci.packages_command({"command": command})
+    assert timeout_s == 300
+    assert ci.run_packages(words, timeout_s, cwd=tmp_path, base="base-sha") == (
+        ["a", "b"], None)
+
+    declared = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
+                           status=(), ids=(), status_timeout_s=1, reach=words,
+                           reach_timeout_s=timeout_s)
+    assert ci.run_reach(declared, cwd=tmp_path, base="base-sha") == (["a", "b"], None)
+
+
 def run(**fields) -> dict:
     found = {"databaseId": 1, "workflowDatabaseId": 11, "headSha": "a" * 40,
              "status": "completed", "conclusion": "success",
@@ -666,7 +680,8 @@ def setup(repo, stub, write_config, tmp_path, capsys):
 
     def configure(local: str = "print('local ran')", *, remote: str | None = None,
                   workflows=(FLOW,), status=None, ref: str | None = None,
-                  full_ref: str | None = None, extra: str = ""):
+                  full_ref: str | None = None, extra: str = "",
+                  pick: str | None = None):
         full = shlex.join([PY, "-c", "print('full ran')"])
         if local == ci.NONE:
             local_toml = '"none"'
@@ -686,7 +701,9 @@ def setup(repo, stub, write_config, tmp_path, capsys):
             table += f", ref = {json.dumps(ref)}"
         if full_ref is not None:
             table += f", full_ref = {json.dumps(full_ref)}"
-        write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)} }}\n"
+        pick_text = "" if pick is None else f", pick = {pick}"
+        write_config(f"[projects.proj-a]\ncheck = {{ command = {json.dumps(full)}"
+                     f"{pick_text} }}\n"
                      f"{extra}ci = {{ {table} }}\n")
         if done:
             return done[0]
@@ -740,6 +757,20 @@ def test_a_check_by_ci_runs_the_local_part_and_records_the_read(setup, stub, rep
                                   "url": "https://example.test/run/1"}]
     assert done.passed
     assert check_step(path).state == steps.DONE
+
+
+def test_ci_local_does_not_run_a_configured_check_pick(setup, stub, tmp_path):
+    marker = tmp_path / "picked"
+    command = shlex.join([PY, "-c", f"from pathlib import Path; "
+                            f"Path({str(marker)!r}).write_text('ran')"])
+    path, tree, _made = setup(pick=f"{{ command = {json.dumps(command)} }}")
+    green_at(stub, tree.rev())
+
+    checking.check(ROUND, "B1", by="coder")
+
+    assert not marker.exists()
+    [event] = events(path, "check.ran")
+    assert event["step"] == ci.LOCAL and "pick" not in event
 
 
 def test_a_rerun_after_pending_reads_again_and_does_not_run_the_local_part_again(

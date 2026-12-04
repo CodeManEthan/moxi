@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- A queue project's scoped check can declare `check.pick`, a short package-list
+  command run in the worktree before the check takes a ticket. It reuses `ci.reach`'s
+  runner and failure words, records a successful pick in the ticket, holder and
+  `check.ran`, and never fails the check when the pick cannot be read. Full checks,
+  command steps and `ci.local` runs do not run it; no project declares one by default.
 - A question can carry references: `moxi rounds ask ... --see PTR`, repeatable, up to 8
   pointers of the shapes `--from` takes, each place once. `ask ROUND|PROJECT Q<n>|P<n>
   --see PTR` adds more to an open or parked question, alone or with `--option` and

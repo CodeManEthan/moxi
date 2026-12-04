@@ -4374,6 +4374,7 @@ rounds	packages/rounds/src/moxi_rounds/ruling.py	return f"Answered by {ref.strip
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	_check_folders_apart	_check_rounds_dirs_apart
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	has_notes_folder	has_notes_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	_check_folders_apart(settings)	use	_check_folders_apart	_check_rounds_dirs_apart
+rounds	packages/rounds/src/moxi_rounds/settings.py	PICK_DIR_KEY = "folder"	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/settings.py	except NoFolder as none:	use	none	exc
 rounds	packages/rounds/src/moxi_rounds/settings.py	folder = os.path.expanduser(table["dir"])	use	folder	rounds_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	folder = os.path.join(folders.notes_dir(name), folder)	use	folder	rounds_dir

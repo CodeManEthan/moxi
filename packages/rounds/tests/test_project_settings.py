@@ -353,6 +353,24 @@ def test_a_malformed_check_is_refused(value, key, words):
     assert error.key == f"projects.proj-a.{key}" and words in error.problem
 
 
+@pytest.mark.parametrize("pick, key, words", [
+    ('{ timeout_s = 30 }', "pick.command", "is missing"),
+    ('{ command = "pick", timeout_s = 0 }', "pick.timeout_s", "above 0"),
+    ('{ command = "pick", extra = 1 }', "pick.extra", "is not a key of reach"),
+    ('{ command = "pick", folder = "packages" }', "pick.folder", "does not hold"),
+])
+def test_a_malformed_check_pick_is_refused(pick, key, words):
+    error = refusal(project(f'check = {{ command = "make", pick = {pick} }}'))
+    assert error.key == f"projects.proj-a.check.{key}" and words in error.problem
+
+
+def test_a_check_pick_may_leave_its_optional_keys_out(write_config):
+    write_config(project('check = { command = "make", '
+                         'pick = { command = "pick {base}" } }'))
+    table = settings.build_setting(settings.load(), "proj-a", "check")["pick"]
+    assert table == {"command": "pick {base}"}
+
+
 def test_a_sitting_count_below_zero_is_refused_in_the_defaults():
     error = refusal("[defaults]\nsitting_at = -1\n")
     assert error.key == "defaults.sitting_at"
