@@ -9,6 +9,10 @@
   the existing full-run path. Excused fail-once tests are recorded as flaky at main,
   listed after two excuses in seven days, printed by `moxi rounds queue`, and removed
   after seven quiet days. Projects without the table are unchanged.
+- A `ci.workflows` entry's `stands_for` key may be a matrix pattern
+  (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
+  to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of
+  per-package jobs then compares its whole-job failures with the target's full job.
 - The lander halves a red batch it can't pin on one build instead of testing each
   member alone: two `half` groups, the implicated members dealt across them, each an
   ordinary candidate that lands when green and is ranked and halved again when red, down
