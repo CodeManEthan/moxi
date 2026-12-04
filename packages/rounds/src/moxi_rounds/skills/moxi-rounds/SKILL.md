@@ -17,9 +17,8 @@ and the project's lines for verifiers. Mark what a design touches in its block's
 watched-paths guard, off until its switch is on, adds a line after a watched write and
 never refuses.
 
-A design that changes how builds land names the figure it expects to move in its block's
-`[[expect]]` rows (`metric` and `way`); `moxi rounds throughput` says, seven days
-after the round lands, whether it moved.
+`[[expect]]` names a landing-change `metric` and `way`; `moxi rounds throughput` checks
+it after seven days.
 
 ## The brake on design passes
 
