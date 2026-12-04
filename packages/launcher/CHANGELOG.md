@@ -2,6 +2,20 @@
 
 ## 0.1.5 (unreleased)
 
+- The watch: a second timer, `watch` (`moxi-launcher-watch`, every 5 minutes), declared
+  at run time with no switch so a launcher config the gate can't read doesn't stop it.
+  With `watch.enabled` on it tells the queue owner and each name in
+  `watch.queue_stop_to` once when the queue stops (no tick finished for
+  `watch.queue_stop_minutes`, the last `watch.queue_failed_runs` ticks failed or
+  couldn't read the config, ticks run while the config holds a value of the wrong type,
+  ticks never take the lock, or the queue was switched off after running) and once more when it runs again; and, with rounds installed (the new
+  `rounds` extra), tells a round's lead once per cold spell when its launched session
+  has been cold for `watch.cold_notice_minutes` with work out; a pass whose cold-lead
+  half fails still tells the queue's stop, then exits 1. `moxi launcher watch
+  [--dry-run] [--json]` runs one pass; under `--json` its said lines go to stderr, and
+  the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
+  `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
+  `watch.enabled`.
 - The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
   TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
   headless, with the first turn as its message. Its rows are `model`, `agent`,
