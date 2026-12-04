@@ -115,6 +115,8 @@ export interface Entry {
   replied?: Mark | null;
   /** The operator's answer to it, for an agent to word. */
   answered?: Mark | null;
+  /** A question's references: pointers to what bears on it, in the order given. */
+  see?: string[];
 }
 
 /** The rulings made since a question was asked that might answer it: how many, and the

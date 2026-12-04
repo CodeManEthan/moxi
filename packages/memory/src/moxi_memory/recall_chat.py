@@ -11,10 +11,10 @@ when both make up the same label.
 
 **The conversation's state file** (`subconscious/chat/<conversation>.json`, written under
 the key's lock): each launch still running, with its call's number, the words it recalls
-for and when it started (`launches`); each report read back and not yet handed
-(`reports`); when each launch started (`started`); each piece handed, with when; each
-piece dropped, with when; each line handed, with when; the number of the last call that
-carried words (`last_call`), and each such call's number and when. Entries older than
+for, when it started and its child's session id (`launches`); each report read back and
+not yet handed (`reports`); when each launch started (`started`); each piece handed, with
+when; each piece dropped, with when; each line handed, with when; the number of the last
+call that carried words (`last_call`), and each such call's number and when. Entries older than
 `STATE_KEEP_S` are dropped when it is written, never the last call's number. Pieces being
 handed by an open call are held in this process's memory only (`_held`), so a connector
 restart frees them.
@@ -24,7 +24,7 @@ instant: each running launch's report is read with no wait (`wait_report`, timeo
 passed one is kept in `reports`, a launch that answered nothing found, failed or is gone
 is forgotten, and one still pending stays. Then every report that is not `NOTHING`, not
 handed, not held by another open call, and back less than
-`subconscious.chat.drop_after_s` ago (an older one is recorded dropped and never handed),
+`recall.chat.drop_after_s` ago (an older one is recorded dropped and never handed),
 oldest first, at most `PIECES_MAX` of them (the rest wait). Each piece's lines that equal
 a line handed in the conversation within `HANDED_LINES_S` are cut
 (`recall_brief.split_recalled`'s exact-line rule); a piece left empty is recorded handed
@@ -37,15 +37,20 @@ answer not written frees them for the next call. With no launcher, running launc
 as they are.
 
 **Whether a chat recall can start (`why_not`).** The checks of `START_CHECKS`, in order,
-the first that fails giving the reason: `subconscious.chat.enabled` is on (`off`), and
+the first that fails giving the reason: `recall.chat.enabled` is on (`off`), and
 the launcher offers interface 5 (`no-launcher`). A new check joins the list as one entry.
 What the launcher refuses at the launch itself (the preset, its harness, its places) is
 the start's `refused`.
 
 **Its start (`start`).** Under the start lock (`subconscious/chat/start.lock`, the core's
 lock helper), the launches running over every conversation are counted, and the
-conversation's own; at `CHATS_RUNNING_MAX`, or at `subconscious.chat.running_max` for the
-conversation, it is `busy`. Otherwise the `chat-recall` child is launched in the chat
+conversation's own; at `CHATS_RUNNING_MAX`, or at `recall.chat.running_max` for the
+conversation, it is `busy`. A launch counts while its state file holds it, unless the
+launcher answers that its child's session no longer runs (`alive`, False): a
+conversation no call collects again keeps its launches on its state file, and those
+whose children ended stop counting. A launch with no session id, an answer of None (no
+launch holds the id), a launcher without `alive` and an ask that fails (the launcher's
+`Busy` among them) each count the launch. Otherwise the `chat-recall` child is launched in the chat
 recall's folder with `chat_text` (the words, then the context the chat passed) as its
 context, and the launch is written on the state file before the start lock is let go. A
 launch the launcher refuses, or ends at once, is `refused` with the launcher's reason.
@@ -86,12 +91,14 @@ PIECES_MAX = 20
 HANDED_LINES_S = 6 * 3600
 #: How long the state file keeps an entry, in seconds.
 STATE_KEEP_S = 86400
-#: The chat recall's folder, in the subconscious's state folder.
+#: The chat recall's folder, in the recall folder (`moxi_memory.recalls`).
 CHAT_DIR = "chat"
 #: The start lock's file name, in the chat recall's folder.
 START_LOCK = "start.lock"
 #: How a piece names the words it answers, in characters.
-FOR_WORDS_CHARS = recalls.HEAD_CHARS
+FOR_WORDS_CHARS = 80
+#: The report that found nothing, which no piece hands over.
+NOTHING = "NOTHING"
 
 #: Why no chat recall started (`skipped`), beside the checks' own.
 NO_WORDS = "no-words"
@@ -128,7 +135,7 @@ def conversation_of(session_key: str) -> str | None:
 def chat_dir(env: Mapping[str, str] | None = None):
     """The chat recall's folder: the children's working folder, the state files and the
     start lock."""
-    return recalls.subconscious_dir(env) / CHAT_DIR
+    return recalls.recall_dir(env) / CHAT_DIR
 
 
 def _left(deadline: float | None) -> float | None:
@@ -161,8 +168,9 @@ def _launch_entry(value: object) -> dict | None:
     call = value.get("call")
     entry = {"at": float(value["at"]), "call": call if isinstance(call, int) else None,
              "head": str(value.get("head") or "")}
-    if isinstance(value.get("text"), str):
-        entry["text"] = value["text"]
+    for name in ("text", "session"):
+        if isinstance(value.get(name), str):
+            entry[name] = value[name]
     return entry
 
 
@@ -308,7 +316,6 @@ def collect(conversation: str, *, has_words: bool, drop_after_s: float,
     from moxi import files
 
     from .recall_brief import split_recalled
-    from .recall_stream import NOTHING
 
     now = time.time() if now is None else now
     try:
@@ -324,7 +331,7 @@ def collect(conversation: str, *, has_words: bool, drop_after_s: float,
                 if piece_id in held:
                     continue
                 at = float(entry["at"])
-                body = _strip_end(str(entry.get("text") or ""))
+                body = str(entry.get("text") or "").strip()
                 kept, _cut = split_recalled(body, handed) if body != NOTHING else ("", [])
                 kept = kept.strip()
                 if not kept:
@@ -355,15 +362,6 @@ def collect(conversation: str, *, has_words: bool, drop_after_s: float,
     waiting = len(found) - len(pieces)
     notes = [f"{waiting} more pieces wait for the next call"] if waiting else []
     return Collected(pieces, number, waiting, notes)
-
-
-def _strip_end(text: str) -> str:
-    from .recall_stream import END_LINE
-
-    lines = text.rstrip().splitlines()
-    if lines and lines[-1].strip() == END_LINE:
-        lines = lines[:-1]
-    return "\n".join(lines).strip()
 
 
 def settle(conversation: str, pieces, *, written: bool, now: float | None = None,
@@ -408,9 +406,9 @@ class Context:
 
 
 def check_enabled(ctx: Context) -> Skip | None:
-    if not ctx.settings["subconscious.chat.enabled"]:
+    if not ctx.settings["recall.chat.enabled"]:
         return Skip(OFF, "the chat recall is off: moxi config set memory "
-                         "subconscious.chat.enabled true turns it on")
+                         "recall.chat.enabled true turns it on")
     return None
 
 
@@ -448,16 +446,40 @@ def why_not(settings: Mapping[str, object], *, env: Mapping[str, str] | None = N
 
 # -- the start ----------------------------------------------------------------------------
 
-def running(session_key: str) -> int:
-    """How many chat recalls of the conversation `session_key` names run now, as its
-    state file last read them."""
+def _runs(entry: Mapping[str, object], alive: Callable[[str], bool | None] | None) -> bool:
+    """Whether a launch on a state file counts as running: unless `alive`, the
+    launcher's answer for its child's session id, is False. See the module's
+    docstring."""
+    session_id = entry.get("session")
+    if alive is None or not isinstance(session_id, str) or not session_id:
+        return True
+    try:
+        return alive(session_id) is not False
+    except Exception:  # noqa: BLE001 -- an ask that fails leaves the launch counted
+        log.warning("chat.alive-unreadable session=%s", session_id, exc_info=True)
+        return True
+
+
+def alive_of(launcher: Any) -> Callable[[str], bool | None] | None:
+    """The launcher's `alive(session_id)`, or None for no launcher or one without it."""
+    found = getattr(launcher, "alive", None) if launcher is not None else None
+    return found if callable(found) else None
+
+
+def running(session_key: str, *, alive: Callable[[str], bool | None] | None = None) -> int:
+    """How many chat recalls of the conversation `session_key` names run now: those its
+    state file holds, less those `alive` (the launcher's) says ended."""
     conversation = conversation_of(session_key)
-    return len(read_state(conversation)["launches"]) if conversation else 0
+    if not conversation:
+        return 0
+    return sum(1 for entry in read_state(conversation)["launches"].values()
+               if _runs(entry, alive))
 
 
-def running_chats() -> int:
-    """How many chat recalls run now over every conversation."""
-    return sum(len(read_state(c)["launches"]) for c in _conversations())
+def running_chats(*, alive: Callable[[str], bool | None] | None = None) -> int:
+    """How many chat recalls run now over every conversation, counted as `running`
+    counts them."""
+    return sum(running(KEY_PREFIX + c, alive=alive) for c in _conversations())
 
 
 def started_since(at: float) -> int:
@@ -513,12 +535,13 @@ def start(conversation: str, words: str, context: str, *, call: int,
     from moxi import files
 
     session_key = key(conversation)
-    most = int(settings["subconscious.chat.running_max"])
+    most = int(settings["recall.chat.running_max"])
+    alive = alive_of(launcher)
     try:
         with start_lock(deadline):
-            if running_chats() >= CHATS_RUNNING_MAX:
+            if running_chats(alive=alive) >= CHATS_RUNNING_MAX:
                 return None, Skip(BUSY, f"{CHATS_RUNNING_MAX} chat recalls already run")
-            if running(session_key) >= most:
+            if running(session_key, alive=alive) >= most:
                 return None, Skip(BUSY, f"{most} recalls of this conversation already "
                                         "run")
             files.private_dir(chat_dir())
@@ -528,6 +551,9 @@ def start(conversation: str, words: str, context: str, *, call: int,
             request_id = str(result.request_id)
             at = time.time() if now is None else now
             entry = {"at": at, "call": call, "head": words.strip()[:FOR_WORDS_CHARS]}
+            session_id = getattr(result, "session_id", None)
+            if isinstance(session_id, str) and session_id:
+                entry["session"] = session_id
             with recalls.session_lock(session_key, timeout_s=_left(deadline)):
                 state = read_state(conversation)
                 state["launches"][request_id] = entry
@@ -540,9 +566,9 @@ def start(conversation: str, words: str, context: str, *, call: int,
 
 __all__ = ["CONVERSATION", "KEY_PREFIX", "PRESET", "CHATS_RUNNING_MAX", "PIECES_MAX",
            "HANDED_LINES_S", "STATE_KEEP_S", "CHAT_DIR", "START_LOCK", "FOR_WORDS_CHARS",
-           "NO_WORDS", "NO_KEYWORD", "OFF", "BUSY", "NO_LAUNCHER", "REFUSED",
+           "NOTHING", "NO_WORDS", "NO_KEYWORD", "OFF", "BUSY", "NO_LAUNCHER", "REFUSED",
            "CONTEXT_LINE", "key", "conversation_of", "chat_dir", "chat_text", "read_state",
            "write_state", "handed_lines", "Piece", "Collected", "release", "collect",
            "settle", "Skip", "Context", "check_enabled", "check_launcher", "START_CHECKS",
-           "checked", "why_not", "running", "running_chats", "started_since",
+           "checked", "why_not", "alive_of", "running", "running_chats", "started_since",
            "start_lock", "start"]

@@ -114,10 +114,12 @@ def test_a_caller_childs_row_reads_kind_child_with_no_parent(tmp_path):
     assert row.kind == "child" and row.child_of is None
 
 
-@pytest.mark.parametrize("start, to", [("fork", "caller"), ("fresh", "parent")])
-def test_a_child_that_needs_a_parent_is_refused_with_none(start, to):
+@pytest.mark.parametrize("start, to, lifetime", [
+    ("fork", "caller", "until-report"), ("fresh", "parent", "until-report"),
+    ("fresh", "caller", "with-parent")])
+def test_a_child_that_needs_a_parent_is_refused_with_none(start, to, lifetime):
     write(f'[child.recall]\nstart = "{start}"\ntarget = ["headless"]\nbrief = "b"\n'
-          'lifetime = "until-report"\n'
+          f'lifetime = "{lifetime}"\n'
           f'[child.recall.report]\nto = "{to}"\n')
     code = "child-no-parent"
     launched = Launched()

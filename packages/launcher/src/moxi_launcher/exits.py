@@ -25,9 +25,9 @@ The steps, in this process (no job: the exit is over before the verb returns):
    (`held_next`): for a list judged live, run the exit again once they finish; for one
    read only in part, again in a moment, and if it repeats send it to the launcher's
    owner; for one turns could not judge, trying again won't help, so send it to the
-   owner. Each says once not to wake the session. A recall's slot fork and a child
-   session's launch (`fork.child_launch`) are the system's own sessions, so recent client
-   activity does not count as a person for them; every other hold still does.
+   owner. Each says once not to wake the session. A child session's launch
+   (`fork.child_launch`) is the system's own session, so recent client activity does not
+   count as a person for it; every other hold still does.
    An exit started because a child invocation or its parent ended skips this read and
    exits the child even while its turn runs.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
@@ -247,8 +247,7 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
     in_slot = host is None and row.target == "slot" and bool(row.slot) and _slots_here(api)
     data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot}
     person_s = float(current["relaunch.person_s"])
-    count_activity = (mode != "park" and not fork.recall_fork(row)
-                      and not fork.child_launch(row))
+    count_activity = mode != "park" and not fork.child_launch(row)
     if dry_run:
         relaunch._no_open_run(conn, row, api)
         reading = quiet.read(found.session, slot=row.slot if in_slot else None,
@@ -403,7 +402,7 @@ class ExitRun(job.RelaunchJob):
         self.child = run.mode == "child"
         self.deadline = deadline
         self.count_activity = not self.parking and not self.child
-        if fork.recall_fork(self.row) or fork.child_launch(self.row):
+        if fork.child_launch(self.row):
             self.count_activity = False
         self.count_shells = not self.parking and not self.child
         # The exit starts at once: there is no wait for a stop to end.

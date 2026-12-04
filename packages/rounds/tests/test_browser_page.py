@@ -4,7 +4,7 @@ rounds and projects: a small install. The tests of the board's layout run on it 
 again on a full install, every module this environment has. One test per job of the
 page: the contract check; no style the shell's policy refuses; what waits on the
 operator and the walk through it; a question with its options and passage from its
-marker; a failed check's red job, run and output file; a build in a git repo, on the
+marker; a question's references after its origin's passage; a failed check's red job, run and output file; a build in a git repo, on the
 small flow, with its state and its check failed at the tip; a build's verdict; a strip
 card and its stage's tabs; a strip card's step, or the step that failed, with no act
 word; the card staying open with its build when the strip moves; the folds of a
@@ -35,7 +35,7 @@ from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, freezing, log, opening, ruling, verdicts
+from moxi_rounds import asking, freezing, log, opening, options, ruling, verdicts
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -171,6 +171,19 @@ def test_a_question_opens_from_its_marker_with_its_options_and_passage(shell, ui
     expect(pop.get_by_role("textbox", name="Or answer in your own words")).to_be_visible()
     expect(pop.get_by_role("button", name="Add to answers")).to_be_disabled()
     expect(pop).to_contain_text("1 of 2")
+
+
+def test_a_questions_references_show_after_its_origins_passage(shell, ui_page):
+    with page_kit.under(shell):
+        options.fill(BUSY, "Q1", by="scout", see=["file:design.md#rule", "comms:41"])
+    panel = open_panel(ui_page)
+    mark(panel, "docket").click()
+    pop = popover(panel)
+    see = pop.get_by_text("See: file:design.md#rule, comms:41.")
+    expect(see).to_be_visible()
+    expect(pop.locator(".passage")).to_contain_text("Q1 is asked here")
+    body = pop.locator(".body").inner_text()
+    assert body.index("From design.md") < body.index("Q1 is asked here") < body.index("See:")
 
 
 def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
