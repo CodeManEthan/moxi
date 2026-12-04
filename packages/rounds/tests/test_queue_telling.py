@@ -207,7 +207,7 @@ def test_a_unique_rank_tells_the_suspect_and_the_rest_once_each(
     assert len(told("diagnosis")) == 4
 
 
-def test_each_member_tested_alone_is_told_once(repo, ready, fake, lander_pass, comms):
+def test_each_member_of_a_halved_batch_is_told_once(repo, ready, fake, lander_pass, comms):
     ready()
     ready(OTHER, branch="other", file="other.txt")
     leads.mark(ROUND, "lead-a", by="planner")
@@ -216,15 +216,45 @@ def test_each_member_tested_alone_is_told_once(repo, ready, fake, lander_pass, c
     fake.words[repo.rev("main")] = ci.GREEN
 
     lander_pass(0.0)
+    parent = queue().running()
     lander_pass(0.0)
     lander_pass(batching.ABSENT_S)
     fake.word = ci.PENDING
     lander_pass(batching.ABSENT_S + 1)
 
-    for lead in ("lead-a", "lead-b"):
-        assert notices(comms, lead, "is being tested alone because no recorded "
-                       "failure names one build") == 1
-    assert len(told("each-alone")) == 4
+    for lead, half in (("lead-a", 1), ("lead-b", 2)):
+        assert notices(comms, lead, f"is being tested in half {half} of red batch "
+                       f"{parent.id} (1 of 2 builds) because no recorded failure names "
+                       "one build; a half that passes lands, and a half that fails is "
+                       "narrowed again.") == 1
+    assert len(told("halved")) == 4
+    assert told("each-alone") == []
+
+
+def test_a_halving_of_a_half_tells_nobody(repo, ready, fake, lander_pass, comms):
+    names = [f"proj-a/r{index}-round" for index in range(1, 5)]
+    for index, name in enumerate(names, start=1):
+        ready(name, branch=f"b{index}", file=f"m{index}.txt")
+        leads.mark(name, f"lead-{index}", by="planner")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    first, second = queue().running_batches()
+    assert first.role == batching.HALF
+    assert len(told("halved")) == 8
+    sent = len(comms.sent)
+    fake.word = ci.PENDING
+    fake.words[str(first.candidate)] = ci.RED
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    lander_pass(4 * batching.ABSENT_S)
+
+    assert queue().batch(first.id).why == batching.HALVED_WHY
+    assert len(told("halved")) == 8 and len(comms.sent) == sent
+    assert notices(comms, "lead-1", "is being tested in half") == 1
 
 
 def test_a_builder_not_held_is_not_told_and_nothing_is_recorded_for_it(
