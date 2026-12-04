@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -589,6 +590,22 @@ def _basetemp_parent(machine: Machine) -> Path:
     return parent
 
 
+def _numbered_basetemp(machine: Machine, number: int, *, pid: int | None) -> Path:
+    """A numbered disk basetemp, old through its first two levels."""
+    parent = machine.disk / f"pytest-of-{temp._user()}"
+    parent.mkdir(exist_ok=True)
+    path = parent / f"pytest-{number}"
+    leaf = path / "one" / "two"
+    leaf.mkdir(parents=True)
+    (leaf / "data").write_text("x")
+    if pid is not None:
+        (path / ".lock").write_text(str(pid))
+    past = time.time() - temp.KILLED_MIN_AGE_S - 30
+    for made in [*path.rglob("*"), path]:
+        os.utime(made, (past, past))
+    return path
+
+
 def test_a_live_owners_dir_is_kept_and_goes_once_it_exits(machine, tmp_path):
     where = machine.places()
     holder = Holder(tmp_path, "dir", machine.disk)
@@ -779,6 +796,62 @@ def test_the_sweep_never_removes_what_is_not_provably_the_kits(machine, tmp_path
     assert temp.sweep(machine.places()).count == 0
     for path in kept:
         assert os.path.lexists(path), path
+
+
+def test_the_killed_basetemp_sweep_keeps_each_protected_case(machine, monkeypatch):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    no_lock = _numbered_basetemp(machine, 1, pid=None)
+    live = _numbered_basetemp(machine, 2, pid=os.getpid())
+    recent = _numbered_basetemp(machine, 3, pid=999_999_999)
+    os.utime(recent / "one" / "two", None)
+    newest = [_numbered_basetemp(machine, number, pid=999_999_999)
+              for number in range(4, 7)]
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    swept = temp.sweep(machine.places())
+
+    assert swept.count == 1 and not removed.exists()
+    assert all(path.is_dir() for path in [no_lock, live, recent, *newest])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows marks files read-only")
+def test_the_killed_basetemp_sweep_removes_read_only_files(machine, monkeypatch):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    (removed / "one" / "two" / "data").chmod(stat.S_IREAD)
+    for number in range(1, 4):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    swept = temp.sweep(machine.places())
+
+    assert swept.count == 1 and not removed.exists()
+
+
+@pytest.mark.parametrize("setting", [None, "off"], ids=["unset", "off"])
+def test_the_killed_basetemp_sweep_is_off_unless_asked(machine, monkeypatch, setting):
+    candidate = _numbered_basetemp(machine, 0, pid=999_999_999)
+    for number in range(1, 4):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    if setting is None:
+        monkeypatch.delenv(temp.SWEEP_KILLED_ENV, raising=False)
+    else:
+        monkeypatch.setenv(temp.SWEEP_KILLED_ENV, setting)
+
+    assert temp.sweep(machine.places()).count == 0
+    assert candidate.is_dir()
+
+
+def test_the_killed_basetemp_sweep_keeps_pytests_current_target(machine, monkeypatch,
+                                                                needs_symlinks):
+    removed = _numbered_basetemp(machine, 0, pid=999_999_999)
+    current = _numbered_basetemp(machine, 1, pid=999_999_999)
+    for number in range(2, 5):
+        _numbered_basetemp(machine, number, pid=999_999_999)
+    current.with_name("pytest-current").symlink_to(current.name, target_is_directory=True)
+    monkeypatch.setenv(temp.SWEEP_KILLED_ENV, "on")
+
+    assert temp.sweep(machine.places()).count == 1
+    assert not removed.exists() and current.is_dir()
 
 
 def test_a_sweep_with_no_places_does_nothing_inside_a_test(machine):

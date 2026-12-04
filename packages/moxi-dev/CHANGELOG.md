@@ -2,6 +2,13 @@
 
 ## 0.1.2 (unreleased)
 
+- A test run keeps the Playwright driver and browser's temp in its owned directory only
+  while `ui_browser` starts them, without moving the pytest process, another fixture or
+  a test. A RAM run uses an owned directory on disk, killed runs leave it for the next
+  sweep, and a temp path already inside a marked remote-work folder stays there.
+- `MOXI_TEST_SWEEP_KILLED=on` lets the temp sweep remove pytest basetemps whose lock names
+  a dead process and whose first two levels have been unchanged for an hour. It keeps
+  pytest's newest three, its current target and folders without a lock; unset is off.
 - The root `pyproject.toml` adds Ruff's F821 (undefined name) to the rules `moxi-dev
   check`'s Ruff step runs, so a name a merge left without its import fails the static
   steps. The naming step refuses an F821 mark without its ` -- <why>`.

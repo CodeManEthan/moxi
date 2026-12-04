@@ -20,6 +20,13 @@
   lets one: Linux and macOS. `cmdline` reads its command line, on Windows too.
 - `status` says how a detached child this process started ended.
 - `parent` reads another process's parent pid, with the standard library only.
+- `run` and `spawn` take `cap=`, a memory cap (`Cap`) or its plan (`CapPlan`): the
+  command starts under it, in a systemd scope, a Windows job or a watch (`cap_plan`
+  picks which), bound to this process so it ends when this process ends. `capped_argv`
+  is that command line for a caller that execs into it, `capped_here` says what cap can
+  end this process, `cap_policy` reads the core's `memory_cap.*` settings, and `reap`
+  ends every Moxi scope whose waiter is gone. These come from `moxi._cap` and
+  `moxi._reap`, loaded at first use.
 
 psutil is imported only inside the functions that use it, so importing this module is
 cheap.
@@ -59,6 +66,8 @@ _START_TOLERANCE = 1.0
 WATCH_START = 10.0
 #: The lifeline kinds `spawn` takes.
 LIFELINES = ("stdin", "fd", "watch")
+#: How long `spawn(..., cap=)` waits for its command to start under the cap, in seconds.
+CAP_START_S = 30.0
 
 Argv = Sequence[str | os.PathLike]
 
@@ -70,7 +79,7 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         capture: bool = True, output: str | os.PathLike | None = None,
         first_signal: str = "SIGTERM", grace_s: float | None = None,
         tag: str | None = None, on_start: Callable[[ProcId], None] | None = None,
-        end_leftovers: bool = False) -> subprocess.CompletedProcess:
+        end_leftovers: bool = False, cap=None) -> subprocess.CompletedProcess:
     """Run `argv` to its end, or kill everything it started once `timeout_s` seconds pass.
 
     stdin is closed (`/dev/null`), or a pipe fed `stdin_data` and then closed. With `capture`
@@ -114,7 +123,70 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
       does an interrupt, in place of the SIGKILL at once; a second interrupt during the
       grace sends SIGKILL at once. Windows: the job is made kill-on-close, so the tree
       also ends when this process dies, and it is terminated on every end.
+
+    `cap`, a `Cap` or a `CapPlan`, starts the command under that memory cap, and changes
+    nothing else `run` does. The backend comes from `cap_plan` (a `CapPlan` names its own):
+
+    - a systemd scope: `argv` runs inside `systemd-run --user --scope` and the binder,
+      each of which execs, so the first process `on_start` hears and the group a timeout
+      signals are the command's own. Before it starts, every Moxi scope whose waiter is
+      gone is ended (`reap`), and a cap in the `tests` group sets that group's figure
+      (`memory_cap.tests_max_mib`). With `Cap.waiter` the scope ends when this process
+      ends, by any death.
+    - a watch: `argv` runs under `moxi.capwatch`, which execs it and ends its tree past
+      the cap or when this process is gone.
+    - a Windows job: the run's job (made whatever `end_leftovers` says) is kill-on-close
+      and, for a run or a job cap with a MemoryMax, limited to `max_mib`; past it the
+      whole job is ended. So a capped run's leftovers end when `run` returns.
+
+    A cap that can't be made raises `CapError` (an `OSError`) and runs nothing of the
+    command: no backend for its kind here, a group figure that can't be set, or a scope
+    or watch that ended before the command started (systemd-run's message is in the
+    error when output is captured).
     """
+    plan = None if cap is None else _cap_plan_for(cap)
+    started_r = started_w = -1
+    if plan is not None and plan.backend in ("scope", "watch"):
+        from . import _cap
+
+        started_r, started_w = os.pipe()
+        try:
+            argv = _cap.capped_argv(plan, argv, started_fd=started_w)
+        except BaseException:
+            os.close(started_r)
+            os.close(started_w)
+            raise
+    return _run(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env, cwd=cwd,
+                capture=capture, output=output, first_signal=first_signal, grace_s=grace_s,
+                tag=tag, on_start=on_start, end_leftovers=end_leftovers, plan=plan,
+                started=[started_r, started_w])
+
+
+def _run(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output, first_signal,
+         grace_s, tag, on_start, end_leftovers: bool, plan, started: list[int]
+         ) -> subprocess.CompletedProcess:
+    """`run`'s body. It owns `started`, the pipe a capped command writes its started byte
+    to (`[-1, -1]` without one), and closes each end it holds; an end already closed reads
+    -1."""
+    import time
+
+    begun = time.monotonic()
+    try:
+        return _run_started(argv, timeout_s=timeout_s, stdin_data=stdin_data, env=env,
+                            cwd=cwd, capture=capture, output=output,
+                            first_signal=first_signal, grace_s=grace_s, tag=tag,
+                            on_start=on_start, end_leftovers=end_leftovers, plan=plan,
+                            started=started, begun=begun)
+    finally:
+        for fd in started:
+            if fd >= 0:
+                os.close(fd)
+
+
+def _run_started(argv: Argv, *, timeout_s, stdin_data, env, cwd, capture, output,
+                 first_signal, grace_s, tag, on_start, end_leftovers: bool, plan,
+                 started: list, begun: float) -> subprocess.CompletedProcess:
+    started_r, started_w = started
     text = isinstance(stdin_data, str)
     pipe = subprocess.PIPE if capture else None
     options: dict = {}
@@ -122,9 +194,12 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         options["start_new_session"] = True
+    if started_w >= 0:
+        options["pass_fds"] = (started_w,)
     child_env = _lifeline_env(env, None)
     if tag is not None:
         _set_var(child_env, RUN_TAG_ENV, tag)
+    root_name = _cap_root_name(plan, child_env)
     out_fd = None if output is None else _output_file(output)
     try:
         proc = subprocess.Popen(
@@ -135,20 +210,30 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
     finally:
         if out_fd is not None:
             os.close(out_fd)  # the child holds its own copy
+        if started_w >= 0:
+            os.close(started_w)  # the child holds its own copy
+            started[1] = -1
     job = None
     ended = False
     try:
         if _WINDOWS:
             from . import _win
 
-            job = _win.Job(kill_on_close=end_leftovers)
+            if plan is not None and plan.backend == "job":
+                job = _cap_job(plan, proc.pid, root_name)
+            else:
+                job = _win.Job(kill_on_close=end_leftovers)
             job.assign(proc.pid)
+        left_s = timeout_s
+        if started_r >= 0:
+            left_s = _await_cap(proc, started_r, plan, timeout_s, begun, output=output,
+                                capture=capture)
         if on_start is not None:
             # A child that has ended is not reaped before the wait, so its start time
             # still reads; a start time no process has stands in when it doesn't.
             on_start(identity(proc.pid) or ProcId(proc.pid, 0.0))
         try:
-            out, err = proc.communicate(stdin_data, timeout=timeout_s)
+            out, err = proc.communicate(stdin_data, timeout=left_s)
         except subprocess.TimeoutExpired:
             ended = True
             if end_leftovers:
@@ -172,6 +257,182 @@ def run(argv: Argv, *, timeout_s: float, stdin_data: bytes | str | None = None,
         if job is not None:
             job.close()
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def _cap_plan_for(cap):
+    """The plan a `cap=` argument starts under, after the steps every capped start takes:
+    refused when no backend makes it here; on the scope backend, the Moxi scopes whose
+    waiter is gone are ended first, and a `tests` cap sets its group's figure."""
+    from . import _cap, _reap, config
+
+    plan = cap if isinstance(cap, _cap.CapPlan) else _cap.cap_plan(cap)
+    plan.refuse()
+    if (plan.backend == "job") != _WINDOWS:
+        raise _cap.CapError(f"a {plan.backend} cap can't be made on {sys.platform}")
+    if plan.backend == "scope":
+        try:
+            _reap.reap()
+        except OSError:
+            pass  # the reaper's own trouble never stops a start; the doctor shows what's left
+        if plan.cap.group == "tests":
+            try:
+                policy = _cap.cap_policy()
+            except config.ConfigError as exc:
+                raise _cap.CapError(f"the core's memory_cap settings can't be read: "
+                                    f"{exc}") from None
+            _cap.set_group_figure(plan, policy)
+    return plan
+
+
+def _await_cap(proc: subprocess.Popen, started_r: int, plan, timeout_s: float,
+               begun: float, *, output, capture: bool) -> float:
+    """Wait for a capped command's started byte; return what is left of `timeout_s`.
+
+    A child that closes the pipe without it ended before its command started: the cap
+    could not be made, and `CapError` is raised once it is reaped. One that says nothing
+    before the deadline raises `subprocess.TimeoutExpired`."""
+    import selectors
+    import time
+
+    from . import _cap
+
+    with selectors.DefaultSelector() as waiting:
+        waiting.register(started_r, selectors.EVENT_READ)
+        left = timeout_s - (time.monotonic() - begun)
+        if left <= 0 or not waiting.select(left):
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    if os.read(started_r, 1):
+        return max(timeout_s - (time.monotonic() - begun), 0.0)
+    try:
+        _, err = proc.communicate(timeout=KILL_GRACE)
+    except subprocess.TimeoutExpired:
+        _kill_now(proc, None)
+        err = None
+    if isinstance(err, bytes):
+        err = err.decode(errors="replace")
+    if output is not None:
+        said = f"see {os.fspath(output)}"
+    elif capture:
+        said = (err or "").strip() or "it said nothing"
+    else:
+        said = "its message is above"
+    raise _cap.CapError(f"the memory cap could not be made ({plan.backend}, exit "
+                        f"{proc.returncode}): {said}")
+
+
+def _spawn_capped(argv: Argv, cap, *, lifeline, env, cwd, stdout, stderr, detached: bool,
+                  output, windows_command) -> subprocess.Popen | int:
+    """`spawn` with `cap=`."""
+    import selectors
+
+    from . import _cap
+
+    plan = _cap_plan_for(cap)
+    if plan.backend == "job":
+        return _spawn_in_job(argv, plan, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout,
+                             stderr=stderr, detached=detached, output=output,
+                             windows_command=windows_command)
+    if windows_command is not None:
+        raise ValueError("a scope or watch cap starts argv, not windows_command")
+    started_r, started_w = os.pipe()
+    try:
+        command = _cap.capped_argv(plan, argv, started_fd=started_w)
+        child = _spawn(command, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout,
+                       stderr=stderr, detached=detached, output=output,
+                       windows_command=None, extra_fds=(started_w,))
+        os.close(started_w)
+        started_w = -1
+        with selectors.DefaultSelector() as waiting:
+            waiting.register(started_r, selectors.EVENT_READ)
+            ready = waiting.select(CAP_START_S)
+        if ready and os.read(started_r, 1):
+            return child
+    finally:
+        os.close(started_r)
+        if started_w >= 0:
+            os.close(started_w)
+    pid = child if isinstance(child, int) else child.pid
+    root = identity(pid)
+    if root is not None:
+        end_tree(root, grace_s=0, reap=False)
+    if isinstance(child, subprocess.Popen):
+        child.wait()
+        code = child.returncode
+    else:
+        code = None
+    said = f"see {os.fspath(output)}" if output is not None else "its message is above"
+    if not ready:
+        said = f"it did not start within {CAP_START_S:g} seconds"
+    raise _cap.CapError(f"the memory cap could not be made ({plan.backend}"
+                        f"{'' if code is None else f', exit {code}'}): {said}")
+
+
+def _cap_root_name(plan, env: dict[str, str]) -> str | None:
+    """For a Windows cap, a new name for the cell its job's root pid goes in, set in
+    `env`, the root's environment, as `MOXI_CAP_JOB`; None for any other start."""
+    if not _WINDOWS or plan is None or plan.backend != "job":
+        return None
+    from . import _cap, _win
+
+    root_name = _win.cap_root_name()
+    _set_var(env, _cap.CAP_JOB_ENV, root_name)
+    return root_name
+
+
+def _cap_job(plan, pid: int, root_name: str | None):
+    """The kill-on-close job a Windows cap puts process `pid` in, limited to the cap's
+    `max_mib` when it has one, named by `moxi._win.cap_job_name` so `capped_here` in a
+    descendant finds it, with `pid` in the cell `root_name` (`_cap_root_name`) so one
+    whose parent has ended finds it too; unnamed when the name is taken."""
+    from . import _win
+
+    try:
+        job = _win.Job(kill_on_close=True, memory_mib=plan.cap.max_mib,
+                       name=_win.cap_job_name(plan.cap.kind, pid))
+    except FileExistsError:
+        return _win.Job(kill_on_close=True, memory_mib=plan.cap.max_mib)
+    if root_name is not None:
+        try:
+            job.name_root(root_name, pid)
+        except BaseException:
+            job.close()
+            raise
+    return job
+
+
+# Jobs this process holds for the detached children `spawn` started under a Windows cap,
+# by pid, each kept until `status` reads the child's end.
+_cap_jobs: dict[int, object] = {}
+
+
+def _spawn_in_job(argv: Argv, plan, *, lifeline, env, cwd, stdout, stderr, detached: bool,
+                  output, windows_command) -> subprocess.Popen | int:
+    """`spawn` under a Windows job cap: the child is put in a kill-on-close job, limited
+    when the cap has a MemoryMax, that this process holds."""
+    env = dict(os.environ if env is None else env)
+    root_name = _cap_root_name(plan, env)
+    child = _spawn(argv, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
+                   detached=detached, output=output, windows_command=windows_command)
+    pid = child if isinstance(child, int) else child.pid
+    job = None
+    try:
+        job = _cap_job(plan, pid, root_name)
+        job.assign(pid)
+    except BaseException:
+        if job is not None:
+            job.close()
+        root = identity(pid)
+        if root is not None:
+            end_tree(root, grace_s=0, reap=False)
+        if isinstance(child, subprocess.Popen):
+            child.wait()
+        raise
+    if isinstance(child, subprocess.Popen):
+        child.cap_job = job
+    else:
+        with _detached_guard:
+            _cap_jobs[pid] = job
+    return child
 
 
 def _set_var(env: dict[str, str], name: str, value: str) -> None:
@@ -354,7 +615,7 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
           env: Mapping[str, str] | None = None, cwd: str | os.PathLike | None = None,
           stdout=None, stderr=None, detached: bool = False,
           output: str | os.PathLike | None = None,
-          windows_command: str | None = None) -> subprocess.Popen | int:
+          windows_command: str | None = None, cap=None) -> subprocess.Popen | int:
     """Start `argv` without waiting for it.
 
     Without `detached`, the child holds a lifeline and ends when this process goes, by
@@ -402,29 +663,48 @@ def spawn(argv: Argv, *, lifeline: str | None = None,
     every lifeline, so `Popen` does not rebuild it. The caller builds the line. On any
     other system a set value raises `ValueError`. None starts `argv` as a sequence. A
     string `argv` raises `TypeError`.
+
+    `cap`, a `Cap` or a `CapPlan`, starts the child under that memory cap, as `run` does,
+    bound to this process: a scope or a watch wraps `argv` (and `spawn` returns once the
+    command has started under it, waiting up to `CAP_START_S`), and on Windows the child
+    is put in a kill-on-close job, limited to the cap's `max_mib` when it has one, which
+    this process holds (with the `Popen` as `cap_job`, or, detached, until `status`
+    reads the child's end). A cap that can't be made raises `CapError` and leaves no
+    child running. A scope or watch cap with `windows_command` raises `ValueError`.
     """
+    if cap is not None:
+        return _spawn_capped(argv, cap, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout,
+                             stderr=stderr, detached=detached, output=output,
+                             windows_command=windows_command)
+    return _spawn(argv, lifeline=lifeline, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
+                  detached=detached, output=output, windows_command=windows_command)
+
+
+def _spawn(argv: Argv, *, lifeline, env, cwd, stdout, stderr, detached: bool, output,
+           windows_command, extra_fds: tuple[int, ...] = ()) -> subprocess.Popen | int:
+    """`spawn` without a cap; `extra_fds` are passed to the child as well (POSIX)."""
     if detached:
         if lifeline is not None:
             raise ValueError("a detached child has no lifeline")
         if stdout is not None or stderr is not None:
             raise ValueError("a detached child writes to output=, not stdout= or stderr=")
         return _spawn_detached(argv, env=env, cwd=cwd, output=output,
-                               windows_command=windows_command)
+                               windows_command=windows_command, extra_fds=extra_fds)
     if output is not None:
         raise ValueError("output= is for a detached child; pass stdout= and stderr=")
     kind = "stdin" if lifeline is None else lifeline
     if kind == "stdin":
         proc = subprocess.Popen(_command(argv, windows_command), stdin=subprocess.PIPE,
                                 stdout=stdout, stderr=stderr, env=_lifeline_env(env, "0"),
-                                cwd=cwd)
+                                cwd=cwd, **_fds(extra_fds))
         proc.lifeline = proc.stdin
         return proc
     if kind == "fd":
         return _spawn_fd(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
-                         windows_command=windows_command)
+                         windows_command=windows_command, extra_fds=extra_fds)
     if kind == "watch":
         return _spawn_watched(argv, env=env, cwd=cwd, stdout=stdout, stderr=stderr,
-                              windows_command=windows_command)
+                              windows_command=windows_command, extra_fds=extra_fds)
     raise ValueError(f"lifeline must be one of {', '.join(LIFELINES)}, not {kind!r}")
 
 
@@ -442,8 +722,14 @@ def _command(argv: Argv, windows_command: str | None):
     return windows_command
 
 
+def _fds(extra_fds: tuple[int, ...]) -> dict:
+    """`Popen`'s `pass_fds` for `extra_fds`, or nothing when there are none."""
+    return {"pass_fds": tuple(extra_fds)} if extra_fds else {}
+
+
 def _spawn_fd(argv: Argv, *, env, cwd, stdout, stderr,
-              windows_command: str | None = None) -> subprocess.Popen:
+              windows_command: str | None = None,
+              extra_fds: tuple[int, ...] = ()) -> subprocess.Popen:
     read_end, write_end = os.pipe()
     try:
         options: dict = {}
@@ -458,7 +744,7 @@ def _spawn_fd(argv: Argv, *, env, cwd, stdout, stderr,
             options["startupinfo"] = info
         else:
             child_env = _lifeline_env(env, str(read_end))
-            options["pass_fds"] = (read_end,)
+            options["pass_fds"] = (read_end, *extra_fds)
         proc = subprocess.Popen(_command(argv, windows_command), stdout=stdout,
                                 stderr=stderr, env=child_env, cwd=cwd, **options)
     except BaseException:
@@ -493,7 +779,8 @@ def exec_env(lifeline_fd: int, env: Mapping[str, str] | None = None) -> dict[str
 
 
 def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr,
-                   windows_command: str | None = None) -> subprocess.Popen:
+                   windows_command: str | None = None,
+                   extra_fds: tuple[int, ...] = ()) -> subprocess.Popen:
     if _WINDOWS:
         from . import _win
 
@@ -513,7 +800,8 @@ def _spawn_watched(argv: Argv, *, env, cwd, stdout, stderr,
     # the terminal treats the two alike: a stop, Ctrl-C, a resize or a background read
     # reaches both. Nothing here moves the terminal's foreground group.
     proc = subprocess.Popen(_command(argv, windows_command), stdout=stdout,
-                            stderr=stderr, env=_lifeline_env(env, None), cwd=cwd)
+                            stderr=stderr, env=_lifeline_env(env, None), cwd=cwd,
+                            **_fds(extra_fds))
     try:
         watchdog = _start_watchdog(proc)
     except BaseException:
@@ -629,14 +917,16 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 
 def _spawn_detached(argv: Argv, *, env, cwd, output,
-                    windows_command: str | None = None) -> int:
+                    windows_command: str | None = None,
+                    extra_fds: tuple[int, ...] = ()) -> int:
     out = os.open(os.devnull, os.O_WRONLY) if output is None else _output_file(output)
     try:
         common = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                       env=_lifeline_env(env, None), cwd=cwd)
         command = _command(argv, windows_command)
         if not _WINDOWS:
-            proc = subprocess.Popen(command, start_new_session=True, **common)
+            proc = subprocess.Popen(command, start_new_session=True, **common,
+                                    **_fds(extra_fds))
         else:
             flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
             try:
@@ -713,15 +1003,25 @@ def status(pid: int) -> int | None:
             for position, (kept, code) in enumerate(_codes):
                 if kept == pid:
                     del _codes[position]
+                    _release_job(pid)
                     return code
             for position, child in enumerate(_detached):
                 if child.pid == pid:
                     code = child.poll()
                     if code is not None:
                         del _detached[position]
+                        _release_job(pid)
                     return code
     raise LookupError(f"process {pid!r} is not a detached child of this process whose "
                       f"status is still unread")
+
+
+def _release_job(pid: int) -> None:
+    """Let go of the Windows cap job a detached child `pid` ran in, once its end is read.
+    The caller holds `_detached_guard`."""
+    job = _cap_jobs.pop(pid, None)
+    if job is not None:
+        job.close()
 
 
 #: The most unread exit codes of ended detached children `status` keeps.
@@ -1378,5 +1678,25 @@ def _pairs(entries) -> dict[str, str]:
     return env
 
 
-__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "ProcId", "run", "spawn", "exec_env", "lifeline",
-           "lifeline_kind", "identity", "alive", "end_tree", "process_env", "cmdline", "status", "parent"]
+# The cap's names, from `moxi._cap` and `moxi._reap`, loaded at their first use so that
+# importing this module stays cheap.
+_CAP_NAMES = {"Cap": "_cap", "CapError": "_cap", "CapPlan": "_cap", "HeldCap": "_cap",
+              "Policy": "_cap", "cap_plan": "_cap", "cap_policy": "_cap",
+              "capped_argv": "_cap", "capped_here": "_cap", "Reaped": "_reap",
+              "reap": "_reap"}
+
+
+def __getattr__(name: str):
+    where = _CAP_NAMES.get(name)
+    if where is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    return getattr(importlib.import_module(f".{where}", __package__), name)
+
+
+__all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ProcId", "run",
+           "spawn", "exec_env", "lifeline", "lifeline_kind", "identity", "alive", "end_tree",
+           "process_env", "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
+           "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy", "capped_argv",
+           "capped_here", "reap"]
