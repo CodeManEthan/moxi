@@ -188,17 +188,17 @@ def against_config(records):
     out = {}
     for harness, recs in records.items():
         try:
-            live = str(api.root(harness))
-            archive_dirs = api.archive_dirs(harness)
+            known_roots = api.roots(harness)
         except Exception:  # noqa: BLE001 - config that can't be read: as recorded
             out[harness] = list(recs)
             continue
-        named = {live, *archive_dirs}
+        named = {str(hr.path) for hr in known_roots}
         for rec in recs:
             rec.in_config = rec.path in named
         known = {r.path for r in recs}
-        out[harness] = list(recs) + [roots.Root(p, is_archive=True)
-                                     for p in archive_dirs if p not in known]
+        out[harness] = list(recs) + [roots.Root(str(hr.path), held_in=hr.held_in)
+                                     for hr in known_roots
+                                     if hr.held_in == "archive" and str(hr.path) not in known]
     return out
 
 

@@ -13,7 +13,7 @@ import textwrap
 import pytest
 from moxi import proc
 
-from moxi_launcher import live, pagehandlers, store, waiter
+from moxi_launcher import api, live, pagehandlers, store, waiter
 
 WITHOUT_UI = textwrap.dedent("""\
     import json
@@ -123,3 +123,46 @@ def test_end_words_say_nothing_for_a_failed_launch_or_one_with_no_process(conn):
 
 def test_the_ended_event_is_the_waiters():
     assert live.ENDED == waiter.ENDED
+
+
+# -- interface 5's alive ----------------------------------------------------------------
+
+
+@pytest.fixture
+def log_conn():
+    """The launch log `api.alive` reads, at the launcher's own path."""
+    conn = store.connect()
+    yield conn
+    conn.close()
+
+
+def test_alive_answers_none_with_no_launch_log():
+    assert not store.path().exists()
+    assert api.alive("session-nobody") is None
+
+
+def test_alive_answers_whether_the_launch_holding_a_session_runs(log_conn):
+    ident = proc.identity(os.getpid())
+    launched(log_conn, "running", pid=ident.pid, pid_started=ident.started)
+    launched(log_conn, "gone", pid=os.getpid(), pid_started=1.0)
+    assert api.alive("session-running") is True
+    assert api.alive("session-gone") is False
+    assert api.alive("session-nobody") is None
+
+
+def test_alive_follows_a_session_to_the_newest_launch_that_holds_it(log_conn):
+    ident = proc.identity(os.getpid())
+    launched(log_conn, "first", pid=os.getpid(), pid_started=1.0)
+    launched(log_conn, "resumed", pid=ident.pid, pid_started=ident.started)
+    log_conn.execute("UPDATE launches SET resume_of = 'first' WHERE request_id = 'resumed'")
+    log_conn.commit()
+    store.learn_session(log_conn, "resumed", "session-first", "resume")
+    store.learn_session(log_conn, "first", "session-after-clear", "clear")
+    assert api.alive("session-first") is True
+    assert api.alive("session-after-clear") is False
+
+
+def test_alive_is_on_interface_5():
+    from moxi_launcher import module
+
+    assert 5 in module.INTERFACES and "alive" in api.__all__

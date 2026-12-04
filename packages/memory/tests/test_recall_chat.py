@@ -1,10 +1,11 @@
 """The chat recall: the conversation's pieces from its launches' reports (collected once,
 stale by calls, dropped, cut by handed lines), its start as the launcher's chat-recall
-child, its caps and bounded lock waits, its start checks, and `begin`'s hurry, which the
-terminal recall keeps."""
+child, its caps (counting a launch until the launcher says its child's session ended) and
+bounded lock waits, its start checks, and the earlier recalls' log it still reads."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ import time
 import pytest
 from memory_fake_launcher import FakeLauncher, install, needs_interface
 
-from moxi_memory import recall_chat, recall_start, recalls, records
+from moxi_memory import recall_chat, recalls
 from moxi_memory import settings as memory_settings
 
 CONV = "kiosk-approver-1530"
@@ -91,6 +92,7 @@ def test_a_start_launches_the_chat_recall_child_with_the_words_then_the_context(
     state = recall_chat.read_state(CONV)
     assert state["launches"]["launch-1"]["call"] == 3
     assert state["launches"]["launch-1"]["head"] == "the kiosk approver"
+    assert state["launches"]["launch-1"]["session"] == "session-1"
     assert "launch-1" in state["started"]
     assert recall_chat.running(KEY) == 1 and recall_chat.running_chats() == 1
     assert recall_chat.started_since(time.time() - 60) == 1
@@ -113,6 +115,65 @@ def test_running_max_two_a_third_start_is_busy(launcher):
 def test_at_the_cap_over_every_conversation_a_start_is_busy(launcher):
     for i in range(recall_chat.CHATS_RUNNING_MAX):
         assert start(launcher, conv=f"other-label-{i}")[1] is None
+    record, skip = start(launcher)
+    assert record is None and skip.reason == recall_chat.BUSY
+
+
+def fill_other_conversation(launcher):
+    """`CHATS_RUNNING_MAX` launches of other conversations, none of them collected."""
+    for i in range(recall_chat.CHATS_RUNNING_MAX):
+        assert start(launcher, conv=f"other-label-{i}")[1] is None
+
+
+@needs_interface
+def test_a_launch_whose_child_the_launcher_says_ended_frees_the_cap(launcher):
+    fill_other_conversation(launcher)
+    asked = []
+
+    def alive(session_id):
+        asked.append(session_id)
+        return session_id != "session-2"
+
+    launcher.alive = alive
+    record, skip = start(launcher)
+    assert skip is None and record["recall"] == "launch-5"
+    assert "session-2" in asked and all(a.startswith("session-") for a in asked)
+    assert recall_chat.running_chats(alive=alive) == recall_chat.CHATS_RUNNING_MAX
+    assert recall_chat.running("chat-other-label-1", alive=alive) == 0
+
+
+@needs_interface
+class Busy(Exception):
+    """A stand-in for the launcher's `Busy`: its launch log held past the ask's wait."""
+
+
+@pytest.mark.parametrize("answer", ["none", "raises", "busy", "no-alive"])
+def test_a_launch_counts_when_the_launcher_cannot_say_its_child_ended(launcher, answer):
+    fill_other_conversation(launcher)
+    if answer == "none":
+        launcher.alive = lambda session_id: None
+    elif answer in ("raises", "busy"):
+        def alive(session_id, *, timeout_s=5.0):
+            if answer == "busy":
+                raise Busy("the launch log is busy")
+            raise RuntimeError("the launch log can't be read")
+
+        launcher.alive = alive
+    assert (answer == "no-alive") == (recall_chat.alive_of(launcher) is None)
+    record, skip = start(launcher)
+    assert record is None and skip.reason == recall_chat.BUSY
+
+
+@needs_interface
+def test_a_launch_with_no_session_id_counts_whatever_the_launcher_says(launcher):
+    fill_other_conversation(launcher)
+    for name in recall_chat.read_state("other-label-0")["launches"]:
+        state = recall_chat.read_state("other-label-0")
+        del state["launches"][name]["session"]
+        with recalls.session_lock("chat-other-label-0"):
+            recall_chat.write_state("other-label-0", state)
+    launcher.alive = lambda session_id: False if session_id == "session-1" else True
+    assert recall_chat.running("chat-other-label-0", alive=launcher.alive) == 1
     record, skip = start(launcher)
     assert record is None and skip.reason == recall_chat.BUSY
 
@@ -266,9 +327,9 @@ def test_past_drop_after_s_a_piece_is_dropped_and_never_returned(launcher):
 
 
 @needs_interface
-def test_nothing_and_the_end_line_are_never_pieces(launcher):
+def test_nothing_is_never_a_piece(launcher):
     a_report(launcher, "NOTHING")
-    a_report(launcher, "a point\nEnd of recall.")
+    a_report(launcher, "a point")
     got = collect(launcher)
     assert ids(got) == ["launch-2"] and got.pieces[0].text == "a point"
     assert "launch-1" in recall_chat.read_state(CONV)["pieces"]
@@ -301,7 +362,7 @@ def test_at_most_twenty_pieces_go_in_one_answer():
 
 
 def test_with_the_conversations_lock_held_elsewhere_a_call_answers_within_its_budget():
-    holder = hold_in_another_process(recalls.subconscious_dir() / recalls.LOCKS
+    holder = hold_in_another_process(recalls.recall_dir() / recalls.LOCKS
                                      / f"{KEY}.lock")
     try:
         began = time.monotonic()
@@ -317,8 +378,8 @@ def test_with_the_conversations_lock_held_elsewhere_a_call_answers_within_its_bu
 
 @needs_interface
 def test_each_check_gives_its_reason_in_order(monkeypatch):
-    off = chat_settings(**{"subconscious.chat.enabled": False})
-    on = chat_settings(**{"subconscious.chat.enabled": True})
+    off = chat_settings(**{"recall.chat.enabled": False})
+    on = chat_settings(**{"recall.chat.enabled": True})
     assert recall_chat.why_not(off).reason == recall_chat.OFF
     install(monkeypatch, None)
     skip = recall_chat.why_not(on)
@@ -334,65 +395,16 @@ def test_a_new_check_joins_the_list_as_one_entry():
         return recall_chat.Skip("closed")
 
     checks = (*recall_chat.START_CHECKS[:1], closed)
-    on = chat_settings(**{"subconscious.chat.enabled": True})
+    on = chat_settings(**{"recall.chat.enabled": True})
     assert recall_chat.why_not(on, checks=checks).reason == "closed"
 
 
-# -- the log: lines an earlier chat recall wrote, and `begin`'s hurry -----------------------
+# -- the log: lines an earlier chat recall wrote ------------------------------------------
 
 def test_headless_sessions_names_every_earlier_chat_recalls_agent():
-    with recalls.session_lock(KEY):
-        recalls.put_line(KEY, {"recall": "c1", "state": recalls.OPEN, "harness": "claude",
-                               "headless_session": "s-1"})
-        recalls.put_line(KEY, {"recall": "c2", "state": recalls.OPEN, "harness": "claude"})
+    path = recalls.log_path(KEY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"recall": "c1", "state": "open", "harness": "claude", "headless_session": "s-1"},
+             {"recall": "c2", "state": "open", "harness": "claude"}]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     assert recalls.headless_sessions() == frozenset({("claude", "s-1")})
-
-
-SID = "0190b000-0000-7000-8000-000000000001"
-
-
-def begin(**kw):
-    fields = dict(start=recalls.PROMPT, text="the kiosk approver", senders=(), settings={},
-                  cwd=None, notes_dir=None, route_name=recall_start.SUBAGENT,
-                  spawn=lambda session_id, recall_id: 4242)
-    return recall_start.begin(SID, "claude", **{**fields, **kw})
-
-
-def states():
-    return [r["state"] for r in records.session_records(SID)]
-
-
-def test_keep_running_hurries_only_the_oldest_past_it():
-    begin(keep_running=1)
-    begin(keep_running=1)
-    assert states() == [records.STARTING, records.STARTING]
-    begin(keep_running=1)
-    assert states() == [records.HURRIED, records.STARTING, records.STARTING]
-
-
-def test_the_default_hurries_every_running_recall_as_before():
-    begin()
-    begin()
-    assert states() == [records.HURRIED, records.STARTING]
-
-
-def test_lock_s_bounds_the_wait_and_writes_nothing():
-    from moxi import files
-
-    held, release = threading.Event(), threading.Event()
-
-    def hold():
-        with recalls.session_lock(SID):
-            held.set()
-            release.wait(10)
-
-    holder = threading.Thread(target=hold)
-    holder.start()
-    held.wait(5)
-    try:
-        with pytest.raises(files.LockTimeout):
-            begin(lock_s=0.2)
-    finally:
-        release.set()
-        holder.join()
-    assert records.session_records(SID) == []

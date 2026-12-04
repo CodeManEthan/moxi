@@ -10,12 +10,10 @@ from moxi_sessions import api
 from moxi_memory import additions, doctor, ingest, links, module, state, table
 
 T = api.testing
-#: The doctor's own live check, kept before the fixture below stands one in for it.
-LIVE_SUBCONSCIOUS = doctor.live_subconscious
 #: With comms, the launcher and notes absent, as the fixture below has them, each link is
 #: a row of its own and there is no `links` row.
 NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "comms link",
-         "launcher link", "notes link", "retention", "subconscious"]
+         "launcher link", "notes link", "retention", "recall"]
 
 
 def write_config(name, text):
@@ -40,7 +38,6 @@ def no_links(monkeypatch):
         links.NONE, reason="launcher is not installed"))
     monkeypatch.setattr(links, "notes", lambda: links.Link(
         links.NONE, reason="notes is not installed"))
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [])
 
 
 def ingest_one():
@@ -89,7 +86,7 @@ def test_after_an_ingest_the_index_and_ingest_rows_say_what_is_there():
     rows = by_name()
     index_row = rows["index"]
     assert index_row.state == "ok"
-    assert "generation 1" in index_row.detail and "schema 2" in index_row.detail
+    assert "generation 1" in index_row.detail and "schema 3" in index_row.detail
     assert "2 messages and calls" in index_row.detail
     assert "still filling" not in index_row.detail
     assert "claude: last walk " in rows["ingest"].detail
@@ -321,7 +318,9 @@ def test_the_announcement_names_every_part():
     assert module.TIMERS["ingest"] == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
         "switch": "ingest.timer.enabled",
-        "doc": "read the transcripts that changed since the last walk"}
+        "doc": "read the transcripts that changed since the last walk (sessions that "
+               "run no hooks, such as Claude Desktop's Cowork sessions, are searched "
+               "only after a walk)"}
     from moxi_memory import settings
 
     assert "ingest.timer.enabled" in settings.schema().keys
@@ -373,182 +372,30 @@ def test_a_state_store_that_cant_be_read_is_a_warn_on_the_sessions_row():
     assert rows["index"].state == "ok"
 
 
-# -- the subconscious -------------------------------------------------------------------
+# -- the chat recall --------------------------------------------------------------------
 
-SID = "0190b000-0000-7000-8000-0000000000d1"
-#: An identity no live process has: this pid with a start time it never had.
-DEAD = {"pid": os.getpid(), "started": 1.0}
-
-
-def recall_line(recall, *, updated, **fields):
-    from moxi_memory import recalls
-
-    with recalls.session_lock(SID):
-        recalls.put_line(SID, {"recall": recall, "harness": "claude", **fields},
-                         now=updated)
+def test_the_recall_row_is_off_until_the_chat_recall_is_turned_on():
+    row = by_name()["recall"]
+    assert row.state == "ok" and "the chat recall is off" in row.detail
+    assert doctor.CHAT_ON in row.detail
 
 
-def test_the_subconscious_row_names_a_live_session_with_no_route_while_it_holds(
-        monkeypatch):
-    assert by_name()["subconscious"].state == "ok"
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [
-        ("s-off", "automatic", "no turns fork in this session"),
-        ("s-on", "on-demand", None)])
-    row = by_name()["subconscious"]
-    assert row.state == "warn" and row.fix == "moxi memory subconscious list"
-    assert "on in 1 live session; a recall fork's" in row.detail
-    assert "permission asks are refused" in row.detail
-    assert "off for want of a route in s-off (no turns fork in this session)" in row.detail
-    assert "s-on" not in row.detail
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [("s-on", "automatic", None)])
-    row = by_name()["subconscious"]
-    assert row.state == "ok" and "off for want" not in row.detail
-    monkeypatch.setattr(doctor, "live_subconscious", lambda: [
-        ("x-codex", "automatic", "Codex: no recall route runs on Codex")])
-    row = by_name()["subconscious"]
-    assert row.state == "warn" and "on in" not in row.detail
-    assert "off for want of a route in x-codex" in row.detail
+def test_the_recall_row_warns_with_the_reason_none_can_start(monkeypatch):
+    from moxi_memory import recall_chat
+
+    write_config("memory", "[recall.chat]\nenabled = true\n")
+    monkeypatch.setattr(recall_chat, "why_not", lambda config: recall_chat.Skip(
+        recall_chat.NO_LAUNCHER, "launcher is not installed"))
+    row = by_name()["recall"]
+    assert row.state == "warn"
+    assert row.detail == ("the chat recall is on, but none can start: no-launcher "
+                          "(launcher is not installed)")
+    monkeypatch.setattr(recall_chat, "why_not", lambda config: None)
+    row = by_name()["recall"]
+    assert row.state == "ok" and recall_chat.PRESET in row.detail
 
 
-def test_a_recall_stopped_by_the_config_shows_only_while_the_config_is_in_error():
-    import time
-
-    from moxi_memory import recalls
-
-    recall_line("r-config", updated=time.time(), state=recalls.LOST, reason="config",
-                error="limit_s is 0: give 1 to 3600")
-    row = by_name()["subconscious"]
-    assert row.state == "ok" and "r-config" not in row.detail
+def test_the_recall_row_is_left_out_while_the_config_cant_be_read():
     write_config("memory", "this is = = not toml\n")
-    row = by_name()["subconscious"]
-    assert row.state == "warn" and row.fix == "moxi config memory"
-    assert "1 recall stopped while memory's config is in error (r-config)" in row.detail
-    assert "limit_s is 0: give 1 to 3600" in row.detail
-
-
-def test_only_the_recalls_stopped_since_the_config_last_read_cleanly_are_listed():
-    import time
-
-    from moxi_memory import recalls
-
-    now = time.time()
-    recall_line("r-fixed", updated=now - 300, at=now - 300, state=recalls.LOST,
-                reason="config", error="an error fixed since")
-    recall_line("r-good", updated=now - 200, at=now - 200, state=recalls.BACK,
-                prefetch_hits=3)
-    recall_line("r-now", updated=now - 100, at=now - 100, state=recalls.LOST,
-                reason="config", error="limit_s is 0: give 1 to 3600")
-    write_config("memory", "this is = = not toml\n")
-    row = by_name()["subconscious"]
-    assert row.state == "warn"
-    assert ("1 recall stopped while memory's config is in error (r-now): "
-            "limit_s is 0: give 1 to 3600") in row.detail
-    assert "r-fixed" not in row.detail and "an error fixed since" not in row.detail
-
-
-def test_a_line_still_sending_is_listed_with_its_wait_and_last_refusal():
-    import time
-
-    from moxi_memory import recall_take, recalls
-
-    now = time.time()
-    recall_line("r-send", updated=now, state=recalls.SENDING, child=recall_take.me(),
-                sending_at=now - 120, send_tries=4, send_reason="unavailable: daemon down")
-    row = by_name()["subconscious"]
-    assert row.state == "warn"
-    assert ("1 stored recall from the retired comms route still sending: r-send "
-            "(sending for 120s, 4 tries refused, the last: unavailable: daemon down)"
-            ) in row.detail
-
-
-def test_a_line_whose_child_is_gone_is_listed_with_its_age_until_taken():
-    import time
-
-    from moxi_memory import recall_take, recalls
-
-    now = time.time()
-    recall_line("r-stuck", updated=now - 600, state=recalls.OPEN, child=DEAD,
-                ref="r-stuck:1", kept=True)
-    recall_line("r-young", updated=now, state=recalls.OPEN, child=DEAD)
-    recall_line("r-live", updated=now - 600, state=recalls.OPEN, child=recall_take.me())
-    recall_line("r-done", updated=now - 600, state=recalls.BACK, child=DEAD, kept=False)
-    row = by_name()["subconscious"]
-    assert row.state == "warn"
-    assert "1 recall line not yet taken, child gone: r-stuck (open, 10m old)" in row.detail
-    for other in ("r-young", "r-live", "r-done"):
-        assert other not in row.detail
-
-
-def test_recalls_whose_child_never_ran_are_listed():
-    import time
-
-    from moxi_memory import recall_start, recalls, records
-
-    now = time.time()
-    recall_line("r-spawn", updated=now, at=now - 60, state=recalls.LOST, reason="spawn",
-                error="FileNotFoundError: moxi-memory-subconscious")
-    recall_line("r-old-spawn", updated=now, at=now - 2 * 86400, state=recalls.LOST,
-                reason="spawn", error="an older error")
-    with recalls.session_lock(SID):
-        for recall_id, state, age in (("r-silent", "starting", 600),
-                                      ("r-stuck", "hurried", 10800),
-                                      ("r-new", "starting", 1), ("r-hurried", "hurried", 1),
-                                      ("r-nameless", "starting", 120),
-                                      ("r-forked", "starting", 120)):
-            records.write({"recall": recall_id, "session": SID, "state": state,
-                           "settings": recall_start.default_settings()}, now=now - age)
-        records.update(SID, "r-forked", fork="agent-1")
-    recall_line("r-nameless", updated=now - 120, at=now - 120, state=recalls.OPEN,
-                child=None)
-    recall_line("r-forked", updated=now - 120, at=now - 120, state=recalls.OPEN,
-                child=None)
-    row = by_name()["subconscious"]
-    assert row.state == "warn" and row.fix == "moxi memory subconscious list"
-    assert ("1 recall in the last day whose child could not start (r-spawn): "
-            "FileNotFoundError: moxi-memory-subconscious") in row.detail
-    assert ("3 recalls with no log line naming its child (gone before it wrote one, or "
-            "with no identity to write): r-nameless (starting, 2m old), r-silent (starting, "
-            "10m old), r-stuck (hurried, 3h old)") in row.detail
-    assert "r-forked (starting" not in row.detail
-    for other in ("r-old-spawn", "r-new", "r-hurried"):
-        assert other not in row.detail
-
-
-class FakeSession:
-    def __init__(self, sid, harness, stamps, capabilities=("fork",)):
-        self.session_id, self.harness = sid, harness
-        self.stamps, self.capabilities = stamps, frozenset(capabilities)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def env(self, names):
-        return {n: self.stamps.get(n) for n in names}
-
-
-def test_live_sessions_are_checked_as_a_recalls_own_try_checks_them(monkeypatch):
-    import moxi_turns as client
-
-    from moxi_memory import recall_start
-
-    on = {"MOXI_MEMORY_SUBCONSCIOUS": "automatic"}
-    slot = {**on, "MOXI_MEMORY_SUBCONSCIOUS_ROUTE": "slot"}
-    monkeypatch.setattr(recall_start, "offers_fork", lambda sid: sid != "c-none")
-    monkeypatch.setattr(client, "sessions", lambda: [
-        FakeSession("c-fork", "claude", on),
-        FakeSession("c-none", "claude", on, capabilities=()),
-        FakeSession("c-slot", "claude", slot),
-        FakeSession("x-codex", "codex", {"MOXI_MEMORY_SUBCONSCIOUS": "on-demand"}),
-        FakeSession("x-slot", "codex", slot),
-        FakeSession("c-forked", "claude", {**on, "MOXI_MEMORY_SUBCONSCIOUS_FORK": "r-1"}),
-        FakeSession("c-off", "claude", {}),
-        FakeSession("c-bad", "claude", {"MOXI_MEMORY_SUBCONSCIOUS": "sometimes"})])
-    assert LIVE_SUBCONSCIOUS() == [
-        ("c-fork", "automatic", None),
-        ("c-none", "automatic", "no turns fork in this session"),
-        ("c-slot", "automatic", "slot route moved to the subconscious preset"),
-        ("x-codex", "on-demand", "Codex: no turns fork in this session"),
-        ("x-slot", "automatic", "slot route moved to the subconscious preset")]
+    rows = by_name()
+    assert "recall" not in rows and rows["config"].state == "fail"

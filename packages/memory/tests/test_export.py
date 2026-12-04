@@ -441,14 +441,14 @@ def test_the_repo_extra_asks_for_a_repo_whose_commit_takes_wait_s():
     assert "0.1.1" not in req.specifier and "0.1.2" in req.specifier
 
 
-def test_memory_offers_export_as_interface_2():
+def test_memory_offers_export_as_interface_3():
     import moxi.modules
 
     from moxi_memory import api, module
 
-    assert module.INTERFACES == frozenset({1, 2})
+    assert module.INTERFACES == frozenset({2, 3})
     moxi.modules.reset()
-    found = moxi.modules.load("memory", interface=2)
+    found = moxi.modules.load("memory", interface=3)
     assert found.ok, found.reason
     assert found.api.export is api.export
 
