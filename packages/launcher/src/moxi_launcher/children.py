@@ -61,7 +61,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+# keep-sorted start
 from .catalog import Refused
+# keep-sorted end
 
 #: The entry point group a module ships its child presets in.
 GROUP = "moxi.launcher.presets"
@@ -157,10 +159,8 @@ _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: the page's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
-#: `not-yet`, naming the value.
-NOT_YET: Mapping[str, frozenset] = MappingProxyType({
-    "lifetime": frozenset({"with-parent"}),
-})
+#: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
+NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
 #: A child's name, as comms' sender form takes a word: lower-case letters and digits,
 #: starting with a letter.
 NAME_FORM = re.compile(r"[a-z][a-z0-9]*")
@@ -587,6 +587,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         if settings[key] in values_not_yet:
             refuse("not-yet", f"{key} = {settings[key]!r} is not built yet",
                    _hint_leave_out(name))
+    if not reads_refused("route", "lifetime") and settings["route"] == "subagent" \
+            and settings["lifetime"] == "with-parent":
+        refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
+               "route, whose child ends with its round",
+               "set lifetime = \"until-report\", or route = \"session\"")
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":
         refuse("child-needs", f"child.{name} runs as a subagent, and {harness} offers "
@@ -996,10 +1001,49 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
     return {"copy": copy, "edit": snapshot}
 
 
-__all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
-           "REPORT_KEYS", "FORK_ROWS", "NO_CHILDREN", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
-           "Child", "shipped", "Catalogue", "merge", "check_child", "check_child_keys",
-           "check_child_problems", "needs", "nested", "reports_to_caller", "runs_children",
-           "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
-           "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
-           "build_brief", "session_name", "codex_hook_bounds", "target_here"]
+__all__ = [
+    # keep-sorted start
+    "BRIEFS_GROUP",
+    "BRIEF_BOUND_S",
+    "BUILT",
+    "Brief",
+    "BriefFacts",
+    "Catalogue",
+    "Child",
+    "ChildRefused",
+    "DECLINED",
+    "FORK_ROWS",
+    "GROUP",
+    "KEYS",
+    "KeySpec",
+    "LAUNCH_FAILED",
+    "LEAVE_OUT_PREFIX",
+    "NAME_FORM",
+    "NOT_YET",
+    "NO_CHILDREN",
+    "REPORT_KEYS",
+    "Saved",
+    "TABLE",
+    "USER",
+    "brief_bound_s",
+    "build_brief",
+    "builders",
+    "check_child",
+    "check_child_keys",
+    "check_child_problems",
+    "codex_hook_bounds",
+    "customization",
+    "merge",
+    "needs",
+    "nested",
+    "registered",
+    "reports_to_caller",
+    "resolve_on",
+    "runs_children",
+    "session_name",
+    "shipped",
+    "show",
+    "target_here",
+    "tool_rows",
+    # keep-sorted end
+]

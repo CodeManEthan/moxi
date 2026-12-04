@@ -82,10 +82,13 @@ class Session:
             session_id=session_id)
         self.agents = {}
 
-    def context(self, tokens, *, model=MODEL, read=1000):
+    def context(self, tokens, *, model=MODEL, read=1000, carried=False):
         self.t.user("go")
-        self.t.assistant("ok", usage=usage(input_tokens=tokens - read, cache_read=read,
-                                           cache_write=0), model=model)
+        request = self.t.request(usage_block=usage(
+            input_tokens=tokens - read, cache_read=read, cache_write=0), model=model)
+        fields = ({"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+                  if carried else {})
+        request.text("ok", **fields)
         self.t.flush()                         # appended, as Claude Code writes
 
     def settle(self, env=None):
@@ -773,6 +776,56 @@ def test_mark_and_restart_point_read_the_given_session_root(tmp_path):
     assert found.tokens == 120_000 and found.purpose("notice").state == "fired"
 
 
+def test_a_forks_live_and_public_points_exclude_carried_parent_requests(monkeypatch):
+    live(monkeypatch)
+    s = Session()
+    for tokens in (30_000, 34_000, 38_000):
+        s.context(tokens, read=tokens - 2_000, carried=True)
+    s.context(100_000, read=80_000)
+    s.context(110_000, read=100_000)
+    assert mark.on_tool(s.event(env={"MOXI_USAGE_WARN_AT": "1x"})) is None
+
+    public = api.session_restart_point(
+        SESSION, harness="claude", marks=("1x", "1.5x"))
+    live_point = thresholds.point(reader_of().fold, marks=("1x", "1.5x"))
+    assert public.point is not None
+    assert (public.point.calls, public.point.s, public.point.p) == (2, 110_000, 80_000)
+    assert (live_point.calls, live_point.s, live_point.p) == (2, 110_000, 80_000)
+    assert {name: value.tokens for name, value in public.point.marks.items()} == {
+        name: value.tokens for name, value in live_point.marks.items()}
+
+
+@pytest.mark.parametrize("notice_fired,stop_fired", [
+    (False, False),
+    (False, True),
+    (True, False),
+    (True, True),
+])
+def test_public_fired_purposes_read_notice_and_queue_stop_independently(
+        notice_fired, stop_fired):
+    if notice_fired:
+        s = Session()
+        s.settle()
+        s.context(120_000)
+        assert mark.on_tool(s.event()) == notice(120_000)
+    if stop_fired:
+        assert stop.latch("claude", SESSION, mark="1.5x", tokens=200_000,
+                          threshold=190_000, model=MODEL, at=NOW,
+                          purpose=stop.QUEUE)
+    found = api.fired_purposes(SESSION, harness="claude")
+    assert isinstance(found, api.FiredPurposes)
+    assert (found.purpose("notice").fired_at is not None) is notice_fired
+    assert (found.purpose("queue-stop").fired_at is not None) is stop_fired
+    assert found.as_dict()["purposes"][1]["purpose"] == "queue-stop"
+
+
+def test_a_self_relaunch_stop_is_not_public_queue_stop_evidence():
+    assert stop.latch("claude", SESSION, mark="2.5x", tokens=300_000,
+                      threshold=290_000, model=MODEL, at=NOW)
+    found = api.fired_purposes(SESSION, harness="claude")
+    assert found.purpose("queue-stop").fired_at is None
+
+
 def test_api_mark_with_nothing_on_disk_is_off():
     s = Session()
     s.context(50_000)
@@ -971,9 +1024,25 @@ def test_the_stop_fires_once_with_the_stop_text_and_writes_the_latch():
     doc = json.loads(path.read_text())
     assert (doc["mark"], doc["tokens"], doc["threshold"], doc["model"]) == (
         "2.5x", limit, limit, MODEL)
+    assert doc["purpose"] == "relaunch"
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     s.context(limit + 5_000)
     assert mark.on_tool(s.event(env=STOP)) is None
+
+
+def test_a_queue_stop_latches_its_purpose_and_uses_queue_words(tmp_path):
+    handoff = tmp_path / "queue" / "job-1" / "1.md"
+    env = {"MOXI_USAGE_STOP_AT": "1.5x",
+           "MOXI_USAGE_STOP_HANDOFF": str(handoff),
+           "MOXI_USAGE_STOP_WAY_OUT": "queue"}
+    s = Session()
+    s.settle(env)
+    limit = stop_at("1.5x")
+    s.context(limit)
+    line = mark.on_tool(s.event(env=env))
+    assert line is not None and "return. The queue starts a fresh run" in line
+    doc = json.loads(stop.latch_file("claude", SESSION).read_text())
+    assert doc["purpose"] == "queue" and doc["fired_at"] is not None
 
 
 def test_a_fired_stop_stays_latched_across_a_compaction_and_a_resume():

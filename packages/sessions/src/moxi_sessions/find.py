@@ -9,15 +9,16 @@ root could not be read: an absent or unmounted root is this, never a miss) or `r
 the record is absent. A Claude root holds one transcript per session; a Codex root can hold
 several rollout files for one thread, and `find` returns each of them, a compressed one
 (`.jsonl.zst`) marked `compressed`, for the caller to choose from; OpenCode's database is
-asked for the session's row. With no root it asks the live root only, unless the caller
-asks for archives by name: `include_archives=True` asks the live root, then each archive
+asked for the session's row. With no root it asks every non-archive root in order (for
+Claude, the reading process's account and then `claude.account_dirs`), unless the caller
+asks for archives by name: `include_archives=True` asks those roots, then each archive
 folder of the harness in order (`moxi_sessions.archives`), testing those folders together
-first, once, only when the live root doesn't hold the session. A folder that doesn't
+first, once, only when no non-archive root holds the session. A folder that doesn't
 answer is `unreadable: <why>`, never `miss`, and `Found.unknown` says the session may be
 there.
 
-**`corpus(harness, *, since=None, heads=True)`** lists every folder of a harness, the live
-root and then its archive folders in order, one `Listing` each. A later folder's listing
+**`corpus(harness, *, since=None, heads=True)`** lists every folder of a harness, its live
+roots and then its archive folders in order, one `Listing` each. A later folder's listing
 leaves out every source whose session id an earlier folder holds, whatever its time, and
 counts them in `shadowed`. See `corpus`.
 
