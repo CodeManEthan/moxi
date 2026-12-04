@@ -52,6 +52,27 @@ def test_config_show_lists_every_setting_of_media_as_a_kinds_row():
     assert root["value"] == str(home() / "media") and root["default"] == "~/media"
 
 
+@pytest.mark.parametrize("text, parts", [
+    ("~", ()), ("~/", ()), ("~/media", ("media",)), ("~/media/", ("media",)),
+    ("~//media", ("media",)), ("~///a//b", ("a", "b")),
+    pytest.param("~\\\\srv\\share", ("srv", "share"),
+                  marks=pytest.mark.skipif(os.name != "nt", reason="Windows separator")),
+    pytest.param("~/C:/x", ("C:", "x"),
+                  marks=pytest.mark.skipif(os.name != "nt", reason="Windows drive")),
+])
+def test_a_tilde_path_stays_under_home(text, parts):
+    assert kinds.expand(text) == str(home()) + "".join(os.sep + part for part in parts)
+
+
+def test_a_doubled_separator_after_the_tilde_keeps_the_root_under_home():
+    assert set_row("media.root", "~//media") == (True, [])
+    assert by_name()["media"].root == home() / "media"
+    code, out, err = moxi_cmd("config", "directories", "show", "--json")
+    assert code == 0, err
+    root = next(item for item in json.loads(out) if item["name"] == "kinds.media.root")
+    assert root["value"] == str(home() / "media")
+
+
 def test_a_set_overrides_one_setting_of_a_shipped_kind():
     assert set_row("media.cap_mib", "500") == (True, [])
     media = by_name()["media"]
