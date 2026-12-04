@@ -5,9 +5,12 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 `queue.enabled`; `moxi launcher queue tick` runs one by hand. A tick, in order:
 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
-   that finds it held does nothing. It says which entries in rotation have a preset run
-   limit at or over their own `wall_clock_s` (`wall-clock-under-run-limit`), a warning,
-   since a job's own side can make a pair that holds;
+   that finds it held does nothing. A tick that took it writes `queue-tick.json` beside
+   the launch log as it leaves (`{"at", "outcome", "enabled"}`, atomically), which the
+   launcher's watch reads to tell a tick that runs but never takes the lock. It says
+   which entries in rotation have a preset run limit at or over their own `wall_clock_s`
+   (`wall-clock-under-run-limit`), a warning, since a job's own side can make a pair
+   that holds;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on; a
    run that has ended and was not settled by its waiter is settled here (`settle`);
@@ -149,6 +152,7 @@ from moxi.config import ConfigError
 
 from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
                waiter)
+from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
@@ -284,10 +288,6 @@ class Ticked:
     exit_code: int = codes.OK
 
 
-def state_dir(env: Mapping[str, str] | None = None) -> Path:
-    return store.path(env).parent
-
-
 def lock_path(env: Mapping[str, str] | None = None) -> Path:
     return state_dir(env) / LOCK_NAME
 
@@ -328,15 +328,34 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     left out."""
     try:
         with files.lock(lock_path(env), timeout_s=0):
-            conn = store.connect(env=env)
+            done = None
             try:
-                return _Tick(conn, env=env, room_api=room_api, teller=teller,
-                             launch=launch, at=at).run()
+                conn = store.connect(env=env)
+                try:
+                    done = _Tick(conn, env=env, room_api=room_api, teller=teller,
+                                 launch=launch, at=at).run()
+                finally:
+                    conn.close()
             finally:
-                conn.close()
+                write_stamp(done, env=env)
+            return done
     except files.LockTimeout:
         return Ticked(("another tick holds the queue's lock: nothing done",),
                       {"outcome": "busy"})
+
+
+def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
+    """Write the stamp of a tick that took the lock: when it left, its outcome
+    (`raised` when it ended on a fault, `done` None) and whether the switch was on. A
+    stamp that can't be written changes nothing of the tick."""
+    data = dict(done.data) if done is not None else {}
+    body = {"at": store.stamp(datetime.now(timezone.utc)),
+            "outcome": data.get("outcome") or "raised",
+            "enabled": data.get("enabled")}
+    try:
+        files.atomic_write(stamp_path(env), json.dumps(body) + "\n")
+    except OSError:
+        pass
 
 
 class _Tick:
@@ -2388,12 +2407,14 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "NO_ENTRY_EVERY_MINUTES",
            "NO_ENTRY_FIRST_MINUTES",
            "REUSE_REFUSALS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
+           "STAMP_NAME",
            "WAIT_KEYS",
            "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE",
            "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
-           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "row_refused", "settle",
+           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
+           "row_refused", "settle", "stamp_path", "write_stamp",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]
