@@ -804,11 +804,11 @@ where the watch can't run.
 
 ## Browser tests
 
-A package whose tests drive a browser (its declarations name Playwright, or
-`moxi-ui[testing]`) runs them in `moxi-dev check` in the same session as its other tests,
-when Playwright's Chromium starts there. Install Chromium once with
-`uv run playwright install chromium`. When it can't start, the check prints why and leaves
-those tests out, even the ones `--full` or a changed path would put back, and the summary
-line says so.
+A package with a `browser` marker in its tests, or whose declarations name Playwright or
+`moxi-ui[testing]`, runs those tests in `moxi-dev check` in the same session as its other
+tests when Playwright's Chromium starts there. Install Chromium once with
+`uv run playwright install chromium`. When it can't start, the check prints why and
+leaves those tests out, even the ones `--full` or a changed path would put back, and the
+summary line says so.
 
 MIT licensed; see `LICENSE`.

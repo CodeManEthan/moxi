@@ -135,11 +135,11 @@ it there, before any step runs. Then, in order:
    `L<n>: its tests are timed; moxi-dev timed --finding L<n> runs them` and passes
    having run none of them. A `live` test never runs here.
 
-   A package whose tests drive a browser (its declarations name Playwright, or moxi-ui
-   with its `testing` extra) runs its browser tests as well, beside the rest, when
-   Playwright's Chromium starts in the check's environment. When it can't, a printed
-   line says why and the package's browser tests are left out, even those `--full` or a
-   changed path would put back (`MOXI_TEST_LEAVE_OUT=browser`).
+   A package with a `browser` marker in its tests, or whose declarations name Playwright
+   or moxi-ui with its `testing` extra, runs its browser tests as well, beside the rest,
+   when Playwright's Chromium starts in the check's environment. When it can't, a
+   printed line says why and the package's browser tests are left out, even those
+   `--full` or a changed path would put back (`MOXI_TEST_LEAVE_OUT=browser`).
 
    A test marked `timed` asserts a wall-clock budget, which a busy machine breaks
    whatever the check does (`moxi_dev.testing`, Timed tests). The check runs no timed
@@ -319,7 +319,7 @@ class Package:
     dist: str                # its distribution name, normalized
     path: Path
     requires: frozenset[str] = frozenset()   # the workspace packages it depends on
-    browser: bool = False    # its tests drive a browser
+    browser: bool = False    # it has browser tests or declares browser test tooling
 
 
 def normalize(name: str) -> str:
@@ -329,6 +329,7 @@ def normalize(name: str) -> str:
 
 _NAME = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _EXTRAS = re.compile(r"\s*\[([^\]]*)\]")
+_BROWSER_MARK = re.compile(rb"\bpytest\s*\.\s*mark\s*\.\s*browser\b")
 
 
 def requirement_name(requirement: str) -> str | None:
@@ -362,15 +363,20 @@ def _requirements(data: dict) -> set[str]:
     return {name for name in map(requirement_name, _requirement_strings(data)) if name}
 
 
-def drives_a_browser(data: dict) -> bool:
-    """Whether a package's tests drive a browser: its declarations name Playwright, or
-    moxi-ui with its `testing` extra, whose fixtures bring a browser."""
+def drives_a_browser(path: Path, data: dict) -> bool:
+    """Whether a package has a browser test or declares browser test tooling."""
     for requirement in _requirement_strings(data):
         name = requirement_name(requirement)
         if name in ("playwright", "pytest-playwright"):
             return True
         if name == "moxi-ui" and "testing" in requirement_extras(requirement):
             return True
+    for test_path in (path / "tests").rglob("*.py"):
+        try:
+            if _BROWSER_MARK.search(test_path.read_bytes()):
+                return True
+        except OSError:
+            continue
     return False
 
 
@@ -394,7 +400,7 @@ def load_workspace(root: Path) -> list[Package]:
             raise CheckError(f"workspace member {member}: its pyproject.toml names no "
                              f"project") from exc
         loaded.append((path, normalize(name), _requirements(package_data),
-                       drives_a_browser(package_data)))
+                       drives_a_browser(path, package_data)))
     dists = {dist for _, dist, _, _ in loaded}
     return [Package(dir=path.name, dist=dist, path=path,
                     requires=frozenset((requires & dists) - {dist}), browser=browser)
