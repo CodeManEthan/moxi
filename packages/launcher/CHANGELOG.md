@@ -9,7 +9,9 @@
   commas), `memory` (off composes `--no-memory`) and `minimal` (`--minimal`). Antigravity's
   `settings` (`--settings`, inline JSON or a file) is a posture row. `config` and
   `disallowed_tools` share their names with Codex's and Claude's rows, so a `[defaults]`
-  value for them now reaches Muse and Grok launches too.
+  value for them now reaches Muse and Grok launches too. A shared `config` default that
+  contains a Muse-held or posture key is left out of the Muse launch in full, with a
+  warning; other shared `config` values still reach Muse.
 
 - The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
   TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`

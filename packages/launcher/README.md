@@ -139,9 +139,12 @@ starts with `permissions.`, `approval` or `sandbox` are refused when passed on, 
 posture rows they stand in for. The `config` row (`--config KEY=VALUE`, repeatable; a
 short `-c` passes on as before) sets one Muse setting for the run, with a JSON value, and
 its keys are fenced the same way. It is Codex's `config` row too, so a `[defaults] config`
-reaches every Muse launch: Muse refuses a run with a key it doesn't know, and a Codex key
-that starts with `sandbox` or `approval` is refused there. Put Codex overrides in a Codex
-preset instead. Nobody answers a prompt in a headless run, so set
+reaches every Muse launch. If that default contains a Muse-held or posture key, such as a
+key starting with `contributor`, `permissions.`, `approval` or `sandbox`, the launcher
+leaves the whole default out of the Muse launch and warns; Muse-valid items in the same
+list are left out with it. Other Codex keys still reach Muse, which refuses a run with a
+key it does not know. Put Codex overrides in a Codex preset instead. Nobody answers a
+prompt in a headless run, so set
 `--approval-mode never --approval-judge off` (or `--disable-approval`), with
 `--disable-request-user-input`. `--trust-workspace` is the `trust_cwd` row, shared with
 Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model steps) are
