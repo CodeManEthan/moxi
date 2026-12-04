@@ -600,7 +600,7 @@ def test_holding_answers_the_stop_ask_within_hold_wait(claude, turns_env):
     slow.close()
 
 
-def test_stop_listener_holds_claude_once_before_the_stop_handler(claude):
+def test_a_stop_listener_holds_claude_once_and_the_handler_answers_the_second_try(claude):
     listener_calls = []
     handler_calls = []
 
@@ -619,10 +619,12 @@ def test_stop_listener_holds_claude_once_before_the_stop_handler(claude):
             "task_types": [], "crons": 0}
     try:
         assert runner.post(leg.PATH_STOP, stop)["reason"] == "write the hand-off"
-        assert runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})["reason"] \
-            is None
-        assert listener_calls == [("stop", "T"), ("stop", "T")]
         assert handler_calls == []
+        # The second try ignores the listener's hold, and the handler still answers it.
+        assert runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})["reason"] \
+            == "handler"
+        assert listener_calls == [("stop", "T"), ("stop", "T")]
+        assert [facts.stop_hook_active for facts in handler_calls] == [True]
     finally:
         hold.close()
 

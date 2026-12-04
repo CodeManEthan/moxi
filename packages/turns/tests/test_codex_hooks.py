@@ -122,7 +122,8 @@ def test_stop_blocks_only_after_the_ping_prints_the_reason(monkeypatch, turns_en
         end_endpoint(endpoint)
 
 
-def test_stop_listener_holds_codex_once_before_the_stop_handler(monkeypatch, turns_env):
+def test_a_stop_listener_holds_codex_once_and_the_handler_answers_the_second_try(
+        monkeypatch, turns_env):
     listener_calls = []
     handler_calls = []
 
@@ -145,12 +146,14 @@ def test_stop_listener_holds_codex_once_before_the_stop_handler(monkeypatch, tur
     try:
         output = _ping(monkeypatch, server.socket_path, "Stop", stop)
         assert json.loads(output) == {"decision": "block", "reason": "write the hand-off"}
+        assert handler_calls == []
+        # The second try ignores the listener's hold, and the handler still answers it.
         output = _ping(monkeypatch, server.socket_path, "Stop",
                        {**stop, "stop_hook_active": True})
-        assert output == ""
+        assert json.loads(output) == {"decision": "block", "reason": "handler"}
         assert listener_calls == [("stop", harness.open_turn),
                                   ("stop", harness.open_turn)]
-        assert handler_calls == []
+        assert [facts.stop_hook_active for facts in handler_calls] == [True]
     finally:
         hold.close()
         server.stop()

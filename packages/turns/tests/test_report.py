@@ -410,7 +410,7 @@ def test_a_refused_stop_and_the_report_call_with_nothing_owed(pair, make_endpoin
 
 
 @_POSIX
-def test_the_report_check_precedes_stop_listeners(make_endpoint):
+def test_the_report_check_precedes_stop_listeners_on_every_try(make_endpoint):
     calls = []
 
     def answer(event):
@@ -427,7 +427,13 @@ def test_the_report_check_precedes_stop_listeners(make_endpoint):
                              env={**os.environ, rp.REPORT_ENV: stamp})
     assert child.on_stop(StopFacts(turn_id="t-stop")) == rp.NOT_SENT
     assert calls == []
-    assert child.on_stop(StopFacts(turn_id="t-stop", stop_hook_active=True)) is None
+    # A second try is still the report's to hold, until its own tries run out.
+    second = StopFacts(turn_id="t-stop", stop_hook_active=True)
+    assert child.on_stop(second) == rp.NOT_SENT
+    assert child.on_stop(second) == rp.NOT_SENT
+    assert calls == []
+    # The last try fails the report; the listener is told but cannot hold a second try.
+    assert child.on_stop(second) is None
     assert calls == ["stop"]
 
 

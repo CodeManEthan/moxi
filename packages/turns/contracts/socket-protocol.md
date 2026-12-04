@@ -747,8 +747,8 @@ open with that text, null lets it end. Result `{taken: bool}`. `taken` is false 
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
 or for an unknown `ask`. The report check, listeners and handler share that one bound.
 On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
-are ignored and the handler is not asked, so the Stop cannot be held again. Closing the
-connection gives the handler up.
+are ignored, so a listener holds a Stop once; the report check and the handler act on
+it as on any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 

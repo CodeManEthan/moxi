@@ -1337,15 +1337,16 @@ class Endpoint:
     def on_stop(self, facts: StopFacts) -> str | None:
         """A Stop of the main loop: a reporting child's check first (`report`), the
         `stop` listeners, then the stop handler. A string holds the turn open with that
-        text as the reason; None (no answer in time) lets it end. Each step waits what
-        is left of `stop_handler.wait_ms`, so all stay inside the harness's bound. A
-        second try still tells the listeners, but ignores every answer and asks no stop
-        handler, so it cannot be held again."""
+        text as the reason; None (no handler, no answer in time) lets it end. Each step
+        waits what is left of `stop_handler.wait_ms`, so all stay inside the harness's
+        bound. A second try (`stop_hook_active`) still tells the listeners but ignores
+        their answers, so a listener holds a Stop once; the report check and the handler
+        act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
-            report_reason = self.reporter.at_stop()
-            if report_reason and facts.stop_hook_active is not True:
-                return report_reason
+            refused = self.reporter.at_stop()
+            if refused:
+                return refused
         left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
         listener_wait_s = min(self.listen_wait_s, left_s)
         listener_reason = turns_listeners.ask(
@@ -1354,9 +1355,7 @@ class Endpoint:
             listener_wait_s,
             after=self.floors.after_call,
         )
-        if facts.stop_hook_active is True:
-            return None
-        if listener_reason:
+        if listener_reason and facts.stop_hook_active is not True:
             return listener_reason
         with self._lock:
             holder = self._holder

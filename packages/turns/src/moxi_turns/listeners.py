@@ -30,8 +30,8 @@ named options. The events:
   and `Fired`s): turns registers its invocation and holds the prompt as it asks.
 - `stop` is each main-loop Stop, after a reporting child's check and before the session's
   stop handler. A text answer holds the Stop once with that text as its reason. On the
-  second try (`stop_hook_active`) turns still tells the rows, but ignores their answers
-  and asks no stop handler, so the Stop cannot loop.
+  second try (`stop_hook_active`) turns still tells the rows but ignores their answers,
+  so a listener cannot loop the Stop; the stop handler is asked as at any Stop.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
