@@ -2,8 +2,9 @@
 
 Run from the repository's root as
 `uv run --locked moxi-dev check [--full] [--with-dependents] [--base REV]
-[--finding L<n>]`, or as `uv run --locked moxi-dev check --static` for step 2 alone, as
-`uv run --locked moxi-dev check --only STEP [PATH...]` for one step alone, or
+[--finding L<n>] [--package NAME]`, or as `uv run --locked moxi-dev check --static` for
+step 2 alone, as `uv run --locked moxi-dev check --only STEP [PATH...]` for one step
+alone, or
 as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print
 what step 3 picks (see the end).
 It first reads the worker count and the memory figures, and runs the check in a memory
@@ -227,6 +228,20 @@ prints one line, the JSON object `{"packages": [...]}` with the picked packages'
 under `packages/` in the workspace's order, and runs no step: a workflow reads it to run
 only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and nothing
 on stdout when the workspace or the base can't be read.
+
+`--package NAME`, which may be given more than once, runs one picked package's steps:
+a workflow that runs each picked package in a job of its own passes it, with the same
+`--with-dependents` and `--base` its `--pick` job read. The check reads the workspace and
+the changed paths and picks as above, then keeps only the named packages, by their
+folders under `packages/` as `--pick` prints them. A name the change doesn't pick stops
+the check with exit 2 and `moxi-dev check: --package NAME: the change does not pick it`:
+the pick job and the package job read the same commit and base, so a mismatch is a bug.
+It runs the package steps only: step 5 (the sync), step 6 (the named packages' import
+rules), step 7 (their suites, chosen as above), step 8 (the durations) and the summary.
+Steps 1, 2 and 4 (the lock, the static steps, the stamps and the web compare) are left
+out and read `not run` in the summary, as under `--static` the steps it skips do.
+`--package` goes with `--base`, `--with-dependents`, `--full` and `--finding`; with
+`--static`, `--only` or `--pick` it is a usage error.
 """
 
 from __future__ import annotations
@@ -848,14 +863,17 @@ def _signals_end_the_check() -> Iterator[None]:
 
 def check(root: Path, *, full: bool = False, base: str | None = None,
           finding: Sequence[str] = (), static: bool = False,
-          with_dependents: bool = False,
+          with_dependents: bool = False, packages: Sequence[str] = (),
           env: Mapping[str, str] | None = None, run: Run | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
           sweep: Sweep | None = None) -> Result:
     """Run the check's steps on the workspace at `root`; the result holds the exit code.
     Without `full` it runs the packages the change touches, with `with_dependents` those
-    and every package that depends on one (`pick`). With `static`, run only the whole-tree static steps (`_Steps.static`), which start no
-    test, so it chooses no temp and sweeps nothing."""
+    and every package that depends on one (`pick`). With `packages`, keep only those
+    folders of the pick, a name it doesn't pick being a `CheckError`, and run only the
+    package steps (`_Steps.all` with `whole_tree` false). With `static`, run only the
+    whole-tree static steps (`_Steps.static`), which start no test, so it chooses no
+    temp and sweeps nothing."""
     env = os.environ if env is None else env
     run = run or _run
     plan = plan or lint.plan
@@ -870,24 +888,26 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                 _swept(sweep)
             findings = check_findings(finding)
             result.commit = _commit(root)
-            packages = load_workspace(root)
+            members = load_workspace(root)
             if static:
                 result.packages = []
-                steps = _Steps(root, packages, (), env, run, plan, result, probe=probe)
+                steps = _Steps(root, members, (), env, run, plan, result, probe=probe)
                 result.code = 0 if steps.static() else 1
                 result.seconds = time.monotonic() - started
                 return result
             workers = worker_args(env)
             bound_s = suite_bound(env)
             changed = None if full else changed_paths(root, base or "main")
-            chosen = (list(packages) if changed is None
-                      else pick(packages, changed, with_dependents=with_dependents))
+            chosen = (list(members) if changed is None
+                      else pick(members, changed, with_dependents=with_dependents))
+            if packages:
+                chosen = only_named(chosen, packages)
             result.packages = [package.dir for package in chosen]
-            steps = _Steps(root, packages, workers, env, run, plan, result,
+            steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
                            with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep))
-            result.code = 0 if steps.all(chosen) else 1
+            result.code = 0 if steps.all(chosen, whole_tree=not packages) else 1
         except CheckError as exc:
             print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
             result.code = 2
@@ -896,6 +916,17 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                 _swept(sweep)
         result.seconds = time.monotonic() - started
         return result
+
+
+def only_named(chosen: Sequence[Package], names: Sequence[str]) -> list[Package]:
+    """The packages of `chosen` whose folder under `packages/` is one of `names`, in
+    `chosen`'s order. A name `chosen` doesn't hold is a `CheckError`: `--package` names
+    a package of the pick the job that runs it read from the same commit and base."""
+    picked = {package.dir for package in chosen}
+    for name in names:
+        if name not in picked:
+            raise CheckError(f"--package {name}: the change does not pick it")
+    return [package for package in chosen if package.dir in names]
 
 
 def stacks_said(written: int, stacks_dir: Path) -> str:
@@ -925,32 +956,35 @@ class _Steps:
     suite_bound_s: float = SUITE_BOUND_S
     sweep: Callable[[], None] = lambda: None
 
-    def all(self, chosen: Sequence[Package]) -> bool:
+    def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
         the result; True when all passed. Outside `--full` a failed static step stops the
         check before the stamps, and a failed lint before the suites; a step it never
-        reaches reads `not run`."""
+        reaches reads `not run`. Without `whole_tree` (`--package`) the lock, the static
+        steps, the stamps and the web compare are left out and read `not run`."""
         root, run, result = self.root, self.run, self.result
         full = self.changed is None
         env = _base_env(self.check_env)
-        ok = run(["uv", "lock", "--check"], root, env) == 0
-        result.lock = "pass" if ok else "fail"
-        if not ok:
-            return False
-        ok = self.static()
-        if not ok and not full:
-            if not chosen:
-                result.stamps = result.web = result.sync = "skipped"
+        ok = True
+        if whole_tree:
+            ok = run(["uv", "lock", "--check"], root, env) == 0
+            result.lock = "pass" if ok else "fail"
+            if not ok:
                 return False
-            print("moxi-dev check: a static step failed, so the check stops before the "
-                  "packages' steps", flush=True)
-            return False
-        if not _stamps(root, chosen, result):
-            return False
+            ok = self.static()
+            if not ok and not full:
+                if not chosen:
+                    result.stamps = result.web = result.sync = "skipped"
+                    return False
+                print("moxi-dev check: a static step failed, so the check stops before "
+                      "the packages' steps", flush=True)
+                return False
+            if not _stamps(root, chosen, result):
+                return False
         if not chosen:
             result.web = result.sync = "skipped"
             return ok
-        if not _web(root, env, run, result):
+        if whole_tree and not _web(root, env, run, result):
             return False
         synced = self.sync()
         if synced is None:
@@ -1370,6 +1404,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--finding", metavar="L<n>", action="append", default=[],
                         help="run only the tests marked with this finding; may be given "
                              "more than once")
+    parser.add_argument("--package", metavar="NAME", action="append", default=[],
+                        help="run only this picked package's steps (the environment "
+                             "sync, its import rules, its tests and the durations), "
+                             "leaving out the lock, the static steps and the stamps; "
+                             "NAME is its folder under packages/, and one the change "
+                             "doesn't pick stops the check with exit 2; may be given "
+                             "more than once")
     parser.add_argument("--static", action="store_true",
                         help="run only the tag, comment-reference, naming, Ruff, renames, "
                              "release, pronoun and machine-text steps, over the whole "
@@ -1502,6 +1543,8 @@ def main(argv: list[str]) -> int:
     if args.with_dependents and (args.only or args.full or args.static):
         _parser().error("--with-dependents cannot be combined with --only, --full or "
                         "--static")
+    if args.package and (args.static or args.only or args.pick):
+        _parser().error("--package cannot be combined with --static, --only or --pick")
     try:
         root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
     except CheckError as exc:
@@ -1558,7 +1601,8 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     why = scope.skip_reason(found, host)
     if why is not None:
         result = check(root, full=args.full, base=args.base, finding=args.finding,
-                       with_dependents=args.with_dependents, env=env)
+                       with_dependents=args.with_dependents, packages=args.package,
+                       env=env)
         result.memory = f"not capped ({why})"
         print(result.line(), flush=True)
         return result.code
@@ -1602,7 +1646,7 @@ def _inner(root: Path, args: argparse.Namespace, unit: str) -> int:
     cgroup_dir = scope.own_cgroup()
     sampler = scope.Sampler(cgroup_dir).start()
     result = check(root, full=args.full, base=args.base, finding=args.finding,
-                   with_dependents=args.with_dependents)
+                   with_dependents=args.with_dependents, packages=args.package)
     held = sampler.stop()
     if cgroup_dir is not None and unit.startswith("moxi-dev-check-"):
         count = scope.end_leftovers(cgroup_dir, keep=os.getpid())
