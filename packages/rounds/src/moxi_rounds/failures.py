@@ -20,12 +20,18 @@ failed with no test named excuses no test. A failure whose log names no test (a
 whole-tree step, a setup step, a timeout) is the target's own only when the target's
 run has that job failing with no test named either, so a red target never excuses a
 candidate's whole-tree failure for a test it fails.
+
+**Halving** (`split`). A red group that no failure pins on one member is split in two:
+in merge order (`halves`) when no member is implicated, else with the implicated members
+(`implicated`) dealt across the two halves and the others the other way round, so each
+half holds about half the suspects. Each half keeps merge order, and their sizes differ by
+at most one.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from . import ci
 
@@ -188,6 +194,34 @@ def evidence(failures: Sequence[Mapping], tracked: Sequence[str],
             "members": [dict(one) for one in members]}
 
 
+def implicated(record: Mapping) -> list:
+    """The members an evidence `record`'s failures name as candidates, in the order
+    first named."""
+    named = [one for failure in record.get("failures") or ()
+             for one in failure.get("candidates") or ()]
+    return [one for index, one in enumerate(named) if one not in named[:index]]
+
+
+def halves(members: Sequence) -> tuple[list, list]:
+    """`members` split in two in their order, the first half the larger."""
+    middle = (len(members) + 1) // 2
+    return list(members[:middle]), list(members[middle:])
+
+
+def split(members: Sequence, implicated: Collection) -> tuple[list, list]:
+    """`members` split in two, each half in their order: `halves(members)` when none is
+    in `implicated`, else the implicated ones' first half with the others' second half,
+    and the implicated ones' second half with the others' first."""
+    named = [index for index, one in enumerate(members) if one in implicated]
+    if not named:
+        return halves(members)
+    others = [index for index in range(len(members)) if index not in named]
+    named_first, named_second = halves(named)
+    others_first, others_second = halves(others)
+    return ([members[index] for index in sorted(named_first + others_second)],
+            [members[index] for index in sorted(named_second + others_first)])
+
+
 def comparison(candidate: Sequence[Mapping], target_event: Mapping,
                target_failures: Sequence[Mapping]) -> list[dict]:
     """Classify each candidate failure as target-own, new, or not compared."""
@@ -233,6 +267,21 @@ def said(failures: Sequence[Mapping]) -> str:
                      else f"{one.get('job')}: {one.get('test')}" for one in failures)
 
 
-__all__ = ["FAILED_LINE", "FAILED_CONCLUSIONS", "tests_of_log", "failed_jobs", "of_run",
-           "is_own", "new", "resolved_path", "unit_of", "fixed_unit", "evidence",
-           "comparison", "said"]
+__all__ = [
+    "FAILED_CONCLUSIONS",
+    "FAILED_LINE",
+    "comparison",
+    "evidence",
+    "failed_jobs",
+    "fixed_unit",
+    "halves",
+    "implicated",
+    "is_own",
+    "new",
+    "of_run",
+    "resolved_path",
+    "said",
+    "split",
+    "tests_of_log",
+    "unit_of",
+]
