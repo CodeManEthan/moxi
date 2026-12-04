@@ -353,3 +353,203 @@ def test_show_says_why_a_worker_s_record_ended_and_reads_another_round_s_move(
     assert main(["show", ROUND]) == 0
     out = capsys.readouterr().out
     assert "    worker builder: " in out and "; ended: moved at " in out
+
+
+# -- launch stamp and round's own step claims -------------------------------------------
+
+def test_build_claim_records_launch_from_launcher_stamp_for_any_role(
+        built, monkeypatch, capsys):
+    round_dir, _made = built
+    monkeypatch.setattr(acts, "caller", lambda: IN_SESSION)
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-build-1")
+
+    assert main(["claim", ROUND, "B1", "--role", "builder"]) == 0
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-check-2")
+    assert main(["claim", ROUND, "B1", "--role", "checker"]) == 0
+    capsys.readouterr()
+
+    claimed = of(round_dir, "build.claimed")
+    assert [(one["role"], one.get("launch")) for one in claimed] == [
+        ("builder", "req-build-1"), ("checker", "req-check-2")]
+
+    assert main(["show", ROUND]) == 0
+    out = capsys.readouterr().out
+    assert ", launch req-build-1" in out and ", launch req-check-2" in out
+
+    # Without the stamp, no launch field is recorded.
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST", raising=False)
+    assert main(["claim", ROUND, "B1", "--role", "builder"]) == 0
+    assert "launch" not in of(round_dir, "build.claimed")[-1]
+
+
+def test_launch_id_is_none_when_launcher_is_absent(monkeypatch):
+    from moxi import modules
+
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-absent")
+    monkeypatch.setattr(modules, "available", lambda name: False)
+    assert acts.launch_id() is None
+
+
+def test_step_claim_records_step_claimed_with_launch_settles_and_replaces_active(
+        project, monkeypatch, capsys, settlers):
+    import json
+
+    from moxi import times
+    from moxi_rounds import rendering, workers
+
+    opened(project, flow="full")
+    monkeypatch.setattr(acts, "caller", lambda: IN_SESSION)
+    monkeypatch.setattr(acts, "new_act", lambda: ACT)
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-vd-1")
+
+    # Default role from flow (`checker` for `verify-design`).
+    assert main(["claim", ROUND, "--step", "verify-design", "--as", "checker-1"]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-1] == f"claimed verify-design of {ROUND} as checker; act {ACT}"
+    assert settlers[-1] == ("claim", ACT, IN_SESSION)
+
+    [first] = of(project, "step.claimed")
+    assert {key: first[key] for key in ("step", "role", "harness", "session", "act",
+                                        "sole", "launch", "actor")} == {
+        "step": "verify-design", "role": "checker", "harness": "claude",
+        "session": SESSION, "act": ACT, "sole": True, "launch": "req-vd-1",
+        "actor": "checker-1"}
+
+    # Settle the first claim's agent.
+    settle(project, ACT, "sub-vd-1")
+    [active] = workers.step_claims(log.read(log.round_log(project)))
+    assert active == {
+        "step": "verify-design", "role": "checker", "harness": "claude",
+        "session": SESSION, "agent": "sub-vd-1", "known": True,
+        "at": first["at"], "launch": "req-vd-1"}
+
+    # A second claim for the same step (e.g. a re-check) replaces the active claim
+    # while keeping both claims in the round's log.
+    act2 = "fedcba9876543210"
+    monkeypatch.setattr(acts, "caller", lambda: OTHER)
+    monkeypatch.setattr(acts, "new_act", lambda: act2)
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "req-vd-2")
+    assert main(["claim", ROUND, "--step", "verify-design", "--role", "checker"]) == 0
+    capsys.readouterr()
+
+    assert len(of(project, "step.claimed")) == 2
+    assert main(["show", ROUND, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert len(shown["step_claims"]) == 1
+    assert shown["step_claims"][0]["session"] == OTHER.session
+    assert shown["step_claims"][0]["launch"] == "req-vd-2"
+    assert ACT not in json.dumps(shown) and act2 not in json.dumps(shown)
+
+    assert main(["show", ROUND]) == 0
+    text = capsys.readouterr().out
+    assert "step claim verify-design (checker):" in text
+    assert ", launch req-vd-2" in text
+    [second] = of(project, "step.claimed")[1:]
+    assert f"claimed at {times.moment(second['at'])}, launch req-vd-2" in text
+    assert second["at"] not in text
+    note = (project / rendering.NOTE_FILE).read_text(encoding="utf-8")
+    assert "- step claim verify-design (checker):" in note
+    assert f"claimed at {second['at']}, launch req-vd-2" in note
+    assert ", launch req-vd-2" in note
+
+
+def test_step_claim_refuses_stage_steps_unknown_steps_wrong_role_and_stage_arg(
+        project, capsys):
+    opened(project, flow="full")
+    before = of(project, "step.claimed")
+
+    with pytest.raises(Refused, match="stage's step"):
+        claiming.claim_step(ROUND, "build", by="coder", caller_=IN_SESSION)
+    with pytest.raises(Refused, match="not a step"):
+        claiming.claim_step(ROUND, "bogus-step", by="coder", caller_=IN_SESSION)
+    with pytest.raises(Refused, match="gives verify-design to 'checker'"):
+        claiming.claim_step(ROUND, "verify-design", by="coder", role="lead",
+                            caller_=IN_SESSION)
+
+    # CLI refuses --step combined with a stage positional or without a round.
+    assert main(["claim", ROUND, "B1", "--step", "verify-design"]) == 2
+    assert main(["claim", "--step", "verify-design"]) == 2
+    assert of(project, "step.claimed") == before
+
+
+def test_step_claim_is_settled_by_settler_like_a_build_claim(project, monkeypatch):
+    from moxi_rounds import settler
+
+    opened(project, flow="full")
+    claimed = claiming.claim_step(ROUND, "design", by="lead-a", caller_=IN_SESSION,
+                                  act=ACT, launch="req-d-1")
+    source = SimpleNamespace(harness="claude", session_id=SESSION)
+    records = [
+        SimpleNamespace(kind="tool_call", call_id="c1", agent_id=None,
+                        input={"command": f"moxi rounds claim {ROUND} --step design"}),
+        SimpleNamespace(kind="tool_result", call_id="c1", output=f"{claimed.line}\n"),
+    ]
+    fake_api = SimpleNamespace(
+        find=lambda h, s: SimpleNamespace(hits=[SimpleNamespace(source=source)]),
+        subagents=lambda src: SimpleNamespace(state="none", unreadable_parts=(),
+                                              entries=()),
+        records_since=lambda src, cur, kinds=(): SimpleNamespace(
+            reset=False, cursor="end", records=records if cur is None else ()),
+    )
+
+    settled = settler.settle(
+        {"name": ROUND, "stage": None, "build": None, "step": "design", "act": ACT,
+         "verb": "claim", "harness": "claude", "session": SESSION, "sole": True,
+         "deadline_s": 100.0},
+        api=fake_api, clock=lambda: 0.0, sleep=lambda _s: None)
+
+    assert settled == settler.Settled(None)
+    assert of(project, "act.agent")[-1]["act"] == ACT
+    assert of(project, "act.agent")[-1]["agent"] is None
+
+
+def test_step_claim_records_with_no_session_and_refuses_dropped_round(
+        project, monkeypatch, capsys):
+    opened(project, flow="full")
+    monkeypatch.setattr(acts, "caller", lambda: acts.NO_SESSION)
+    monkeypatch.delenv("MOXI_LAUNCHER_REQUEST", raising=False)
+
+    assert main(["claim", ROUND, "--step", "retro"]) == 0
+    out = capsys.readouterr().out
+    assert "so the step will show no session for this claim" in out
+    [claimed] = of(project, "step.claimed")
+    assert claimed["step"] == "retro" and claimed["role"] == "worker"
+    assert claimed["session"] is None and "launch" not in claimed
+
+    dropping.drop(ROUND, by="lead", record="comms:42", run_by="planner")
+    with pytest.raises(Refused, match="was dropped"):
+        claiming.claim_step(ROUND, "design", by="planner", caller_=IN_SESSION)
+
+
+def test_step_claim_is_settled_to_a_subagent_by_settler(project):
+    from moxi_rounds import settler
+
+    opened(project, flow="full")
+    claimed = claiming.claim_step(ROUND, "verify-design", by="checker-1",
+                                  caller_=acts.Caller("claude", SESSION, sole=False),
+                                  act=ACT, launch="req-vd-sub")
+    own_src = SimpleNamespace(harness="claude", session_id=SESSION)
+    sub_src = SimpleNamespace(harness="claude", session_id=SESSION, agent="sub-99")
+    sub_records = [
+        SimpleNamespace(kind="tool_call", call_id="c1", agent_id="sub-99",
+                        input={"command": f"moxi rounds claim {ROUND} --step verify-design"}),
+        SimpleNamespace(kind="tool_result", call_id="c1", output=f"{claimed.line}\n"),
+    ]
+    fake_api = SimpleNamespace(
+        find=lambda h, s: SimpleNamespace(hits=[SimpleNamespace(source=own_src)]),
+        subagents=lambda src: SimpleNamespace(
+            state="listed", unreadable_parts=(),
+            entries=[SimpleNamespace(agent_id="sub-99", source=sub_src)]),
+        records_since=lambda src, cur, kinds=(): SimpleNamespace(
+            reset=False, cursor="end",
+            records=sub_records if src is sub_src and cur is None else ()),
+    )
+
+    settled = settler.settle(
+        {"name": ROUND, "stage": None, "build": None, "step": "verify-design", "act": ACT,
+         "verb": "claim", "harness": "claude", "session": SESSION, "sole": False,
+         "deadline_s": 100.0},
+        api=fake_api, clock=lambda: 0.0, sleep=lambda _s: None)
+
+    assert settled == settler.Settled("sub-99")
+    assert of(project, "act.agent")[-1]["agent"] == "sub-99"

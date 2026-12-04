@@ -5,7 +5,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 `queue.enabled`; `moxi launcher queue tick` runs one by hand. A tick, in order:
 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
-   that finds it held does nothing;
+   that finds it held does nothing. It says which entries in rotation have a preset run
+   limit at or over their own `wall_clock_s` (`wall-clock-under-run-limit`), a warning,
+   since a job's own side can make a pair that holds;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on; a
    run that has ended and was not settled by its waiter is settled here (`settle`);
@@ -25,12 +27,14 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    (every entry, for `any`); a harness with no entry is skipped with its
    `harness-not-in-rotation <h>`; an entry out of rotation, refused by its checks, or not
    accepting the job's work is not walked; one whose harness can't carry a row the job
-   sets is passed over (`row-refused <entry>: <row>`); then `full <entry>` or
-   `no-room <entry>: <why>`. The job goes to the first entry with a place and room. Where
-   that entry has a fork-base table for the job's work (`forkbase.Bases.decide`, which
-   first reads the builds whose base jobs ended), the job forks an eligible base, holds
-   `base-building <job>`, or starts fresh naming why on its run (`fresh_because`); a base
-   job made there is walked at once, at the job's place, and walks only its own entry;
+   sets, or whose wall-clock bound would cut the job's run limit short (each side the
+   job's own, else the entry's), is passed over (`row-refused <entry>: <row>`); then
+   `full <entry>` or `no-room <entry>: <why>`. The job goes to the first entry with a
+   place and room. Where that entry has a fork-base table for the job's work
+   (`forkbase.Bases.decide`, which first reads the builds whose base jobs ended), the job
+   forks an eligible base, holds `base-building <job>`, or starts fresh naming why on its
+   run (`fresh_because`); a base job made there is walked at once, at the job's place,
+   and walks only its own entry;
 6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
@@ -46,10 +50,17 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    `no-entry-accepts`, whatever else holds it, is told instead once it has waited on it
    `NO_ENTRY_FIRST_MINUTES`, then again every `NO_ENTRY_EVERY_MINUTES` while it still
    waits on it, each kept once by its hour's key; the notice names what holds it and the
-   entries out of rotation that would take its work, or that none would.
+   entries out of rotation that would take its work, or that none would;
+8. asks each running job except a fork-base build to wrap up, once per run, when its
+   entry's rule answers `wrap` (a wrap mark over): one steer through turns
+   (`wrapup.ask`), which a run turns can't reach doesn't get.
 
 A queued run's waiter settles its own job when its run ends (`on_run_end`), under the
 lock, waiting up to `SETTLE_WAIT_S` for it; it leaves the end to the next tick otherwise.
+While the run lives it watches the switch (`wrapup.watch`): at the switch-off it asks the
+run to wrap up, or lets it finish, as `queue.on_switch_off` says. A fork-base build is
+never asked and finishes its short run. A slot run's waiter exits the session once its
+first turn has ended, unless the job set `--keep-open`.
 Each run has its own hand-off file, `queue/<job id>/<run n>.md` beside the launch log,
 named on its launch as `handoff_to`. A run reads only a hand-off written by that run: the
 tick removes the run's file before it launches (on a job's first run, the job's whole
@@ -66,8 +77,8 @@ hand-off reads `state: done`, else `continuing` as a cut-off, reason
 `cut-off (wall-clock)`, told (", from its hand-off" when the run wrote one), and the
 cut-off that makes `queue.wall_clock_cutoffs` (default 3) in a row `failed`
 `wall-clock-loop`; a completed turn whose hand-off reads `state: left`, `continuing`
-`left`, and the third such hand-off in a row that no wrap-up asked for `failed`
-`hand-off-loop`; status 0, or a slot run's end (which has no status), `done` only when
+`left` (after a wrap-up the queue asked for, with no count), and the third such hand-off
+in a row that no wrap-up asked for `failed` `hand-off-loop`; status 0, or a slot run's end (which has no status), `done` only when
 the brief turn completed;
 `brief-failed`, a host stopped before that completion, or a later harness turn ending in
 error before the session ends, `failed` with the turn's error; a turn error reported as
@@ -139,6 +150,11 @@ from moxi.config import ConfigError
 from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
                waiter)
 
+#: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
+#: short.
+UNDER_RUN_LIMIT = "wall-clock-under-run-limit"
+#: The warning an entry gets whose wrap marks no steer can reach its runs with.
+WRAP_UNREACHABLE = "wrap-unreachable"
 #: The queue's lock file and the file holding each entry's last room answer, beside the
 #: launch log.
 LOCK_NAME = "queue.lock"
@@ -360,6 +376,7 @@ class _Tick:
             return self._done()
         self.data["enabled"] = True
         self._pick()
+        self._wrap_ups()
         self.data["told"] = tell_notices(self.conn, self.teller)
         self._write_room()
         return self._done()
@@ -383,6 +400,13 @@ class _Tick:
             problems = rotation.check_entry(item, self.found, check_rule=checker)
             self.refused[item.name] = [p.problem for p in problems
                                        if p.level == presets.ERROR]
+            for problem in problems:
+                if problem.code == UNDER_RUN_LIMIT and item.in_rotation:
+                    self.lines.append(f"rotation entry {item.name}: {problem.problem}; a "
+                                      "job that sets no --wall-clock-s, --run-limit-s or "
+                                      "--preset of its own is passed over on it")
+                elif problem.code == WRAP_UNREACHABLE and item.in_rotation:
+                    self.lines.append(f"rotation entry {item.name}: {problem.problem}")
 
     def _usable(self) -> list[rotation.Entry]:
         """The entries in rotation that their checks don't refuse, in rotation order."""
@@ -548,6 +572,29 @@ class _Tick:
                 fresh_because=decided.why if decided is not None else ())
             self._started(started, item, running, held_places)
         self._stalls(stalled)
+
+    def _wrap_ups(self) -> None:
+        """Ask each running non-base job, once per run, to wrap up when its entry's rule
+        answers `wrap` this tick (`wrapup.ask`)."""
+        from . import wrapup
+
+        for job in queue_store.jobs(self.conn, ("running",)):
+            run = job.last_run or {}
+            if job.is_command or job.settings.get("base") or not job.entry \
+                    or run.get(wrapup.EVENT):
+                continue
+            item = next((e for e in self.entries if e.name == job.entry), None)
+            if item is None or not (item.limit or {}).get("wrap_marks") \
+                    or self.refused.get(item.name):
+                continue
+            answer = self._room(item)
+            if not answer.wrap:
+                continue
+            why = f"{item.name}'s wrap mark is over: {answer.why or answer.reason}"
+            said = wrapup.ask(self.conn, job.request_id, why, lock=None)
+            self.lines.append(f"{job.job_id}: asked to wrap up ({said})")
+            self.data.setdefault("wrapped", []).append({"job": job.job_id,
+                                                        "outcome": said})
 
     def _started(self, started: queue_store.Job | None, item: rotation.Entry,
                  running: dict[str, int], held_places: dict[str, str]) -> None:
@@ -1076,12 +1123,10 @@ def command_bound_for(job: queue_store.Job,
 
 def row_refused(job: queue_store.Job, item: rotation.Entry,
                 found: presets.Presets | None) -> str | None:
-    """The first of `job`'s rows that `item`'s harness can't carry, or None. A run limit
-    the entry's wall-clock bound would cut short, for a job with no bound of its own, is
-    `run_limit_s`."""
-    limit = job.settings.get("run_limit_s")
-    if limit is not None and job.settings.get("wall_clock_s") is None \
-            and item.wall_clock_s <= limit:
+    """The first of `job`'s rows that `item`'s harness can't carry, or None. A run on
+    `item` whose wall-clock bound would cut its run limit short (each side the job's own,
+    else the entry's: `rotation.run_pair`) is `run_limit_s`."""
+    if not rotation.pair_holds(*rotation.run_pair(job.settings, item, found)):
         return "run_limit_s"
     for name in queue.TYPED_ROWS:
         value = job.settings.get(name)
@@ -1449,7 +1494,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             else:
                 tell = (f"handed off after its context warning; context_handoffs "
                         f"{used} used, {cap - used} left.")
-        else:
+        elif not run.get("wrap_asked"):
+            # A hand-off the queue asked for continues with no count; one nobody asked
+            # for counts toward the hand-off loop.
             row_of = 1 + _self_handoffs(runs[:-1])
             if row_of >= 3:
                 state, reason, outcome = "failed", "hand-off-loop", "hand-off-loop"
@@ -2049,7 +2096,9 @@ def pane_now(conn, row: store.LaunchRow) -> tuple[str, store.LaunchRow | None]:
 
 def follow_slot(request_id: str, *, db: str,
                 after: Callable[[Any, str, dict], Any] | None = None,
-                poll_s: float = SLOT_POLL_S) -> int:
+                poll_s: float = SLOT_POLL_S,
+                watch: Callable[[Any, str], Callable[[Any], None] | None] | None = None
+                ) -> int:
     """`moxi launcher wait REQUEST_ID --slot`: record this waiter on the row, wait while
     the slot run's session runs, write the run's one `ended` event, then
     `after(conn, request_id, end)`. Seeing the harness gone, it then reads the slot from
@@ -2064,7 +2113,8 @@ def follow_slot(request_id: str, *, db: str,
     seen, a server gone is not. At the row's wall-clock bound, read at each poll, it ends
     the harness's tree from the pid in the slot (never by `exit-session`) and writes the
     end with its cause. The end is written before the settling, so a waiter that can't
-    take the lock leaves it for the next tick."""
+    take the lock leaves it for the next tick. `watch(conn, request_id)`, when given, makes
+    the watch called with the row at each poll while the run lives (`wrapup.watch`)."""
     from moxi import proc
 
     conn = store.connect(db)
@@ -2073,6 +2123,7 @@ def follow_slot(request_id: str, *, db: str,
         store.add_values(conn, request_id, **{waiter.WAITER: {
             "pid": os.getpid(), "started": me.started if me is not None else None}})
         end: dict[str, Any] | None = None
+        watching = watch(conn, request_id) if watch is not None else None
         while True:
             row = store.get(conn, request_id)
             if row is None or row.state == "failed":
@@ -2094,6 +2145,8 @@ def follow_slot(request_id: str, *, db: str,
             if waiter.past_bound(row):
                 end = end_at_bound(conn, row, by=waiter.WAITER)
                 break
+            if watching is not None:
+                watching(row)
             time.sleep(poll_s)
         if after is not None and end is not None:
             after(conn, request_id, end)
@@ -2112,6 +2165,20 @@ def _write_slot_end(conn, request_id: str) -> dict[str, Any]:
 # -- queue list ----------------------------------------------------------------------------
 
 
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
+def queue_stamps(env: Mapping[str, str] | None = None) -> tuple[tuple[int, int] | None,
+                                                                 tuple[int, int] | None]:
+    """`(queue-room stamp, presets stamp)`, each `(mtime_ns, size)` or None when absent."""
+    return _file_stamp(state_dir(env) / ROOM_NAME), _file_stamp(presets.path(env))
+
+
 def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     try:
         held = json.loads((state_dir(env) / ROOM_NAME).read_text(encoding="utf-8"))
@@ -2120,46 +2187,144 @@ def read_room(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     return held if isinstance(held, dict) else {}
 
 
-def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
+def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, *,
+                    links: frozenset[str] | None = None,
+                    host: str | None = ...) -> str | None:
+    """One line saying why `item`'s `wrap_marks` can't reach its runs, or None when it
+    has no `wrap_marks` or a wrap-up steer can reach them."""
+    limit = item.limit or {}
+    if not limit.get("wrap_marks"):
+        return None
+    if item.harness not in catalog.HARNESSES:
+        return None
+    if catalog.plain(item.harness):
+        return f"wrap_marks can't reach its runs: {item.harness} runs without turns"
+    own_links = catalog.linked(item.harness)
+    if own_links is not None and "turns" not in own_links:
+        return f"wrap_marks can't reach its runs: {item.harness} runs without turns"
+    from . import compose
+
+    installed = compose.installed() if links is None else links
+    if "turns" not in installed:
+        return "wrap_marks can't reach its runs: turns is not installed"
+    if item.harness == "codex" and item.target == "headless":
+        host_path = compose.host_script() if host is ... else host
+        if not host_path:
+            return "wrap_marks can't reach its runs: turns' Codex host can't start here"
+        values: dict[str, object] = {"target": item.target}
+        if found is not None and item.preset:
+            kind, _, name = item.preset.partition(".")
+            held = found.table(kind).get(name) if kind in presets.KINDS and name else None
+            if held is not None and held.values.get("identity"):
+                values["identity"] = held.values["identity"]
+        ctx = compose.Context(modules=installed, host=host_path)
+        try:
+            chosen_mode, _ = compose.codex.mode(values, ctx)
+        except compose.NotYet:
+            chosen_mode = "exec"
+        if chosen_mode != "host":
+            return "wrap_marks can't reach its runs: headless Codex runs as codex exec"
+    return None
+
+
+def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
+    """Facts of a running job's current run, enriched from its launch row when present."""
+    last_run = job.last_run or {}
+    request_id = last_run.get("request_id") or job.request_id
+    row = store.get(conn, request_id) if (conn is not None and request_id) else None
+    row_values = row.values if (row is not None and isinstance(row.values, Mapping)) else {}
+    model = row_values.get("model") or job.settings.get("model")
+    session_id = row.session_id if row is not None else None
+    run_harness = (row.harness if row is not None else None) or last_run.get("harness")
+    since = (last_run.get("started_at")
+             or (row.created_at if row is not None else None)
+             or job.updated_at)
+    return {
+        **job.as_json(),
+        "model": str(model) if isinstance(model, str) and model else None,
+        "session_id": session_id,
+        "run_harness": str(run_harness) if isinstance(run_harness, str) and run_harness else None,
+        "since": str(since) if since else None,
+        "ends_by": str(last_run["ends_by"]) if last_run.get("ends_by") else None,
+        "bound_s": last_run.get("bound_s") if isinstance(last_run.get("bound_s"), int)
+        and not isinstance(last_run.get("bound_s"), bool) else None,
+        "bound_from": str(last_run["bound_from"]) if last_run.get("bound_from") else None,
+        "ended_by_hand": bool(last_run.get("ended_by_hand")),
+    }
+
+
+def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
     with their reasons and positions, and the last ended. Continuations come first, then
     waiting jobs, each by rank and added order. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
+    presets_error: str | None = None
     try:
         found = presets.read(env=env)
         items = rotation.entries(found)
     except (ConfigError, OSError) as exc:
         found, items = None, []
+        presets_error = str(exc)
         lines.append(f"  presets.toml can't be read: {exc}")
     answers = read_room(env)
-    conn = store.connect(env=env)
+    checker = room.rule_checker(room_api)
+    conn = None
     try:
-        jobs = queue_store.jobs(conn)
+        try:
+            conn = store.connect(env=env, create=False)
+        except core_store.StoreError as exc:
+            if isinstance(exc, core_store.StoreTooNew):
+                raise
+            conn = None
+        jobs = [] if conn is None else queue_store.jobs(conn)
+        for item in items:
+            checked = (rotation.check_entry(item, found, check_rule=checker)
+                       if found is not None else [])
+            problems = [p.problem for p in checked if p.level == presets.ERROR]
+            warnings = [p.problem for p in checked if p.level != presets.ERROR]
+            wrap_note = wrap_marks_note(item, found)
+            is_pulled = room.pulls(item.harness, api=room_api)
+            count = sum(1 for j in jobs if j.entry == item.name
+                        and j.state in ("launching", "running"))
+            answer = answers.get(item.name)
+            room_expected = (room.expected(answer["room_at"])
+                             if answer and answer.get("room_at") is not None else None)
+            said = ("room" if answer and answer.get("has_room") else
+                    f"no room: {answer.get('why') or answer.get('reason')}" if answer else
+                    "unread")
+            if room_expected:
+                said += f", room expected {room_expected}"
+                if not is_pulled:
+                    said += " (early clear shows after a run by hand)"
+            where = "in rotation" if item.in_rotation else "out of rotation"
+            line = (f"  {item.name}  {item.harness}, {where}, running {count} of "
+                    f"{item.max_running}, {said}, wall clock {item.wall_clock_s} s")
+            if problems:
+                line += "; refused: " + "; ".join(problems)
+            if warnings:
+                line += "; warning: " + "; ".join(warnings)
+            if wrap_note:
+                line += "; " + wrap_note
+            lines.append(line)
+            entries_data.append({
+                **item.as_json(),
+                "has_rule": item.has_rule,
+                "running": count,
+                "answer": answer,
+                "room_expected": room_expected,
+                "pulled": is_pulled,
+                "refused": problems,
+                "warnings": warnings,
+                "wrap_marks_note": wrap_note,
+            })
+        if not items:
+            lines.append("  none: agent jobs need a rotation entry; command jobs need none")
+        running = [j for j in jobs if j.state in ("launching", "running")]
+        running_data = [_running_facts(conn, j) for j in running]
     finally:
-        conn.close()
-    for item in items:
-        problems = [p.problem for p in rotation.check_entry(item, found)
-                    if p.level == presets.ERROR] if found is not None else []
-        count = sum(1 for j in jobs if j.entry == item.name
-                    and j.state in ("launching", "running"))
-        answer = answers.get(item.name)
-        said = ("room" if answer and answer.get("has_room") else
-                f"no room: {answer.get('why') or answer.get('reason')}" if answer else
-                "unread")
-        if answer and answer.get("room_at"):
-            said += f", room expected {room.expected(answer['room_at'])}"
-        where = "in rotation" if item.in_rotation else "out of rotation"
-        line = (f"  {item.name}  {item.harness}, {where}, running {count} of "
-                f"{item.max_running}, {said}")
-        if problems:
-            line += "; refused: " + "; ".join(problems)
-        lines.append(line)
-        entries_data.append({**item.as_json(), "running": count, "answer": answer,
-                             "refused": problems})
-    if not items:
-        lines.append("  none: agent jobs need a rotation entry; command jobs need none")
-    running = [j for j in jobs if j.state in ("launching", "running")]
+        if conn is not None:
+            conn.close()
     waiting = []
     walked = queue_store.walked_by_seq(jobs)
     for group in ("continuing", "waiting"):
@@ -2188,8 +2353,8 @@ def listing(*, env: Mapping[str, str] | None = None) -> queue.Said:
     lines += [f"  {j.job_id}  {j.state}, {_job_kind(j)}"
               + (f" ({j.reason})" if j.reason else "")
               + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
-    data = {"outcome": "listed", "entries": entries_data,
-            "running": [j.as_json() for j in running],
+    data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
+            "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
                          "moved_first": j.first_rank is not None} for j in waiting],
             "walked": len(pos),
@@ -2229,6 +2394,6 @@ __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
-           "off_branch", "on_run_end", "pre_merge", "read_room", "row_refused", "settle",
+           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "row_refused", "settle",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
-           "tick", "waiter_alive", "wall_clock_cutoffs"]
+           "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]

@@ -115,7 +115,14 @@ moxi-launcher-queue = "moxi_launcher.tick:main"
 [dependency-groups]
 # moxi-ui's pytest plugin runs the launcher's page in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
-dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# tests/test_browser_home_child_presets.py imports moxi-memory for its shipped child.
+dev = [
+    "moxi-dev",
+    "moxi-memory",
+    "moxi-ui[testing]",
+    "playwright>=1.56,<2",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling>=1.27"]

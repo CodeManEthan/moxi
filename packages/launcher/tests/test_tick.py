@@ -138,7 +138,7 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
-        elif flag == "wall_clock_s":
+        elif flag in ("wall_clock_s", "run_limit_s", "run_limit_calls"):
             out[flag] = int(value)
         else:
             out[flag] = value
@@ -2255,6 +2255,68 @@ def test_an_entry_whose_bound_undercuts_the_jobs_run_limit_is_passed_over(usage,
     assert "row-refused a1: run_limit_s" in json.dumps(done.data)
 
 
+def write_limited(bound: int, limit: int) -> None:
+    """Entry a1 on claude at `bound` seconds, its own preset setting run_limit_s
+    `limit`: a pair `presets check` warns of."""
+    text = (f"\n[project.limited]\nharness = \"{HARNESS_A}\"\nrun_limit_s = {limit}\n"
+            f"\n[rotation.a1]\nharness = \"{HARNESS_A}\"\npreset = \"project.limited\"\n"
+            f"wall_clock_s = {bound}\n")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_a_jobs_own_bound_above_the_entrys_preset_limit_is_added_and_run_on_it(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j", "--wall-clock-s", "900")
+    launcher = Launcher()
+    done = run_tick(usage, launcher)
+    assert find("j").state == "running"
+    assert launcher.requests[0].wall_clock_s == 900
+    assert "a1: wall_clock_s 600 would end each run" in "\n".join(done.lines)
+
+
+def test_a_job_with_no_side_of_its_own_is_added_and_passed_over_on_a_warned_entry(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j")
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def test_a_jobs_own_bound_at_the_entrys_preset_limit_is_refused_at_add(brief, tmp_path):
+    write_limited(1200, 600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--wall-clock-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    assert "rotation entry a1" in str(refused.value)
+
+
+def test_a_jobs_own_run_limit_over_the_entrys_bound_is_refused_and_one_under_it_runs(
+        usage, brief, tmp_path):
+    write_bounded(600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "300", "--run-limit-calls", "40")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    typed = launcher.requests[0].typed
+    assert (typed["run_limit_s"], typed["run_limit_calls"]) == (300, 40)
+
+
+def test_a_rotation_change_after_add_passes_the_entry_over_at_the_pick(usage, brief,
+                                                                       tmp_path):
+    write_bounded(1200)
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    write_bounded(600)
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
 def test_wall_clock_cut_offs_in_a_row_end_the_job_at_the_cap(usage, brief, tmp_path,
                                                              monkeypatch):
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True,
@@ -2942,3 +3004,33 @@ def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, bri
     finally:
         conn.close()
     assert names == ["crew-lead", "crew-helper"]
+
+
+def test_a_slot_runs_waiter_calls_its_watch_with_the_row_while_the_run_lives(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    monkeypatch.setattr(tick, "slot_server_answers", lambda row: True)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    harness = sleeper()
+    try:
+        as_harness(job.request_id, harness, bound=600)
+        made, seen = [], []
+
+        def watch(conn, request_id):
+            made.append(request_id)
+
+            def call(row):
+                seen.append((row.request_id, row.pid))
+                harness.kill()
+                harness.wait(timeout=30)
+            return call
+
+        assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                                watch=watch) == codes.OK
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait(timeout=30)
+    assert made == [job.request_id]
+    assert seen == [(job.request_id, harness.pid)]
+    assert len(_ended(job.request_id)) == 1
