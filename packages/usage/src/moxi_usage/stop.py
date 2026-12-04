@@ -2,8 +2,11 @@
 session to wrap-up.
 
 A launch with a stop mark stamps `MOXI_USAGE_STOP_AT`, the mark (a multiple `<k>x`,
-`moxi_usage.thresholds.cost_multiple`), and `MOXI_USAGE_STOP_HANDOFFS`, the launch's
-handoff folder. usage's warn-at listener (`moxi_usage.mark`) measures the main session
+`moxi_usage.thresholds.cost_multiple`). A self-relaunch stop stamps
+`MOXI_USAGE_STOP_HANDOFFS`, the launch's handoff folder. A queue stop stamps
+`MOXI_USAGE_STOP_WAY_OUT=queue` and `MOXI_USAGE_STOP_HANDOFF`, its exact run hand-off
+file; that file's parent is its sole hand-off root. usage's warn-at listener
+(`moxi_usage.mark`) measures the main session
 against the mark's threshold, and the first reading at or above it fires the stop: it
 writes the latch, `STATE/usage/stop/<harness>-<session_id>.json`, and adds one line for
 the model, the stop text. A fired stop never re-arms: a compaction that shrinks the context
@@ -31,8 +34,10 @@ in memory. With no latch it allows. Latched, it allows only:
   and none of whose files forks. A skill with no file found (Claude Code's own bundled
   skills, a managed or `--add-dir` one) can't be told, and is refused.
 
-Everything else is refused with `stop.deny_text`, its `{mark}` and `{folder}` filled in,
-and the allowlist's reason in brackets. A subagent's calls are not the guard's: the stop
+Everything else is refused with the mode's words and the allowlist's reason in brackets.
+Self-relaunch keeps `stop.deny_text`, its `{mark}` and `{folder}` filled in. Queue mode
+tells the model to return for a new queue run and omits self-relaunch from its command
+allowlist. A subagent's calls are not the guard's: the stop
 measures the main context, which only the main loop's calls grow.
 
 **Fail open.** A latch that can't be read is no latch, and the guard's breaks let the call
@@ -47,7 +52,8 @@ from __future__ import annotations
 import _thread
 import os
 
-from .mark import STOP_AT_ENV, STOP_HANDOFFS_ENV, safe_id
+from .mark import (QUEUE_STOP_WAY_OUT, STOP_AT_ENV, STOP_HANDOFF_ENV, STOP_HANDOFFS_ENV,
+                   STOP_WAY_OUT_ENV, safe_id)
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
@@ -73,6 +79,11 @@ COMMANDS = (
     ("moxi", "launcher", "relaunch", "--self", "--handoff", "<handoff>"),
     ("moxi", "repo", "rules"),
 )
+#: The commands a queue-stopped session may run. The queue owns the next run, so it has
+#: no self-relaunch command and already knows the exact hand-off file.
+QUEUE_COMMANDS = (("moxi", "repo", "rules"),)
+#: Stop purposes stamped by the launcher.
+QUEUE, RELAUNCH = QUEUE_STOP_WAY_OUT, "relaunch"
 #: What the stop text names as the handoff folder when the launch stamped none.
 NO_HANDOFF_DIR = "the folder `moxi launcher handoff dir` names"
 #: The logger a problem goes to.
@@ -141,7 +152,7 @@ def latched(harness: str, session_id: str, env=None) -> dict | None:
 
 
 def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: int,
-          model: str | None, at: float, env=None) -> bool:
+          model: str | None, at: float, purpose: str = RELAUNCH, env=None) -> bool:
     """Write the session's latch unless a readable one is there; True only for the call
     that wrote it. The latch is held in memory either way."""
     path = latch_file(harness, session_id, env)
@@ -152,7 +163,8 @@ def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: i
     from moxi.files import update
 
     body = {"schema": SCHEMA, "harness": harness, "session_id": session_id, "mark": mark,
-            "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at}
+            "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at,
+            "purpose": purpose if purpose in (QUEUE, RELAUNCH) else RELAUNCH}
     made: list[bool] = []
 
     def create(old: bytes | None) -> bytes:
@@ -240,8 +252,31 @@ def deny_text(env=None) -> str:
 def stop_text(session_env, env=None) -> str:
     """The stop text for a session with the stamps `session_env`: `stop.deny_text` with
     the mark and the handoff folder filled in."""
-    return fill(deny_text(env), mark=session_env.get(STOP_AT_ENV) or "unknown",
+    mark = session_env.get(STOP_AT_ENV) or "unknown"
+    if way_out(session_env) == QUEUE:
+        handoff = session_env.get(STOP_HANDOFF_ENV) or "the queue run's hand-off file"
+        return (f"This queue run is past its stop mark ({mark}). Only wrap-up works now: "
+                "finish allowed wrap-up, commit when the slice rule permits it, write "
+                f"the queue hand-off at {handoff}, send what you owe on comms, then "
+                "return. The queue starts a fresh run for work that remains.")
+    return fill(deny_text(env), mark=mark,
                 handoff_dir=session_env.get(STOP_HANDOFFS_ENV) or NO_HANDOFF_DIR)
+
+
+def way_out(session_env) -> str:
+    """The stop's purpose: `queue` only when stamped, else the existing `relaunch`."""
+    return QUEUE if session_env.get(STOP_WAY_OUT_ENV) == QUEUE else RELAUNCH
+
+
+def handoff_roots(session_env) -> tuple[str, ...]:
+    """The stop mode's sole hand-off root, or none when its stamp cannot name one."""
+    if way_out(session_env) == QUEUE:
+        handoff = session_env.get(STOP_HANDOFF_ENV)
+        if isinstance(handoff, str) and os.path.isabs(handoff) and handoff.endswith(".md"):
+            return (os.path.dirname(handoff),)
+        return ()
+    handoff_dir = session_env.get(STOP_HANDOFFS_ENV)
+    return (handoff_dir,) if isinstance(handoff_dir, str) and os.path.isabs(handoff_dir) else ()
 
 
 def fill(text: str, *, mark: str, handoff_dir: str) -> str:
@@ -297,14 +332,14 @@ def decide(call, *, env=None) -> str | None:
     if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
                                   or tool in WRAP_UP_TOOLS):
         return None
-    handoff_dir = session_env.get(STOP_HANDOFFS_ENV) or ""
     home = session_env.get("HOME")
     tool_input = getattr(call, "input", None)
     from .allowlist import allowed
 
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
-                      handoff_roots=(handoff_dir,) if os.path.isabs(handoff_dir) else (),
-                      work_roots=(), commands=COMMANDS, home=home)
+                      handoff_roots=handoff_roots(session_env), work_roots=(),
+                      commands=QUEUE_COMMANDS if way_out(session_env) == QUEUE else COMMANDS,
+                      home=home)
     if ok:
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
@@ -472,9 +507,40 @@ def _warn(kind: str, message: str, *, exc_info: bool = False) -> None:
     logging.getLogger(LOGGER).warning(message, exc_info=exc_info)
 
 
-__all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TOOL_PREFIX",
-           "WRAP_UP_TOOLS", "SKILL_TOOL", "CONTEXT_KEY", "FORK", "PROJECT_DEPTH",
-           "COMMS_VERBS", "COMMANDS", "NO_HANDOFF_DIR", "state_dir", "latch_file",
-           "read_latch", "latched", "latch", "sweep", "reset", "deny_text", "stop_text",
-           "fill", "on_for", "judge", "decide", "comms_verb", "skill_refusal",
-           "skill_files", "skill_forks"]
+__all__ = [
+    "COMMANDS",
+    "COMMS_TOOL_PREFIX",
+    "COMMS_VERBS",
+    "CONTEXT_KEY",
+    "DENY_TEXT_KEY",
+    "FORK",
+    "GUARD_ID",
+    "NO_HANDOFF_DIR",
+    "PROJECT_DEPTH",
+    "QUEUE",
+    "QUEUE_COMMANDS",
+    "RELAUNCH",
+    "SCHEMA",
+    "SKILL_TOOL",
+    "STATE_DIR",
+    "WRAP_UP_TOOLS",
+    "comms_verb",
+    "decide",
+    "deny_text",
+    "fill",
+    "handoff_roots",
+    "judge",
+    "latch",
+    "latch_file",
+    "latched",
+    "on_for",
+    "read_latch",
+    "reset",
+    "skill_files",
+    "skill_forks",
+    "skill_refusal",
+    "state_dir",
+    "stop_text",
+    "sweep",
+    "way_out",
+]
