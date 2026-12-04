@@ -1,0 +1,408 @@
+"""Who works a step of a round or of an open build, and whether it is marked for the
+run queue.
+
+Every step has one record of who works it, and the later write wins:
+
+- A `build` step's record is the build's `builder` field from `build.commissioned`, with
+  a separate `queued` flag beside it (`build_worker`). `mark ... B<n> --step build
+  --worker NAME` writes `builder` and clears `queued`; `--queued` sets `queued = true`
+  and empties `builder`. `--worker none` on a build step is refused (`needs-builder`).
+- Every other step (`check`, `verify-design`, `verify-build`, `design`, `retro`, user
+  steps) keeps its record from `step.worker` alone (`of_round`): either `worker` set and
+  `queued` false, or `queued` true and `worker` None. A later mark replaces it, and
+  `--worker none` withdraws it.
+
+With `--queued`, the step also records `{brief, brief_sha256, harness}` beside the who.
+For a stage step the brief is sized first by `sizing`'s rules (and recorded with
+`brief.sized` when new); for a round's own step the brief file is read and hashed. The
+`harness` text is kept as given, unsplit. A later `--worker` drops all three.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import (builds, ending, flows, folders, questions, sizing, steps, verdicts, write)
+from . import settings as own
+from . import state as states
+from .errors import BadArgument, BadBlock, NoLog, NoRound, Problem, Unmet
+
+#: The event that sets or clears who works a step.
+EVENT = "step.worker"
+#: The worker value that withdraws a non-build step's record.
+NONE = "none"
+#: The code in the refusal when `--worker none` is given for a build step.
+NEEDS_BUILDER = "needs-builder"
+#: How a refusal names a round-step brief file it could not read.
+WHAT = "a brief"
+
+#: The default role of steps whose flow entry may name none (matches `board.BY`).
+_DEFAULT_ROLE = {
+    steps.QUESTIONS: "operator",
+    steps.RATIFY: "operator",
+    steps.COMMISSION: "lead",
+    steps.CHECK: "builder",
+}
+
+
+def role_of(flow_steps: Sequence[Mapping], step: str) -> str | None:
+    """Who does `step` in a round whose recorded flow entries are `flow_steps`."""
+    ordered = dict(steps.order(flow_steps))
+    entry = ordered.get(step)
+    return _DEFAULT_ROLE.get(step) or (entry or {}).get("by")
+
+
+@dataclass(frozen=True)
+class BuildWorker:
+    """Who builds a build: `builder` (a name, or None when `queued` is True), `queued`,
+    and when queued the `brief` as the log names it, its `brief_sha256`, and `harness`
+    as given."""
+
+    builder: str | None
+    queued: bool = False
+    brief: str | None = None
+    brief_sha256: str | None = None
+    harness: str | None = None
+    actor: str | None = None
+    at: str | None = None
+
+
+@dataclass(frozen=True)
+class StepWorker:
+    """One active worker record of a step: `step`, `stage` (None for a round's own step),
+    `role`, `worker` (None when `queued` is True), `queued`, and when queued `brief`,
+    `brief_sha256` and `harness`."""
+
+    step: str
+    stage: str | None
+    role: str | None
+    worker: str | None
+    queued: bool
+    brief: str | None = None
+    brief_sha256: str | None = None
+    harness: str | None = None
+    actor: str | None = None
+    at: str | None = None
+    n: int | None = None
+
+    def data(self) -> dict:
+        row = {"step": self.step, "stage": self.stage, "role": self.role,
+               "worker": self.worker, "queued": self.queued,
+               "by": self.actor, "at": self.at}
+        if self.queued:
+            row.update({"brief": self.brief, "brief_sha256": self.brief_sha256,
+                        "harness": self.harness})
+        return row
+
+
+@dataclass(frozen=True)
+class MarkedStep:
+    """A step after `mark`: the round's `name`, the `step` and `stage`, its `role`,
+    `worker`, `queued`, `brief`, `brief_sha256` and `harness`, the `step.worker` `event`
+    written, and any after-append failures."""
+
+    name: str
+    step: str
+    stage: str | None
+    role: str | None
+    worker: str | None
+    queued: bool
+    brief: str | None
+    brief_sha256: str | None
+    harness: str | None
+    event: dict
+    failed: tuple[tuple[Callable, Exception], ...] = ()
+
+
+# -- reading -----------------------------------------------------------------------------
+
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def build_worker(round_state: states.State, build: builds.Build) -> BuildWorker:
+    """The current worker record of `build`'s `build` step: starts from its commission's
+    `builder` field, updated by each later `step.worker` for `build` on `build.stage`
+    before the build ended or the stage was commissioned again."""
+    commissioned = next((one for one in round_state.history if one.get("n") == build.n),
+                        None)
+    builder = _str_or_none(None if commissioned is None else commissioned.get("builder"))
+    current = BuildWorker(builder=builder, queued=False,
+                          actor=None if commissioned is None else commissioned.get("actor"),
+                          at=None if commissioned is None else commissioned.get("at"))
+    for event in round_state.history:
+        if event["n"] <= build.n:
+            continue
+        kind = event["type"]
+        if kind == "round.dropped":
+            break
+        if event.get("stage") != build.stage:
+            continue
+        if kind in ("build.commissioned", "build.dropped", "finish.done"):
+            break
+        if kind == EVENT and event.get("step") == steps.BUILD:
+            queued = event.get("queued") is True
+            if queued:
+                current = BuildWorker(
+                    builder=None, queued=True,
+                    brief=_str_or_none(event.get("brief")),
+                    brief_sha256=_str_or_none(event.get("brief_sha256")),
+                    harness=_str_or_none(event.get("harness")),
+                    actor=event.get("actor"), at=event.get("at"))
+            else:
+                current = BuildWorker(
+                    builder=_str_or_none(event.get("worker")), queued=False,
+                    actor=event.get("actor"), at=event.get("at"))
+    return current
+
+
+def of_round(round_state: states.State) -> list[StepWorker]:
+    """Every active non-build step worker record of `round_state`, in order of last
+    write. A stage step's record belongs to its open build and clears when that build
+    ends or is commissioned again; `--worker none` withdraws a record."""
+    active: dict[tuple[str | None, str], StepWorker] = {}
+    open_stages: set[str] = set()
+    for event in round_state.history:
+        kind = event["type"]
+        stage = event.get("stage")
+        if kind == "round.dropped":
+            for key in [k for k in active if k[0] is not None]:
+                del active[key]
+            open_stages.clear()
+            continue
+        if kind == "build.commissioned" and isinstance(stage, str):
+            for key in [k for k in active if k[0] == stage]:
+                del active[key]
+            open_stages.add(stage)
+            continue
+        if kind in ("build.dropped", "finish.done") and isinstance(stage, str):
+            for key in [k for k in active if k[0] == stage]:
+                del active[key]
+            open_stages.discard(stage)
+            continue
+        if kind != EVENT:
+            continue
+        step = event.get("step")
+        if not isinstance(step, str) or not step or step == steps.BUILD:
+            continue
+        stage_key = stage if isinstance(stage, str) else None
+        if stage_key is not None and stage_key not in open_stages:
+            continue
+        key = (stage_key, step)
+        queued = event.get("queued") is True
+        worker = None if queued else _str_or_none(event.get("worker"))
+        if not queued and worker is None:
+            active.pop(key, None)
+            continue
+        active.pop(key, None)
+        active[key] = StepWorker(
+            step=step, stage=stage_key, role=_str_or_none(event.get("role")),
+            worker=worker, queued=queued,
+            brief=_str_or_none(event.get("brief")) if queued else None,
+            brief_sha256=_str_or_none(event.get("brief_sha256")) if queued else None,
+            harness=_str_or_none(event.get("harness")) if queued else None,
+            actor=event.get("actor"), at=event.get("at"), n=event.get("n"))
+    return list(active.values())
+
+
+def queued_steps(round_state: states.State) -> list[StepWorker]:
+    """Every step of `round_state` whose active record has `queued` set: both open
+    builds' `build` steps and active non-build step worker records."""
+    found: list[StepWorker] = []
+    if round_state.status != states.OPEN:
+        return found
+    for one in builds.builds(round_state):
+        if one.ended is not None:
+            continue
+        bw = build_worker(round_state, one)
+        if bw.queued:
+            found.append(StepWorker(
+                step=steps.BUILD, stage=one.stage,
+                role=role_of(round_state.steps, steps.BUILD),
+                worker=None, queued=True, brief=bw.brief,
+                brief_sha256=bw.brief_sha256, harness=bw.harness,
+                actor=bw.actor, at=bw.at))
+    for one in of_round(round_state):
+        if one.queued:
+            found.append(one)
+    return found
+
+
+# -- marking -----------------------------------------------------------------------------
+
+def _read_brief(file: Path | str) -> tuple[Path, str]:
+    """Read a round-step brief file as UTF-8 and return `(path, sha256)`. Raises
+    `BadBlock` when the file can't be read or is not UTF-8."""
+    path = Path(file)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise BadBlock(path, WHAT, [Problem(
+            None, f"it can't be read: {exc.strerror or exc}",
+            "name a file that is there and that you may read")]) from None
+    try:
+        raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise BadBlock(path, WHAT, [Problem(
+            None, "it is not UTF-8 text", "save the file as UTF-8")]) from None
+    return path, hashlib.sha256(raw).hexdigest()
+
+
+def mark(target: str, step: str, *, stage: str | None = None,
+         worker: str | None = None, queued: bool = False,
+         brief: Path | str | None = None, harness: str | None = None,
+         by: str, settings=None, wait_s: float = write.WAIT_S,
+         at: str | None = None) -> MarkedStep:
+    """Set or clear who works `step` (on `stage` for a stage step, None for a round's own
+    step) of the round `target`: either `--worker NAME|none` or `--queued --brief FILE
+    [--harness H[,H...]]`.
+
+    Raises `BadArgument` for missing or conflicting arguments, `BadBlock` for a brief
+    that can't be read or fails block checks, `UnknownProject`, `NoFolder` or `NoRound`
+    for a round that can't be found, and `Refused` when the round has ended, the step is
+    not in the round's flow, `stage` is given for a round step or left out for a stage
+    step, a stage step's stage is not commissioned or already ended, `--worker none` is
+    given for a build step (`needs-builder`), or a stage step's brief fails sizing.
+    """
+    if not isinstance(target, str) or "/" not in target:
+        raise BadArgument(f"{target!r} is not a round",
+                          "name the round, as <project>/<slug>")
+    if not isinstance(step, str) or not step.strip():
+        raise BadArgument("--step names no step", "name a step of the round's flow")
+    if queued and worker is not None:
+        raise BadArgument("give --worker or --queued, not both",
+                          "name a worker with --worker NAME|none, or mark the step "
+                          "for the queue with --queued --brief FILE")
+    if not queued and worker is None:
+        raise BadArgument("--step needs --worker NAME|none or --queued --brief FILE",
+                          f"moxi rounds mark {target} --step {step} --worker NAME, or "
+                          "--queued --brief FILE")
+    if queued:
+        if brief is None or (isinstance(brief, str) and not brief.strip()):
+            raise BadArgument("--queued needs --brief FILE",
+                              f"moxi rounds mark {target} "
+                              + (f"{stage} " if stage else "")
+                              + f"--step {step} --queued --brief FILE")
+        if harness is not None and (not isinstance(harness, str) or not harness.strip()):
+            raise BadArgument("--harness names no harness",
+                              "give a harness or comma-separated list, or leave "
+                              "--harness out")
+    else:
+        if brief is not None or harness is not None:
+            raise BadArgument("--brief and --harness go with --queued only",
+                              "leave --brief and --harness out with --worker, or use "
+                              "--queued")
+        if not isinstance(worker, str) or not worker.strip():
+            raise BadArgument("--worker names no worker",
+                              "name a worker, or say --worker none to withdraw it")
+    if stage is not None and not questions.STAGE.fullmatch(stage):
+        raise BadArgument(f"{stage!r} is not a stage's id", "name the stage as B<n>")
+
+    project, slug = folders.split(target)
+    settings = own.load() if settings is None else settings
+    home = folders.home(project, settings)
+    name = f"{home.project}/{slug}"
+    round_dir = home.round_dir(slug)
+    limit = own.round_setting(settings, home.project, sizing.LIMIT)
+    show = f"moxi rounds show {name}"
+    parsed: dict[str, object] = {}
+
+    def gates(view):
+        unmet: list[Unmet] = []
+        closed = ending.takes_new_work(name, "a step worker")(view)
+        if closed is not None:
+            unmet.append(closed)
+        ordered = dict(steps.order(view.state.steps))
+        if step not in ordered:
+            listed = ", ".join(ordered)
+            unmet.append(Unmet(
+                f"{step!r} is not a step of {name}'s flow {view.state.flow} ({listed})",
+                show))
+        else:
+            is_stage = flows.STEPS.get(step, flows.STAGE) == flows.STAGE
+            if is_stage and stage is None:
+                unmet.append(Unmet(
+                    f"{step} is a stage's step and needs a stage B<n>",
+                    f"moxi rounds mark {name} B<n> --step {step} "
+                    + ("--queued --brief FILE" if queued else f"--worker {worker}")))
+            elif not is_stage and stage is not None:
+                unmet.append(Unmet(
+                    f"{step} is a round's own step and takes no stage ({stage})",
+                    f"moxi rounds mark {name} --step {step} "
+                    + ("--queued --brief FILE" if queued else f"--worker {worker}")))
+            elif is_stage:
+                build = builds.current(view.state, stage)
+                if build is None:
+                    unmet.append(Unmet(
+                        f"{stage} of {name} is not commissioned",
+                        f"moxi rounds next {name}"))
+                elif build.ended == builds.FINISHED:
+                    unmet.append(Unmet(
+                        f"{stage} of {name} is already finished", show))
+                elif build.ended is not None:
+                    unmet.append(Unmet(
+                        f"{stage} of {name} has no open build to mark",
+                        f"moxi rounds next {name}"))
+        if step == steps.BUILD and not queued and worker == NONE:
+            unmet.append(Unmet(
+                f"{NEEDS_BUILDER}: a commissioned build always has a builder",
+                f"moxi rounds mark {name} {stage or 'B<n>'} --step build "
+                "--worker NAME, or --queued --brief FILE"))
+        if unmet:
+            return unmet
+        if queued:
+            if stage is not None:
+                block = sizing.read(brief)
+                sizing_unmet = sizing.check_gates(
+                    view, name=name, stage_id=stage, block=block, limit=limit)
+                if sizing_unmet:
+                    return sizing_unmet
+                parsed["block"] = block
+            else:
+                parsed["round_brief"] = _read_brief(brief)
+        return None
+
+    def make_events(view, _result):
+        role = role_of(view.state.steps, step)
+        entries: list[write.Entry] = []
+        if queued:
+            if stage is not None:
+                block = parsed["block"]
+                sized_entry = sizing.entry_for(view, stage, block, round_dir)
+                if sized_entry is not None:
+                    entries.append(sized_entry)
+                brief_stored = verdicts.path(block.file, round_dir)
+                brief_sha256 = block.sha256
+            else:
+                path, brief_sha256 = parsed["round_brief"]
+                brief_stored = verdicts.path(path, round_dir)
+            fields = {"step": step, "stage": stage, "role": role, "worker": None,
+                      "queued": True, "brief": brief_stored,
+                      "brief_sha256": brief_sha256, "harness": harness}
+        else:
+            stored_worker = None if worker == NONE else worker
+            fields = {"step": step, "stage": stage, "role": role,
+                      "worker": stored_worker, "queued": False,
+                      "brief": None, "brief_sha256": None, "harness": None}
+        entries.append(write.Entry(EVENT, fields))
+        return entries
+
+    try:
+        written = write.record(
+            write.Where(home.project, home.rounds_dir, slug), by=by,
+            gates=[gates], event=make_events, wait_s=wait_s, at=at)
+    except NoLog:
+        raise NoRound(name) from None
+    one = written.events[-1]
+    return MarkedStep(
+        name=name, step=step, stage=stage, role=one.get("role"),
+        worker=one.get("worker"), queued=one.get("queued") is True,
+        brief=one.get("brief"), brief_sha256=one.get("brief_sha256"),
+        harness=one.get("harness"), event=one, failed=written.failed)
+
+
+__all__ = ["EVENT", "NONE", "NEEDS_BUILDER", "WHAT", "BuildWorker", "StepWorker",
+           "MarkedStep", "role_of", "build_worker", "of_round", "queued_steps", "mark"]

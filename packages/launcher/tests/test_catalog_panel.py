@@ -31,11 +31,12 @@ SWITCH = ('[x]\ntype = "bool"\ndefault = false\ndoc = "d"\nflag = "-x"\n'
 
 #: Where each settable row is drawn: group, then subgroup, then the rows in it.
 ASSIGNED = {
-    ("model", None): {"harness", "model", "effort", "max_budget_usd"},
+    ("model", None): {"harness", "model", "effort", "max_budget_usd", "variant"},
     ("access", "Mode"): {"permission_mode", "sandbox", "approval", "sandbox_profile",
                            "approval_mode", "approval_judge", "permission_profile",
                            "disable_approval", "disable_sandbox", "sandbox_network",
-                           "mode", "terminal_sandbox", "skip_permissions"},
+                           "mode", "terminal_sandbox", "skip_permissions",
+                           "auto_approve"},
     ("access", "Reach"): {"add_dir", "trust_cwd"},
     ("access", "Tool limit"): {"tool_limit", "tool_limit_list"},
     ("tools", "Built-in"): {"tools", "allowed_tools", "disallowed_tools"},
@@ -45,7 +46,7 @@ ASSIGNED = {
     ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file"},
-    ("seat", "Name & notes"): {"name", "native_name", "notes_dir"},
+    ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
     ("seat", None): {"handoff", "handoff_to"},
     ("runs-in", None): {"output_format", "emit_json", "minimal"},
     ("runs-in", "Remote"): {"remote_control"},
@@ -101,6 +102,8 @@ LABELS = {
     "settings": "Settings file or JSON",
     "terminal_sandbox": "Terminal sandbox",
     "skip_permissions": "Skip permissions",
+    "auto_approve": "Auto-approve", "title": "Session title",
+    "variant": "Effort / reasoning",
 }
 
 
