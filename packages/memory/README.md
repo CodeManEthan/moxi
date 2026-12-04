@@ -285,7 +285,7 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - A turn of the main loop ended: that session's new lines, at most once a minute per
   session.
 - A session's endpoint is ending: that session to its end, then a catch-up walk.
-- A catch-up walk lists each folder of each harness (its root, then its archive folders)
+- A catch-up walk lists each folder of each harness (its live roots, then its archive folders)
   and reads every transcript changed since that folder's last walk. It is what reads a
   Codex session started outside turns, and a session killed before it ended. A turn's or
   an endpoint's read asks the root only, and waits on no archive folder.
@@ -294,6 +294,9 @@ runs that work doesn't run it again; a killed rebuild shows in the doctor's `ind
 - `moxi memory ingest`, `moxi memory reindex`, and setup's offer of the first full read.
 
 ### Archive folders
+
+Claude Code account folders come from sessions' `claude.account_dirs`; memory reads the
+same ordered roots through sessions' `corpus()` and keeps no account list of its own.
 
 Older transcripts can be kept outside a harness's own root, copied out before its cleanup
 deletes them or kept on another disk. They are sessions' feature: name them in sessions'

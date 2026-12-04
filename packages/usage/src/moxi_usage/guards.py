@@ -7,8 +7,9 @@ Claude and Codex (OpenCode has no point before a tool call that turns can reach)
 only when turned on: by usage's switch `ceiling.enabled`, which the install asks about, or
 by naming `usage.ceiling` on turns' `guards.run`. The stop covers every tool call of the
 main loop on Claude, and runs in a session whose launch stamped a stop mark
-(`stop.on_for`), or where `guards.run` names `usage.stop`. A break of either lets the call
-run, as each judge itself does on any error.
+(`stop.on_for`), or where `guards.run` names `usage.stop`. Its self-relaunch mode permits
+that relaunch as wrap-up; its queue mode leaves the next run to the queue. A break of
+either lets the call run, as each judge itself does on any error.
 
 turns is reached through `moxi.modules.load`, since usage installs it only as an extra;
 turns' loader is the only importer of this module, so turns is there when it runs.
@@ -34,8 +35,8 @@ GUARDS = (
     _turns.api.Guard(
         name=stop.NAME, calls={"claude": ("*",)}, who="main", judge="moxi_usage.stop:judge",
         on_error="allow", sessions="moxi_usage.stop:on_for",
-        doc="Past the session's stop mark, refuse every tool but wrap-up: git's wrap-up "
-            "forms, the handoff, comms and the self relaunch."),
+        doc="Past the session's stop mark, refuse every tool but the mode's git, handoff, "
+            "comms and way-out wrap-up."),
 )
 
 __all__ = ["GUARDS"]

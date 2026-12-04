@@ -216,32 +216,17 @@ def _normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def _dist_name(dist) -> str:
-    if dist is None:
-        return ""
-    try:
-        return dist.metadata["Name"] or ""
-    except Exception:                                              # noqa: BLE001
-        return getattr(dist, "name", "") or ""
-
-
 def load(gone: str | None = None, *, entries: Iterable | None = None,
          found: Iterable | None = None) -> Declared:
     """The words the group declares (or `entries`, each with `.name`, `.load()` and
-    `.dist`, for tests), each checked and given to the module whose distribution carries
+    `.distribution`, for tests), each checked and given to the module whose distribution carries
     it, from the installed modules (`found`, each with `.name`, `.state` and
     `.distribution`, else `moxi.modules.scan()`). `gone`'s words are left out, and so is
     a word of a distribution that is no installed module. Never raises."""
     from moxi import modules
 
     if entries is None:
-        try:
-            from importlib.metadata import entry_points
-
-            entries = list(entry_points(group=GROUP))
-        except Exception as exc:  # noqa: BLE001 - a broken environment costs the words
-            log.warning("reading the %s group failed: %s", GROUP, exc)
-            entries = []
+        entries = modules.extensions(GROUP)
     if found is None:
         try:
             found = modules.scan()
@@ -255,7 +240,7 @@ def load(gone: str | None = None, *, entries: Iterable | None = None,
             owners[_normalize(dist)] = f.name
     out = Declared()
     for ep in entries:
-        dist = _dist_name(getattr(ep, "dist", None))
+        dist = ep.distribution or ""
         module = owners.get(_normalize(dist)) if dist else None
         if module is None:
             out.broken.append(Broken(ep.name, None, f"its distribution {dist or '(none)'} "
@@ -266,9 +251,10 @@ def load(gone: str | None = None, *, entries: Iterable | None = None,
         try:
             description = ep.load()
         except Exception as exc:                                   # noqa: BLE001
+            cause = exc.__cause__ if isinstance(exc, modules.ExtensionError) else exc
             out.kept.add(ep.name)
             out.broken.append(Broken(ep.name, module, f"its declaration does not load: "
-                                                      f"{type(exc).__name__}: {exc}"))
+                                                      f"{type(cause).__name__}: {cause}"))
             continue
         why = check(ep.name, description)
         if why:
