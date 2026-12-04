@@ -2,6 +2,12 @@
 
 ## 0.1.5 (unreleased)
 
+- `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
+  it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
+  work on another harness; a job only entries out of rotation take is added with a
+  warning naming them (`warnings` in `--json`). A job the tick holds `no-entry-accepts`
+  is told within 5 minutes, then hourly while it still waits, naming the entries out of
+  rotation that would take it, rather than after `queue.stall_notice_minutes`.
 - The watch: a second timer, `watch` (`moxi-launcher-watch`, every 5 minutes), declared
   at run time with no switch so a launcher config the gate can't read doesn't stop it.
   With `watch.enabled` on it tells the queue owner and each name in

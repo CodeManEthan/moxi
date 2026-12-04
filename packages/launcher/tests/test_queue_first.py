@@ -7,13 +7,21 @@ import json
 import pytest
 from moxi import exit as codes
 
-from moxi_launcher import cli, queue, queue_store, store
+from moxi_launcher import cli, presets, queue, queue_store, store
 
 
 @pytest.fixture(autouse=True)
 def no_comms(monkeypatch):
     """comms is not installed in these command-line tests."""
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+
+
+@pytest.fixture(autouse=True)
+def entry():
+    """The presets hold an entry in rotation, so a job can run."""
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[rotation.claude]\nharness = "claude"\n')
 
 
 @pytest.fixture
