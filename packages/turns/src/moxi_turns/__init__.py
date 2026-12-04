@@ -86,7 +86,15 @@ out of the harness. This package is turns' whole public API, the announcement's
     s.mcp_reload()            # a Codex host (capability mcp-token): settle its launch's
                               # MCP servers, reloading a failed one; {reloaded, servers}
     s = turns.opencode.launch(cwd, *, instructions=None, env=None, options=None,
-                              additions=None)   # an OpenCode host, experimental
+                              additions=None, resume=None, fork=None, window=False,
+                              asks=None)   # an OpenCode host, experimental; asks
+                                           # "reject" | "once" answers its permission asks
+    kw = turns.opencode.launch_args(argv)   # moxi-turns-opencode-host's flags as
+                                            # launch()'s keywords; that entry runs the
+                                            # host as a process of its own:
+                                            # wait_ready(harness_pid=its pid)
+    turns.opencode_host_available()      # True when the OpenCode host can start (an
+                                         # opencode binary, and Unix sockets here)
     turns.Guard(name, calls, *, who="any", match=None, match_flags="", judge=None,
                 deny="", wants=(), on_error="allow", deadline_ms=500, switch=None,
                 sessions=None, doc="", step="call")
@@ -160,6 +168,7 @@ _WHERE = {
     "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
+    "opencode_host_available": "opencode_host",
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
@@ -184,6 +193,7 @@ _WHERE = {
 
 __all__ = [
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex", "codex_host_available", "opencode",
+    "opencode_host_available",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
     "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",

@@ -1,8 +1,9 @@
 """The act's settler: which agent of a session ran a claim or a commission.
 
 `acts.start_settler` starts one detached process per act, `python -m
-moxi_rounds.settler GIVEN`, GIVEN being the act as JSON (round, stage, build, act id,
-verb, harness, session, `sole` and the deadline, 60 s after the act). No file is left:
+moxi_rounds.settler GIVEN`, GIVEN being the act as JSON (round, stage, build, step, act
+id, verb, harness, session, `sole` and the deadline, 60 s after the act; `stage` and
+`build` are None for a round's own step claim). No file is left:
 the process holds the act in its own arguments, and exits at the sighting or the
 deadline.
 
