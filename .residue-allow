@@ -68,3 +68,6 @@ packages/rounds/tests/test_waits.py	L1	data: a finding id the rounds module reco
 packages/repo/README.md	companion	product term for the two commit-proof pieces that accompany the main piece
 packages/repo/src/moxi_repo/api.py	companion	product term for a commit-proof piece that accompanies the main piece
 packages/repo/src/moxi_repo/commit_proof.py	companion	product term for the post-commit piece that accompanies the main piece
+packages/rounds/tests/test_references.py	0a1b2c3d@2026-01-02	data: a made-up session pointer the tests give a question as a reference, to see it kept and shown
+packages/rounds/tests/test_connector_open_questions.py	0a1b2c3d@2026-01-02	data: a made-up session pointer given as a reference, which gets no note
+packages/rounds/web/test/model.test.mjs	0a1b2c3d@2026-01-02	data: a made-up session pointer given as a reference, to see the page list it

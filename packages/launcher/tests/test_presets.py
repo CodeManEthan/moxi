@@ -5,6 +5,7 @@ refusals of `presets check`."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -701,7 +702,8 @@ def test_a_go_posture_from_a_seat_needs_the_brief_too():
     ("claude", "headless", (), "print", False),
     ("claude", "headless", ("turns",), "print", True),
     ("codex", "terminal", (), "interactive", False),
-    ("codex", "headless", ("turns",), "exec", False),
+    ("codex", "headless", (), "exec", False),
+    ("codex", "headless", ("turns",), "host", True),
     ("codex", "terminal", ("turns",), "host", True),
 ])
 def test_the_mode(monkeypatch, harness, target, links, mode, turns):
@@ -805,10 +807,31 @@ def test_the_headless_refusal_lifts_only_for_a_harness_comms_names(monkeypatch):
                 available=only("comms", "turns"))
 
 
-def test_a_headless_launch_without_an_identity_keeps_its_mode(monkeypatch):
+def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_it_can(
+        monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
     assert resolve(typed={"harness": "codex", "target": "headless"},
-                   available=only("comms", "turns")).mode == "exec"
+                   available=only("comms", "turns")).mode == "host"
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
+    assert (mode, turns) == ("exec", False)
+    assert "no steer reaches its turn" in warned[0]
+
+
+def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
+    """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
+    app-server by, so a headless launch stays codex exec; a terminal one is left as it
+    was."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
+    assert (mode, turns) == ("exec", False)
+    assert "Unix sockets" in warned[0] and "no steer reaches its turn" in warned[0]
+    assert presets.mode_of("codex", "terminal", available=only("turns"))[:2] == (
+        "host", True)
 
 
 def test_the_defaults_refuse_the_policy_opt_out_by_name_with_comms_installed():
@@ -1032,7 +1055,8 @@ def test_needed_reads_the_extra_from_the_launchers_own_requirement():
         (declared,) = extras[extra]
         name, _, specs = declared.partition(">")
         assert presets.needed(extra) == f"{name}>{specs}"
-    assert presets.needed("comms").startswith("moxi-comms>=0.3,")
+    # Lower bound first. A release raises the floor, so only the name and ceiling are pinned.
+    assert re.fullmatch(r"moxi-comms>=[0-9.]+,<0\.4", presets.needed("comms"))
     assert presets.needed("no-such-extra") == "moxi-no-such-extra"
 
 
@@ -2149,9 +2173,10 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
     found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\ntarget = "slot"\n',
                   only("turns", "usage", "slots"))
     assert found == [("defaults", "recycle_at_limit", presets.WARNING,
-                      "recycle_at_limit relaunch does nothing on a Codex launch with no "
-                      "preset: it is a codex launch, and only a Claude session can be "
-                      "exited and relaunched", "launch the seat on Claude")]
+                      f"recycle_at_limit relaunch does nothing on {who} launch with no "
+                      f"preset: it is a {harness} launch, and only a Claude session can be "
+                      "exited and relaunched", "launch the seat on Claude")
+                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):
