@@ -789,7 +789,8 @@ def _check_project_check(file, where, value) -> None:
     pre-check applies from, which needs them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
-        _check_reach(file, f"{where}.pick", value["pick"], extra=(PICK_DIR_KEY,))
+        _check_reach(file, f"{where}.pick", value["pick"], name="pick",
+                     extra=(PICK_DIR_KEY,))
         pick = value["pick"]
         if isinstance(pick, dict) and PICK_DIR_KEY in pick:
             _check_pick_dir(file, f"{where}.pick.{PICK_DIR_KEY}", pick[PICK_DIR_KEY])
@@ -1045,18 +1046,19 @@ def _check_ci(file, where, value) -> None:
         _check_reach(file, f"{where}.reach", value["reach"])
 
 
-def _check_reach(file, where, value, *, extra=()) -> None:
+def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
     """A package-list command: the command that names packages, how long it may run,
-    and the keys its caller adds."""
+    and the keys its caller adds. `name` is the table's key, as a refusal names it."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           'write it as { command = "tool {base}", timeout_s = 300 }')
     keys = tuple(sorted((*_REACH_KEYS, *extra)))
     for other in value:
         if other not in keys:
-            raise ConfigError(file, f"{where}.{other}", "is not a key of reach",
-                              "remove it; this command takes "
-                              + ", ".join(f"`{key}`" for key in keys))
+            shown = [f"`{key}`" for key in keys]
+            raise ConfigError(file, f"{where}.{other}", f"is not a key of {name}",
+                              f"remove it; {name} takes "
+                              + ", ".join(shown[:-1]) + " and " + shown[-1])
     _check_reach_command(file, f"{where}.command", value.get("command"))
     if "timeout_s" in value:
         _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])

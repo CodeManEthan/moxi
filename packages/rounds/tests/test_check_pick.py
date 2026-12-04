@@ -8,7 +8,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_check import ROUND, build, ran, repo  # noqa: F401 -- fixtures
+from test_check import (  # noqa: F401 -- fixtures
+    ROUND,
+    STEPPED,
+    build,
+    ran,
+    repo,
+    stepped,
+)
 
 from moxi_rounds import check_line, checking, ci
 
@@ -121,3 +128,25 @@ def test_a_full_check_and_a_project_with_no_pick_run_no_pick(
     assert checking.check(ROUND, "B1", by="coder").passed
     assert not marker.exists()
     assert all("pick" not in event and "pick_folder" not in event for event in ran(path))
+
+
+def test_a_command_step_runs_no_pick(stepped, write_config, tmp_path):
+    path, _tree, _made, script = stepped("print('staged')")
+    marker = tmp_path / "pick-ran"
+    command = shlex.join([PY, "-c", f"import json; from pathlib import Path; "
+                            f"Path({str(marker)!r}).write_text('ran'); "
+                            "print(json.dumps({'packages': ['a']}))"])
+    write_config(
+        STEPPED.format(argv=json.dumps([PY, str(script)]), limit="")
+        + "[projects.proj-a]\nland = \"queue\"\n"
+        f"check = {{ command = {json.dumps(PASS)}, scoped = {json.dumps(PASS)}, "
+        f"pick = {{ command = {json.dumps(command)} }} }}\n")
+
+    assert checking.check(ROUND, "B1", by="coder", step="staging").passed
+    assert not marker.exists()
+    [event] = ran(path)
+    assert event["step"] == "staging" and "pick" not in event
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+    assert marker.exists()
+    assert ran(path)[-1]["pick"] == ["a"]
