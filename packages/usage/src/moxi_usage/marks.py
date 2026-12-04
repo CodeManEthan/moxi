@@ -39,6 +39,8 @@ from . import mark as listener
 FROM_SESSION = "session"
 FROM_RECORD = "record"
 FROM_NOTHING = "nothing"
+#: Public fired-purpose names used by queue settlement.
+NOTICE_PURPOSE, QUEUE_STOP_PURPOSE = "notice", "queue-stop"
 #: A purpose's states.
 ARMED, FIRED, OFF = "armed", "fired", "off"
 #: The ceiling's markers, under usage's state directory.
@@ -152,6 +154,34 @@ class Fired:
                 "readers": {k: dict(v) for k, v in self.readers.items()}}
 
 
+@dataclass(frozen=True)
+class PurposeFiring:
+    """One public purpose's firing in a session; `fired_at` is None when it did not fire."""
+
+    purpose: str
+    mark: str | None = None
+    fired_at: float | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"purpose": self.purpose, "mark": self.mark, "fired_at": self.fired_at}
+
+
+@dataclass(frozen=True)
+class FiredPurposes:
+    """A session's independent notice and queue-stop firings."""
+
+    session_id: str
+    harness: str | None
+    purposes: tuple[PurposeFiring, PurposeFiring]
+
+    def purpose(self, name: str) -> PurposeFiring:
+        return next(purpose for purpose in self.purposes if purpose.purpose == name)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"session_id": self.session_id, "harness": self.harness,
+                "purposes": [purpose.as_dict() for purpose in self.purposes]}
+
+
 # --- one session's restart point ----------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -230,12 +260,15 @@ def _decimal(value: float) -> str:
 
 def _reader_calls(sessions: Any, source: Any, *, own_chain_only: bool) -> list:
     """Every call of a reader's file, in file order: each request with a context above 0,
-    synthetic ones left out, and on the main session's file sidechain ones too."""
+    synthetic and carried parent requests left out, and on the main session's file
+    sidechain ones too."""
     from .thresholds import call_of
 
     calls = []
     for record in sessions.records(source, kinds=("request",)):
         if own_chain_only and record.sidechain is True or record.synthetic is True:
+            continue
+        if listener.carried_request(record):
             continue
         call = call_of(record)
         if call is not None:
@@ -409,6 +442,49 @@ def fired(env: Mapping[str, str] | None = None) -> list[Fired]:
     return out
 
 
+def fired_purposes(session_id: str, *, harness: str | None = None,
+                   env: Mapping[str, str] | None = None) -> FiredPurposes:
+    """The session's notice and queue-stop purposes, read independently from their
+    records. A self-relaunch stop is not a queue stop. Nothing is created or changed."""
+    doc, _path, file_harness = _record(session_id, harness, env)
+    held_by = harness or file_harness
+    readers = doc.get("readers") if isinstance(doc, dict) else None
+    readers = readers if isinstance(readers, dict) else {}
+    main = readers.get(listener.MAIN_READER)
+    main = main if isinstance(main, dict) else {}
+    notice_record = main.get(listener.NOTICE)
+    notice_record = notice_record if isinstance(notice_record, dict) else {}
+    notice_at = notice_record.get("fired_at")
+    notice_at = float(notice_at) if isinstance(notice_at, (int, float)) else None
+    notice_mark = notice_record.get("mark")
+    notice_mark = notice_mark if isinstance(notice_mark, str) else None
+
+    from . import stop
+
+    stop_record = None
+    for name in ((held_by,) if held_by else harnesses.SESSIONS):
+        path = stop.latch_file(name, session_id, env)
+        found = stop.read_latch(path) if path is not None else None
+        if found is not None:
+            stop_record, held_by = found, name
+            break
+    queue_at = queue_mark = None
+    if isinstance(stop_record, dict) and stop_record.get("purpose") == stop.QUEUE:
+        value = stop_record.get("fired_at")
+        queue_at = float(value) if isinstance(value, (int, float)) else None
+        value = stop_record.get("mark")
+        queue_mark = value if isinstance(value, str) else None
+    return FiredPurposes(session_id, held_by, (
+        PurposeFiring(NOTICE_PURPOSE, notice_mark, notice_at),
+        PurposeFiring(QUEUE_STOP_PURPOSE, queue_mark, queue_at),
+    ))
+
+
+def session_readers() -> tuple[str, ...]:
+    """The harnesses whose session context, restart point and fired purposes usage reads."""
+    return harnesses.SESSIONS
+
+
 @dataclass(frozen=True)
 class Swept:
     """What one sweep deleted, and the fired-mark files it kept: `marks` fired-mark files,
@@ -469,6 +545,26 @@ def _moment(epoch: float) -> str:
     return times.moment(epoch)
 
 
-__all__ = ["MarkState", "PurposeState", "SessionPoint", "Fired", "Swept", "mark",
-           "session_restart_point", "fired", "sweep",
-           "FROM_SESSION", "FROM_RECORD", "FROM_NOTHING", "ARMED", "FIRED", "OFF"]
+__all__ = [
+    "ARMED",
+    "FIRED",
+    "FROM_NOTHING",
+    "FROM_RECORD",
+    "FROM_SESSION",
+    "Fired",
+    "FiredPurposes",
+    "MarkState",
+    "NOTICE_PURPOSE",
+    "OFF",
+    "PurposeFiring",
+    "PurposeState",
+    "QUEUE_STOP_PURPOSE",
+    "SessionPoint",
+    "Swept",
+    "fired",
+    "fired_purposes",
+    "mark",
+    "session_readers",
+    "session_restart_point",
+    "sweep",
+]

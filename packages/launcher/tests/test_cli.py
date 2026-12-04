@@ -342,7 +342,7 @@ def test_run_whose_start_fails_exits_1_and_the_row_says_why(work, harness, monke
 @pytest.mark.parametrize("argv, code, short", [
     (["run", "--seat", "nobody"], codes.REFUSED, "no-preset"),
     (["run", "--effort", "lots"], codes.USAGE, "bad-value"),
-    (["run", "--harness", "opencode"], codes.USAGE, "bad-value"),
+    (["run", "--harness", "kilo"], codes.USAGE, "bad-value"),
     (["run", "--permission-mode", "bypassPermissions"], codes.REFUSED, "off-posture"),
     (["run", "--", "--session-id", "x"], codes.REFUSED, "owned"),
     (["run", "--cwd", "/no/such/place"], codes.REFUSED, "no-cwd"),
@@ -881,7 +881,8 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity"]
+    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity",
+                      "opencode"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -942,8 +943,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):
-    assert cli.main(["catalog", "opencode"]) == codes.USAGE
-    assert "no harness 'opencode'" in capsys.readouterr().err
+    assert cli.main(["catalog", "kilo"]) == codes.USAGE
+    assert "no harness 'kilo'" in capsys.readouterr().err
 
 
 # -- handoff dir and handoffs ---------------------------------------------------------------

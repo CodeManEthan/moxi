@@ -65,23 +65,33 @@ def test_the_skill_holds_judgment_and_leaves_the_commands_to_next():
     assert "```" not in body
     asking = section(body, "Asking the user")
     flags = {*re.findall(r"--[a-z][a-z-]*", body.replace(asking, ""))}
-    assert flags == {"--help"}
+    assert flags == {"--help", "--work"}
 
 
 def test_asking_the_user_names_the_options_that_record_and_close_a_question():
     _, body = front_and_body(skill_text())
     asking = section(body, "Asking the user")
     assert {*re.findall(r"--[a-z][a-z-]*", asking)} == {
-        "--ask", "--asks", "--reopen", "--answered-by", "--summary"}
+        "--ask", "--asks", "--see", "--reopen", "--answered-by", "--summary"}
     assert "moxi rounds ask" in asking and "`rule`" in asking
 
 
 def test_the_skill_covers_each_call_a_tool_cannot_check():
     _, body = front_and_body(skill_text())
     headings = re.findall(r"^## (.+)$", body, re.M)
-    assert headings == ["The brake on design passes", "Which tier does what",
+    assert headings == ["The brake on design passes", "Where routing comes from",
                         "Is a decision major?", "Cutting slices", "Writing a ruling",
                         "Writing a question", "Asking the user", "What a re-check reads"]
+
+
+def test_routing_points_to_the_round_and_launcher_settings():
+    _, body = front_and_body(skill_text())
+    routing = " ".join(section(body, "Where routing comes from").split())
+    assert routing.count("maps each tier to a model") == 1
+    assert "models` setting maps each tier to a model per harness" in routing
+    assert "moxi rounds next" in routing and "moxi config rounds path" in routing
+    assert "A queued job says its `--work` kind" in routing
+    assert "presets.toml" in routing and "[rotation.*]" in routing
 
 
 def test_the_skill_names_no_tier_or_model_of_its_own():
