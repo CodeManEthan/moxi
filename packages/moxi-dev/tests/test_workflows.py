@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -78,8 +80,7 @@ def test_queue_runs_only_on_a_candidate_s_branch():
 
 def test_no_job_of_queue_is_named_linux():
     found = jobs("queue.yml")
-    assert set(found) == {"pick", "scoped-tree", "scoped-first", "scoped", "web",
-                          "browser"}
+    assert set(found) == {"pick", "scoped-tree", "scoped", "web", "browser"}
     for key, block in found.items():
         assert not key.startswith("linux")
         named = re.search(r"^    name: (.*)$", block, re.MULTILINE)
@@ -100,8 +101,6 @@ def test_the_pick_job_reads_the_base_from_the_branch_and_prints_the_pick():
                      re.MULTILINE)
     assert 'echo "picked for scoped (*): $scoped"' in pick
     assert 'echo "scoped=$scoped" >> "$GITHUB_OUTPUT"' in pick
-    assert 'scoped_first: ${{ steps.pick.outputs.scoped_first }}' in pick
-    assert 'scoped_rest: ${{ steps.pick.outputs.scoped_rest }}' in pick
 
 
 def scoped_first() -> list[str]:
@@ -109,25 +108,13 @@ def scoped_first() -> list[str]:
                      re.MULTILINE).group(1).split()
 
 
-def test_the_slowest_scoped_package_finishes_before_the_remaining_matrix_starts():
-    first = jobs("queue.yml")["scoped-first"]
-    assert "    needs: pick\n" in first
-    assert "needs.pick.outputs.scoped_first != ''" in first
-    assert "    name: scoped (${{ needs.pick.outputs.scoped_first }})" in first
-    assert "BASE: ${{ needs.pick.outputs.base }}" in first
-    assert ('run: uv run --locked moxi-dev check --with-dependents --base "$BASE" '
-            "--package ${{ needs.pick.outputs.scoped_first }}") in first
-    assert "timeout-minutes: 60" in first
-
-
-def test_the_remaining_scoped_matrix_runs_one_job_per_package_and_skips_when_empty():
+def test_the_scoped_matrix_runs_one_job_per_picked_package_and_skips_when_none():
     scoped = jobs("queue.yml")["scoped"]
-    assert "    needs: [pick, scoped-first]\n" in scoped
-    assert ("    if: ${{ !cancelled() && !github.event.deleted && "
-            "needs.pick.outputs.scoped_rest != '[]' }}"
+    assert "    needs: pick\n" in scoped
+    assert ("    if: ${{ !github.event.deleted && needs.pick.outputs.scoped != '[]' }}"
             in scoped)
     assert "      fail-fast: false\n" in scoped
-    assert "        package: ${{ fromJSON(needs.pick.outputs.scoped_rest) }}" in scoped
+    assert "        package: ${{ fromJSON(needs.pick.outputs.scoped) }}" in scoped
     assert "BASE: ${{ needs.pick.outputs.base }}" in scoped
     assert ('run: uv run --locked moxi-dev check --with-dependents --base "$BASE" '
             "--package ${{ matrix.package }}") in scoped
@@ -138,6 +125,37 @@ def test_the_remaining_scoped_matrix_runs_one_job_per_package_and_skips_when_emp
     for name in first:
         assert (REPO / "packages" / name / "pyproject.toml").is_file(), name
 
+
+def test_no_scoped_job_waits_for_another_and_a_failed_pick_skips_them():
+    found = jobs("queue.yml")
+    scoped = [key for key in found if key.startswith("scoped")]
+    assert sorted(scoped) == ["scoped", "scoped-tree"]
+    for key in scoped:
+        needs = re.findall(r"^    needs: (.*)$", found[key], re.MULTILINE)
+        assert all("scoped" not in line for line in needs), (key, needs)
+        # Without always() or !cancelled() the job runs only when its needs passed.
+        assert "always()" not in found[key] and "cancelled()" not in found[key], key
+
+
+def test_the_pick_lists_every_picked_slow_suite_first_in_the_scoped_matrix():
+    if shutil.which("jq") is None:
+        pytest.skip("jq is not installed")
+    program = re.search(r'scoped="\$\(jq -nc --argjson picked "\$picked" '
+                        r'--arg first "\$SCOPED_FIRST" \\\n\s*\'(.*?)\'\)"',
+                        jobs("queue.yml")["pick"], re.DOTALL).group(1)
+    first = scoped_first()
+    # The workspace's order, with every slow suite picked and two others among them.
+    picked = sorted(first + ["cache", "ui"])
+
+    def order(names: list[str]) -> list[str]:
+        out = subprocess.run(["jq", "-nc", "--argjson", "picked", json.dumps(names),
+                              "--arg", "first", " ".join(first), program],
+                             capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    assert order(picked) == first + ["cache", "ui"]
+    assert order(["ui", first[-1], "cache"]) == [first[-1], "ui", "cache"]
+    assert order([]) == []
 
 def test_the_scoped_tree_job_runs_the_lock_and_static_steps_without_the_pick():
     tree = jobs("queue.yml")["scoped-tree"]
