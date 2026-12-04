@@ -122,10 +122,10 @@ def test_only_the_posture_rows_are_posture():
                        ("grok", "sandbox_profile"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
-                        ("antigravity", "mode"), ("antigravity", "settings"),
-                        ("antigravity", "terminal_sandbox"),
-                        ("antigravity", "skip_permissions"),
-                        ("opencode", "auto_approve")}
+                       ("antigravity", "mode"), ("antigravity", "settings"),
+                       ("antigravity", "terminal_sandbox"),
+                       ("antigravity", "skip_permissions"),
+                       ("opencode", "auto_approve")}
 
 
 def test_the_owned_rows():
