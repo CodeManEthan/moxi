@@ -4,9 +4,10 @@
 
 - Claude launches can set `settings` and `strict_mcp_config` in defaults, presets or
   flags. A bypass slot launch merges the settings row into its one private run settings
-  file. Codex presets can switch MCP servers off through their existing `config` row in
-  interactive, exec and turns-host launches; a Codex profile remains refused in host
-  mode because turns' host has no profile flag.
+  file. A `~` in the row's file name is expanded, and a launch with both the row and a
+  passed-on `--settings` is refused. Codex presets can switch MCP servers off through
+  their existing `config` row in interactive, exec and turns-host launches; a Codex
+  profile remains refused in host mode because turns' host has no profile flag.
 
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi

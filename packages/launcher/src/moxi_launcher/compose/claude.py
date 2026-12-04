@@ -43,10 +43,15 @@ copy of the parent's conversation and leaves the parent as it is.
 **The bypass warning's skip key.** A slot launch in `bypassPermissions` (the mode its
 argv passes) carries `skipDangerousModePermissionPrompt: true` for that launch only, in a
 run file of its own, `<runs>/<request id>.settings.json`, passed as `--settings <file>`
-after the rows. When the launch passes a `--settings` of its own among its extra flags, the
-run file holds those settings with the key added (the user's file is read, never changed),
-and the run file's `--settings` takes the place of the user's, so the argv holds one. A
-terminal or headless launch, or one in another mode, carries no key.
+after the rows. When the launch gives settings of its own, in its `settings` row or as a
+`--settings` among its extra flags, the run file holds those settings with the key added
+(the user's file is read, never changed), and the run file's `--settings` takes the place
+of the user's, so the argv holds one. A terminal or headless launch, or one in another
+mode, carries no key.
+
+**Settings.** A launch gives its settings once: a `settings` row together with a passed-on
+`--settings` is refused in every target, since Claude reads only one. A `settings` row
+naming a file has its `~` expanded, which Claude does not do; inline JSON passes as written.
 
 **A tool limit** (`tool_limit`, `moxi_launcher.tool_limit`) composes `--permission-mode
 dontAsk` and `--allowedTools` with the tool names its list admits, over whatever the
@@ -164,8 +169,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             raise ValueError("a launch is a resume or a fork, not both")
         owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
+    common.given_settings(values)
     if values.get("settings"):
         catalog.refuse_posture_settings(HARNESS, str(values["settings"]), mode_)
+        values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
     additions = ctx.additions if (turns and not identity) else None

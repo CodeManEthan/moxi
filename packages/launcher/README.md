@@ -60,7 +60,10 @@ not checked: what it sets is up to you. (A bypass slot launch reads your setting
 merge it into its own; see below.)
 
 Claude presets can set `settings` to a settings file or inline JSON and
-`strict_mcp_config = true` to load only the servers named by their `mcp_config` row.
+`strict_mcp_config = true` to load only the servers named by their `mcp_config` row. A
+`~` in a settings file's name is expanded for Claude. A launch gives its settings once: a
+`settings` row together with a passed-on `--settings` (in `extra_flags` or after `--`) is
+refused, since Claude reads only one of them.
 Codex presets can switch off an account MCP server with a `config` item such as
 `mcp_servers.memory.enabled=false`. The switch is carried in interactive, exec and turns'
 host modes. Codex profiles remain available only in interactive and exec modes: turns'
