@@ -13,7 +13,9 @@
 4. plan through the core placer and apply the steps in scope: each `add`, `update` and
    `keep`; each `remove` whose record names a section in scope (a `remove` with no record
    only in an unscoped run in which every section resolved); a refusal `--replace` names,
-   or a link of loadout's own under the folder the last install read, but never an
+   a link of loadout's own under the folder the last install read, or a placement of
+   loadout's edited where it stands that holds what its source holds now (`stale`, see
+   `moxi_loadout.planner`), each moved aside under `displaced/` first, but never an
    occupant git tracks, which `--replace` refuses, since untracking it is a commit in
    that repo; a module skill
    nobody has placed, as its module, then taken over seeded, and so is one whose
@@ -422,9 +424,7 @@ def install(scope: Scope = Scope(), *, replace: Iterable[str] = (), dry_run: boo
         out.code = planner.exit_code(r.code for r in out.rows
                                      if r.state not in ("missing", "stale"))
         return out
-    from moxi import files, paths
-
-    from moxi_loadout import stores
+    from moxi import files
 
     lines: list[str] = []
 
@@ -434,10 +434,9 @@ def install(scope: Scope = Scope(), *, replace: Iterable[str] = (), dry_run: boo
             say(line)
 
     try:
-        with files.lock(stores.install_lock(), timeout_s=INSTALL_WAIT):
-            with _core_lock(files, paths, tell):
-                out = _install(scope, list(replace), loadout_dir, resolver, lines,
-                               accept_diff=accept_diff, ask=ask)
+        with locks(tell):
+            out = _install(scope, list(replace), loadout_dir, resolver, lines,
+                           accept_diff=accept_diff, ask=ask)
     except files.LockTimeout as exc:
         lines.append(f"{exc}; another install is running, so try again later")
         return Outcome(lines=lines, code=TEMPFAIL)
@@ -458,6 +457,24 @@ def _clear_reinstall_record(out: Outcome) -> None:
     except Exception as exc:  # noqa: BLE001 - the install itself went through
         out.notes.append(f"the git hook's record of a failed reinstall couldn't be "
                          f"cleared: {exc}; moxi doctor --clear clears it")
+
+
+def locks(say: Callable[[str], object]):
+    """Install's locks, held for the span: `install.lock` (`INSTALL_WAIT`), then the core
+    lock (`CORE_WAIT`), whose waiting line goes through `say`. Raises
+    `moxi.files.LockTimeout` when either wait runs out. Every verb that writes what
+    install writes takes these."""
+    from contextlib import ExitStack
+
+    from moxi import files, paths
+
+    from moxi_loadout import stores
+
+    stack = ExitStack()
+    with stack:
+        stack.enter_context(files.lock(stores.install_lock(), timeout_s=INSTALL_WAIT))
+        stack.enter_context(_core_lock(files, paths, say))
+        return stack.pop_all()
 
 
 def _core_lock(files, paths, say: Callable[[str], object]):
@@ -557,7 +574,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         elif step.action in ("add", "update", "keep") and state != "modified":
             plain.append(step)
         elif not want.module and in_the_way and (
-                _claimed(claims, want) or _moved(step, mine, old_source)):
+                _claimed(claims, want) or _moved(step, mine, old_source)
+                or want.same_as_source):
             forced.append(step)
         else:
             rows.append(planner.row(want))

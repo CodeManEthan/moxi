@@ -174,18 +174,15 @@ def test_a_keep_warm_launch_has_its_identity_line():
     assert "keep warm" not in common.identity_block(cwd="/w")
 
 
-def test_the_subconscious_route_row():
-    row = catalog.launcher()["subconscious_route"]
-    assert row.values == ("subagent",) and row.default == "subagent"
-    assert row.required == ("turns", "memory") and not row.when
-    assert "subconscious child preset" in row.doc
-
-
-def test_the_slot_route_is_retired_with_a_pointer_to_the_child_preset():
-    row = catalog.launcher()["subconscious_route"]
+@pytest.mark.parametrize("name, flag, value", [
+    ("subconscious", "--subconscious", "automatic"),
+    ("subconscious_route", "--subconscious-route", "subagent")])
+def test_the_subconscious_rows_are_retired_with_a_pointer_to_the_child_preset(
+        name, flag, value):
+    row = catalog.launcher()[name]
+    assert row.retired and "child.subconscious" in row.retired and not row.settable
     with pytest.raises(catalog.Retired) as caught:
-        row.check("slot")
-    assert "child.subconscious" in caught.value.hint
-    values, warnings = catalog.drop_retired("claude", {"subconscious_route": "slot"})
-    assert values == {"subconscious_route": catalog.unset(row)}
-    assert warnings == [f"subconscious_route slot is not applied: {caught.value.hint}"]
+        catalog.parse([flag, value], "claude", available=everything)
+    assert caught.value.code == "retired" and caught.value.hint == row.retired
+    assert catalog.drop_retired("claude", {name: value, "model": "opus"}) == (
+        {"model": "opus"}, [])

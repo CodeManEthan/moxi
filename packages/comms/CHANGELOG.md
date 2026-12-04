@@ -20,6 +20,12 @@
   Requires moxi-turns 0.2.12.
 - A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
   (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
+- `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`
+  and `api.check`): references for the new questions the message asks with `--ask`,
+  handed to the module that records them. `--see` without `--ask` is refused, as is a
+  send whose recording module answers without reading the references; with no target
+  that keeps questions they go as a plain `See:` line.
+
 - Every time comms shows follows the core's time zone and clock settings: the CLI's
   history and wrapper rows, the held and frame lines, the lowering and listener
   notices, mail status and the teller's words, and the page's times, which now go

@@ -39,9 +39,12 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
           "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
-          "/api/running", "/api/queue", "/api/events"]
+          "/api/running", "/api/queue", "/api/queue-job", "/api/queue-hold",
+          "/api/queue-release", "/api/queue-remove", "/api/queue-tick", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
-#: recorded values, argv or brief, and a process's facts.
+#: recorded values, argv or brief, and a process's facts. The opened job's `brief` in
+#: `/api/queue-job` is the one deliberate exception: it is shown only after the user opens
+#: a queued job.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
               "values_json", "argv_json", "pid", "pid_started", "endpoint", "pane_id", "job"}
 
@@ -127,14 +130,33 @@ def keys(shape, out=None) -> dict[str, set]:
     return out
 
 
-def declared() -> dict[str, set]:
+def declared_by_route() -> dict[str, dict[str, set]]:
     lb = loopback()
-    found: dict[str, set] = {}
+    found: dict[str, dict[str, set]] = {}
     for route in page.PAGE.routes:
-        shapes = route.returns or {}
-        shapes = {**shapes, **(route.topics or {})}
-        keys(lb.Out("table", items=shapes), out=found)
+        if route.returns:
+            route_found: dict[str, set] = {}
+            keys(lb.Out("table", items=route.returns), out=route_found)
+            found[route.path] = route_found
+        for topic, shape in (route.topics or {}).items():
+            topic_found: dict[str, set] = {}
+            keys(shape, out=topic_found)
+            found[f"{route.path} topic {topic}"] = topic_found
     return found
+
+
+def declared() -> dict[str, set]:
+    found: dict[str, set] = {}
+    for route_found in declared_by_route().values():
+        for key, marks in route_found.items():
+            found.setdefault(key, set()).update(marks)
+    return found
+
+
+def assert_no_forbidden_answer_keys(found: dict[str, dict[str, set]]) -> None:
+    for route, route_found in found.items():
+        allowed = {"brief"} if route == "/api/queue-job" else set()
+        assert not (set(route_found) & (NEVER_SENT - allowed)), route
 
 
 # --- the table ------------------------------------------------------------------------------
@@ -149,7 +171,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment"}
+        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
+        "/api/queue-hold", "/api/queue-release", "/api/queue-remove", "/api/queue-tick"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
     assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
@@ -172,8 +195,14 @@ def test_the_export_lists_the_built_assets():
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
-    found = declared()
-    assert not set(found) & NEVER_SENT
+    assert_no_forbidden_answer_keys(declared_by_route())
+
+
+def test_a_brief_on_another_route_fails_the_no_answer_guard():
+    found = declared_by_route()
+    found["/api/launches"]["brief"] = set()
+    with pytest.raises(AssertionError, match="/api/launches"):
+        assert_no_forbidden_answer_keys(found)
 
 
 def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
@@ -187,7 +216,8 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
                                            catalog.load("codex"), catalog.load("grok"),
-                                           catalog.load("muse"), catalog.load("antigravity"))
+                                           catalog.load("muse"), catalog.load("antigravity"),
+                                           catalog.load("opencode"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
     assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
@@ -208,7 +238,7 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity"]
+    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
@@ -259,7 +289,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
     assert claude["harness"]["values"] == [
-        "claude", "codex", "grok", "muse", "antigravity"]
+        "claude", "codex", "grok", "muse", "antigravity", "opencode"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -512,9 +542,9 @@ def form_modes(query: str = "") -> dict[str, str | None]:
 
 
 def test_the_form_names_the_command_a_launch_composes_in_each_target():
-    assert form()["modes"] == [{"target": "terminal", "mode": "interactive"},
-                               {"target": "headless", "mode": "print"},
-                               {"target": "slot", "mode": "interactive"}]
+    assert form()["modes"] == [{"target": "terminal", "mode": "interactive", "fixed": []},
+                               {"target": "headless", "mode": "print", "fixed": []},
+                               {"target": "slot", "mode": "interactive", "fixed": []}]
     assert form_modes("harness=codex") == {"terminal": "interactive", "headless": "exec",
                                            "slot": "interactive"}
 
@@ -522,7 +552,7 @@ def test_the_form_names_the_command_a_launch_composes_in_each_target():
 def test_the_forms_modes_follow_turns_host_for_codex(monkeypatch):
     installed(monkeypatch, "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    assert form_modes("harness=codex") == {"terminal": "host", "headless": "exec",
+    assert form_modes("harness=codex") == {"terminal": "host", "headless": "host",
                                            "slot": "host"}
     assert form_modes("harness=claude")["terminal"] == "interactive"
 
@@ -562,16 +592,30 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
     assert form_modes("seat=coder")["headless"] == "exec"
     # A form that is refused still says its harness's modes.
     said = form("seat=coder&harness=claude")
-    assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print"}
-    # Every mode named is one some row of that harness composes into.
-    # None where no mode composes the target: Muse and Antigravity refuse those targets.
+    assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print",
+                                                       "fixed": []}
+    # Every mode named is one some row of that harness composes into. None where no mode
+    # composes the target: Antigravity refuses headless.
     for harness in catalog.HARNESSES:
         known = {mode for row in catalog.load(harness) for mode in row.modes}
         assert set(form_modes(f"harness={harness}").values()) - {None} <= known
     assert form_modes("harness=muse") == {
-        "terminal": "interactive", "headless": "exec", "slot": None}
+        "terminal": "interactive", "headless": "exec", "slot": "interactive"}
     assert form_modes("harness=antigravity") == {
         "terminal": "interactive", "headless": None, "slot": "interactive"}
+    assert form_modes("harness=opencode") == {
+        "terminal": "interactive", "headless": "run", "slot": "interactive"}
+
+
+def test_the_forms_modes_carry_target_fixed_values():
+    by_target = {entry["target"]: entry["fixed"] for entry in form("harness=muse")["modes"]}
+    assert by_target == {
+        "terminal": [],
+        "headless": [],
+        "slot": [{"name": "trust_cwd", "value": "true", "items": None}],
+    }
+    for harness in ("claude", "codex", "grok"):
+        assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
