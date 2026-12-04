@@ -429,7 +429,7 @@ test("a question's popover gives its references apart, to be drawn after the ori
     item: { holder: "kestrel/a", id: "Q2", text: "Keep landing?", blocks: ["B1"], at: "2026-11-21T01:00:00Z",
             from: "file:design.md#landing", replied: { record: "comms:12" },
             see: ["file:design.md#rule", "comms:41", "0a1b2c3d@2026-01-02T03:04Z"] },
-  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC });
+  }, { today: "2026-11-21", home: null, now: NOW, clock: UTC, ...FORMS });
   assert.deepEqual(view.lines, ["Holds B1; asked 11h ago.", "You replied (comms:12); not yet paired."]);
   assert.equal(view.see, "See: file:design.md#rule, comms:41, 0a1b2c3d@2026-01-02T03:04Z.");
   assert.equal(view.passage?.from, "From design.md");
