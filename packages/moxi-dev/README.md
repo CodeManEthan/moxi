@@ -716,8 +716,9 @@ work stealing (`--dist worksteal`). Each worker starts with an even, contiguous 
 the tests, and one that runs out takes half of what the busiest worker has left. Slow
 tests that sit in neighbouring files, such as a package's browser tests, are spread over
 every worker instead of queued on the one or two that drew them while the rest wait.
-A package whose browser tests run takes at most 6 workers, since each of its workers keeps
-a Chromium of its own until it exits.
+A package whose browser tests run takes at most 6 workers when its declarations name
+Playwright or `moxi-ui[testing]`, since each of its workers keeps a Chromium of its own
+until it exits. A package found only by a `browser` marker keeps all N.
 
 ## The memory cap
 
@@ -804,11 +805,11 @@ where the watch can't run.
 
 ## Browser tests
 
-A package whose tests drive a browser (its declarations name Playwright, or
-`moxi-ui[testing]`) runs them in `moxi-dev check` in the same session as its other tests,
-when Playwright's Chromium starts there. Install Chromium once with
-`uv run playwright install chromium`. When it can't start, the check prints why and leaves
-those tests out, even the ones `--full` or a changed path would put back, and the summary
-line says so.
+A package with a `browser` marker in its tests, or whose declarations name Playwright or
+`moxi-ui[testing]`, runs those tests in `moxi-dev check` in the same session as its other
+tests when Playwright's Chromium starts there. Install Chromium once with
+`uv run playwright install chromium`. When it can't start, the check prints why and
+leaves those tests out, even the ones `--full` or a changed path would put back, and the
+summary line says so.
 
 MIT licensed; see `LICENSE`.

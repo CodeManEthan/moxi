@@ -1325,6 +1325,53 @@ def test_without_chromium_the_browser_tests_are_left_out_with_a_line_saying_why(
                         r"plain pass \d+\.\d+s", match["suites"])
 
 
+def test_without_chromium_a_marked_test_outside_a_browser_named_file_is_left_out(
+        browser_repo, capsys):
+    marked = browser_repo / "packages" / "plain" / "tests" / "test_it.py"
+    marked.write_text("""\
+import pytest
+
+@pytest.mark.browser
+def test_it():
+    pass
+""")
+    runs = Runs()
+
+    result = run_check(browser_repo, runs, full=True,
+                       probe=Probe("Executable doesn't exist at /x/chrome"))
+
+    assert result.code == 0
+    plain_env = next(env for cmd, cwd, env in runs.calls
+                     if "pytest" in cmd and cwd.name == "plain")
+    assert plain_env[testing.LEAVE_OUT_ENV] == "browser"
+    assert "plain" in result.no_browser
+    assert "plain's browser tests are left out" in capsys.readouterr().err
+
+
+def test_with_chromium_a_package_found_by_its_marker_alone_keeps_every_worker(
+        browser_repo, monkeypatch):
+    (browser_repo / "packages" / "plain" / "tests" / "test_it.py").write_text("""\
+import pytest
+
+@pytest.mark.browser
+def test_it():
+    pass
+""")
+    monkeypatch.setattr(check, "cpu_count", lambda: 16)
+    loaded = {p.dir: (p.browser, p.declares_browser)
+              for p in check.load_workspace(browser_repo)}
+    assert loaded == {"ui": (True, True), "mod": (True, True), "plain": (True, False)}
+    runs = Runs()
+
+    result = run_check(browser_repo, runs, full=True, probe=Probe(),
+                       env={"PATH": "/usr/bin", "MOXI_TEST_WORKERS": "8"})
+
+    assert result.code == 0
+    suites = dict(runs.suites())
+    assert suites["plain"][3:] == ["-n", "8", *check.DIST_ARGS, "-m", check.WITH_BROWSER]
+    assert suites["ui"][3:] == ["-n", "6", *check.DIST_ARGS, "-m", check.WITH_BROWSER]
+
+
 def test_no_browser_package_picked_means_no_probe(browser_repo):
     git(browser_repo, "switch", "-q", "-c", "work")
     commit_file(browser_repo, "packages/plain/x.py")
@@ -1349,17 +1396,22 @@ def test_the_probe_says_why_chromium_cant_start(tmp_path):
     assert "could not run" in check.chromium_probe(tmp_path / "missing", {})
 
 
-def test_the_real_workspace_runs_browser_tests_for_its_page_packages():
+def test_the_real_workspace_finds_declared_and_marked_browser_packages():
     if not (REPO / "packages" / "ui" / "pyproject.toml").is_file():
         pytest.skip("not run from the repository (an sdist has no workspace)")
     found = [p for p in check.load_workspace(REPO) if p.browser]
     # The page packages known here, not all of them: the next one joins without a change.
-    assert {"cache", "comms", "ui"} <= {p.dir for p in found}
+    declared = set()
     for package in found:
         data = tomllib.loads((package.path / "pyproject.toml").read_text())
-        assert any(check.requirement_name(r) == "moxi-ui"
-                   and "testing" in check.requirement_extras(r)
-                   for r in check._requirement_strings(data)), package.dir
+        if any(check.requirement_name(r) == "moxi-ui"
+               and "testing" in check.requirement_extras(r)
+               for r in check._requirement_strings(data)):
+            declared.add(package.dir)
+    assert {"cache", "comms", "ui"} <= declared
+    assert "moxi-dev" in {package.dir for package in found}
+    assert "pytest.mark.browser" in (
+        REPO / "packages" / "moxi-dev" / "tests" / "test_temp_kit.py").read_text()
 
 
 # --- the built web files ---------------------------------------------------------------
