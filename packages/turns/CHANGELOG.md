@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- The page's route table and its docstring route list are in path order, and the
+  `__all__` of `page` and `pagehandlers` and the test's route-path list are kept one per
+  line in sorted order, between `keep-sorted` marks; `tests/test_keep_sorted.py` checks
+  them. The routes answer as before.
 - Claude's runner labels a fork in the agent list with the name its request gives, and
   with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
   names none, where it said `subconscious`. The runner is 0.3.12.

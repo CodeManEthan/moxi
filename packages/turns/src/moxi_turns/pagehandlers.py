@@ -179,4 +179,12 @@ def _feed() -> _Feed:
     return _feed_now
 
 
-__all__ = ["FIRST_S", "events", "hooks", "sessions", "shells"]
+__all__ = [
+    # keep-sorted start
+    "FIRST_S",
+    "events",
+    "hooks",
+    "sessions",
+    "shells",
+    # keep-sorted end
+]
