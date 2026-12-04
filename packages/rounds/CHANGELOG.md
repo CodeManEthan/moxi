@@ -28,6 +28,22 @@
   each new question it asks. The chat's `open_questions` items gain `see` (each a
   `pointer` and a `note`) and `from_note`: the path `read_note` opens for a round
   question's `file:` pointer under the notes root. The index re-derives each row once.
+- `check_lock.reserve_growth` (off by default) keeps room for running checks to grow:
+  a run starts beside others only when the available memory, less what each running
+  check is still expected to grow by, covers `check_lock.need_mib`. The holder of a
+  place samples its run's process-tree memory every 2 seconds into its holder record,
+  and remembers each run's peak in `check.peaks.json` by repo and step; a running check
+  is expected to reach the highest of its last 20 peaks, or `need_mib` with fewer than
+  5. The waiting, got and refusal lines, the doctor's row and `check.ran`
+  (`reserved_mib`) name the room kept.
+- A run waiting for the machine's check lock reads `check_lock.at_once` and `need_mib`
+  again at every poll, here, on a lane's far side and in the lander's local run, so an
+  edit to rounds' settings reaches runs already waiting. Before, each kept the figures
+  its verb read at start until it was restarted. The settings are loaded again only
+  when the file has changed; while it can't be read, a waiter keeps the last good
+  figures and says so once.
+- The shipped `moxi-rounds` skill points to round and launcher configuration for step
+  routing instead of prescribing a tier or model.
 - Reader-facing times in rounds commands, refusals, connector prose and the page follow
   the core time zone and clock settings. Generated round Markdown keeps UTC ISO stamps.
 - The board fits a desk-width page with a busy operator's rounds: its name, stage and

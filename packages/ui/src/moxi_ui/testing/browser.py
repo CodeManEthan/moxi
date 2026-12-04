@@ -290,7 +290,7 @@ const overlay = (layer) => {
 };
 // Whether a box paints a background, which hides what is under it.
 const paints = (style) => style.backgroundImage !== "none"
-  || !/^(transparent|rgba\(.*,\s*0\))$/.test(style.backgroundColor);
+  || !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(style.backgroundColor);
 // The layer drawn over `element` at a point, when one placed `absolute` that is no overlay
 // covers it there with a background, its own or that of a box in it at the point; null when
 // nothing does, or only an overlay, a layer with nothing painted there, or the flow does.

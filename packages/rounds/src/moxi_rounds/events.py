@@ -167,11 +167,28 @@ TYPES = _types(
                "builder", "record", "host", "build", "brought", "started_in")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
-    # where it found none), the act's id (`act`) and the agents gate's answer at the
-    # act (`sole`: no subagent of the session was busy, by a complete list).
+    # where it found none), the act's id (`act`), the agents gate's answer at the
+    # act (`sole`: no subagent of the session was busy, by a complete list), and the
+    # launcher's request id (`launch`) when the launcher's stamp is set.
     EventType("build.claimed",
-              ("stage", "build", "role", "harness", "session", "act", "sole"),
+              ("stage", "build", "role", "harness", "session", "act", "sole", "launch"),
               required=("stage", "build", "role", "act")),
+    # A worker claimed a round's own step: the `step`, the `role` it works in, the
+    # `harness` and `session` turns found above the command (both None where it found
+    # none), the act's id (`act`), the agents gate's answer (`sole`) and the launcher's
+    # request id (`launch`) when the launcher's stamp is set.
+    EventType("step.claimed",
+              ("step", "role", "harness", "session", "act", "sole", "launch"),
+              required=("step", "role", "act")),
+    # Who works a step of the round or of an open build: the step name, the `stage` for a
+    # stage step (None for a round's own step), the step's `role`, the `worker` name
+    # (None when queued or withdrawn), whether the step is marked for the queue
+    # (`queued`), and when queued the `brief` path, its `brief_sha256` and the `harness`
+    # text as given.
+    EventType("step.worker",
+              ("step", "stage", "role", "worker", "queued", "brief", "brief_sha256",
+               "harness"),
+              required=("step",)),
     # A command ran for a build: the step it ran as, the commit, that commit's merge-base
     # with the target, the argv, and how it went: its exit code (None for a run ended at
     # its time limit), its duration and the file its output went to. A check by CI's
@@ -179,7 +196,9 @@ TYPES = _types(
     # (`pushed`). A queue member's run of `check.local` at its candidate, which the
     # lander writes, names the candidate commit and the batch. Each run names the place
     # of the machine's check lock it held (`check_lock`), and one started beside others
-    # the free memory read then and the need it met (`available_mib`, `need_mib`). A run
+    # the free memory read then and the need it met (`available_mib`, `need_mib`), and,
+    # where it kept room for the running checks to grow, that room (`reserved_mib`): the
+    # sum of each running check's expected peak less its use then. A run
     # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
     # `first_commit_at` is when the build's first commit past its base was committed,
@@ -187,7 +206,8 @@ TYPES = _types(
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pushed", "candidate", "batch", "check_lock", "available_mib",
-               "need_mib", "lane", "lane_host", "lane_check_lock", "first_commit_at")),
+               "need_mib", "reserved_mib", "lane", "lane_host", "lane_check_lock",
+               "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
