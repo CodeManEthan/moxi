@@ -289,6 +289,11 @@ path = "/mnt/backup/old-laptop/.claude"
 id = "old-laptop"
 ```
 
+The index reads these lanes and no other. sessions can also list Claude Code transcripts
+in another account's folder (its `claude.account_dirs`) and in Cowork's folders (its
+`cowork.enabled`, off by default). The index does not read those. Their requests are not
+counted, and no report marks them as missing.
+
 A pass never deletes rows on a listing that came back empty or unreadable. An unplugged
 archive drive, an emptied or remounted projects directory, a directory the pass can't
 read, or a rollout Codex compressed after a week idle keeps its rows, marked held with the
@@ -641,6 +646,11 @@ count or a date:
   skill they name.
 
 A harness with no transcripts on the machine (its live lane `absent`) is not missing.
+Neither is a Claude Code transcript outside the index's lanes: one in another account's
+folder (sessions' `claude.account_dirs`) or in Cowork's folders (sessions'
+`cowork.enabled`). Its loads are not counted and `missing` does not name it, so with
+either setting on, `complete` can be true while such a transcript holds loads in the
+window.
 Codex deletes no rollout by age. sessions reads no OpenCode retention setting, so the
 count takes OpenCode as keeping its sessions.
 
