@@ -15,9 +15,10 @@ import sys
 import pytest
 
 from moxi import files
-from moxi_rounds import (builds, checking, commissioning, doctor, drift, finishing,
-                         joining, listing, log, next_step, open_builds, opening,
-                         pagehandlers, paths, showing, trial, verdicts, write)
+from moxi_rounds import (api, builds, checking, commissioning, doctor, drift,
+                         finishing, joining, listing, log, next_step, open_builds,
+                         opening, pagehandlers, paths, showing, step_workers, trial,
+                         verdicts, write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.errors import Refused
@@ -413,6 +414,32 @@ def test_readers_that_only_read_never_run_the_trial_and_say_not_read_yet(
     assert len(rows()) == joined + 2
     assert {(one["repo"], one["tip"], one["target"]) for one in rows()} == {
         ("proj-a", tree.rev(), repo.rev("main"))}
+
+
+def test_queue_work_never_runs_the_trial_and_reads_the_kept_answer(
+        repo, ready, round_dir, monkeypatch):
+    ready()
+    repo.commit(STORY, story(last="six, main's"))
+    brief = round_dir / "finish-brief.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "finish", stage="B1", queued=True, brief=brief,
+                      by="planner")
+    real = trial.run
+    monkeypatch.setattr(trial, "run", _no_run)
+
+    # Nothing kept: the drift is owed, so finish is not ready, and nothing is written.
+    assert api.queue_work() == []
+    assert rows() == []
+
+    monkeypatch.setattr(trial, "run", real)
+    next_step.read(ROUND)
+    [kept] = rows()
+    assert kept["exit"] == 0
+    monkeypatch.setattr(trial, "run", _no_run)
+
+    # A clean answer kept: queue_work reads it, owes nothing for drift, and runs no trial.
+    assert [(one["stage"], one["step"]) for one in api.queue_work()] == [("B1", "finish")]
+    assert rows() == [kept]
 
 
 def test_a_kept_row_is_classified_when_it_is_read(repo, ready, round_dir, configure,

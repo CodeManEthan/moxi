@@ -10,7 +10,7 @@
   git below 2.40, owes them as before. The default, `"always"`, keeps today's rule, and
   the config check refuses `"on_conflict"` outside a queue project. `finish`, `next`
   and `verdict` run the trial and keep git's answer in rounds' cache folder; `show`, the
-  listing, the page and the lander read what is kept. The drift's line and `show
+  listing, the page, the lander and `queue_work` read what is kept. The drift's line and `show
   --json` say what the trial read, and the doctor's git row warns of a git too old for
   it where a project sets the value.
 

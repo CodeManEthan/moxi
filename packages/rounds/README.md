@@ -822,8 +822,9 @@ gives it in the drift's `trial` (`state`, `tree`, `paths`, `why`, `at`).
 
 `finish`, `next` of a round and `verdict`'s note of what finish waits for run the trial
 each time they read the gate, once for each tip and target, and keep git's answer in
-`trial.jsonl` in rounds' cache folder. `show`, the rounds listing, the page and the
-lander read only what is kept, `trial not read yet` when nothing is, and never run it. A
+`trial.jsonl` in rounds' cache folder. `show`, the rounds listing, the page, the
+lander and `queue_work` read only what is kept, `trial not read yet` when nothing is,
+and never run it. A
 kept answer holds git's conflicted paths, and which of them are generated is read
 against the settings as they are then. The trial writes no ref: only objects nothing
 reaches, which git's gc prunes.

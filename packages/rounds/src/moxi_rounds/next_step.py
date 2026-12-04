@@ -543,11 +543,12 @@ def _warnings(found: showing.Shown) -> list[dict]:
 
 # -- the reading -------------------------------------------------------------------------
 
-def read(name: str, *, settings=None) -> dict:
+def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
     """What is next in the round `name`, `<project>/<slug>`, as data. `settings` is
     what `settings.load()` gives, read now when left out. Nothing is written but the
     kept answer of each trial merge a build's drift asks for, which this reader runs as
-    finish would (`checking.seen_of` with `run_trial`).
+    finish would (`checking.seen_of` with `run_trial`). With `run_trial` false no
+    trial runs and nothing at all is written: the drift reads the kept answer only.
 
     Raises `BadArgument` for no name and for a project's key, and what
     `showing.show` raises for a round that can't be found. A log that can't be read
@@ -567,7 +568,8 @@ def read(name: str, *, settings=None) -> dict:
         return {**said, "unreadable": {"file": str(error.file), "line": error.line,
                                        "problem": error.problem, "reason": error.reason,
                                        "fix": error.fix}}
-    seen = checking.seen_of(found.state, found.name, settings=settings, run_trial=True)
+    seen = checking.seen_of(found.state, found.name, settings=settings,
+                          run_trial=run_trial)
     return {**said, "status": found.state.status, "flow": found.state.flow,
             "groups": _groups(found, settings["models"], seen),
             "close": (None if found.state.status != states.OPEN
