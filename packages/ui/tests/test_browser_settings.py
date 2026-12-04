@@ -190,14 +190,26 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     expect(skills.locator("[data-line=key]")).to_have_text("skills.harnesses")
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
-    expect(more.locator("[data-line=more]")).to_have_text("2 settings: how skills are placed, harnesses")
+    expect(more.locator("[data-line=more]")).to_have_text(
+        "8 settings: memory caps, how skills are placed, harnesses")
     expect(_row(view, "skills.form")).to_have_count(0)
+    expect(_row(view, "memory_cap.checks")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
+    expect(pane.locator(".subh")).to_have_text(["Memory caps"])
+    assert _keys(pane.locator(".set[data-key^='memory_cap.']")) == [
+        "memory_cap.checks",
+        "memory_cap.dev_scopes",
+        "memory_cap.required",
+        "memory_cap.static_max_mib",
+        "memory_cap.tests",
+        "memory_cap.tests_max_mib",
+    ]
     expect(_row(view, "skills.form").locator("[data-line=label]")).to_have_text("How skills are placed")
     more.get_by_role("button", name="Hide").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings")
     expect(_row(view, "skills.form")).to_have_count(0)
+    expect(_row(view, "memory_cap.checks")).to_have_count(0)
     expect(pane.locator("[data-part=foot] [data-line=file]")).to_have_text(
         _kept_in("moxi", "config.toml"))
     expect(pane.locator("[data-part=foot] a")).to_have_count(0)

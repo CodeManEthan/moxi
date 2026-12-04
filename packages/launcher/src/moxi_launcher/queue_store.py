@@ -417,20 +417,6 @@ def last_once(conn: sqlite3.Connection, prefix: str) -> QueueEvent | None:
     return _event(values) if values else None
 
 
-def last_chain_done(conn: sqlite3.Connection, chain: str) -> QueueEvent | None:
-    """The newest chain-done notice attached to a job with exactly `chain`."""
-    values = conn.execute(
-        "SELECT queue_events.id, queue_events.at, queue_events.job_seq, "
-        "queue_events.job_id, queue_events.kind, queue_events.detail_json, "
-        "queue_events.once_key, queue_events.told, queue_events.step_key "
-        "FROM queue_events JOIN queue_jobs ON queue_jobs.seq = queue_events.job_seq "
-        "WHERE queue_events.kind = 'notice' "
-        "AND queue_events.once_key LIKE 'chain-done:%' "
-        "AND queue_jobs.chain = ? ORDER BY queue_events.at DESC, queue_events.id DESC "
-        "LIMIT 1", (chain,)).fetchone()
-    return _event(values) if values else None
-
-
 def last_event(conn: sqlite3.Connection, seq: int, kind: str) -> QueueEvent | None:
     values = conn.execute(_EVENT_SELECT + " WHERE job_seq = ? AND kind = ? "
                           "ORDER BY at DESC, id DESC LIMIT 1", (seq, kind)).fetchone()
@@ -790,6 +776,6 @@ __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "P
            "Ranked", "add", "add_base", "add_event", "bases", "building", "end_base",
            "failures_in_a_row", "get_base",
            "event_line", "events", "events_log", "find", "get", "get_event", "has_once",
-           "ids_like", "jobs", "last_chain_done", "last_event", "last_once", "mark_last_run", "of_request",
+           "ids_like", "jobs", "last_event", "last_once", "mark_last_run", "of_request",
            "positions", "set_told", "sweep", "trying", "untold", "update", "walk_key",
            "walk_order", "walked_by_seq", "write_first_ranks"]

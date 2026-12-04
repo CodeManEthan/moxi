@@ -2,6 +2,23 @@
 
 ## 0.1.5 (unreleased)
 
+- The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
+  TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
+  headless, with the first turn as its message. Its rows are `model`, `agent`,
+  `auto_approve` (`--auto`, the permission posture) and, headless only, `variant`,
+  `title` and `output_format`. A launch refuses `--pure`, the server's flags,
+  `--dir` (it runs in the launch's folder) and OpenCode's own resume and fork flags
+  (`--continue`, `--session`, `--fork`), and refuses OpenCode's hidden `--yolo` and
+  `--dangerously-skip-permissions` like `auto_approve`. The same refusal applies to every
+  key yargs derives from another spelling, including `--dangerouslySkipPermissions`,
+  `--mdnsDomain`, `--yolo.x`, `--continue.x`, negated flags, aliases and short groups. A
+  TUI launch also refuses a word passed on that OpenCode would read as its project folder,
+  or as its `serve`, `web` or `attach` command; a word after a `--` it reads as neither,
+  and passes on. A caller's
+  `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`,
+  `OPENCODE_PERMISSION` and `OPENCODE_PURE` never reach the child.
+- The launch defaults' lines and the check's warnings name each harness as its
+  harness-table row does ("Claude Code", "OpenCode"), not by its name capitalized.
 - A session can be launched on another machine of machines' record: `moxi launcher run
   --machine NAME` hands the launch to the launcher there over ssh (the internal `moxi
   launcher serve`), which launches it as one typed there, headless or in a slot, and
@@ -17,6 +34,12 @@
 - A launch or sign-in read asked from another machine also looks for the harness in the
   folders its installers use (`[catalog.search]`), after `PATH`.
 
+- The `__all__` of `api`, `cli`, `children`, `presets` and `selfrecycle`, the own-package
+  imports of `children` and `presets`, and the keyword-only parameters of
+  `selfrecycle.missing` and `_cannot` with the arguments of the two `_cannot` calls are
+  kept one per line in sorted order,
+  between `keep-sorted` marks; `tests/test_keep_sorted.py` checks them. Nothing they do
+  changes.
 - A child may live with its parent (`lifetime = "with-parent"`, the default), no longer
   refused `not-yet`: a later firing hands the running child its brief through turns as
   its next turn, carrying the firing's invocation when the child reports to its parent,
@@ -169,9 +192,9 @@
   `presets` lists them with where each came from, `presets show child.NAME` shows one
   resolved, and `presets check` checks them. Library: `moxi_launcher.children`.
 - Every queue job end, including removal, is now told once to that job's notify name,
-  independently of the other jobs in its chain. The chain waits for every member,
-  including an older running job when an id is reused, then announces once with every
-  member's result.
+  independently of the other jobs in its chain. That notice is the job's only end
+  notice: a chain sends no summary of its members' results, and
+  `queue_store.last_chain_done` is removed.
 - Removed `POST /api/keep-warm` and the `keep-warm-cover` launch-log record. A session is
   kept warm only when its launch has `keep_warm` on. Old cover events stay in the log but
   are no longer read. The running-page data no longer carries `coverable`; `covered`
