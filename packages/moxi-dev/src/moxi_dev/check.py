@@ -37,10 +37,14 @@ it there, before any step runs. Then, in order:
    Then the release step over every workspace member, whatever the change picks
    (`moxi_dev.release`): the core's catalogue lists exactly the module packages, every
    requirement one member places on another admits that member's version, and each
-   member has the metadata, the CHANGELOG entry and the README links PyPI needs. A
+   member has the metadata, the CHANGELOG shape and the README links PyPI needs. A
    package that does not support every CI system may declare an operating-system
    classifier exception with its reason and the work that ends it; each exception is
-   printed. Each problem's line names the member, the field and the fix.
+   printed. Where the check reads changed paths (not under `--full` or `--static`), the
+   step also compares each member's `pyproject.toml` at the fork point (step 3) with the
+   work tree: a change that alters a member's version or raises its floor on another
+   member fails, unless it is that member's release, which dates the version in its
+   CHANGELOG. Each problem's line names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -520,13 +524,18 @@ def _names(output: str) -> list[str]:
     return [name for name in output.split("\0") if name]
 
 
-def changed_paths(root: Path, base: str = "main") -> list[str]:
-    """Paths changed since HEAD left `base`, and in the working tree, sorted."""
+def fork_point(root: Path, base: str = "main") -> str:
+    """The commit where HEAD left `base`."""
     try:
-        fork = _git(root, "merge-base", base, "HEAD").strip()
+        return _git(root, "merge-base", base, "HEAD").strip()
     except CheckError as exc:
         raise CheckError(f"no merge base of {base} and HEAD; pass --base REV or --full "
                          f"({exc})") from exc
+
+
+def changed_paths(root: Path, base: str = "main") -> list[str]:
+    """Paths changed since HEAD left `base`, and in the working tree, sorted."""
+    fork = fork_point(root, base)
     # --no-renames: a file moved between packages counts in both.
     diff = ("diff", "--name-only", "--no-renames", "-z")
     paths = set(_names(_git(root, *diff, fork, "HEAD")))
@@ -1150,7 +1159,10 @@ class _Steps:
         return not hits
 
     def release(self) -> bool:
-        problems, exceptions = release.audit(self.root)
+        """The release step; where the check reads changed paths, it also compares each
+        member's version and floors with the fork point's."""
+        fork = None if self.changed is None else fork_point(self.root, self.base)
+        problems, exceptions = release.audit(self.root, fork=fork)
         for exception in exceptions:
             print(f"moxi-dev check: {exception.member}: operating-system classifier "
                   f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)

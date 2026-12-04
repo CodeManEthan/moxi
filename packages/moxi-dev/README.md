@@ -358,10 +358,25 @@ publishing needs on every package, whatever the change touched:
   `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
   a `pointer` to the URL, round or issue that ends the exception. `unowned` records a
   pointer that still needs routing. The check prints every package with an exception.
-  Each package also has a `CHANGELOG.md` whose first version heading is its version and
-  which its source distribution's `only-include`, when it sets one, lists, and its
-  README links to nothing by a relative path (PyPI shows the README, where such a link
-  leads nowhere; a link to a heading of the same page is fine);
+  Each package also has a `CHANGELOG.md` which its source distribution's
+  `only-include`, when it sets one, lists, and its README links to nothing by a
+  relative path (PyPI shows the README, where such a link leads nowhere; a link to a
+  heading of the same page is fine);
+- the `CHANGELOG.md` has one `## Unreleased` heading, above every version heading,
+  where a build writes its lines; the first version heading after it is dated
+  (`## 0.1.4 (2026-11-08)`), and the headings below that are history. The package's
+  version is the newest dated version, or an undated one above it, which the next
+  release takes. A version heading between `## Unreleased` and the newest dated one, a
+  second `## Unreleased`, one below a version heading, and a version below the newest
+  dated one each fail, with the fix. A `CHANGELOG.md` with no `## Unreleased` is still
+  read the old way for now: its first version heading must be the package's version, and
+  a build adds no version heading to match;
+- where the check reads changed paths (a scoped check, `--base REV` or the default
+  `main`), a change may not alter a package's version or raise its floor on another
+  package, in its dependencies or any extra. The fork point (`git merge-base`) is
+  compared with the work tree. The release sets both (`moxi publishing bump`), and its
+  commit, which dates the version in the CHANGELOG, passes. A new requirement, a lowered
+  floor, a changed ceiling and a new package are no raise;
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
