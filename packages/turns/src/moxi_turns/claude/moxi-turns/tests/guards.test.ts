@@ -1092,14 +1092,17 @@ describe('the run-limit stand-in', () => {
     expect(runLimitDeny(true, true, table, false)).toBeNull()
   })
 
-  test('only a listed safe single-quoted report command bypasses the run-limit stand-in', () => {
+  test('only a listed report command with one safe quoted argument bypasses the run-limit stand-in', () => {
     expect(toolsListReport(reportTools)).toBe(true)
     expect(toolsListReport('{"list":["read"]}')).toBe(false)
     expect(toolsListReport('{"list":["write","command:moxi turns report"]}')).toBe(false)
     expect(toolsListReport('not json')).toBe(false)
     expect(isReportCommand('Bash', { command: "moxi turns report 'done\nline 2'" })).toBe(true)
     expect(isReportCommand('Bash', { command: "  moxi turns report 'ok'  " })).toBe(true)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "the child\'s result"' })).toBe(true)
     expect(isReportCommand('Bash', { command: "moxi turns report 'ok'; rm x" })).toBe(false)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "the child\'s result"; rm x' })).toBe(false)
+    expect(isReportCommand('Bash', { command: 'moxi turns report "the child\'s result"\nrm x' })).toBe(false)
     expect(isReportCommand('Bash', { command: 'moxi turns report "$(touch x)"' })).toBe(false)
     expect(isReportCommand('Bash', { command: "moxi turns report 'ok' extra" })).toBe(false)
     expect(isReportCommand('Bash', { command: "moxi turns report 'ok'", run_in_background: true })).toBe(false)

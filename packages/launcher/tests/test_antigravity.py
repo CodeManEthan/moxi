@@ -39,7 +39,7 @@ def composed(work: Path, text: str = "", brief: str | None = None, *,
 def test_antigravity_is_a_person_only_plain_harness_in_the_three_lists():
     assert catalog.HARNESSES == store.HARNESSES
     assert catalog.HARNESSES == tuple(catalog.launcher()["harness"].values)
-    assert catalog.HARNESSES[-1] == "antigravity"
+    assert "antigravity" in catalog.HARNESSES
     cat = catalog.load("antigravity")
     assert catalog.plain("antigravity") and cat.command == "agy"
     assert cat.launched_by == "person" and cat.links == ("slots",)

@@ -120,11 +120,15 @@ import _thread
 import os
 
 #: The launcher's stamps: the notice's mark, the crossing's, the stop's (a multiple
-#: `<k>x`), and the handoff folder the stop holds a stopped session's notes to.
+#: `<k>x`), and the stop mode's hand-off destination.
 WARN_AT_ENV = "MOXI_USAGE_WARN_AT"
 CROSSING_AT_ENV = "MOXI_USAGE_CROSSING_AT"
 STOP_AT_ENV = "MOXI_USAGE_STOP_AT"
+STOP_HANDOFF_ENV = "MOXI_USAGE_STOP_HANDOFF"
 STOP_HANDOFFS_ENV = "MOXI_USAGE_STOP_HANDOFFS"
+STOP_WAY_OUT_ENV = "MOXI_USAGE_STOP_WAY_OUT"
+#: The public `STOP_WAY_OUT_ENV` value for a stop whose next run belongs to the queue.
+QUEUE_STOP_WAY_OUT = "queue"
 #: The selectable marks (`moxi_usage.thresholds.MARKS`, repeated so the off path imports
 #: nothing), and the absence of one.
 MARKS = ("1x", "1.5x", "2x")
@@ -589,6 +593,8 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
             continue
         if record.synthetic is True:
             continue
+        if carried_request(record):
+            continue
         key = record.request_id
         final = record.final is not False
         if key in reader.open_ids:
@@ -615,6 +621,15 @@ def _read(reader: _Reader, source, *, opencode: bool) -> bool:
         reader.open_ids.discard(key)
     reader.cursor = batch.cursor
     return not batch.complete or (first and folded > 1)
+
+
+def carried_request(record) -> bool:
+    """Whether sessions mapped `record` from copied parent history in a Claude fork."""
+    from collections.abc import Mapping
+
+    extra = getattr(record, "extra", None)
+    return (getattr(record, "harness", None) == "claude" and isinstance(extra, Mapping)
+            and isinstance(extra.get("forkedFrom"), Mapping))
 
 
 def _number(value) -> bool:
@@ -831,7 +846,8 @@ def _stop(session: _Session, mark: str, tokens: int, model: str | None, when: fl
         return None
     try:
         made = stop.latch(session.harness, session.session_id, mark=mark, tokens=tokens,
-                          threshold=limit, model=model, at=when)
+                          threshold=limit, model=model, at=when,
+                          purpose=stop.way_out(env))
     except Exception:  # noqa: BLE001 - no latch: the next reading past the mark tries again
         _fail("stop", "the stop latch could not be written; the stop has not fired")
         return None
@@ -1016,11 +1032,48 @@ def _warn(message: str) -> None:
     logging.getLogger(LOGGER).warning(message)
 
 
-__all__ = ["WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV", "MARKS",
-           "OFF", "NOTICE", "CROSSING", "STOP", "PURPOSES", "GROUP", "STATE_DIR", "SCHEMA",
-           "NEVER", "MAIN_READER", "READ_MAX_MIB", "CYCLE_READY_SOURCES", "Crossing",
-           "selected", "stop_selected",
-           "on_tool", "observe", "floor", "gone", "handlers",
-           "handler_wait", "run_handlers", "notice_line", "thousands", "agent_label", "safe_id",
-           "state_dir", "state_file", "read_record", "reset", "COMMIT_MARGIN_S",
-           "WAITING_CHARS", "waiting_cut", "cut_line", "in_time"]
+__all__ = [
+    "COMMIT_MARGIN_S",
+    "CROSSING",
+    "CROSSING_AT_ENV",
+    "CYCLE_READY_SOURCES",
+    "Crossing",
+    "GROUP",
+    "MAIN_READER",
+    "MARKS",
+    "NEVER",
+    "NOTICE",
+    "OFF",
+    "PURPOSES",
+    "QUEUE_STOP_WAY_OUT",
+    "READ_MAX_MIB",
+    "SCHEMA",
+    "STATE_DIR",
+    "STOP",
+    "STOP_AT_ENV",
+    "STOP_HANDOFF_ENV",
+    "STOP_HANDOFFS_ENV",
+    "STOP_WAY_OUT_ENV",
+    "WAITING_CHARS",
+    "WARN_AT_ENV",
+    "agent_label",
+    "cut_line",
+    "floor",
+    "gone",
+    "handler_wait",
+    "handlers",
+    "in_time",
+    "notice_line",
+    "observe",
+    "on_tool",
+    "read_record",
+    "reset",
+    "run_handlers",
+    "safe_id",
+    "selected",
+    "state_dir",
+    "state_file",
+    "stop_selected",
+    "thousands",
+    "waiting_cut",
+]
