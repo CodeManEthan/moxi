@@ -6,6 +6,8 @@ folder; the memory reading is injected."""
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -164,3 +166,79 @@ def test_a_local_of_none_takes_no_place(fenced, tmp_path):
     assert not checking.lock_file().parent.exists() or check_line.tickets(
         checking.lock_file()) == []
 
+
+def retest_ci(tmp_path: Path, command: tuple[str, ...], *, memory_mib: int | None = None
+              ) -> queue_ci.QueueCi:
+    found = ci.Declared(
+        workflows=(), local=None, local_timeout_s=None, remote=None, status=(), ids=(),
+        status_timeout_s=1,
+        retest=ci.Retest(command, timeout_s=30, memory_mib=memory_mib,
+                         jobs=("scoped",)))
+    return queue_ci.QueueCi(found, local_log=tmp_path / "local.log")
+
+
+def test_a_retest_expands_ids_runs_from_the_named_dir_and_holds_the_check_line(
+        fenced, tmp_path):
+    script = tmp_path / "retest.py"
+    script.write_text("""import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text('<testsuite />', encoding='utf-8')
+pathlib.Path(sys.argv[2]).write_text(json.dumps({
+    'cwd': str(pathlib.Path.cwd()), 'argv': sys.argv[3:]}), encoding='utf-8')
+""", encoding="utf-8")
+    run_dir = tmp_path / "package"
+    run_dir.mkdir()
+    record = tmp_path / "record.json"
+    report = tmp_path / "report.xml"
+    report.write_text("old", encoding="utf-8")
+    queue = retest_ci(tmp_path, (PY, str(script), "{report}", str(record), "{tests}",
+                                 "job-{job}", "dir-{dir}", "root-{root}"),
+                            memory_mib=512)
+    values = {**VALUES, "tests": ["tests/test_a.py::test_one",
+                                   "tests/test_b.py::test_two"],
+              "job": "scoped", "dir": "package", "root": str(tmp_path)}
+
+    done = queue.retest(run_dir, values, report)
+
+    assert done.ended == "exit" and done.exit_code == 0
+    assert done.held == {"check_lock": 1}
+    assert done.argv[-5:] == ("tests/test_a.py::test_one", "tests/test_b.py::test_two",
+                              "job-scoped", "dir-package", f"root-{tmp_path}")
+    written = json.loads(record.read_text(encoding="utf-8"))
+    assert written == {"cwd": str(run_dir), "argv": list(done.argv[4:])}
+    assert report.read_text(encoding="utf-8") == "<testsuite />"
+
+
+def test_a_retest_records_time_signal_and_start_ends_even_when_a_report_was_left(
+        fenced, tmp_path, monkeypatch):
+    report = tmp_path / "report.xml"
+    values = {**VALUES, "tests": ["tests/test_a.py::test_one"], "job": "scoped",
+              "dir": ".", "root": str(tmp_path)}
+    queue = retest_ci(tmp_path, ("runner", "{tests}", "{report}"))
+
+    def timed_out(*_args, **_kwargs):
+        report.write_text("<testsuite />", encoding="utf-8")
+        raise subprocess.TimeoutExpired("runner", 30)
+
+    monkeypatch.setattr(queue_ci.proc, "run", timed_out)
+    timed = queue.retest(tmp_path, values, report)
+    assert timed.ended == "time" and timed.exit_code is None and report.exists()
+
+    monkeypatch.setattr(queue_ci.proc, "run", lambda *_args, **_kwargs:
+                        subprocess.CompletedProcess([], -9))
+    signalled = queue.retest(tmp_path, values, report)
+    assert signalled.ended == "signal" and signalled.exit_code == -9
+
+    def memory_end(*_args, **kwargs):
+        Path(kwargs["output"]).write_text("runner: ended for memory\n", encoding="utf-8")
+        return subprocess.CompletedProcess([], -9)
+
+    monkeypatch.setattr(queue_ci.proc, "run", memory_end)
+    memory = queue.retest(tmp_path, values, report)
+    assert memory.ended == "memory" and memory.exit_code == -9
+
+    def could_not_start(*_args, **_kwargs):
+        raise OSError("missing")
+
+    monkeypatch.setattr(queue_ci.proc, "run", could_not_start)
+    missing = queue.retest(tmp_path, values, report)
+    assert missing.ended == "could not start" and missing.exit_code == 127

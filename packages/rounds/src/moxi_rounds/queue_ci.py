@@ -1,5 +1,5 @@
 """A candidate's CI as the lander drives it: the push of its ref, the repo's `ci.local`
-run at it, the read of its run, a rerun, and the ref's removal.
+run at it, a focused retest, the read of its run, a rerun, and the ref's removal.
 
 `QueueCi` does it with the repo's `ci` setting (`ci.declared`), git and gh. The lander
 takes any object with the same methods, so a test gives it a stand-in.
@@ -16,6 +16,10 @@ takes any object with the same methods, so a test gives it a stand-in.
   named in the holder record, its memory sampled into it (`check_line.sampling`), and
   everything it started is ended before the place is let go. The `Local` it gives
   names the place it held (`Local.held`).
+- `retest(place, values, report)` runs the setting's focused retest command from
+  `place`, expanding the standalone `{tests}` word and writing its output to
+  `retest.log`. It removes `report` first and holds the same check line as `local`,
+  admitted by `ci.retest.memory_mib`. Its result names how the process ended.
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -54,7 +58,7 @@ from pathlib import Path
 
 from moxi import proc
 
-from . import check_line, checking, ci, gitreads
+from . import check_line, checking, ci, gitreads, retesting
 from . import failures as failing
 
 #: How long a push or a rerun may take, in seconds.
@@ -87,6 +91,29 @@ class Local:
     duration_s: float
     output: str
     held: Mapping = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RetestRun:
+    """One focused retest run: its argv, exit, end, duration, output and check-line
+    place. ``exit_code`` is None when it ran past its time limit."""
+
+    argv: tuple[str, ...]
+    exit_code: int | None
+    ended: str
+    duration_s: float
+    output: str
+    held: Mapping = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _HeldRun:
+    argv: tuple[str, ...]
+    exit_code: int | None
+    ended: str
+    duration_s: float
+    output: str
+    held: Mapping
 
 
 @dataclass(frozen=True)
@@ -147,6 +174,41 @@ class QueueCi:
         return _said(["git", "push", str(self.found.remote), "--delete",
                       f"refs/heads/{ref}"], cwd=place, timeout_s=PUSH_TIMEOUT_S)
 
+    def _held_run(self, place: Path, argv: tuple[str, ...], *, timeout_s: float,
+                  memory_mib: int | None, step: str, output: Path,
+                  values: Mapping[str, object], stall_s: float | None = None) -> _HeldRun:
+        fields = {**check_line.me(), "round": values.get("round"),
+                  "stage": values.get("stage"), "step": step,
+                  "repo": values.get("repo")}
+        with check_line.slot(checking.lock_file(self.env), fields,
+                             memory_mib=memory_mib, limits=self.limits,
+                             first=True, say=self.say, available=check_line.available_mib,
+                             stall_s=check_line.STALL_S if stall_s is None else stall_s) as taken:
+            check_line.update_holder(taken.path, output=str(output))
+            began = time.monotonic()
+            try:
+                output_start = output.stat().st_size
+            except OSError:
+                output_start = 0
+            try:
+                with check_line.sampling(taken.path):
+                    done = proc.run(list(argv), timeout_s=timeout_s,
+                                    env=gitreads.git_env(), cwd=place, output=output,
+                                    tag=taken.tag,
+                                    on_start=partial(check_line.name_first, taken.path),
+                                    end_leftovers=True)
+                code: int | None = done.returncode
+                ended = "signal" if code < 0 else "exit"
+            except subprocess.TimeoutExpired:
+                code, ended = None, "time"
+            except OSError:
+                code, ended = 127, "could not start"
+            duration_s = round(time.monotonic() - began, 1)
+        if ended in ("exit", "signal") and _memory_end(output, output_start):
+            ended = "memory"
+        return _HeldRun(argv, code, ended, duration_s, str(output),
+                        checking.lock_fields(taken))
+
     def local(self, place: Path, values: Mapping[str, str]) -> Local | None:
         if self.found.local is None:
             return None
@@ -154,30 +216,35 @@ class QueueCi:
         if "base" in values:
             filled = str(values["base"])
             argv = tuple(word.replace("{base}", filled) for word in argv)
-        fields = {**check_line.me(), "round": values.get("round"),
-                  "stage": values.get("stage"), "step": ci.LOCAL, "repo": values.get("repo")}
-        with check_line.slot(checking.lock_file(self.env), fields,
-                             memory_mib=self.found.local_memory_mib, limits=self.limits,
-                             first=True, say=self.say,
-                             available=check_line.available_mib) as taken:
-            check_line.update_holder(taken.path, output=str(self.local_log))
-            began = time.monotonic()
-            try:
-                with check_line.sampling(taken.path):
-                    done = proc.run(list(argv),
-                                    timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
-                                    env=gitreads.git_env(), cwd=place,
-                                    output=self.local_log, tag=taken.tag,
-                                    on_start=partial(check_line.name_first, taken.path),
-                                    end_leftovers=True)
-                code: int | None = done.returncode
-            except subprocess.TimeoutExpired:
-                code = None
-            except OSError:
-                code = 127
-            duration_s = round(time.monotonic() - began, 1)
-        return Local(argv, code, duration_s, str(self.local_log),
-                     checking.lock_fields(taken))
+        ran = self._held_run(place, argv,
+                             timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
+                             memory_mib=self.found.local_memory_mib, step=ci.LOCAL,
+                             output=self.local_log, values=values)
+        return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held)
+
+    def retest(self, place: Path, values: Mapping[str, object], report: Path) -> RetestRun:
+        """Run the declared focused retest from ``place``. The caller supplies its
+        ``tests``, job, directory and root in ``values``."""
+        declared = self.found.retest
+        if declared is None:
+            raise ValueError("the project declares no retest")
+        tests = values.get("tests")
+        if not isinstance(tests, Sequence) or isinstance(tests, (str, bytes)):
+            raise ValueError("retest values name no tests")
+        report = report.absolute()
+        filled = {**values, "report": str(report)}
+        argv = retesting.argv(declared.command, filled, [str(one) for one in tests])
+        try:
+            report.unlink(missing_ok=True)
+        except OSError:
+            return RetestRun(argv, 127, "could not start", 0.0,
+                             str(self.local_log.with_name("retest.log")), {})
+        ran = self._held_run(place, argv, timeout_s=declared.timeout_s,
+                             memory_mib=declared.memory_mib, step="queue.retest",
+                             output=self.local_log.with_name("retest.log"), values=values,
+                             stall_s=0.0)
+        return RetestRun(ran.argv, ran.exit_code, ran.ended, ran.duration_s, ran.output,
+                         ran.held)
 
     def read(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=True)
@@ -238,5 +305,27 @@ class QueueCi:
         return said
 
 
-__all__ = ["PUSH_TIMEOUT_S", "LOCAL_TIMEOUT_S", "CANCELLED", "LOG_FAILED", "Said", "Local",
-           "Read", "QueueCi", "gh_repo"]
+def _memory_end(output: Path, start: int) -> bool:
+    """Whether this run's part of ``output`` says its memory cap ended it."""
+    try:
+        with output.open("rb") as fh:
+            end = fh.seek(0, 2)
+            fh.seek(max(start, end - 16_384))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return "ended for memory" in tail
+
+
+__all__ = [
+    "CANCELLED",
+    "LOCAL_TIMEOUT_S",
+    "LOG_FAILED",
+    "Local",
+    "PUSH_TIMEOUT_S",
+    "QueueCi",
+    "Read",
+    "RetestRun",
+    "Said",
+    "gh_repo",
+]

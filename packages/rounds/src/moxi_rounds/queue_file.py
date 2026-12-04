@@ -41,6 +41,9 @@ The kinds:
   landed), the landings it `covers` and, for red, its `failures` and its red
   spell: the head the spell started at (`since`), main's `owner` and the build that
   makes it the owner (`owning`), and `starts` on the run that starts the spell.
+- `flaky`: one test a focused retest excused as flaky at main, with its repo-wide key,
+  batch, main head, candidate and rolling seven-day count; `listed` marks the excuse
+  that put it on the flake list.
 - `told`: a message the lander sent or could not send, with what comms reported.
 
 Several batches run at once while candidates stack, or while a red batch is split
@@ -80,6 +83,7 @@ BATCH = "batch"
 RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
+FLAKY = "flaky"
 WAITING = "waiting"
 PAUSED = "paused"
 RESUMED = "resumed"
@@ -89,8 +93,23 @@ TOLD = "told"
 HOLD = "hold"
 RELEASED = "released"
 #: Every kind of event the file holds.
-KINDS = (JOIN, LEFT, BATCH, RUN, LANDED, EJECTED, WAITING, PAUSED, RESUMED, RED, GREEN,
-         TOLD, HOLD, RELEASED)
+KINDS = (
+    BATCH,
+    EJECTED,
+    FLAKY,
+    GREEN,
+    HOLD,
+    JOIN,
+    LANDED,
+    LEFT,
+    PAUSED,
+    RED,
+    RELEASED,
+    RESUMED,
+    RUN,
+    TOLD,
+    WAITING,
+)
 
 #: A batch's states: built and not yet ended, or ended.
 BUILT = "built"
@@ -429,8 +448,41 @@ def append(repo: str, event: dict, env=None) -> dict:
         return add(event)
 
 
-__all__ = ["QUEUE_DIR", "QUEUE_FILE", "KINDS", "JOIN", "LEFT", "BATCH", "RUN", "LANDED",
-           "EJECTED", "WAITING", "PAUSED", "RESUMED", "RED", "GREEN", "TOLD", "HOLD",
-           "RELEASED", "BUILT", "ENDED", "QUEUED", "IN_BATCH", "HELD", "BY_HAND", "MOVED", "READ_KIND",
-           "BRANCH_PREFIX", "queue_dir", "queue_file", "Member", "Batch", "Queue", "read",
-           "fold", "appending", "append"]
+__all__ = [
+    "BATCH",
+    "BRANCH_PREFIX",
+    "BUILT",
+    "BY_HAND",
+    "Batch",
+    "EJECTED",
+    "ENDED",
+    "FLAKY",
+    "GREEN",
+    "HELD",
+    "HOLD",
+    "IN_BATCH",
+    "JOIN",
+    "KINDS",
+    "LANDED",
+    "LEFT",
+    "MOVED",
+    "Member",
+    "PAUSED",
+    "QUEUE_DIR",
+    "QUEUE_FILE",
+    "QUEUED",
+    "Queue",
+    "READ_KIND",
+    "RED",
+    "RELEASED",
+    "RESUMED",
+    "RUN",
+    "TOLD",
+    "WAITING",
+    "append",
+    "appending",
+    "fold",
+    "queue_dir",
+    "queue_file",
+    "read",
+]

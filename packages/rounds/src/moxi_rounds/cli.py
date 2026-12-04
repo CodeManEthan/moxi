@@ -2356,6 +2356,8 @@ def _declare_queue(verbs) -> None:
 
 
 def _queue(args, out) -> int:
+    import time
+
     from . import lander, queue_file, queue_view, telling
     from . import settings as own
 
@@ -2396,6 +2398,7 @@ def _queue(args, out) -> int:
         for line in queue_view.lines(queue, lander_runs=started is not None
                                      or lander.held(repo),
                                      started=None if started is None else started.how,
+                                     now_s=time.time(),
                                      batches_at_once=own.build_setting(
                                          settings, repo, "batches_at_once")):
             print(line, file=out)

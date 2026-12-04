@@ -2,6 +2,13 @@
 
 ## 0.1.6 (unreleased)
 
+- A queue project's optional `ci.retest` table lets the lander judge a red batch by
+  running its named pytest failures twice at main's head and once at the candidate when
+  they pass there. Main failures excuse the batch; candidate-only failures continue
+  through confirmation or halving; an incomplete or unreproduced result falls back to
+  the existing full-run path. Excused fail-once tests are recorded as flaky at main,
+  listed after two excuses in seven days, printed by `moxi rounds queue`, and removed
+  after seven quiet days. Projects without the table are unchanged.
 - The lander halves a red batch it can't pin on one build instead of testing each
   member alone: two `half` groups, the implicated members dealt across them, each an
   ordinary candidate that lands when green and is ranked and halved again when red, down
