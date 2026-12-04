@@ -278,7 +278,7 @@
 // `tool_list`, before every other rule: the list fails closed.
 // The run-limit stand-in: in a session whose launch stamped `MOXI_TURNS_RUN_LIMIT` (read
 // once beside `MOXI_TURNS_TOOLS`), every tool call other than a reporting child's listed
-// single-quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
+// safely quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
 // table has come, while the table holds no `turns.run-limit` entry, and while the line's
 // `stand_in` names `run_limit`: the run limit fails closed.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
@@ -424,7 +424,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.12'
+const MOD_VERSION = '0.3.13'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -484,8 +484,8 @@ export const NO_RUN_LIMIT_DENY = "turns' run-limit guard didn't load, so this se
 const RUN_LIMIT_ID = 'turns.run-limit'
 /** The tool-list entry that admits a reporting child's report command. */
 const REPORT_COMMAND = 'command:moxi turns report'
-/** A reporting child's safe single-quoted `moxi turns report` shell command. */
-const REPORT_COMMAND_RE = /^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+'[^']*'[ \t]*$/
+/** A reporting child's `moxi turns report` shell command with one safe quoted argument. */
+const REPORT_COMMAND_RE = /^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")[ \t]*(?![\s\S])/
 const TOOL_KINDS = new Set(['read', 'search', 'edit'])
 export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
 /** The argument a headless session's endpoint is spawned with, after its command. */
@@ -2059,7 +2059,7 @@ export function toolsListReport(value: unknown): boolean {
   }
 }
 
-/** Whether a call is a reporting child's safe single-quoted `moxi turns report` command. */
+/** Whether a call is a reporting child's `moxi turns report` command with one safe quoted argument. */
 export function isReportCommand(tool: unknown, input: Json): boolean {
   if (tool !== 'Bash') return false
   if (input.run_in_background || (input.timeout !== undefined && input.timeout !== null)) return false

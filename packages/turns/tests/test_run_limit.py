@@ -27,6 +27,8 @@ def call(tool="Read", tool_input=None, *, started_at=100.0, session_id="s1",
 
 def denied(the_call) -> str | None:
     answer = rl.judge(the_call)
+    if answer is None:
+        answer = rl.admit(the_call)
     return answer.reason if isinstance(answer, Deny) else None
 
 
@@ -49,6 +51,71 @@ def test_the_call_limit_allows_n_calls_then_refuses_every_later_one(monkeypatch)
     assert denied(limited) is None
     assert denied(limited) == "run limit reached (2 calls, 0 s): finish now"
     assert denied(limited) == "run limit reached (2 calls, 0 s): finish now"
+
+
+def test_a_call_refused_by_the_tool_list_does_not_use_the_call_limit(monkeypatch,
+                                                                    tmp_path):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    by_name = {item.name: item for item in GUARDS}
+    loaded = Loaded(on=(
+        On(Found(tool_list.GUARD_ID, by_name["tool-list"], "module", module="turns"),
+           ("sessions",)),
+        On(Found(rl.GUARD_ID, by_name["run-limit"], "module", module="turns"),
+           ("sessions",)),
+    ))
+    env = {
+        rl.RUN_LIMIT_ENV: rl.run_limit_stamp(60, 2),
+        tool_list.TOOLS_ENV: tool_list.stamp(["read"], "/work"),
+    }
+    runner = _runner("claude", env, loaded, tmp_path)
+
+    def ask(the_call):
+        decision = decide(runner.entries, the_call.tool, the_call.agent_id, the_call.input)
+        assert decision.deny is None
+        return runner.ask(the_call, decision.ask).deny
+
+    try:
+        runner.reload()
+        refused = call("Bash", {"command": "echo no"}, calls=2, env=env)
+        assert ask(refused).startswith(tool_list.REFUSAL.format(tool="Bash"))
+        assert ask(call(calls=2, env=env)) is None
+        assert ask(call(calls=2, env=env)) is None
+        assert ask(call(calls=2, env=env)) == \
+            "run limit reached (2 calls, 0 s): finish now"
+    finally:
+        runner.close()
+
+
+def test_a_forks_tool_list_refusal_does_not_use_the_call_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(rl, "_clock", lambda: 100.75)
+    by_name = {item.name: item for item in GUARDS}
+    loaded = Loaded(on=(
+        On(Found(tool_list.GUARD_ID, by_name["tool-list"], "module", module="turns"),
+           ("sessions",)),
+        On(Found(rl.GUARD_ID, by_name["run-limit"], "module", module="turns"),
+           ("sessions",)),
+    ))
+    env = {rl.RUN_LIMIT_ENV: rl.run_limit_stamp(60, 2)}
+    runner = _runner("claude", env, loaded, tmp_path)
+    runner.set_fork_list("fork-1", tool_list.stamp(["read"], "/work"))
+
+    def ask(the_call):
+        decision = decide(runner.entries, the_call.tool, the_call.agent_id, the_call.input)
+        assert decision.deny is None
+        return runner.ask(the_call, decision.ask).deny
+
+    try:
+        runner.reload()
+        refused = call("Bash", {"command": "echo no"}, calls=2, env=env)
+        refused = ToolCall(**{**refused.__dict__, "agent_id": "fork-1"})
+        assert ask(refused).startswith(tool_list.REFUSAL.format(tool="Bash"))
+        admitted = call(calls=2, env=env)
+        admitted = ToolCall(**{**admitted.__dict__, "agent_id": "fork-1"})
+        assert ask(admitted) is None
+        assert ask(admitted) is None
+        assert ask(admitted) == "run limit reached (2 calls, 0 s): finish now"
+    finally:
+        runner.close()
 
 
 def test_the_seconds_limit_counts_from_the_turn_start(monkeypatch):
