@@ -765,6 +765,8 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-cache" },
+    { name = "moxi-comms" },
     { name = "moxi-dev" },
     { name = "pytest" },
 ]
@@ -777,6 +779,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "moxi-cache", editable = "packages/cache" },
+    { name = "moxi-comms", editable = "packages/comms" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "pytest" },
 ]
@@ -798,6 +802,7 @@ ui = [
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "moxi-launcher" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "playwright" },
     { name = "pytest" },
@@ -814,6 +819,7 @@ provides-extras = ["ui"]
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
