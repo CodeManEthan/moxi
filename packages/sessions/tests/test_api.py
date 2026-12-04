@@ -146,8 +146,9 @@ def test_the_list_answers_through_the_api_over_the_roots_the_process_names(
 
 def test_the_schema_holds_the_roots_the_guards_switch_and_escapes_and_the_recent_time():
     schema = Schema.from_resource("moxi_sessions", "settings.toml")
-    assert list(schema.keys) == ["claude.projects", "claude.archives", "codex.sessions",
-                                 "codex.archives", "opencode.database",
+    assert list(schema.keys) == ["claude.projects", "claude.account_dirs",
+                                 "claude.archives", "codex.sessions", "codex.archives",
+                                 "opencode.database",
                                  "archives.answer_wait_s", "guard.transcript_read",
                                  "guard.transcript_read_escapes", "list.recent_s",
                                  "cowork.enabled", "cowork.desktop_dirs"]

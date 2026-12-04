@@ -381,7 +381,8 @@ class Extension(_Frozen):
     distribution: str
 
     def load(self) -> object:
-        """Import the target and return it; raises `ExtensionError` when that fails."""
+        """Import the target and return it; raises `ExtensionError` when that fails, and
+        the error the import raised is the `ExtensionError`'s `__cause__`."""
         import importlib
 
         module_name, _, attr = self.target.partition(":")

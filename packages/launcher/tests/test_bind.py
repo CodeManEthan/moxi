@@ -462,9 +462,18 @@ def test_a_headless_launch_with_an_identity_starts_the_deliverer_on_the_wrapper(
     assert outcome.outcome == "not-owed" and row(conn).state == "started"
 
 
-def test_a_headless_launch_without_an_identity_starts_no_deliverer(tmp_path, monkeypatch):
-    got, spawned = headless_launch(tmp_path, monkeypatch, identity="")
-    assert got.state == "started" and spawned[0][:2] == ["codex", "exec"]
+def test_a_headless_launch_without_an_identity_runs_the_host_and_its_deliverer(
+        tmp_path, monkeypatch):
+    # The host takes no brief on its argv: the deliverer sends the first turn, and ends
+    # the host once that turn ends.
+    started = []
+    got, spawned = headless_launch(
+        tmp_path, monkeypatch, identity="",
+        started=lambda rid, pid=None, env=None: started.append((rid, pid)) or 1)
+    assert got.state == "started" and started == [("r1", 4242)]
+    assert spawned[0][0].endswith("moxi-turns-codex-host")
+    assert spawned[0][-1] == "--no-window"
+
 
 
 def test_a_headless_launch_whose_deliverer_cannot_start_ends_the_wrapper(
