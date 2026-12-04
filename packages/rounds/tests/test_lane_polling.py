@@ -113,6 +113,47 @@ def test_a_stale_holder_is_replaced_before_a_polling_place_is_answered(lane, wor
         poll.close()
 
 
+def far_need(lane: Lane, need_mib: int) -> None:
+    """Write the far side's rounds config: two places and `need_mib`; its modification
+    time moved on, so a file system whose clock is coarse still shows a rewrite."""
+    import os
+
+    path = Path(checking.paths.LAYOUT.config_file(lane.env))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"[check_lock]\nat_once = 2\nneed_mib = {need_mib}\n",
+                    encoding="utf-8")
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+
+
+def test_a_far_side_try_reads_a_need_lowered_since_the_session_began(
+        lane, work, tmp_path, holder):
+    far_need(lane, 1_000_000_000)
+    held = holder(lane.lock)
+    identity = proc.identity(held.pid)
+    check_line.write_holder(lane.lock, {
+        "pid": held.pid, "created": identity.started, write.ROUND: "p/held",
+        "stage": "B1", "step": "check", "repo": "p", "check_lock": 1, "memory_mib": 64})
+    output = tmp_path / "check-1.log"
+    poll = sending.PollSession("far", lane.table,
+                               {**request(work, [PY, "-c", "print('ran')"]),
+                                "memory_mib": 64})
+    try:
+        poll.ask()
+        kind, reason = read_answer(poll)
+        assert kind == "busy" and reason.endswith("976562.5G needed")
+
+        far_need(lane, 64)
+        poll.ask()
+        assert read_answer(poll)[0] == "placed"
+        done = poll.finish(worktree=work.root, output=output)
+    finally:
+        poll.close()
+        held.stdin.close()
+
+    assert done.exit_code == 0 and done.check_lock == 2
+
+
 def test_polling_names_a_held_shared_lock_and_releases_the_check_place(
         lane, work, tmp_path, holder):
     shared = tmp_path / "scheduled.lock"

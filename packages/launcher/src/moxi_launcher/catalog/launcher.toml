@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok", "muse", "antigravity"]
+values = ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -235,7 +235,7 @@ label = "Run limit (seconds)"
 type = "int"
 default = 0
 requires = "turns"
-doc = "How many tool calls one turn may make before turns refuses further tool calls; 0 means no call limit."
+doc = "How many admitted tool calls one turn may make before turns refuses further tool calls; refused calls do not count, and with run_limit_s 0 this does not bound a child that keeps making refused calls; 0 means no call limit."
 fork = "copy"
 group = "lifecycle"
 sub = "Run limit"

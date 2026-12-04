@@ -9,7 +9,8 @@ import os
 import pytest
 
 from moxi_rounds import (board, checking, closing, drift, events, freezing, listing, log,
-                         next_step, opening, ruling, showing, steps, verdicts, workers)
+                         next_step, opening, ruling, showing, steps, step_workers, verdicts,
+                         workers)
 from moxi_rounds import settings as own
 from moxi_rounds.errors import Unmet
 
@@ -703,6 +704,18 @@ def test_a_record_fills_its_step_s_lines_on_demand(kit):
     assert found["state"] == "owed"
 
 
+def test_a_commission_record_names_a_builder_set_by_a_later_mark(kit):
+    round_dir = kit()
+    verified(round_dir, stage("B1"))
+    commission(round_dir)
+    step_workers.mark(ROUND, "build", stage="B1", worker="builder-2", by="lead")
+
+    found = board.record(part(), "commission", "B1", board.Items())
+    facts = {one["key"]: one["value"] for one in found["facts"]}
+
+    assert facts["builder"] == "builder-2"
+
+
 def test_a_retro_s_record_has_no_numbers(kit, monkeypatch):
     from moxi_rounds import numbers as counted
 
@@ -819,6 +832,10 @@ def test_every_type_of_event_rounds_writes_has_a_place_in_the_table():
     ({"type": "wait.marked", "id": "B1.W1"}, ("close", None)),
     ({"type": "finish.done", "stage": "B1"}, ("finish", "B1")),
     ({"type": "finish.kept", "stage": "B1"}, ("finish", "B1")),
+    ({"type": "step.claimed", "step": "verify-design"}, ("verify-design", None)),
+    ({"type": "step.worker", "step": "build", "stage": "B1"}, ("build", "B1")),
+    ({"type": "step.worker", "step": "verify-design", "stage": None},
+     ("verify-design", None)),
     ({"type": "repair"}, (None, None)),
 ])
 def test_an_event_belongs_to_the_step_its_fields_say(event, expected):

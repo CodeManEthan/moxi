@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -292,9 +293,10 @@ _LINKS = (
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
-def links(text: str) -> list[tuple[int, str]]:
-    """(line number, target) for each link in Markdown `text`, outside code."""
-    found = []
+def prose_lines(text: str) -> Iterator[tuple[int, str]]:
+    """(line number, line) for each line of Markdown `text` outside a fenced code block.
+    A fence opens with three or more backticks or tildes and closes with a run of the same
+    character at least as long; the fence lines themselves are left out."""
     fence = None
     for number, line in enumerate(text.splitlines(), 1):
         opened = _FENCE.match(line)
@@ -305,6 +307,13 @@ def links(text: str) -> list[tuple[int, str]]:
         if opened:
             fence = opened.group(1)
             continue
+        yield number, line
+
+
+def links(text: str) -> list[tuple[int, str]]:
+    """(line number, target) for each link in Markdown `text`, outside code."""
+    found = []
+    for number, line in prose_lines(text):
         line = _CODE_SPAN.sub("", line)
         for pattern in _LINKS:
             for match in pattern.finditer(line):

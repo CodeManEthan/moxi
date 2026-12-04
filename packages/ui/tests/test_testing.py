@@ -28,6 +28,14 @@ import fixture_kit
 IN_PAGE = pytest.mark.timeout(120, method="thread")
 
 
+def test_the_testing_sources_compile_without_warnings():
+    source_dir = Path(__file__).parents[1] / "src" / "moxi_ui" / "testing"
+    for path in sorted(source_dir.rglob("*.py")):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            compile(path.read_bytes(), str(path), "exec")
+
+
 def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_path):
     # moxi-dev's fence, a plugin of every run here, loads core modules of its own; a run
     # without this plugin shows them, so what this plugin adds is told apart from them.

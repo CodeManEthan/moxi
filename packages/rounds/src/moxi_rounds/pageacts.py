@@ -69,7 +69,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import (actors, answering, builds, checking, ci_refs, corrections, dropping, folders,
-               leads, log, pointers, questions, removal, ruling, telling, waits, write)
+               leads, log, pointers, questions, removal, ruling, step_workers, telling,
+               waits, write)
 from . import settings as own
 from . import state as states
 from .errors import BadName, Locked, NoLog, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -869,7 +870,8 @@ def drop_facts(name: str, stage: str, *, settings=None) -> dict:
         tip = Git(root).branch(build.branch)
     except RoundsError:
         tip = None
-    made.update(open=True, branch=build.branch, builder=commissioned.get("builder"),
+    made.update(open=True, branch=build.branch,
+                builder=step_workers.build_worker(held.state, build).builder,
                 at=commissioned.get("at"), tip=tip,
                 folders=[one for one in (_judged(name, commissioned, kind, settings)
                                          for kind in (removal.WORKTREE, removal.SCRATCH))

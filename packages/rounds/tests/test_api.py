@@ -127,10 +127,11 @@ def spoil(rounds, slug="a-round"):
 
 # -- each call is its command's data -----------------------------------------------------
 
-def test_the_api_has_its_six_calls_and_no_other():
+def test_the_api_has_its_calls_and_no_other():
     assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds",
-                           "operator_items"]
+                           "operator_items", "queue_work", "step_launch"]
     assert modules.load("rounds", interface=1).api is api
+    assert modules.load("rounds", interface=2).api is api
 
 
 @pytest.mark.parametrize("call", sorted(CALLS))

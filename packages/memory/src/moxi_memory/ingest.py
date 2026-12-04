@@ -56,7 +56,7 @@ compressed Codex rollout, which sessions doesn't read, is recorded in `sources` 
 by `not_read`.
 
 **The walk** lists every folder of each harness, its roots in sessions' order (the live
-root, any Cowork root, then the archive folders), through sessions' `corpus`, each from
+roots, any Cowork root, then the archive folders), through sessions' `corpus`, each from
 that folder's last walk, and reads each source whose
 reuse keys changed. A folder answered the run only when the run listed it, nothing in it
 failed at any depth (a listing's `unreadable`, a read that raised, a `find` probe that

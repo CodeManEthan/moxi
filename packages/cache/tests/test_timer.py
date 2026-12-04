@@ -115,27 +115,25 @@ def test_a_taken_name_is_refused_and_the_others_kept(exe):
 
 # --- modules ----------------------------------------------------------------------------------
 
-class Script:
-    def __init__(self, name, group="console_scripts"):
-        self.name, self.group = name, group
-
-
-class Dist:
-    def __init__(self, *scripts):
-        self.entry_points = [Script(n) for n in scripts] + [Script("cache", "moxi.modules")]
-
-
 class EP:
-    """A fake entry point in `moxi.cache.timers`."""
+    """A fake entry of `moxi.cache.timers`, shaped as `moxi.modules.Extension`; the console
+    scripts its distribution declares are handed to `from_modules` by `scripts_of`."""
 
     def __init__(self, name, target=None, *, scripts=(), error=None):
-        self.name, self.value, self.dist = name, f"pkg_{name}.timers", Dist(*scripts)
+        self.name, self.target = name, f"pkg_{name}.timers"
+        self.distribution, self.scripts = f"pkg-{name}", tuple(scripts)
         self._target, self._error = target, error
 
     def load(self):
         if self._error:
             raise self._error
         return self._target
+
+
+def scripts_of(*eps):
+    """`from_modules`' `scripts`: each fake's distribution's console scripts."""
+    declared = {ep.distribution: ep.scripts for ep in eps}
+    return lambda distribution: declared.get(distribution, ())
 
 
 class Module:
@@ -172,37 +170,49 @@ def test_a_modules_subscription_resolves_its_own_script(scripts):
                            "requires_env": {"RECYCLE": "on"},
                            "run": ["moxi-lc-clear", "--session", "{session}"]},)),
             scripts=["moxi-lc-clear"])
-    (s,) = timer.from_modules([ep], find)
+    (s,) = timer.from_modules([ep], find, scripts=scripts_of(ep))
     assert isinstance(s, Subscription)
     assert (s.source, s.argv0, s.run[0]) == ("module lc", str(path), "moxi-lc-clear")
     assert s.argv(A, 1)[0] == str(path)
 
 
-@pytest.mark.parametrize("argv0, scripts_of, words", [
+@pytest.mark.parametrize("argv0, declared, words", [
     ("/abs/moxi-lc-clear", ["moxi-lc-clear"], "not a console script's bare name"),
     ("bin/moxi-lc-clear", ["moxi-lc-clear"], "not a console script's bare name"),
     ("moxi-other", ["moxi-lc-clear"], "not one of the module's own console scripts"),
     ("moxi-lc-gone", ["moxi-lc-gone"], "is not installed in this environment"),
     ("moxi-lc-plain", ["moxi-lc-plain"], "not an executable file"),
 ])
-def test_a_modules_run0_is_refused(scripts, argv0, scripts_of, words):
+def test_a_modules_run0_is_refused(scripts, argv0, declared, words):
     make, find = scripts
     make("moxi-lc-clear")
     make("moxi-other")
     make("moxi-lc-plain", 0o644)
-    ep = EP("lc", Module(({"name": "r", "at": 0, "run": [argv0]},)), scripts=scripts_of)
-    (s,) = timer.from_modules([ep], find)
+    ep = EP("lc", Module(({"name": "r", "at": 0, "run": [argv0]},)), scripts=declared)
+    (s,) = timer.from_modules([ep], find, scripts=scripts_of(ep))
     assert isinstance(s, Refusal) and words in s.reason, s
 
 
 def test_an_entry_point_that_does_not_load_or_holds_no_timers(scripts):
     _, find = scripts
-    out = timer.from_modules([EP("b", error=ImportError("no module")),
-                              EP("a", Module("not a tuple"))], find)
+    error = ImportError("no module")
+    error.__cause__ = KeyError("its own cause")
+    out = timer.from_modules([EP("b", error=error), EP("a", Module("not a tuple"))], find)
     assert [(r.source, isinstance(r, Refusal)) for r in out] == [
         ("module a", True), ("module b", True)]
-    assert "holds no TIMERS tuple" in out[0].reason
-    assert "does not load (ImportError: no module)" in out[1].reason
+    assert out[0].reason == "entry point pkg_a.timers holds no TIMERS tuple"
+    assert out[1].reason == "entry point pkg_b.timers does not load (ImportError: no module)"
+
+
+def test_a_real_entry_that_does_not_load_is_refused_by_the_imports_error():
+    from moxi import modules
+
+    entry = modules.Extension(module="gone", name="gone", target="moxi_gone_timers.timers",
+                              distribution="moxi-gone")
+    (refusal,) = timer.from_modules([entry])
+    assert isinstance(refusal, Refusal) and refusal.source == "module gone"
+    assert refusal.reason == ("entry point moxi_gone_timers.timers does not load "
+                              "(ModuleNotFoundError: No module named 'moxi_gone_timers')")
 
 
 def test_discovery_reads_the_entry_point_group_from_installed_metadata(tmp_path, monkeypatch,
@@ -222,10 +232,10 @@ def test_discovery_reads_the_entry_point_group_from_installed_metadata(tmp_path,
         "TIMERS = ({'name': 'probe', 'at': -60, 'run': ['moxi-sample-timers-run', '{session}']},\n"
         "          {'name': 'stranger', 'at': 0, 'run': ['moxi-cache-watch']})\n")
     monkeypatch.syspath_prepend(str(site))
-    from importlib import metadata
+    from moxi import modules
 
-    eps = [ep for ep in metadata.entry_points(group=timer.GROUP) if ep.name == "sample"]
-    assert len(eps) == 1
+    eps = [e for e in modules.extensions(timer.GROUP) if e.name == "sample"]
+    assert [e.distribution for e in eps] == ["moxi-sample-timers"]
     make("moxi-sample-timers-run")
     make("moxi-cache-watch")
     probe, stranger = timer.from_modules(eps, find)
@@ -238,6 +248,89 @@ def test_discovery_reads_the_entry_point_group_from_installed_metadata(tmp_path,
     (unresolved, _) = timer.from_modules(eps)
     assert isinstance(unresolved, Refusal)
     assert "moxi-sample-timers-run is not installed in this environment" in unresolved.reason
+
+
+@pytest.fixture
+def group_reads(tmp_path, monkeypatch):
+    """A directory on `sys.path` to install distributions into, a fresh group read, and
+    the number of times `moxi.modules.extensions` has been asked."""
+    from moxi import modules
+
+    site = tmp_path / "site"
+    site.mkdir()
+    monkeypatch.setattr(sys, "path", [str(site)])
+    monkeypatch.setattr(timer, "_read", None)
+    real, calls = modules.extensions, []
+
+    def extensions(group):
+        calls.append(group)
+        return real(group)
+
+    monkeypatch.setattr(modules, "extensions", extensions)
+    return site, calls
+
+
+def _install(site, name, *, age_s=60.0):
+    """A distribution declaring a timer entry, its files last changed `age_s` ago."""
+    info = site / f"moxi_{name}-0.1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: moxi-{name}\n"
+                                   "Version: 0.1\n")
+    (info / "entry_points.txt").write_text(f"[moxi.cache.timers]\n{name} = {name}_timers\n")
+    _touch(info, age_s)
+    return info
+
+
+def _touch(path, age_s):
+    stamp = time.time_ns() - int(age_s * 1e9)
+    os.utime(path, ns=(stamp, stamp))
+
+
+def _names(entries):
+    return {e.name for e in entries}
+
+
+def test_the_group_is_read_again_only_when_an_install_changes(group_reads):
+    site, calls = group_reads
+    first = timer._group()
+    assert timer._group() == first and len(calls) == 1
+    info = _install(site, "early")
+    assert "early" in _names(timer._group()) and len(calls) == 2
+    assert "early" in _names(timer._group()) and len(calls) == 2
+    (info / "entry_points.txt").write_text("[moxi.cache.timers]\nlater = later_timers\n")
+    _touch(info, 30.0)
+    assert {"early", "later"} & _names(timer._group()) == {"later"} and len(calls) == 3
+    for child in info.iterdir():
+        child.unlink()
+    info.rmdir()
+    assert "later" not in _names(timer._group()) and len(calls) == 4
+
+
+def test_a_changed_sys_path_reads_the_group_again(group_reads, tmp_path):
+    _, calls = group_reads
+    timer._group()
+    other = tmp_path / "other"
+    other.mkdir()
+    _install(other, "elsewhere")
+    sys.path.insert(0, str(other))
+    assert "elsewhere" in _names(timer._group()) and len(calls) == 2
+
+
+def test_a_read_just_after_a_change_is_not_kept(group_reads):
+    site, calls = group_reads
+    _install(site, "fresh", age_s=0.0)
+    assert "fresh" in _names(timer._group())
+    assert "fresh" in _names(timer._group()) and len(calls) == 2
+
+
+def test_a_read_is_kept_five_minutes_at_most(group_reads, monkeypatch):
+    _, calls = group_reads
+    timer._group()
+    timer._group()
+    assert len(calls) == 1
+    monkeypatch.setattr(timer, "_KEEP_S", 0.0)
+    timer._group()
+    assert len(calls) == 2
 
 
 def test_a_real_install_finds_every_installed_modules_timer_entry(installed_modules):

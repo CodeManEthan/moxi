@@ -376,6 +376,55 @@ export function openQuestions(named: readonly { named: Named }[]): Question[] {
   return [...seen.values()];
 }
 
+// -- turns' kept hook results --------------------------------------------------------------
+
+/** One hook result turns kept for a session whose harness's own record doesn't mark it (an
+ * OpenCode refusal), as turns' `/api/hooks` sends it: when, the hook's event, the tool
+ * and the harness's id for the call, `refused` or `added`, and the text, cut where turns
+ * cut it, with the whole text's size in bytes. */
+export interface KeptHook {
+  at: number;
+  event: string | null;
+  tool: string | null;
+  tool_use_id: string;
+  outcome: string;
+  text: string | null;
+  text_bytes: number;
+}
+
+/** turns' read of the hook results it kept for `session` of `harness` after `since`
+ * (epoch seconds; every one kept when null), relative to turns' page. */
+export function hooksPath(harness: string, session: string, since: number | null): string {
+  const query = new URLSearchParams({ harness, session_id: session });
+  if (since !== null) query.set("since", String(since));
+  return `api/hooks?${query}`;
+}
+
+/** The records of a `/api/hooks` answer, oldest first; null for one that isn't one. A
+ * record with no readable time, call or outcome is left out. */
+export function parseKept(data: unknown): KeptHook[] | null {
+  if (!isRow(data) || !Array.isArray(data.records)) return null;
+  return data.records.filter(isRow).flatMap((one) => (
+    finite(one.at) && isText(one.tool_use_id) && isText(one.outcome)
+      ? [{
+        at: one.at,
+        event: isText(one.event) && one.event !== "" ? one.event : null,
+        tool: isText(one.tool) && one.tool !== "" ? one.tool : null,
+        tool_use_id: one.tool_use_id,
+        outcome: one.outcome,
+        text: isText(one.text) ? one.text : null,
+        text_bytes: finite(one.text_bytes) ? one.text_bytes : 0,
+      }]
+      : []));
+}
+
+/** Where a kept text was cut, `cut at 8,000 characters of 12.4 KB`; null for a text kept
+ * whole or hidden. */
+export function keptCut(hook: KeptHook): string | null {
+  if (hook.text === null || new TextEncoder().encode(hook.text).length >= hook.text_bytes) return null;
+  return `cut at ${[...hook.text].length.toLocaleString("en-US")} characters of ${fmtBytes(hook.text_bytes)}`;
+}
+
 // -- the thread ----------------------------------------------------------------------------
 
 /** A hook record before the session's first turn, as sessions' `/api/session` sends it. */
@@ -411,6 +460,7 @@ export type ThreadItem =
   | { type: "hook"; key: string; at: number | null; kind: "hook"; row: Row }
   | { type: "delivered"; key: string; at: number | null; kind: "hook"; item: Item }
   | { type: "start"; key: string; at: number | null; kind: "hook"; hooks: StartHook[] }
+  | { type: "kept"; key: string; at: number; kind: "hook"; hook: KeptHook }
   | { type: "mail"; key: string; at: number; kind: "mail" | "foryou"; mail: Mail; name: string }
   | { type: "yours"; key: string; at: number; mail: Mail; name: string }
   | { type: "round"; key: string; at: number; kind: "round"; event: RoundEvent; newest: boolean }
@@ -435,6 +485,8 @@ export interface ThreadFacts {
   atStart: boolean;
   /** sessions' start hooks; null where it sent none. */
   startHooks: readonly StartHook[] | null;
+  /** turns' kept hook results for the session, oldest first; null when unread. */
+  kept: readonly KeptHook[] | null;
   /** comms' mail for each span read, with the operator's addresses; null when unread. */
   mail: { span: Span; messages: readonly Mail[] }[] | null;
   operators: ReadonlySet<string>;
@@ -463,10 +515,63 @@ function startHookKey(time: number | null, event: string | null,
   return JSON.stringify([time, event, outcome, text, textBytes]);
 }
 
+/** Whether a record is a tool call or its result, with the harness's id for the call. */
+const isCall = (row: Row): row is Row & { call_id: string } =>
+  (row.kind === "tool_call" || row.kind === "tool_result") && isText(row.call_id);
+
+/** A kept hook result's item. */
+const keptItem = (hook: KeptHook): Extract<ThreadItem, { type: "kept" }> =>
+  ({ type: "kept", key: `kept:${hook.tool_use_id}:${hook.at}`, at: hook.at, kind: "hook", hook });
+
+/** Each kept hook result whose call is among the records read, by the index of the record
+ * it follows: the call's last record (its result where that is read, else the call). */
+function keptOnCalls(rows: readonly Row[], kept: readonly KeptHook[] | null): Map<number, KeptHook[]> {
+  const placed = new Map<number, KeptHook[]>();
+  if (kept === null || !kept.length) return placed;
+  const last = new Map<string, number>();
+  rows.forEach((row, index) => {
+    if (isCall(row)) last.set(row.call_id, index);
+  });
+  for (const hook of kept) {
+    const index = last.get(hook.tool_use_id);
+    if (index !== undefined) placed.set(index, [...(placed.get(index) ?? []), hook]);
+  }
+  return placed;
+}
+
+/** The kept hook results whose call is not among the records read, from `from` on, as items
+ * placed by their time, oldest first. */
+function keptByTime(rows: readonly Row[], kept: readonly KeptHook[], from: number): Extract<ThreadItem, { type: "kept" }>[] {
+  const calls = new Set(rows.flatMap((row) => (isCall(row) ? [row.call_id] : [])));
+  return kept.filter((hook) => hook.at >= from && !calls.has(hook.tool_use_id))
+    .sort((a, b) => a.at - b.at).map(keptItem);
+}
+
+/** The records of a page that draws them as they are rather than as a thread (a session
+ * the list doesn't hold, such as an OpenCode child session), with turns' kept hook results
+ * among them, placed as the thread places them: each after its call's last record, or by
+ * its time inside the records' span where its call isn't read. */
+export function keptAmong(rows: readonly Row[], items: readonly Item[], kept: readonly KeptHook[]): ThreadItem[] {
+  const onCalls = keptOnCalls(rows, kept);
+  const from = loadedFrom(rows);
+  const timed = from !== null ? keptByTime(rows, kept, from) : [];
+  const out: ThreadItem[] = [];
+  let next = 0;
+  rows.forEach((row, index) => {
+    const at = finite(row.time) ? row.time : null;
+    while (at !== null && next < timed.length && timed[next].at < at) out.push(timed[next++]);
+    out.push({ type: "record", key: items[index].key, at, item: items[index], who: null });
+    out.push(...(onCalls.get(index) ?? []).map(keptItem));
+  });
+  out.push(...timed.slice(next));
+  return out;
+}
+
 /** The transcript's part of the thread: its records, the folded runs between messages,
- * and its hook items. */
+ * and its hook items, turns' kept ones each after its call. */
 function transcriptItems(facts: ThreadFacts): ThreadItem[] {
   const out: ThreadItem[] = [];
+  const onCalls = keptOnCalls(facts.rows, facts.kept);
   let run: { items: Item[]; at: number | null; key: string } | null = null;
   let last: number | null = null;
   const close = (): void => {
@@ -485,6 +590,12 @@ function transcriptItems(facts: ThreadFacts): ThreadItem[] {
       stoodFor.set(key, (stoodFor.get(key) ?? 0) + 1);
     }
   }
+  const place = (index: number): void => {
+    const kept = onCalls.get(index);
+    if (kept === undefined) return;
+    close();
+    out.push(...kept.map(keptItem));
+  };
   facts.rows.forEach((row, index) => {
     const item = facts.items[index];
     const at = finite(row.time) ? row.time : last;
@@ -504,6 +615,7 @@ function transcriptItems(facts: ThreadFacts): ThreadItem[] {
     if (folds(item)) {
       if (run === null) run = { items: [], at, key: item.key };
       run.items.push(item);
+      place(index);
       return;
     }
     close();
@@ -522,9 +634,10 @@ function transcriptItems(facts: ThreadFacts): ThreadItem[] {
   return out;
 }
 
-/** The activity around the transcript in the span read, oldest first. */
+/** The activity around the transcript in the span read, oldest first: turns' kept hook
+ * results whose call is not among the records read are placed by their time. */
 function activityItems(facts: ThreadFacts, from: number): Timed[] {
-  const out: Timed[] = [];
+  const out: Timed[] = [...keptByTime(facts.rows, facts.kept ?? [], from)];
   const inside = (at: number, span: Span): boolean => at >= from && at >= span.from && (span.until === null || at <= span.until);
   const seenMail = new Set<string>();
   for (const { span, messages } of facts.mail ?? []) {
@@ -610,10 +723,11 @@ export function toolsWords(calls: number, records: number): string {
 }
 
 /** What a hook did, as its card and its one line say it: `PostToolUse:Bash added 1.2 KB`,
- * `Stop refused`. */
-export function hookWords(hook: { event?: string | null; label?: string | null; outcome?: string; text_bytes?: number }): string {
+ * `Stop refused`, `tool.execute.before refused bash` where it names the tool it refused. */
+export function hookWords(hook: { event?: string | null; label?: string | null; outcome?: string; text_bytes?: number;
+                                  tool?: string | null }): string {
   const who = hook.label ?? hook.event ?? "A hook";
-  if (hook.outcome === "refused") return `${who} refused`;
+  if (hook.outcome === "refused") return hook.tool ? `${who} refused ${hook.tool}` : `${who} refused`;
   return typeof hook.text_bytes === "number" ? `${who} added ${fmtBytes(hook.text_bytes)}` : `${who} added`;
 }
 

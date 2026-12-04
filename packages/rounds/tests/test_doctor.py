@@ -387,6 +387,23 @@ def wait_in_line(name: str, stage: str, **times):
                             "step": "check", "repo": "proj-a", **times})
 
 
+def test_the_doctors_memory_words_name_the_room_kept_while_reserving(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 2048\nreserve_growth = true\n")
+    held = hold(holder, 1, memory_mib=1024)
+    record = check_line.read_holder(checking.lock_file())
+    check_line.holder_file(checking.lock_file()).write_text(
+        json.dumps({**record, "expect_mib": 3072, "use_mib": 1024}), encoding="utf-8")
+    wait_in_line("proj-a/w", "B1", memory_mib=1024)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 3072)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; the first in line waits for memory: 3.0G available, 2.0G "
+                           "kept for the running checks to grow, 2.0G needed")
+
+
 def test_the_doctor_says_the_check_lock_is_free():
     row = by_name()["check lock"]
 

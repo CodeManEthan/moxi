@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { parseQueue } from "../src/feed.ts";
+import {
+  entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
+  placeHref, positionText, runBoundText, sessionLink, shortStamp, wallClockText,
+} from "../src/queue-model.ts";
+
+test("parseQueue preserves rotation entry order and waiting job order without sorting", () => {
+  const parsed = parseQueue({
+    state: "up",
+    detail: null,
+    presets_error: null,
+    walked: 3,
+    entries: [
+      { name: "z-codex", harness: "codex", in_rotation: true, max_running: 4, running: 1,
+        wall_clock_s: 14400, target: "headless", accepts: ["build"], has_rule: true, pulled: true,
+        answer: { has_room: false, wrap: false, reason: "at-mark", why: "5h at 93%",
+                  window: "5h", used_percent: 93, room_at: "14:20", room_expected: "2026-12-01 14:20Z",
+                  at: "2026-12-01T10:00:00Z" },
+        refused: [], warnings: [], wrap_marks_note: null },
+      { name: "a-grok", harness: "grok", in_rotation: false, max_running: 1, running: 0,
+        wall_clock_s: 10800, target: "headless", accepts: ["trial"], has_rule: false, pulled: false,
+        answer: null, refused: ["bad preset"], warnings: [],
+        wrap_marks_note: "wrap_marks can't reach its runs: grok runs without turns" },
+    ],
+    jobs: [
+      { seq: 5, job_id: "z-run", group: "running", state: "running", reason: null, work: "build",
+        harness: "codex", harnesses: ["codex"], summary: null, cwd: "/w/r", entry: "z-codex",
+        position: null, moved_first: false, model: "gpt-5.6-sol", run_harness: "codex",
+        since: "2026-12-01T10:00:00Z", ends_by: "2026-12-01T14:00:00Z", bound_s: 14400,
+        bound_from: "entry", request_id: "req-1", session_id: "sess-1", ended_by_hand: false,
+        created_at: "2026-12-01T09:50:00Z", updated_at: "2026-12-01T10:00:00Z", ended_at: null },
+      { seq: 9, job_id: "b-first", group: "waiting", state: "waiting", reason: "full z-codex",
+        work: "build", harness: "claude,codex", harnesses: ["claude", "codex"], summary: null,
+        cwd: "/w/b", entry: null, position: 1, moved_first: true, model: null, run_harness: null,
+        since: null, ends_by: null, bound_s: null, bound_from: null, request_id: null,
+        session_id: null, ended_by_hand: false,
+        created_at: "2026-12-01T09:55:00Z", updated_at: "2026-12-01T09:56:00Z", ended_at: null },
+      { seq: 2, job_id: "a-second", group: "waiting", state: "waiting", reason: null, work: "build",
+        harness: "any", harnesses: null, summary: null, cwd: "/w/a", entry: null, position: 2,
+        moved_first: false, model: null, run_harness: null, since: null, ends_by: null,
+        bound_s: null, bound_from: null, request_id: null, session_id: null, ended_by_hand: false,
+        created_at: "2026-12-01T09:40:00Z", updated_at: "2026-12-01T09:40:00Z", ended_at: null },
+      { seq: 3, job_id: "h-held", group: "waiting", state: "held", reason: "paused by hand",
+        work: "build", harness: "any", harnesses: null, summary: null, cwd: "/w/h", entry: null,
+        position: null, moved_first: false, model: null, run_harness: null, since: null,
+        ends_by: null, bound_s: null, bound_from: null, request_id: null, session_id: null,
+        ended_by_hand: false,
+        created_at: "2026-12-01T09:45:00Z", updated_at: "2026-12-01T09:45:00Z", ended_at: null },
+      { seq: 1, job_id: "old-done", group: "ended", state: "done", reason: "done", work: "check",
+        harness: "claude", harnesses: ["claude"], summary: null, cwd: "/w/d", entry: "claude",
+        position: null, moved_first: false, model: null, run_harness: null, since: null,
+        ends_by: null, bound_s: null, bound_from: null, request_id: null, session_id: null,
+        ended_by_hand: false,
+        created_at: "2026-12-01T08:00:00Z", updated_at: "2026-12-01T08:10:00Z",
+        ended_at: "2026-12-01T08:10:00Z" },
+    ],
+  });
+
+  assert.ok(parsed !== null && parsed.state === "up");
+  assert.deepEqual(parsed.entries.map((entry) => entry.name), ["z-codex", "a-grok"]);
+  const grouped = groupJobs(parsed.jobs);
+  assert.deepEqual(grouped.running.map((job) => job.job_id), ["z-run"]);
+  assert.deepEqual(grouped.waiting.map((job) => job.job_id), ["b-first", "a-second", "h-held"]);
+  assert.deepEqual(grouped.ended.map((job) => job.job_id), ["old-done"]);
+  assert.equal(grouped.waiting[0].moved_first, true);
+  assert.equal(positionText(grouped.waiting[0], parsed.walked), "position 1 of 3");
+  assert.equal(positionText(grouped.waiting[2], parsed.walked), "no position");
+});
+
+test("entryRoomText shows unread, room, no room, room expected and early-clear note", () => {
+  const base = {
+    name: "e", harness: "grok", in_rotation: true, preset: null, max_running: 1, running: 0,
+    wall_clock_s: 10800, target: "headless", accepts: null, has_rule: true, pulled: false,
+    answer: null, refused: [], warnings: [], wrap_marks_note: null,
+  };
+  assert.equal(entryRoomText(base), "unread");
+  assert.equal(
+    entryRoomText({
+      ...base,
+      answer: { has_room: true, wrap: false, reason: "under", why: "7d at 20%",
+                window: "7d", used_percent: 20, room_at: null, room_expected: null, at: null },
+    }),
+    "room · 7d at 20%",
+  );
+  assert.equal(
+    entryRoomText({
+      ...base,
+      pulled: false,
+      answer: { has_room: false, wrap: false, reason: "pace", why: "7d above its pace line",
+                window: "7d", used_percent: 45, room_at: "14:20", room_expected: "2026-12-01 14:20Z",
+                at: null },
+    }),
+    "no room: 7d above its pace line, room expected 2026-12-01 14:20Z (early clear shows after a run by hand)",
+  );
+  assert.equal(
+    entryRoomText({
+      ...base,
+      harness: "codex",
+      pulled: true,
+      answer: { has_room: false, wrap: false, reason: "at-mark", why: "5h at 93%",
+                window: "5h", used_percent: 93, room_at: "14:20", room_expected: "2026-12-01 14:20Z",
+                at: null },
+    }),
+    "no room: 5h at 93%, room expected 2026-12-01 14:20Z",
+  );
+});
+
+test("jobKindText, wallClockText, shortStamp and sessionLink format cleanly", () => {
+  assert.equal(jobKindText({ harness: "command", harnesses: null, summary: "python check.py" }),
+               "command · python check.py");
+  assert.equal(jobKindText({ harness: "claude,codex", harnesses: ["claude", "codex"], summary: null }),
+               "claude, codex");
+  assert.equal(jobKindText({ harness: "any", harnesses: null, summary: null }), "any");
+  assert.equal(wallClockText(14400), "4h (14400 s)");
+  assert.equal(wallClockText(180), "3m (180 s)");
+  assert.equal(wallClockText(95), "95 s");
+  assert.equal(
+    runBoundText({ ends_by: "2026-12-01T14:00:00Z", bound_s: 14400, bound_from: "entry" }),
+    "ends by 2026-12-01 14:00Z (4h (14400 s) from entry)",
+  );
+  assert.equal(
+    runBoundText({ ends_by: null, bound_s: 3600, bound_from: "job" }),
+    "wall clock 1h (3600 s) from job",
+  );
+  assert.equal(runBoundText({ ends_by: null, bound_s: null, bound_from: null }), "");
+  assert.equal(shortStamp("2026-12-01T14:20:33.123Z"), "2026-12-01 14:20Z");
+
+  const withSessions = sessionLink({ request_id: "r1", session_id: "s1", harness: "codex" }, true);
+  assert.deepEqual(withSessions, { module: "sessions", route: "codex/s1", label: "Open session" });
+  assert.equal(placeHref(withSessions), "/m/sessions/codex/s1");
+
+  const withoutSessions = sessionLink({ request_id: "r1", session_id: "s1", harness: "codex" }, false);
+  assert.deepEqual(withoutSessions, { module: "ui", route: "#launch-r1", label: "Open launch" });
+  assert.equal(placeHref(withoutSessions), "/m/ui/#launch-r1");
+});
+
+test("parseQueueDetail parses settings, brief, runs, hand-offs and events", () => {
+  const parsed = parseQueueDetail({
+    state: "up",
+    detail: null,
+    refused: null,
+    item: {
+      seq: 7, job_id: "j7", state: "done", reason: "done", work: "build", harness: "claude",
+      harnesses: ["claude"], chain: "c7", notify: "lead", cwd: "/w/j7", actor: "ann",
+      entry: "claude", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:30:00Z",
+      ended_at: "2026-12-01T10:30:00Z", position: null, walked: 0, moved_first: false,
+      first_rank: null, wall_clock_note: "3600 s, the job's own", argv: null,
+      settings: [{ name: "effort", value: "high" }],
+      brief: "Do the work.",
+      runs: [{ n: 1, request_id: "r7", session_id: "s7", entry: "claude", harness: "claude",
+               model: "opus", target: "headless", bound_s: 3600, bound_from: "job",
+               ends_by: "2026-12-01T11:00:00Z", bound_words: "wall clock 3600 s from its job",
+               outcome: "done", end_reason: null, exit_status: "exit 0", ended_by_hand: false,
+               run_log: null, handoff_path: "/state/queue/j7/1.md",
+               handoff_first_line: "state: done", handoff_note: null }],
+      events: [{ id: 1, at: "2026-12-01T10:00:00Z", kind: "added", line: "added", detail: "{}" }],
+    },
+  });
+  assert.ok(parsed !== null && parsed.item !== null);
+  assert.equal(parsed.item.brief, "Do the work.");
+  assert.equal(parsed.item.runs[0].handoff_first_line, "state: done");
+  assert.equal(parsed.item.events[0].kind, "added");
+});
+
+test("parseQueueAct and parseQueueTick parse success and refusals", () => {
+  const ok = parseQueueAct({ refused: null, lines: ["held j1: held by hand"] });
+  assert.deepEqual(ok, { refused: null, lines: ["held j1: held by hand"] });
+
+  const bad = parseQueueAct({
+    refused: { code: "running", row: null, problem: "job j1 is running", hint: "end it first" },
+    lines: [],
+  });
+  assert.equal(bad.refused.code, "running");
+
+  const ticked = parseQueueTick({ refused: null, outcome: "ticked", enabled: false,
+                                  lines: ["the queue is off (queue.enabled): nothing launched"] });
+  assert.equal(ticked.outcome, "ticked");
+  assert.equal(ticked.enabled, false);
+  assert.equal(parseQueueTick({ lines: [] }), null);
+});

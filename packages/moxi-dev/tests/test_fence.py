@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import ntpath
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -14,6 +15,8 @@ import sys
 import tempfile
 import threading
 import uuid
+import warnings
+from importlib import metadata
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
@@ -98,6 +101,48 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     # Python has Unix sockets (not on Windows).
     if hasattr(socket, "AF_UNIX"):
         assert len(str(fence.runtime)) < 40
+
+
+def _declare(site: Path, distribution: str, entries: list[str], *,
+             metadata_lines: tuple[str, ...] | None = None) -> None:
+    """Install, as metadata only, `distribution` declaring `entries` as Moxi modules."""
+    info = site / f"{distribution}-1.0.dist-info"
+    info.mkdir(parents=True)
+    if metadata_lines is None:
+        metadata_lines = ("Metadata-Version: 2.1", f"Name: {distribution}", "Version: 1.0")
+    (info / "METADATA").write_text("\n".join(metadata_lines) + "\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text(
+        "[moxi.modules]\n" + "".join(f"{name} = {name.lower()}_mod\n" for name in entries),
+        encoding="utf-8")
+
+
+def _hand_read() -> list[str]:
+    """The installed modules as the fence once read them: the raw group, by its names."""
+    found = {ep.name for ep in metadata.entry_points(group="moxi.modules")}
+    return sorted(name for name in found if re.fullmatch(r"[a-z0-9]+", name))
+
+
+def test_the_fence_finds_modules_as_their_entry_points_declare(fence, tmp_path, monkeypatch):
+    one, two = tmp_path / "one", tmp_path / "two"
+    _declare(one, "moxi_fence_one", ["alpha", "Alpha-Bad"])
+    _declare(two, "moxi_fence_two", ["alpha", "beta"])
+    installed = _hand_read()
+    monkeypatch.syspath_prepend(str(two))
+    monkeypatch.syspath_prepend(str(one))
+    assert testing._modules() == _hand_read() == sorted({*installed, "alpha", "beta"})
+    # With nothing else on the path, the two distributions' modules and nothing more.
+    monkeypatch.setattr(sys, "path", [str(one), str(two)])
+    assert testing._modules() == ["alpha", "beta"]
+
+
+def test_a_module_whose_distribution_lacks_its_name_and_version_still_counts(
+        fence, tmp_path, monkeypatch):
+    _declare(tmp_path, "moxi_fence_bare", ["gamma"], metadata_lines=("Metadata-Version: 2.1",))
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _hand_read() == ["gamma"]
+        assert testing._modules() == ["gamma"]
 
 
 def _assert_fenced_values(fence) -> None:

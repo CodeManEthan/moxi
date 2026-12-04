@@ -13,8 +13,9 @@ outside comms.
 
 * `send(sender, to, text, *, posture, ...)` sends one message and returns a
   `SendResult`. `check(...)`, with the same arguments, runs every check and posts
-  nothing (`moxi comms send --check`). Both take `ask`, `asks` and `on`, the questions
-  the message puts to the user (`moxi comms send --ask`, `--asks`, `--on`).
+  nothing (`moxi comms send --check`). Both take `ask`, `asks`, `see` and `on`, the
+  questions the message puts to the user and their references (`moxi comms send --ask`,
+  `--asks`, `--see`, `--on`).
 * `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
   reserved for `module`, from that module's own code, outside every session. Given a
   name a program registered, it is refused `not-reserved`.
@@ -279,7 +280,7 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
          new_name: bool = False, interrupt: bool = False,
-         expires=None, ask=(), asks=(), on=None) -> SendResult:
+         expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
 
     `to` is a name, a comma-separated list of names, or a sequence of names. With `to`
@@ -290,11 +291,13 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     `new_name` are the verb's `--standing` and `--new-name`. `interrupt` is
     `--interrupt`. `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
     whole number of seconds, or None for the config's default. `ask` (sentences), `asks`
-    (refs of recorded questions) and `on` (a round or a project) are `--ask`, `--asks`
-    and `--on`: the questions this message puts to the user, recorded by the module that
-    answers `moxi.comms.asks`; with `on` None they go to the project of this process's
-    working folder. Refused `asks-off` when no module records questions, `asks-refused`
-    when it refuses them, and `asks-required` for a message to a person that wants an
+    (refs of recorded questions), `see` (references for the new questions, each a
+    pointer) and `on` (a round or a project) are `--ask`, `--asks`, `--see` and `--on`:
+    the questions this message puts to the user, recorded by the module that answers
+    `moxi.comms.asks`; with `on` None they go to the project of this process's working
+    folder. Refused `ask-shape` for `see` with no `ask`, `asks-off` when no module
+    records questions, `asks-refused` when it refuses them or doesn't read `see`, and
+    `asks-required` for a message to a person that wants an
     answer (`posture` once, open or optional) and names none, where its target keeps
     questions. A post whose questions weren't recorded is `sent` with `exit_code` 1. `timeout_s` is seconds,
     passed to every daemon call, to the claim socket and to the record's busy timeout.
@@ -305,25 +308,25 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=False)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=False)
 
 
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
           new_name: bool = False, interrupt: bool = False,
-          expires=None, ask=(), asks=(), on=None) -> SendResult:
+          expires=None, ask=(), asks=(), see=(), on=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
     Posts, nudges and records nothing."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
                 standing=standing, new_name=new_name, interrupt=interrupt,
-                expires=expires, ask=ask, asks=asks, on=on, check=True)
+                expires=expires, ask=ask, asks=asks, see=see, on=on, check=True)
 
 
 def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_cap,
-         deadline, standing, new_name, interrupt, expires, ask, asks, on,
+         deadline, standing, new_name, interrupt, expires, ask, asks, see, on,
          check) -> SendResult:
     if not isinstance(sender, Sender):
         raise TypeError(f"sender must be an api.Sender, not {type(sender).__name__}")
@@ -337,6 +340,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
                            standing=bool(standing), new_name=bool(new_name),
                            interrupt=bool(interrupt), expires=expires,
                            ask=_texts(ask, "ask"), asks=_texts(asks, "asks"),
+                           see=_texts(see, "see"),
                            on=None if on is None else str(on),
                            check=check, reply_to=None, message_id=None)
     tags = None
@@ -359,7 +363,7 @@ def _run(sender, to, text, *, posture, reply_to, new, audience, held, cap, no_ca
 
 
 def _texts(value, name: str) -> list:
-    """`ask` or `asks` as a list of strings: one string, or a sequence of them."""
+    """`ask`, `asks` or `see` as a list of strings: one string, or a sequence of them."""
     if value is None:
         return []
     if isinstance(value, str):

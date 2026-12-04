@@ -17,9 +17,16 @@ calls it needs when first called, so importing this module costs nothing anywher
   and `pipe_server_pid(handle)` the pid of the process at its server end.
 - `Job` is a Job Object: the processes put in it can be ended together, and, made with
   `kill_on_close=True`, they end when the job's last handle closes, which happens when
-  the process holding it dies. `Job.start` starts a process inside one, suspended until
-  the job holds it; `Job.cpu_s()` is the CPU time of every process the job has held.
+  the process holding it dies. Made with `memory_mib`, its processes together may commit
+  no more than that, and the first commit past it ends the whole job. `Job.start` starts
+  a process inside one, suspended until the job holds it; `Job.cpu_s()` is the CPU time
+  of every process the job has held.
 - `job_cpu_s(name)` is that CPU time for a named job the calling process is in.
+- `cap_job_name(kind, pid)` names the job a memory cap puts process `pid` in;
+  `cap_root_name()` names a cell that holds that pid (`Job.name_root`), for the cap's
+  environment to carry; and `cap_job_limit(ancestors, root_name)` finds the nearest job
+  that holds the calling process with a memory limit: a cap's job found through that
+  cell, or named for the process or an ancestor, or its own job.
 - `is_below_normal()` says whether this process runs below the normal priority class.
 
 The module-level imports are the standard library only, and so is everything `Job` and
@@ -55,8 +62,22 @@ _PROCESS_TERMINATE = 0x0001
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
+_JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x0200
+_JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION = 7
+_JOB_OBJECT_MSG_JOB_MEMORY_LIMIT = 10
+_INFINITE = 0xFFFFFFFF
+# The completion keys of a job's own messages and of the one that stops its port's thread.
+_JOB_KEY = 1
+_STOP_KEY = 2
+#: The exit code every process of a job ended past its memory limit gets: Windows'
+#: STATUS_NO_MEMORY.
+MEMORY_EXIT = 0xC0000017
 _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
 _JOB_OBJECT_QUERY = 0x0004
+_PAGE_READWRITE = 0x04
+_FILE_MAP_WRITE = 0x0002
+_FILE_MAP_READ = 0x0004
 _CREATE_SUSPENDED = 0x00000004
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
@@ -136,6 +157,10 @@ def _bind():
                     ("ActiveProcesses", w.DWORD),
                     ("TotalTerminatedProcesses", w.DWORD)]
 
+    class JOBOBJECT_ASSOCIATE_COMPLETION_PORT(  # noqa: N801 -- Win32 structure name
+            ctypes.Structure):
+        _fields_ = [("CompletionKey", void_pointer), ("CompletionPort", w.HANDLE)]
+
     class THREADENTRY32(ctypes.Structure):  # noqa: N801 -- Win32 structure name
         _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD),
                     ("th32ThreadID", w.DWORD), ("th32OwnerProcessID", w.DWORD),
@@ -152,6 +177,7 @@ def _bind():
     api.ACE_HEADER = ACE_HEADER
     api.JOBOBJECT_EXTENDED_LIMIT_INFORMATION = JOBOBJECT_EXTENDED_LIMIT_INFORMATION
     api.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    api.JOBOBJECT_ASSOCIATE_COMPLETION_PORT = JOBOBJECT_ASSOCIATE_COMPLETION_PORT
     api.THREADENTRY32 = THREADENTRY32
     api.GetCurrentProcess = bind(kernel32, "GetCurrentProcess", w.HANDLE)
     api.CloseHandle = bind(kernel32, "CloseHandle", w.BOOL, w.HANDLE)
@@ -168,6 +194,14 @@ def _bind():
                                         w.HANDLE, w.HANDLE)
     api.TerminateJobObject = bind(kernel32, "TerminateJobObject", w.BOOL, w.HANDLE,
                                   w.UINT)
+    api.CreateIoCompletionPort = bind(kernel32, "CreateIoCompletionPort", w.HANDLE,
+                                      w.HANDLE, w.HANDLE, ctypes.c_size_t, w.DWORD)
+    api.GetQueuedCompletionStatus = bind(kernel32, "GetQueuedCompletionStatus", w.BOOL,
+                                         w.HANDLE, ctypes.POINTER(w.DWORD),
+                                         ctypes.POINTER(ctypes.c_size_t),
+                                         void_pointer_pointer, w.DWORD)
+    api.PostQueuedCompletionStatus = bind(kernel32, "PostQueuedCompletionStatus", w.BOOL,
+                                          w.HANDLE, w.DWORD, ctypes.c_size_t, void_pointer)
     api.OpenJobObjectW = bind(kernel32, "OpenJobObjectW", w.HANDLE, w.DWORD, w.BOOL,
                               w.LPCWSTR)
     api.QueryInformationJobObject = bind(kernel32, "QueryInformationJobObject", w.BOOL,
@@ -175,6 +209,13 @@ def _bind():
                                          ctypes.POINTER(w.DWORD))
     api.IsProcessInJob = bind(kernel32, "IsProcessInJob", w.BOOL, w.HANDLE, w.HANDLE,
                               ctypes.POINTER(w.BOOL))
+    api.CreateFileMappingW = bind(kernel32, "CreateFileMappingW", w.HANDLE, w.HANDLE,
+                                  void_pointer, w.DWORD, w.DWORD, w.DWORD, w.LPCWSTR)
+    api.OpenFileMappingW = bind(kernel32, "OpenFileMappingW", w.HANDLE, w.DWORD, w.BOOL,
+                                w.LPCWSTR)
+    api.MapViewOfFile = bind(kernel32, "MapViewOfFile", void_pointer, w.HANDLE, w.DWORD,
+                             w.DWORD, w.DWORD, ctypes.c_size_t)
+    api.UnmapViewOfFile = bind(kernel32, "UnmapViewOfFile", w.BOOL, void_pointer)
     api.CreateToolhelp32Snapshot = bind(kernel32, "CreateToolhelp32Snapshot", w.HANDLE,
                                         w.DWORD, w.DWORD)
     api.Thread32First = bind(kernel32, "Thread32First", w.BOOL, w.HANDLE,
@@ -591,13 +632,26 @@ class Job:
     (`CREATE_BREAKAWAY_FROM_JOB`, which `moxi.proc.spawn(detached=True)` asks for).
     With `name`, the job is made under that name, which another process can open
     (`job_cpu_s`); a name some job already has raises `FileExistsError`, and no job is
-    made.
+    made. `name_root(name, pid)` makes a cell, held as long as the job is, that says which
+    pid a named cap job is named for.
+
+    With `memory_mib`, the processes in the job may commit at most that many MiB of
+    private memory together. The commit that would pass it fails in the process that
+    made it, and the job's message for it reaches a thread of this process, which
+    terminates the whole job with `MEMORY_EXIT`, so a process that caught the failure
+    ends too; `memory_ended` is then True. The thread holds the job's completion port,
+    so the limit ends the job only while this process lives and keeps the job: a caller
+    makes it `kill_on_close` too, so the job's processes end with this process.
     """
 
     def __init__(self, *, kill_on_close: bool = False, breakaway: bool = False,
-                 name: str | None = None):
+                 name: str | None = None, memory_mib: int | None = None):
         api = _bind()
         self._handle = None
+        self._port = None
+        self._root = None
+        self._thread = None
+        self.memory_ended = False
         api.ctypes.set_last_error(0)
         handle = api.CreateJobObjectW(None, name)
         if not handle:
@@ -610,16 +664,55 @@ class Job:
             raise FileExistsError(errno.EEXIST, "a job with this name exists", name)
         self._handle = handle
         flags = ((_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if kill_on_close else 0)
-                 | (_JOB_OBJECT_LIMIT_BREAKAWAY_OK if breakaway else 0))
+                 | (_JOB_OBJECT_LIMIT_BREAKAWAY_OK if breakaway else 0)
+                 | (_JOB_OBJECT_LIMIT_JOB_MEMORY if memory_mib else 0))
+        if memory_mib:
+            self._watch_memory(api, handle)
         if flags:
             info = api.JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
             info.BasicLimitInformation.LimitFlags = flags
+            if memory_mib:
+                info.JobMemoryLimit = int(memory_mib) << 20
             if not api.SetInformationJobObject(handle, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
                                                api.ctypes.byref(info),
                                                api.ctypes.sizeof(info)):
                 error = _error("SetInformationJobObject")
                 self.close()
                 raise error
+
+    def _watch_memory(self, api, handle) -> None:
+        """Give the job a completion port and start the thread that ends the job at its
+        memory limit's message."""
+        import threading
+
+        port = api.CreateIoCompletionPort(_INVALID_HANDLE, None, 0, 1)
+        if not port:
+            error = _error("CreateIoCompletionPort")
+            self.close()
+            raise error
+        self._port = port
+        link = api.JOBOBJECT_ASSOCIATE_COMPLETION_PORT(_JOB_KEY, port)
+        if not api.SetInformationJobObject(
+                handle, _JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION,
+                api.ctypes.byref(link), api.ctypes.sizeof(link)):
+            error = _error("SetInformationJobObject")
+            self.close()
+            raise error
+        self._thread = threading.Thread(target=self._port_loop, args=(api, handle, port),
+                                        name="moxi-job-memory", daemon=True)
+        self._thread.start()
+
+    def _port_loop(self, api, handle, port) -> None:
+        ctypes = api.ctypes
+        message, key = api.w.DWORD(), ctypes.c_size_t()
+        overlapped = ctypes.c_void_p()
+        while api.GetQueuedCompletionStatus(port, ctypes.byref(message), ctypes.byref(key),
+                                            ctypes.byref(overlapped), _INFINITE):
+            if key.value == _STOP_KEY:
+                return
+            if key.value == _JOB_KEY and message.value == _JOB_OBJECT_MSG_JOB_MEMORY_LIMIT:
+                self.memory_ended = True
+                api.TerminateJobObject(handle, MEMORY_EXIT)
 
     def assign(self, pid: int) -> None:
         api = _bind()
@@ -632,6 +725,39 @@ class Job:
                 raise _error(f"putting process {pid} in a job")
         finally:
             api.CloseHandle(process)
+
+    def name_root(self, name: str, pid: int) -> None:
+        """Make the cell `name` (from `cap_root_name`) hold `pid`, the process this cap
+        job is named for, until the job is closed. A process whose environment carries
+        `name` then finds the job through it (`cap_job_limit`), whichever of its parents
+        have ended. A name some cell already has is left as it is."""
+        api = _bind()
+        ctypes = api.ctypes
+        ctypes.set_last_error(0)
+        cell = api.CreateFileMappingW(_INVALID_HANDLE, None, _PAGE_READWRITE, 0,
+                                      ctypes.sizeof(ctypes.c_uint32), name)
+        if not cell:
+            raise _error("CreateFileMappingW")
+        if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+            api.CloseHandle(cell)
+            return
+        try:
+            view = api.MapViewOfFile(cell, _FILE_MAP_WRITE, 0, 0, ctypes.sizeof(ctypes.c_uint32))
+            if not view:
+                raise _error("MapViewOfFile")
+            ctypes.c_uint32.from_address(view).value = pid
+            api.UnmapViewOfFile(view)
+        except BaseException:
+            api.CloseHandle(cell)
+            raise
+        self.close_root()
+        self._root = cell
+
+    def close_root(self) -> None:
+        """Let go of the cell `name_root` made, if any."""
+        cell, self._root = self._root, None
+        if cell:
+            _bind().CloseHandle(cell)
 
     def start(self, args, **popen_kwargs):
         """Start `args` with `subprocess.Popen(args, **popen_kwargs)` inside this job and
@@ -666,6 +792,17 @@ class Job:
             raise _error("TerminateJobObject")
 
     def close(self) -> None:
+        port, self._port = self._port, None
+        if port:
+            api = _bind()
+            api.PostQueuedCompletionStatus(port, 0, _STOP_KEY, None)
+            if self._thread is not None:
+                import threading
+
+                if self._thread is not threading.current_thread():
+                    self._thread.join(5)
+            api.CloseHandle(port)
+        self.close_root()
         handle, self._handle = self._handle, None
         if handle:
             _bind().CloseHandle(handle)
@@ -740,6 +877,119 @@ def job_cpu_s(name: str) -> float:
         return _job_cpu_s(handle)
     finally:
         api.CloseHandle(handle)
+
+
+#: The kinds a cap's job is named by.
+CAP_KINDS = ("run", "job")
+
+
+def cap_job_name(kind: str, pid: int) -> str:
+    """The name of the job a memory cap of `kind` (`run` or `job`) puts process `pid` in:
+    `Local\\moxi-cap-<kind>-<pid>`, in this session's namespace."""
+    if kind not in CAP_KINDS:
+        raise ValueError(f"a cap's kind is one of {', '.join(CAP_KINDS)}, not {kind!r}")
+    return f"Local\\moxi-cap-{kind}-{pid}"
+
+
+def cap_root_name() -> str:
+    """A new name for the cell a cap job's maker puts its root's pid in (`Job.name_root`):
+    `Local\\moxi-cap-root-<this pid>-<random hex>`. The maker puts the name in the
+    root's environment before the root starts, when the root's pid is not yet known."""
+    import secrets
+
+    return f"Local\\moxi-cap-root-{os.getpid()}-{secrets.token_hex(6)}"
+
+
+def _root_pid(api, name: str) -> int | None:
+    """The pid the cell `name` holds, or None when no such cell opens or it holds none."""
+    ctypes = api.ctypes
+    cell = api.OpenFileMappingW(_FILE_MAP_READ, False, name)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not cell:
+        return None
+    try:
+        view = api.MapViewOfFile(cell, _FILE_MAP_READ, 0, 0, ctypes.sizeof(ctypes.c_uint32))
+        if not view:
+            return None
+        try:
+            return ctypes.c_uint32.from_address(view).value or None
+        finally:
+            api.UnmapViewOfFile(view)
+    finally:
+        api.CloseHandle(cell)
+
+
+def cap_job_limit(ancestors, root_name: str | None = None) -> tuple[str, int] | None:
+    """The nearest job holding the calling process that has a memory limit, as (kind,
+    bytes): a cap's job named by `cap_job_name` that holds the calling process, looked
+    for first under the pid the cell `root_name` holds (`Job.name_root`), then for the
+    calling process itself and, nearest first, for each pid of `ancestors`; else its own
+    job (kind `""`, as nothing names it). Where the own job has a limit other than that
+    cap's job, it is a job inside the cap's, and nearer, so the own job is the answer. A
+    job's limit is its job-wide one, else its per-process one. None when no such job is
+    found; `OSError` when the own job can't be read.
+
+    The own job alone is not enough: Windows reads only the innermost job a process is
+    in, a launcher between the cap's job and the process (a virtual environment's
+    `python.exe`) puts its own job inside, and a process a capped run's root started sits
+    in the cap's job, which is named for the root, not for it. The ancestors alone are
+    not enough either: a process whose parent has ended has no parent to walk past, so
+    the cap's maker gives its root's environment the cell's name, and every process
+    started under the root that keeps that environment reads the root's pid there."""
+    api = _bind()
+    ctypes = api.ctypes
+    me = api.GetCurrentProcess()
+    inside = api.w.BOOL()
+    if not api.IsProcessInJob(me, None, ctypes.byref(inside)):
+        raise _error("IsProcessInJob")
+    if not inside.value:
+        return None
+    own = _job_limit(None)
+    pids = [os.getpid(), *ancestors]
+    root = _root_pid(api, root_name) if root_name else None
+    if root is not None:
+        pids.insert(0, root)
+    for pid in pids:
+        found = _cap_job_holding(api, me, pid)
+        if found is not None:
+            return found if own is None or own == found[1] else ("", own)
+    return None if own is None else ("", own)
+
+
+def _cap_job_holding(api, me, pid: int) -> tuple[str, int] | None:
+    """(kind, bytes) for a cap's job named for `pid` that holds process `me` and has a
+    memory limit, or None."""
+    ctypes = api.ctypes
+    for kind in CAP_KINDS:
+        handle = api.OpenJobObjectW(_JOB_OBJECT_QUERY, False, cap_job_name(kind, pid))  # noqa: FBT003 -- Win32 API arguments are positional
+        if not handle:
+            continue
+        try:
+            held = api.w.BOOL()
+            if not (api.IsProcessInJob(me, handle, ctypes.byref(held)) and held.value):
+                continue
+            limit = _job_limit(handle)
+            if limit is not None:
+                return kind, limit
+        finally:
+            api.CloseHandle(handle)
+    return None
+
+
+def _job_limit(handle) -> int | None:
+    """The memory limit, in bytes, of job `handle` (None: the calling process's own),
+    or None when it has none."""
+    api = _bind()
+    ctypes = api.ctypes
+    info = api.JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    if not api.QueryInformationJobObject(handle, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                         ctypes.byref(info), ctypes.sizeof(info), None):
+        raise _error("QueryInformationJobObject")
+    flags = info.BasicLimitInformation.LimitFlags
+    if flags & _JOB_OBJECT_LIMIT_JOB_MEMORY:
+        return int(info.JobMemoryLimit)
+    if flags & _JOB_OBJECT_LIMIT_PROCESS_MEMORY:
+        return int(info.ProcessMemoryLimit)
+    return None
 
 
 def is_below_normal() -> bool:

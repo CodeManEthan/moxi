@@ -249,6 +249,92 @@ def test_a_record_that_fails_gives_the_command(rounds, monkeypatch):
                                   "--from comms:4244"]
 
 
+# -- references ------------------------------------------------------------------------------
+
+def test_references_are_checked_listed_once_and_said_read(rounds):
+    answer = asks.prepare(request(on=ROUND, ask=["Is the export signed?", "Is it daily?"],
+                                  see=["file:design.md#export", "comms:41", "comms:041"]))
+
+    assert answer["refusal"] is None and answer["see"] is True
+    lines = answer["block"].splitlines()
+    assert lines[-3:] == ["- Is the export signed?", "- Is it daily?",
+                          "See: file:design.md#export comms:41"]
+    assert answer["plan"]["see"] == ["file:design.md#export", "comms:41"]
+
+
+def test_a_reference_of_no_pointer_shape_or_too_many_refuse_before_the_post(rounds):
+    bad = asks.prepare(request(on=ROUND, ask=["Is the export signed?"], see=["design.md"]))
+    many = asks.prepare(request(on=ROUND, ask=["Is the export signed?"],
+                                see=[f"comms:{n}" for n in range(1, 10)]))
+
+    assert "--see 'design.md' is not a pointer" in bad["refusal"]
+    assert "at most 8 references" in many["refusal"]
+
+
+def test_a_target_that_keeps_no_questions_still_says_the_references_were_read(
+        rounds, tmp_path):
+    answer = asks.prepare(request(folder=str(tmp_path / "elsewhere"), ask=["Is it?"],
+                                  see=["comms:41"]))
+
+    assert (answer["uses_rounds"], answer["see"]) == (False, True)
+
+
+def test_a_send_with_no_references_answers_no_see_key(rounds):
+    assert "see" not in asks.prepare(request(on=ROUND, ask=["Is the export signed?"]))
+
+
+def test_record_gives_each_new_question_the_references(rounds):
+    plan = asks.prepare(request(on=ROUND, ask=["Is the export signed?", "Is it daily?"],
+                                see=["file:design.md#export", "comms:41"]))["plan"]
+
+    answer = asks.record(plan, "4250")
+
+    assert answer["failed"] is None
+    for line in answer["lines"]:
+        found = question(ROUND, line.rpartition(" ")[2])
+        assert found.see == ("file:design.md#export", "comms:41")
+
+
+def test_a_ref_shows_its_references_under_its_line(rounds):
+    from moxi_rounds import options
+
+    options.fill(ROUND, "Q1", see=["file:design.md#export"], by="helper")
+    answer = asks.prepare(request(on=ROUND, asks=[f"{ROUND}:Q1"]))
+
+    lines = answer["block"].splitlines()
+    assert lines[2].startswith("  a) ")
+    assert lines[3] == "  see: file:design.md#export"
+
+
+def test_the_recovery_command_carries_each_reference_quoted_for_its_shell():
+    sentence = "Should Alice's report be signed?"
+    see = ["file:design.md#export", "file:notes/it's.md#a"]
+    posix = asks._ask_command("moxi", sentence, "comms:9", see=see, shell="linux")
+    windows = asks._ask_command("moxi", sentence, "comms:9", see=see, shell="win32")
+
+    assert shlex.split(posix) == ["moxi", "rounds", "ask", "moxi", sentence, "--from",
+                                  "comms:9", "--see", see[0], "--see", see[1]]
+    assert windows == ("moxi rounds ask moxi 'Should Alice''s report be signed?' --from "
+                       "comms:9 --see 'file:design.md#export' --see "
+                       "'file:notes/it''s.md#a'")
+
+
+def test_a_record_that_fails_gives_the_command_with_the_references(rounds, monkeypatch):
+    plan = asks.prepare(request(on=PROJECT, ask=["Is the export signed?"],
+                                see=["comms:41"]))["plan"]
+    from moxi_rounds.errors import Locked
+
+    def busy(*_args, **_kwargs):
+        raise Locked("the round's lock", "another act", 5.0)
+
+    monkeypatch.setattr(asking, "ask", busy)
+
+    answer = asks.record(plan, "4251")
+
+    assert answer["commands"] == [f"moxi rounds ask {PROJECT} 'Is the export signed?' "
+                                  "--from comms:4251 --see comms:41"]
+
+
 # -- a person's reply ------------------------------------------------------------------------
 
 def test_a_reply_to_a_message_that_put_one_question_marks_it_answered(rounds, told):

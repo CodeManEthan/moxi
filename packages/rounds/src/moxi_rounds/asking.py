@@ -13,10 +13,10 @@ its origin.
 A question that came up in a build is given with `build`, the stage whose open build it
 came up in: a builder tells its lead, and the lead asks it. Its origin is that stage
 and the tip of the build's branch when it is asked (`pointers.build_origin`), and the
-build's builder is kept with it as `builder`, so a listing says whom the lead asked it
-for. A question with none of the three is refused: nothing else can stand in for an
-origin. Once the build has ended the lead asks with `origin` and names the build in
-the sentence.
+build's current builder record is kept with it as `builder`, so a listing says whom the
+lead asked it for. A question with none of the three is refused: nothing else can stand
+in for an origin. Once the build has ended the lead asks with `origin` and names the
+build in the sentence.
 
 **What it holds up.** A round's question holds up every stage unless it says otherwise:
 the stages it names, which the round must have, or none. A project's question holds up
@@ -24,6 +24,11 @@ no stage.
 
 **Options.** A question may be asked with the choices it offers, a line each under a
 short key: two to four, or none. `options` says how they are given and kept.
+
+**References.** A question may be asked with references, `see`: pointers to the files,
+sections, messages and sessions that bear on it, of the shapes `--from` takes, up to
+`questions.SEE_MOST`, each place once. `questions` says what they change: only what is
+shown. More are added to a question on record with `options.fill`.
 
 **A decision is not a question.** A report's decision, `B<n>.M<k>`, offers `accept` and
 `reject` and nothing else; `ask` given its id refuses, so its options are never changed
@@ -39,7 +44,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from . import builds, decisions, ending, folders, log, pointers, questions, stages, write
+from . import (builds, decisions, ending, folders, log, pointers, questions, stages,
+               step_workers, write)
 from . import options as choices
 from . import settings as own
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
@@ -64,12 +70,15 @@ class Asked:
     builder: str | None = None
     #: Who asked it.
     by: str | None = None
+    #: Its references, in the order given.
+    see: tuple[str, ...] = ()
 
 
 def ask(target: str, text: str, *, by: str, origin: str | None = None,
         record: str | None = None, build: str | None = None,
-        blocks: str | None = None, options: Sequence[str] = (), settings=None,
-        wait_s: float = write.WAIT_S, at: str | None = None) -> Asked:
+        blocks: str | None = None, options: Sequence[str] = (),
+        see: Sequence[str] = (), settings=None, wait_s: float = write.WAIT_S,
+        at: str | None = None) -> Asked:
     """Record one question on `target`, a round `<project>/<slug>` or a project's key,
     and return it as recorded.
 
@@ -84,6 +93,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
       when left out. A project's question takes only `none`.
     - `options`: the choices the question offers, each `K=TEXT`, a key and its one
       line: two to four, or none.
+    - `see`: the question's references, each a pointer; two that point at one place
+      count once.
     - `settings`: rounds' settings as `settings.load()` gives them, read now when left
       out.
     - `wait_s`: how long to wait for the lock; `at`: the event's time.
@@ -92,8 +103,9 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
     `NoFolder` for a project with no rounds folder, `NoRound` for a round that was never
     opened, and `Refused` when the question has no origin, its pointer has no shape a
     pointer has, its `build` stage has no open build or a branch git can't read, it
-    names a stage the round does not have, or it has one option or more than four. A
-    refusal leaves the log as it was.
+    names a stage the round does not have, it has one option or more than four, a
+    reference has no pointer's shape, or it has more than `questions.SEE_MOST`
+    references. A refusal leaves the log as it was.
     """
     if not isinstance(target, str) or not target.strip():
         raise BadArgument("nothing says what the question is asked of",
@@ -131,6 +143,7 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
     elif held is None:
         held = questions.ALL
     offered = choices.parse(options)
+    given = [str(one) for one in see]
 
     settings = own.load() if settings is None else settings
     home = folders.home(project, settings)
@@ -176,6 +189,9 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
         return choices.how_many(len(offered), f"{again} --option K=TEXT --option "
                                               "K=TEXT")
 
+    def references_are_pointers(view):
+        return questions.references_unmet(given, (), f"{again} --see PTR")
+
     def asked(view, result):
         mine = view.state if slug is not None else view.project_state
         came = in_build(view) if build is not None else None
@@ -190,6 +206,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
             fields["builder"] = came.builder
         if offered:
             fields["options"] = dict(offered)
+        if given:
+            fields["see"] = list(pointers.added(given))
         return write.Entry("question.asked", fields,
                            log=write.ROUND if slug is not None else write.PROJECT)
 
@@ -197,7 +215,7 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
         written = write.record(write.Where(home.project, home.rounds_dir, slug), by=by,
                                gates=[ending.takes_new_work(name, "a new question"),
                                       has_an_origin, names_stages_of_the_round,
-                                      offers_two_to_four],
+                                      offers_two_to_four, references_are_pointers],
                                event=asked, wait_s=wait_s, at=at)
     except NoLog:
         # Only a round's log can be missing here: a project's reads as empty.
@@ -206,7 +224,8 @@ def ask(target: str, text: str, *, by: str, origin: str | None = None,
     return Asked(id=event["id"], name=name, text=event["text"], blocks=held,
                  origin=event["from"], event=event, failed=written.failed,
                  options=tuple(event.get("options", {}).items()),
-                 builder=event.get("builder"), by=event["asked_by"])
+                 builder=event.get("builder"), by=event["asked_by"],
+                 see=tuple(event.get("see") or ()))
 
 
 @dataclass(frozen=True)
@@ -232,8 +251,8 @@ def not_a_decision(text: str, target: str) -> None:
 
 def _in_build(state, stage: str, *, name: str, again: str) -> _InBuild:
     """The origin and builder of a question that came up in the open build of
-    `stage`: the stage and its branch's tip read from git now, and the builder its
-    commission names."""
+    `stage`: the stage and its branch's tip read from git now, and its current builder
+    record."""
     later = f"{again}, naming the build in the sentence"
     if stages.find(state, stage) is None:
         return _InBuild(Unmet(f"{stage} is not a stage of {name}: "
@@ -244,7 +263,6 @@ def _in_build(state, stage: str, *, name: str, again: str) -> _InBuild:
         return _InBuild(Unmet(f"{stage} of {name} has no open build for the question "
                               "to have come up in; one that came up in a build that "
                               "has ended is asked with --from", later))
-    commissioned = next(event for event in state.history if event["n"] == found.n)
     try:
         _repo, root = folders.root(found.repo)
         tip = Git(root).branch(found.branch)
@@ -255,7 +273,7 @@ def _in_build(state, stage: str, *, name: str, again: str) -> _InBuild:
                               f"in {found.repo}, so the tip the question came up at "
                               "can't be read", later))
     return _InBuild(origin=pointers.build_origin(stage, tip),
-                    builder=commissioned.get("builder"))
+                    builder=step_workers.build_worker(state, found).builder)
 
 
 __all__ = ["Asked", "ask", "not_a_decision"]

@@ -1441,7 +1441,9 @@ def wait_ready(*, session_id: str | None = None, pid: int | None = None,
                        descendant_of_pid=descendant_of_pid, proc=proc)
         if session is not None:
             try:
-                if session.facts().ready is not None:
+                facts = session.facts()
+                if facts.ready is not None and facts.session_id is not None:
+                    session._info["session_id"] = facts.session_id
                     return session
             except TurnsError as exc:
                 log.debug("wait_ready read no facts yet: %s", exc)

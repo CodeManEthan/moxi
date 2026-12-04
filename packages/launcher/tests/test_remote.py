@@ -83,6 +83,8 @@ def test_a_headless_launch_runs_there_and_its_log_reads_it(rig, capsys, tmp_path
     [(rid, state, values)] = far_rows(there)
     assert rid == "r-remote-1" and state == "started"
     assert json.loads(values)["from_machine"]
+    # The far side hides the installed turns as this one does: codex exec, not turns' host.
+    assert json.loads(values)["mode"] == "exec"
     wait_for(lambda: "ended" in run(capsys, "log", "--machine", "box-a")[1], timeout=30)
     code, out, err = run(capsys, "log", "--machine", "box-a", "--json")
     [row] = [json.loads(line) for line in out.splitlines()]

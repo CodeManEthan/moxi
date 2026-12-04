@@ -12,7 +12,7 @@ from test_page import conforms, loopback, run
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
 page = pytest.importorskip("moxi_rounds.page")
-from moxi_rounds import asking, by_name, leads, opening  # noqa: E402
+from moxi_rounds import asking, by_name, leads, opening, step_workers  # noqa: E402
 
 LONG_AGO = "2000-01-01T00:00:00Z"
 LEAD = "kestrel-lead@kestrel"
@@ -61,6 +61,16 @@ def test_a_builder_reads_the_rounds_it_builds_in_with_their_stages_events_and_st
     assert value["questions"] == []
     small = named(name="builder-2", since=LONG_AGO)
     assert [(one["round"], one["stages"]) for one in small["rounds"]] == [(SMALL, ["B1"])]
+
+
+def test_a_later_build_worker_mark_moves_the_stage_to_the_new_builder(kit):
+    step_workers.mark(BUSY, "build", stage="B1", worker="builder-2", by="lead")
+
+    current = _round(named(name="builder-2", since=LONG_AGO), BUSY)
+    former = _round(named(name="builder-1", since=LONG_AGO), BUSY)
+
+    assert current["stages"] == ["B1"]
+    assert former["stages"] == ["B2"]
 
 
 def test_a_lead_reads_every_event_of_its_rounds_and_their_open_questions(kit):

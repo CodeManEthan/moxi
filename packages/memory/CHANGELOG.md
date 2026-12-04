@@ -77,8 +77,9 @@
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
-- The recall brief tells a child to send its multi-line report as one single-quoted
-  argument and to leave apostrophes out of the report text.
+- The recall brief tells a child to send its multi-line report as one double-quoted
+  argument. Apostrophes need no escape; backslashes, dollar signs, backticks and
+  double quotes inside the report must be backslash-escaped.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its
   old slot route. The `subconscious` child preset owns that work now. A session that
   still carries a `slot` route stamp records `slot route moved to the subconscious

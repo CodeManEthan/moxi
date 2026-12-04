@@ -2,6 +2,13 @@
 
 ## 0.1.8 (unreleased)
 
+- A package whose metadata can't be read no longer fails the timer's tick, `moxi cache
+  timers` or `doctor`. The timer keeps your config's subscriptions and those of the modules
+  read before that package; the modules read after it go unread until it is fixed.
+- The watcher's timer reads the modules' timer entries again when a package is
+  installed, upgraded or removed, and at least every five minutes, rather than at every
+  tick.
+
 - Every time cache shows now follows the core time zone and clock settings: the timers
   and watcher lines, a Codex lifetime's lowered date, and the page's times and day words.
   The page uses ui's shared formatter and needs moxi-ui 0.2.9 or later.

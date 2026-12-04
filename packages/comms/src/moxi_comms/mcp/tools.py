@@ -94,7 +94,7 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
             "Reply to a message by its id. The reply goes to whoever sent it, or for "
             "your own message to its recipients. A reply to a once message asks nothing "
             "back unless you set a posture; in an open exchange it stays open. expires, "
-            f"interrupt, ask, asks and on work as in send.{teach}"),
+            f"interrupt, ask, asks, see and on work as in send.{teach}"),
         "agents": (
             "List the agents you can message: each name, whether its session is running "
             "now, and its harness."),
@@ -139,6 +139,9 @@ _ASK = {"type": "array", "items": _STR,
 _ASKS = {"type": "array", "items": _STR,
          "description": "recorded questions: <round>:Q<n> or <project>:P<n>"}
 _ON = {"type": "string", "description": "where questions go: a round or project"}
+_SEE = {"type": "array", "items": _STR,
+        "description": "references for the questions in ask: pointers such as "
+                       "file:design.md#<anchor>, comms:<id> or <session>@<UTC time>"}
 
 #: Each tool's `inputSchema`.
 INPUTS: dict[str, dict] = {
@@ -154,6 +157,7 @@ INPUTS: dict[str, dict] = {
         "new_name": _BOOL,
         "ask": _ASK,
         "asks": _ASKS,
+        "see": _SEE,
         "on": _ON,
     }, "required": ["to", "text", "posture"]},
     "reply": {"type": "object", "properties": {
@@ -166,6 +170,7 @@ INPUTS: dict[str, dict] = {
         "interrupt": _BOOL,
         "ask": _STRS,
         "asks": _STRS,
+        "see": _STRS,
         "on": _STR,
     }, "required": ["message_id", "text"]},
     "agents": {"type": "object", "properties": {}},
@@ -415,22 +420,22 @@ class Tools:
                        expires: str | int | None = None, *, interrupt: bool = False,
                        reply_to: str | int | None = None, new: bool = False,
                        new_name: bool = False, ask: list[str] | None = None,
-                       asks: list[str] | None = None,
+                       asks: list[str] | None = None, see: list[str] | None = None,
                        on: str | None = None) -> CallToolResult:
             return await call(self.send, {
                 "to": to, "text": text, "posture": posture, "expires": expires,
                 "interrupt": interrupt, "reply_to": reply_to, "new": new,
-                "new_name": new_name, "ask": ask, "asks": asks, "on": on})
+                "new_name": new_name, "ask": ask, "asks": asks, "see": see, "on": on})
 
         async def reply(message_id: str | int, text: str, posture: Posture | None = None,
                         expires: str | int | None = None,
                         *, interrupt: bool = False, ask: list[str] | None = None,
-                        asks: list[str] | None = None,
+                        asks: list[str] | None = None, see: list[str] | None = None,
                         on: str | None = None) -> CallToolResult:
             return await call(self.reply, {
                 "message_id": message_id, "text": text, "posture": posture,
                 "expires": expires, "interrupt": interrupt, "ask": ask, "asks": asks,
-                "on": on})
+                "see": see, "on": on})
 
         async def agents() -> CallToolResult:
             return await call(self.agents, {})
@@ -466,7 +471,8 @@ def _args(params: dict, *, reply_to=None, message_id=None,
         new_name=bool(params.get("new_name")), interrupt=bool(params.get("interrupt")),
         expires=params.get("expires"), check=False, reply_to=reply_to,
         message_id=message_id, ask=list(params.get("ask") or ()),
-        asks=list(params.get("asks") or ()), on=params.get("on") or None,
+        asks=list(params.get("asks") or ()), see=list(params.get("see") or ()),
+        on=params.get("on") or None,
         work_dir=work_dir)
 
 

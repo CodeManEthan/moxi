@@ -716,10 +716,7 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
-        answer = self._answer(call, chosen, outcomes, step)
-        if fork_deny is not None:
-            return Answer(fork_deny, answer.lines, answer.broken, answer.breaks)
-        return answer
+        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny)
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall,
                deadline: float) -> concurrent.futures.Future:
@@ -769,8 +766,9 @@ class GuardRunner:
         return _judged(answer)
 
     def _answer(self, call: ToolCall, chosen: list[Entry],
-                outcomes: dict[str, _Outcome], step: str = "call") -> Answer:
-        deny: str | None = None
+                outcomes: dict[str, _Outcome], step: str = "call",
+                *, prior_deny: str | None = None) -> Answer:
+        deny = prior_deny
         lines: list[str] = []
         broken: list[str] = []
         breaks: list[Break] = []
@@ -796,6 +794,15 @@ class GuardRunner:
                     self._allow_at_ask(e.id)
                 elif o.allow:
                     lines.append(o.allow)
+        if step == "call" and deny is None:
+            from .. import run_limit
+
+            limit_outcome = outcomes.get(run_limit.GUARD_ID)
+            if limit_outcome is not None and limit_outcome.why is None \
+                    and limit_outcome.deny is None:
+                limit_deny = run_limit.admit(call)
+                if limit_deny is not None:
+                    deny = limit_deny.reason
         if step == "ask":
             return Answer(deny, (), (), tuple(breaks))
         return Answer(deny, tuple(lines), tuple(broken), tuple(breaks))
