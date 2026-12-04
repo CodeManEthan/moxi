@@ -1,6 +1,6 @@
 ---
 name: moxi-rounds
-description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, which model tier does which step, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
+description: The judgment a round in moxi rounds leaves to you. When a design needs another pass, whether a decision is major, how to cut a build into slices, how to write a ruling or a question that reads cold, how to ask the user a question and close it, and what a re-check reads. Use when you lead or check work in a round. Commands come from moxi rounds next, its refusals and --help, not from here.
 ---
 
 # Rounds
@@ -42,15 +42,15 @@ more findings into it gives the next pass more to find. Stop. Write the rule the
 must follow in a sentence or two, rewrite the section from it and fold. Then close the
 thread, or accept its risk, pointing to where you wrote why.
 
-## Which tier does what
+## Where routing comes from
 
-A flow names a tier for each step, and the `models` setting maps each tier to a model.
+A flow names a tier for each step, and the `models` setting maps each tier to a model
+per harness (`moxi rounds next` prints the one a step takes; `moxi config rounds path`
+names the file).
 
-- Use the strongest tier where the work is open-ended and a miss is costly: writing the
-  design, building, and the one full pass of each verification.
-- A re-check reads a bounded diff against a stated rule, so a lighter tier does it well.
-  So does the drift re-check at finish, and the retrospective, which reads numbers and
-  reports.
+A queued job says its `--work` kind, and the launcher's rotation config (`presets.toml`,
+the `[rotation.*]` entries and the work each accepts) decides which harness and lane run
+it.
 
 Write the model that ran in a report's `model`; one below its step's tier is
 flagged and counted, not refused.
@@ -122,6 +122,8 @@ phone.
 - Say what it holds. Leaving `blocks` out holds every stage, which is the safe default.
   Name stages only when you know the others don't depend on the answer.
 - One fork per question. A question that bundles two gets one answer for both.
+- Give references to the design section, finding, message or session the question
+  rests on, one to four, the ones you just read.
 
 ## Asking the user
 
@@ -130,6 +132,8 @@ A question for the user goes to the record the user sees, not the end of your ou
 - Ask through comms, `--ask` for a new question, `--asks` for a recorded one. The
   message records it and carries it, so don't repeat it in your own words.
 - A question left open in a terminal is recorded with `moxi rounds ask`.
+- `--see` goes on the comms send with the `--ask` it belongs to; `moxi rounds ask ROUND
+  Q<n> --see PTR` adds references to a question on record.
 - Read the rulings made since a question was asked, listed under it, before you put it.
 - Told a reply answered a question: word it and record it with `rule`, the reply as the
   pointer, or `--reopen` it if the reply missed it.

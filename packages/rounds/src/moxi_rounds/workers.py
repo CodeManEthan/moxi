@@ -2,9 +2,12 @@
 record ended.
 
 A worker is a claim (`build.claimed`): its role, the harness and session the claim
-found, and its agent once the act's settler wrote `act.agent` for it (`known`). The
-first `act.agent` of an act counts. Until one is written, and for good where none is,
-the agent is not known and the claim stands for its session only.
+found, its launcher request id (`launch`) when stamped, and its agent once the act's
+settler wrote `act.agent` for it (`known`). The first `act.agent` of an act counts.
+Until one is written, and for good where none is, the agent is not known and the claim
+stands for its session only. `step_claims` reads the active `step.claimed` record of
+each round's own step (later claim replacing the earlier active one while every claim
+stays in the log), settled the same way.
 
 **When a record ends** (`read`), the first of these, read from the logs in time order
 each time:
@@ -63,6 +66,7 @@ class Claim:
     session: str | None
     agent: str | None
     known: bool
+    launch: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -84,9 +88,12 @@ class Worker:
 
     def data(self) -> dict:
         one = self.claim
-        return {"role": one.role, "harness": one.harness, "session": one.session,
-                "agent": one.agent, "known": one.known, "at": one.at,
-                "ended": None if self.ended is None else dict(self.ended)}
+        row = {"role": one.role, "harness": one.harness, "session": one.session,
+               "agent": one.agent, "known": one.known, "at": one.at,
+               "ended": None if self.ended is None else dict(self.ended)}
+        if one.launch is not None:
+            row["launch"] = one.launch
+        return row
 
 
 def settled(history: Iterable[Mapping]) -> dict[str, str | None]:
@@ -160,12 +167,42 @@ def _entries(name: str, history: Sequence[Mapping],
               and isinstance(event.get("role"), str) and isinstance(stage, str)):
             act = event.get("act")
             known = isinstance(act, str) and act in agents
+            launch = event.get("launch")
             made.append(Claim(
                 name=name, n=n, at=at, stage=stage, build=event["build"],
                 role=event["role"], harness=event.get("harness"),
                 session=event.get("session"),
-                agent=agents[act] if known else None, known=known))
+                agent=agents[act] if known else None, known=known,
+                launch=launch if isinstance(launch, str) and launch else None))
     return made
+
+
+def step_claims(history: Sequence[Mapping]) -> list[dict]:
+    """The active claim of each round's own step in `history`, in order of last claim.
+    A later `step.claimed` for the same step replaces the earlier active claim while
+    every claim stays in `history`. Each entry settles its agent via `act.agent` and
+    holds no act id."""
+    agents = settled(history)
+    active: dict[str, dict] = {}
+    for event in history:
+        if event.get("type") != "step.claimed":
+            continue
+        step = event.get("step")
+        role = event.get("role")
+        if not isinstance(step, str) or not step or not isinstance(role, str):
+            continue
+        act = event.get("act")
+        known = isinstance(act, str) and act in agents
+        launch = event.get("launch")
+        row = {"step": step, "role": role, "harness": event.get("harness"),
+               "session": event.get("session"),
+               "agent": agents[act] if known else None, "known": known,
+               "at": event.get("at")}
+        if isinstance(launch, str) and launch:
+            row["launch"] = launch
+        active.pop(step, None)
+        active[step] = row
+    return list(active.values())
 
 
 def claims(name: str, history: Sequence[Mapping]) -> list[Claim]:
@@ -250,4 +287,5 @@ def read(logs: Mapping[str, Sequence[Mapping]]) -> Workers:
 
 
 __all__ = ["SUPERSEDED", "YIELDED", "MOVED", "BUILD", "WHYS", "Claim", "Worker",
-           "Workers", "settled", "claims", "build_id", "round_started_in", "read"]
+           "Workers", "settled", "claims", "step_claims", "build_id", "round_started_in",
+           "read"]
