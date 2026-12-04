@@ -42,6 +42,7 @@ launched.
     moxi launcher keep-warm --session ID [--dry-run] [--json]
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
+    moxi launcher watch [--dry-run] [--json]
     moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
     moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
@@ -1194,6 +1195,20 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     return _said(queue.remove(args.job, end=args.end), args)
 
 
+def _watch(args: argparse.Namespace, prog: str) -> int:
+    from . import queue, watch
+
+    def to_stderr(line: str) -> None:
+        print(line, file=sys.stderr)
+
+    try:
+        found = watch.run(dry_run=args.dry_run, say=to_stderr if args.json else print)
+    except watch.WatchBusy as exc:
+        return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
+    return _said(queue.Said(tuple(watch.lines(found)), found.data(), found.exit_code),
+                 args)
+
+
 # -- signins ------------------------------------------------------------------------------
 
 
@@ -1326,6 +1341,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "unpark": _unpark,
     "clear-expired": _clear_expired,
     "keep-warm": _keep_warm,
+    "watch": _watch,
     "show": _state,
     "queue": _queue,
     "signins": _signins,
@@ -1708,6 +1724,18 @@ def _act_parsers(verbs) -> None:
                                 description="List the open holds of this session's launch "
                                             "and the launches it replaced.")
     listed.add_argument("--json", action="store_true", help="print one JSON object")
+
+    watch = verbs.add_parser(
+        "watch", help="read whether the queue has stopped or a lead went cold, and tell "
+                      "each once", allow_abbrev=False,
+        description="Run one pass of the launcher's watch, as its timer does every 5 "
+                    "minutes: tell the queue owner and watch.queue_stop_to when the queue "
+                    "has stopped, and once more when it runs again; tell a round's lead "
+                    "whose launched session went cold with work out. It does nothing while "
+                    "watch.enabled is off.")
+    watch.add_argument("--dry-run", action="store_true",
+                       help="read and print what would be told; write and send nothing")
+    watch.add_argument("--json", action="store_true", help="print one JSON object")
 
     _queue_parsers(verbs)
 

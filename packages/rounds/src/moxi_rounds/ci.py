@@ -9,7 +9,8 @@ text), so a matrix's jobs need not be listed one by one. An entry may name its r
 `reads_candidates` reads a merge queue's candidate (`candidate_workflows`), where the
 others read a full run (`full_workflows`), a build's or the target's; and an entry's
 `stands_for` names, for a job of its run, the job of the target's full run its failures
-are compared with (`failures.is_own`); `local`, the short local run of what CI can't do, or the word `none`
+are compared with (`failures.is_own`), each key a job's name or a matrix pattern
+(`stood_for`); `local`, the short local run of what CI can't do, or the word `none`
 where CI does all of it; `remote`, where `check` pushes the branch before it reads;
 `ref`, a template of the branch name it pushes to, one fixed prefix ending in `/` and
 then `{branch}` (`ref_problem`), where the ref is CI's own; `full_ref`, a second
@@ -445,6 +446,16 @@ def matches(pattern: str, name: str) -> bool:
     return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), name) is not None
 
 
+def stood_for(stands_for: Mapping[str, str], job: str) -> str | None:
+    """The job of the target's full run `job` stands for: the value of `stands_for`'s
+    key equal to `job`, else that of its first key holding a `*` that `job` matches
+    (`matches`), in the table's order, else None."""
+    if job in stands_for:
+        return stands_for[job]
+    return next((stood for key, stood in stands_for.items()
+                 if "*" in key and matches(key, job)), None)
+
+
 def _job_words(flow: Workflow, run: Mapping, jobs: Sequence[Mapping],
                picked_of: Callable[[Mapping], Mapping[str | None, list[str]]] | None = None,
                ) -> tuple[list[dict], list[str] | None]:
@@ -738,7 +749,7 @@ def met(state: states.State, stage: str, *, tip: str, now: Now) -> bool:
 
 __all__ = ["READ", "LOCAL", "NONE", "STATUS", "IDS", "JOBS", "BRANCH", "STATUS_TIMEOUT_S",
            "GREEN", "SKIPPED", "PENDING", "RED", "ABSENT", "Workflow", "Declared",
-           "declared", "matches", "JOB", "PICK_LOG", "picks_in", "gh_repo",
+           "declared", "matches", "stood_for", "JOB", "PICK_LOG", "picks_in", "gh_repo",
            "ref_problem", "overlap_problem", "prefix_of", "ref_for", "RUN", "Now", "now_of",
            "ReadFailed", "SERVER_ERROR", "Reading", "run_of", "reading", "read", "read_runs", "run_jobs",
            "newest", "run_reach",

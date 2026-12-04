@@ -19,6 +19,10 @@
   `[defaults]`) have passed; then the queue pauses, saying the CI host kept answering
   with a server error. A read that goes, at any word but red, now ends a run of failed
   reads, so failures on either side of it are no longer counted as one run.
+- A `ci.workflows` entry's `stands_for` key may be a matrix pattern
+  (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
+  to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of
+  per-package jobs then compares its whole-job failures with the target's full job.
 - The lander halves a red batch it can't pin on one build instead of testing each
   member alone: two `half` groups, the implicated members dealt across them, each an
   ordinary candidate that lands when green and is ranked and halved again when red, down
