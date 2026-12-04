@@ -6,6 +6,20 @@
   `__all__` of `page` and `pagehandlers` and the test's route-path list are kept one per
   line in sorted order, between `keep-sorted` marks; `tests/test_keep_sorted.py` checks
   them. The routes answer as before.
+- A run-limit call count advances only after every guard admits the call, so a tool-list
+  refusal leaves the child's call budget unchanged. A listed report command accepts a
+  safe double-quoted argument, so a report may contain an apostrophe; the single-quoted
+  form still works. Claude's runner is 0.3.13.
+- turns' OpenCode host runs as a process of its own, `moxi-turns-opencode-host`, as
+  Codex's does: `--resume SESSION` loads a session and `--fork SESSION` forks one on
+  its server's fork route, `opencode attach` shows the session in the host's terminal
+  and the host ends when it closes, and with `--no-window` the host answers every
+  permission ask of its session and its child sessions at once, `reject`, or `once` with
+  `--auto-approve`, and rejects their questions, so no ask is left waiting. Each answer
+  is logged. `turns.opencode.launch` takes `resume`, `fork`, `window` and `asks`;
+  `turns.opencode.launch_args` reads the entry's flags, and
+  `turns.opencode_host_available()` says whether the host can start (an `opencode`
+  binary, and Unix sockets). On Windows the server's stop ends its process tree.
 - Claude's runner labels a fork in the agent list with the name its request gives, and
   with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
   names none, where it said `subconscious`. The runner is 0.3.12.
