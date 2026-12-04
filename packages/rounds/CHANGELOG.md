@@ -10,6 +10,20 @@
   interface 6 the alert passes a heads-up subject, so a cold lead's alert gets the
   heads-up name told. Without comms the lines go to the run's output only.
 
+- The lander halves a red batch it can't pin on one build instead of testing each
+  member alone: two `half` groups, the implicated members dealt across them, each an
+  ordinary candidate that lands when green and is ranked and halved again when red, down
+  to one build that goes through the confirmation. A batch of 18 costs about 11 candidate
+  runs, two at a time, rather than 18 at once. Each member's lead is told once, at the
+  first halving. Groups recorded as `each-alone` still finish as before.
+- `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
+  pre-check through the command a project's check table names in `precheck_run`,
+  and records its result in the round's log as `precheck.ran` (or a detached part
+  as `precheck.started`), with the tip, its merge-base and a settings fingerprint
+  made from the `settings` command's object and this machine's name. A result is
+  recorded only when it carries the run id rounds handed that call in
+  `MOXI_ROUNDS_PRECHECK_RUN`. `check.precheck_from` limits it to builds whose
+  merge-base holds a commit. With none of these keys set, nothing changes.
 - A question can carry references: `moxi rounds ask ... --see PTR`, repeatable, up to 8
   pointers of the shapes `--from` takes, each place once. `ask ROUND|PROJECT Q<n>|P<n>
   --see PTR` adds more to an open or parked question, alone or with `--option` and
