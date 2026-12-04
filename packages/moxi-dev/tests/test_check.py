@@ -491,9 +491,11 @@ def test_the_real_workspace_picks_by_the_same_rule():
     assert of("packages/moxi/src/moxi/__init__.py") == dirs
     assert of("packages/moxi-dev/src/moxi_dev/check.py") == dirs
     assert of("uv.lock") == dirs
-    # Every package lists moxi-dev in its dev group, so only the edges to it would have
-    # carried these to every package.
-    assert len(of("packages/turns/src/moxi_turns/__init__.py")) < len(dirs)
+    # A turns change picks its declared dependents, which may reach every package through
+    # a dev-group edge from the core package. Every package lists moxi-dev in its dev
+    # group, so only the edges to it would have carried publishing to every package.
+    assert set(of("packages/turns/src/moxi_turns/__init__.py")) == declared_dependents(
+        REPO, "moxi-turns")
     assert len(of("packages/publishing/src/moxi_publishing/__init__.py")) < len(dirs)
     assert "connector" in of("packages/ui/src/moxi_ui/__init__.py")
 
