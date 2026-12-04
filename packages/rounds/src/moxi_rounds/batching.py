@@ -276,7 +276,7 @@ NO_REF_WHY = "no ref"
 UNNEEDED_WHY = "no batch needs it"
 #: The notices about a member out of the queue or under a red batch's diagnosis: one
 #: about an urgent member says it stays urgent and how its fix job is queued.
-URGENT_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "each-alone",
+URGENT_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "halved",
                   "confirmation", "blocker")
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5

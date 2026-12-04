@@ -448,7 +448,7 @@ def test_urgent_members_diagnosis_notices_say_they_stay_urgent(
     says_it_stays_urgent("diagnosis")
 
 
-def test_urgent_members_tested_each_alone_are_told_they_stay_urgent(
+def test_urgent_members_of_a_halved_batch_are_told_they_stay_urgent(
         repo, ready, fake, lander_pass, comms):
     urgent(ready, ROUND, OTHER)
     fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
@@ -456,8 +456,8 @@ def test_urgent_members_tested_each_alone_are_told_they_stay_urgent(
     lander_pass(0.0)
     lander_pass(0.0)
     lander_pass(batching.ABSENT_S)
-    assert {one["member"][0] for one in told("each-alone")} == {ROUND, OTHER}
-    says_it_stays_urgent("each-alone")
+    assert {one["member"][0] for one in told("halved")} == {ROUND, OTHER}
+    says_it_stays_urgent("halved")
 
 
 def test_an_urgent_member_told_its_blocker_landed_is_told_it_stays_urgent(
