@@ -471,6 +471,20 @@ def test_a_prepared_answer_rides_on_the_question_and_its_record(kit, tmp_path):
     assert record["record"]["item"]["prepared"]["why"] == "the old name is read nowhere"
 
 
+def test_a_questions_references_ride_on_it_and_its_record_through_the_projection(kit):
+    from moxi_rounds import options
+
+    options.fill(BUSY, "Q1", see=["file:design.md#rule", "comms:41"], by="scout")
+    [(_, value), (_, record)] = run(("/api/rounds", None),
+                                    ("/api/record", {"what": "question", "round": BUSY,
+                                                     "id": "Q1"}))
+    listed = {(one["holder"], one["id"]): one for one in value["waiting"]["questions"]}
+    assert listed[(BUSY, "Q1")]["see"] == ["file:design.md#rule", "comms:41"]
+    assert all("see" not in one for key, one in listed.items() if key != (BUSY, "Q1"))
+    assert record["record"]["item"]["see"] == ["file:design.md#rule", "comms:41"]
+    assert page.ENTRY.items["see"].items.mark == "scrub"
+
+
 # -- the acts ----------------------------------------------------------------------------
 
 ACTS = {"/api/answers", "/api/drop/build"}

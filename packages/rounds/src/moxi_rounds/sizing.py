@@ -326,6 +326,71 @@ class Sizing:
     failed: tuple[tuple[Callable, Exception], ...] = ()
 
 
+def check_gates(view, *, name: str, stage_id: str, block: BriefBlock,
+                limit: int) -> list[Unmet]:
+    """Every sizing condition that `block` fails for `stage_id` of `name` under `limit`;
+    empty when the brief passes sizing."""
+    show = f"moxi rounds show {name}"
+    again = f"moxi rounds mark {name} {stage_id} --brief {block.file}"
+    unmet: list[Unmet] = []
+    if block.stage != stage_id:
+        unmet.append(Unmet(
+            f"the brief's block names {block.stage}, and the command {stage_id}",
+            f'give the block stage = "{stage_id}", or run '
+            f"moxi rounds mark {name} {block.stage} --brief {block.file}"))
+    if questions.unrecorded((stage_id,), view.state):
+        unmet.append(Unmet(
+            f"{stage_id} is not a stage of {name}: {questions.stages_said(view.state)}",
+            show))
+    elif stages.state_of(view.state, stage_id) == stages.LEFT:
+        unmet.append(Unmet(
+            f"{stage_id} left the plan of {name}, and no build of it will come", show))
+    stage = stages.find(view.state, stage_id)
+    if block.verify is None and stage is not None:
+        have = ", ".join(str(one.get("id")) for one in stage.slices)
+        if block.slice is None:
+            if have:
+                unmet.append(Unmet(
+                    f"the brief's block names no slice and no verification, and "
+                    f"{stage_id} declares slices: {have}",
+                    f'give the block slice = "<one of {have}>", then {again}'))
+        elif not any(one.get("id") == block.slice for one in stage.slices):
+            said = (f"its slices are {have}" if have
+                    else "it declares none, so it is one slice: leave slice out of the "
+                         "block")
+            unmet.append(Unmet(
+                f"{stage_id} declares no slice {block.slice}: {said}",
+                f"name one of its slices in the brief's block, then {again}"))
+    if block.slice is not None and stage is not None:
+        piece = next((one for one in stage.slices if one.get("id") == block.slice), None)
+        if (piece is not None and isinstance(piece.get("minutes"), int)
+                and piece["minutes"] > limit):
+            if flows.has(view.state.steps, steps.DESIGN):
+                fix = (f"cut the slice in two in the design and fold it, then size a "
+                       f"brief for each; or raise {LIMIT} in the project's settings")
+            else:
+                # No fold reaches a slice declared at commission.
+                fix = (f"raise {LIMIT} in the project's settings: with no design step, "
+                       "a stage's slices are the ones its commission declared")
+            unmet.append(Unmet(
+                f"the slice {block.slice} of {stage_id} is given {piece['minutes']} "
+                f"minutes, over the limit of {limit} ({LIMIT}): a worker gets one "
+                "piece, well under an hour", fix))
+    return unmet
+
+
+def entry_for(view, stage_id: str, block: BriefBlock, round_dir: Path
+              ) -> write.Entry | None:
+    """The `brief.sized` entry for `block` on `stage_id`, or None when these bytes are
+    already sized for this piece and build."""
+    if _same(view.state, stage_id, block) is not None:
+        return None
+    return write.Entry(SIZED, {
+        "stage": stage_id, "slice": block.slice, "verify": block.verify,
+        "brief": verdicts.path(block.file, round_dir),
+        "sha256": block.sha256, "result": PASSED})
+
+
 def size(target: str, stage_id: str, brief: Path | str, *, by: str, settings=None,
          wait_s: float = write.WAIT_S, at: str | None = None) -> Sizing:
     """Size the brief `brief` for the stage `stage_id` of the round `target`.
@@ -352,76 +417,17 @@ def size(target: str, stage_id: str, brief: Path | str, *, by: str, settings=Non
     home = folders.home(project, settings)
     name = f"{home.project}/{slug}"
     limit = own.round_setting(settings, home.project, LIMIT)
-    show = f"moxi rounds show {name}"
-    again = f"moxi rounds mark {name} {stage_id} --brief {block.file}"
 
-    def names_the_stage(view):
-        if block.stage == stage_id:
-            return None
-        return Unmet(f"the brief's block names {block.stage}, and the command "
-                     f"{stage_id}", f'give the block stage = "{stage_id}", or run '
-                     f"moxi rounds mark {name} {block.stage} --brief {block.file}")
-
-    def is_a_stage_in_the_plan(view):
-        if questions.unrecorded((stage_id,), view.state):
-            return Unmet(f"{stage_id} is not a stage of {name}: "
-                         f"{questions.stages_said(view.state)}", show)
-        if stages.state_of(view.state, stage_id) == stages.LEFT:
-            return Unmet(f"{stage_id} left the plan of {name}, and no build of it will "
-                         "come", show)
-        return None
-
-    def declares_the_slice(view):
-        stage = stages.find(view.state, stage_id)
-        if block.verify is not None or stage is None:
-            return None
-        have = ", ".join(str(one.get("id")) for one in stage.slices)
-        if block.slice is None:
-            if not have:
-                return None
-            return Unmet(f"the brief's block names no slice and no verification, and "
-                         f"{stage_id} declares slices: {have}",
-                         f'give the block slice = "<one of {have}>", then {again}')
-        if any(one.get("id") == block.slice for one in stage.slices):
-            return None
-        said = (f"its slices are {have}" if have
-                else "it declares none, so it is one slice: leave slice out of the "
-                     "block")
-        return Unmet(f"{stage_id} declares no slice {block.slice}: {said}",
-                     f"name one of its slices in the brief's block, then {again}")
-
-    def within_the_limit(view):
-        stage = stages.find(view.state, stage_id)
-        if block.slice is None or stage is None:
-            return None
-        piece = next((one for one in stage.slices if one.get("id") == block.slice), None)
-        if piece is None or not isinstance(piece.get("minutes"), int) \
-                or piece["minutes"] <= limit:
-            return None
-        if flows.has(view.state.steps, steps.DESIGN):
-            fix = (f"cut the slice in two in the design and fold it, then size a brief "
-                   f"for each; or raise {LIMIT} in the project's settings")
-        else:
-            # No fold reaches a slice declared at commission.
-            fix = (f"raise {LIMIT} in the project's settings: with no design step, a "
-                   "stage's slices are the ones its commission declared")
-        return Unmet(f"the slice {block.slice} of {stage_id} is given "
-                     f"{piece['minutes']} minutes, over the limit of {limit} "
-                     f"({LIMIT}): a worker gets one piece, well under an hour", fix)
+    def gates(view):
+        return check_gates(view, name=name, stage_id=stage_id, block=block, limit=limit)
 
     def sized(view, result):
-        if _same(view.state, stage_id, block) is not None:
-            return None
-        return write.Entry(SIZED, {
-            "stage": stage_id, "slice": block.slice, "verify": block.verify,
-            "brief": verdicts.path(block.file, home.rounds_dir / slug),
-            "sha256": block.sha256, "result": PASSED})
+        return entry_for(view, stage_id, block, home.rounds_dir / slug)
 
     try:
         written = write.record(
             write.Where(home.project, home.rounds_dir, slug), by=by,
-            gates=[ending.takes_new_work(name, "a sized brief"), names_the_stage,
-                   is_a_stage_in_the_plan, declares_the_slice, within_the_limit],
+            gates=[ending.takes_new_work(name, "a sized brief"), gates],
             event=sized, wait_s=wait_s, at=at)
     except NoLog:
         raise NoRound(name) from None
@@ -459,6 +465,8 @@ __all__ = [
     "Sizing",
     "VERIFIES",
     "WHAT",
+    "check_gates",
+    "entry_for",
     "mark_line",
     "of_build",
     "over_cap_lines",
