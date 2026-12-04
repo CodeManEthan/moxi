@@ -198,6 +198,53 @@ def test_a_compaction_under_the_warn_mark_latches_nothing(where):
     assert stop.latched("claude", SESSION) is None
 
 
+def test_a_queue_stop_the_guard_reads_is_latched_for_the_queue(where):
+    transcript = marked_record(request_at=90_000)
+    env = {**queue_stamps(where), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert reason is not None and reason.startswith("This queue run is past its stop mark")
+    held = stop.latched("claude", SESSION)
+    assert (held["purpose"], held["threshold"]) == (stop.QUEUE, 90_000)
+
+
+def forked_record(*, parent_peak, carried):
+    """A Claude fork's record: the parent's four settled requests and its `parent_peak`
+    request, marked `forkedFrom` when `carried`, then four of the child's own requests."""
+    model = "claude-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+    fork = {"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+
+    def request(tokens, *, from_parent):
+        transcript.user("go")
+        made = transcript.request(usage_block=sessions.testing.usage(
+            input_tokens=tokens - 1_000, cache_read=1_000, cache_write=0), model=model)
+        made.text("ok", **(fork if from_parent and carried else {}))
+
+    for tokens in (40_000, 40_000, 40_000, 40_000, parent_peak):
+        request(tokens, from_parent=True)
+    for _ in range(4):
+        request(40_000, from_parent=False)
+    transcript.flush()
+    return transcript
+
+
+@pytest.mark.parametrize("carried,latches", [(True, False), (False, True)])
+def test_a_forks_carried_parent_requests_do_not_latch_the_stop(where, carried, latches):
+    transcript = forked_record(parent_peak=95_000, carried=carried)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert (reason is not None) is latches
+    assert (stop.latched("claude", SESSION) is not None) is latches
+
+
 def test_a_session_with_no_stop_mark_never_reads_its_record(where, monkeypatch):
     monkeypatch.setattr(sessions, "records_since",
                         lambda *args, **kwargs: pytest.fail("record read"))
