@@ -375,10 +375,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
 def steer_unreachable(harness: str, target: str, *,
                       available: Callable[[str], bool] | None = None) -> str | None:
     """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
-    when turns can reach it: turns reaches no plain harness's session; without turns
-    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
-    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
-    if catalog.plain(harness):
+    when turns can reach it: turns reaches no session of a harness whose traits say so
+    (`catalog.traits`, `turns` of `none`); without turns nothing is reached; and a
+    headless Codex run is reached only under turns' Codex host, which needs turns' codex
+    extra and, headless, Unix sockets (none on Windows)."""
+    if catalog.traits(harness).turns == "none":
         return f"turns reaches no {harness} session"
     if not presets._avail(available)("turns"):
         return "turns is not installed"

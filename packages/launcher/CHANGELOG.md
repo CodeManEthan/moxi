@@ -8,8 +8,9 @@
   it (`resume`) and forks it (`fork`), whether it reads its prompt cache (`cache`),
   whether its launches carry a comms name (`identity`), and whether its first turn may
   ride a Windows batch file's command line (`batch_prompt`). Exit, the directed waits,
-  the first turn's sender, the screens loop, the batch-file check, resume, fork, park
-  and relaunch read these traits (`catalog.traits`) in place of the harness's name or
+  the first turn's sender, the screens loop, the batch-file check, resume, fork, park,
+  relaunch and a queued run's wrap-up (its steer, its first-turn check and its entry's
+  `wrap_marks` notes) read these traits (`catalog.traits`) in place of the harness's name or
   its being plain; Claude's and Codex's files declare the answers they had, so neither
   changes, and a plain harness's file takes no table. An act a harness's traits don't
   allow is refused `harness-not-reached`, or `plain-harness` as before for a plain

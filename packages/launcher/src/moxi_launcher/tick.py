@@ -2151,7 +2151,7 @@ def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, 
         return None
     if item.harness not in catalog.HARNESSES:
         return None
-    if catalog.plain(item.harness):
+    if catalog.traits(item.harness).turns == "none":
         return f"wrap_marks can't reach its runs: {item.harness} runs without turns"
     own_links = catalog.linked(item.harness)
     if own_links is not None and "turns" not in own_links:

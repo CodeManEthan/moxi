@@ -10,15 +10,15 @@ its short run without a steer, so a `state: left` response cannot fail the build
 the failure streak. The steer goes into the turn now running through turns
 (`Session.steer`): stop at a consistent point, commit what is done, write the hand-off to
 the run's own file, and end the turn. It lands at the next tool boundary; nothing is
-interrupted or ended. A run turns can't reach (a plain harness, a headless Codex run
-where turns' Codex host can't start, a session turns doesn't find) gets no steer and runs
-until it ends or reaches its wall-clock bound. Each ask writes a `wrap` event on the job,
-with why it was asked and what came of it, and the run records it (`wrap`): a run whose
-steer went in (`wrap_asked`) and that then writes `state: left` continues with its
-hand-off and is not counted as a hand-off nobody asked for. The ask is claimed on the run
-before the steer, under the queue's lock, so a run is never steered twice: an ask that
-can't take the lock steers nothing and can be made again, and a claim whose outcome can't
-be written stands as asked.
+interrupted or ended. A run turns can't reach (a harness whose traits say turns reaches
+none of its sessions, a headless Codex run where turns' Codex host can't start, a session
+turns doesn't find) gets no steer and runs until it ends or reaches its wall-clock bound.
+Each ask writes a `wrap` event on the job, with why it was asked and what came of it, and
+the run records it (`wrap`): a run whose steer went in (`wrap_asked`) and that then
+writes `state: left` continues with its hand-off and is not counted as a hand-off nobody
+asked for. The ask is claimed on the run before the steer, under the queue's lock, so a
+run is never steered twice: an ask that can't take the lock steers nothing and can be
+made again, and a claim whose outcome can't be written stands as asked.
 
 **The waiter's watch** (`watch`), for a launch a queued job made:
 
@@ -78,10 +78,10 @@ def _turns() -> Any | None:
 
 
 def session_of(row: store.LaunchRow, turns: Any) -> Any | None:
-    """turns' live session for launch `row`, or None: by session id, or for a Codex
-    launch under turns' host by the row's pid, as the first turn's sender finds it
-    (`first.host_where`)."""
-    if row.harness == "codex":
+    """turns' live session for launch `row`, or None: by session id, or for a launch of a
+    harness turns reaches through its host (`catalog.traits`, `turns` of `host`) by the
+    row's pid, as the first turn's sender finds it (`first.host_where`)."""
+    if catalog.traits(row.harness).turns == "host":
         return turns.find(**first.host_where(int(row.pid))) if row.pid else None
     name = row.newest_session_id or row.session_id
     return turns.find(session_id=name) if name else None
@@ -143,7 +143,7 @@ def _steer(row: store.LaunchRow | None, why: str, *, turns: Any | None
     when turns can't reach the session."""
     if row is None:
         return "unreachable", "the launch is gone"
-    if catalog.plain(row.harness):
+    if catalog.traits(row.harness).turns == "none":
         return "unreachable", f"turns reaches no {row.harness} session"
     turns = _turns() if turns is None else turns
     if turns is None:
@@ -301,7 +301,7 @@ def first_turn_ended(row: store.LaunchRow, *, turns: Any | None = None) -> bool:
     """Whether launch `row`'s session has had a turn and has none open now, read through
     turns; False when turns can't read it."""
     turns = _turns() if turns is None else turns
-    if turns is None or catalog.plain(row.harness):
+    if turns is None or catalog.traits(row.harness).turns == "none":
         return False
     session = session_of(row, turns)
     if session is None:

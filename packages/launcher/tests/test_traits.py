@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 
-from moxi_launcher import (catalog, exits, first, fork, park, relaunch, resume, store,
-                           target, targets, waits)
+from moxi_launcher import (catalog, exits, first, fork, park, presets, relaunch, resume,
+                           rotation, store, target, targets, tick, waits, wrapup)
 from moxi_launcher.catalog import CatalogError, Traits
 
 SRC = Path(catalog.__file__).resolve().parent
@@ -204,6 +204,59 @@ def probe_relaunch(harness, monkeypatch):
     return "offered"
 
 
+def unnamed(said: str | None, harness: str) -> str | None:
+    """A site's words with the harness's name taken out, so two harnesses that answer
+    alike read the same."""
+    return None if said is None else said.replace(harness, "<harness>")
+
+
+def queued_entry(harness: str) -> rotation.Entry:
+    return rotation.Entry(name="e", harness=harness, in_rotation=True, preset=None,
+                          off_posture=False, max_running=1, accepts=None, target="slot",
+                          limit={"wrap_marks": [{"window": "5h", "percent": 92}]},
+                          values={})
+
+
+def probe_steer_reach(harness, monkeypatch):
+    """A queued entry's check: why a wrap-up steer can't reach its runs."""
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    return unnamed(rotation.steer_unreachable(harness, "slot", available=lambda m: True),
+                   harness)
+
+
+def probe_wrap_marks(harness, monkeypatch):
+    """The queue page's note on an entry whose `wrap_marks` can't reach its runs."""
+    return unnamed(tick.wrap_marks_note(queued_entry(harness), links=frozenset({"turns"})),
+                   harness)
+
+
+def probe_steer(harness, monkeypatch):
+    """A queued run's wrap-up steer: unreachable at once, or looked for through turns."""
+    outcome, detail = wrapup._steer(launch_row(harness, pid=4242), "why",
+                                    turns=SimpleNamespace(find=lambda **kw: None))
+    return outcome, unnamed(detail, harness)
+
+
+def probe_turn_ended(harness, monkeypatch):
+    """Whether a queued run's first turn has ended: False at once, or asked of turns."""
+    def find(**kw):
+        raise Asked("turns")
+
+    try:
+        return wrapup.first_turn_ended(launch_row(harness, pid=4242),
+                                       turns=SimpleNamespace(find=find))
+    except Asked as exc:
+        return str(exc)
+
+
+def probe_session_of(harness, monkeypatch):
+    """A queued run's wrap-up: how turns finds its session."""
+    turns = SimpleNamespace(find=lambda **kw: tuple(sorted(kw)))
+    return wrapup.session_of(launch_row(harness, pid=4242), turns)
+
+
+NO_SESSION = "turns reaches no <harness> session"
+
 #: Each site: the traits it reads, its probe, and today's answers for Claude, Codex and
 #: every plain harness.
 SITES = {
@@ -226,6 +279,17 @@ SITES = {
     "park._find": (("resume",), probe_park, ("parked", "parked", "left-alone")),
     "relaunch.offered": (("resume",), probe_relaunch,
                          ("asks slots", "asks slots", "plain-harness")),
+    "rotation.steer_unreachable": (("turns",), probe_steer_reach, (None, None, NO_SESSION)),
+    "tick.wrap_marks_note": (("turns",), probe_wrap_marks,
+                             (None, None,
+                              "wrap_marks can't reach its runs: <harness> runs without turns")),
+    "wrapup._steer": (("turns",), probe_steer,
+                      (("unreachable", "turns finds no live session for the run"),
+                       ("unreachable", "turns finds no live session for the run"),
+                       ("unreachable", NO_SESSION))),
+    "wrapup.first_turn_ended": (("turns",), probe_turn_ended, ("turns", "turns", False)),
+    "wrapup.session_of": (("turns",), probe_session_of,
+                          (("session_id",), ("harness_pid",), ("session_id",))),
 }
 
 #: The sites that decide what they do with a launch's prompt cache, or its comms name,
