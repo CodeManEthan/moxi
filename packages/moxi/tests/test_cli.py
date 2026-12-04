@@ -746,7 +746,7 @@ def test_the_doctor_prints_a_row_stdout_cannot_encode_and_every_row_after_it(mon
     import moxi.doctor._run as doctor_run
 
     rows = [Row("lines", "root", "ok", "C:\\Users\\王"), Row("lines", "later", "ok", "fine")]
-    monkeypatch.setattr(doctor_run, "run", lambda modules, costs=False: rows)
+    monkeypatch.setattr(doctor_run, "run", lambda modules, costs=False, fix=False: rows)
     out = _stdout(monkeypatch, "strict")
     assert _console(monkeypatch, "doctor", "lines") == 0
     out.flush()
