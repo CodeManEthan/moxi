@@ -230,14 +230,22 @@ def _assert_no_overflow(page) -> None:
     assert metrics["scroll"] <= metrics["inner"], metrics
 
 
+def _stored_times(shell, job_id: str) -> tuple[str, str]:
+    """The `created_at` and `ended_at` the store holds for the job `job_id`."""
+    with kit.launch_log(shell) as conn:
+        job = queue_store.find(conn, job_id)
+    assert job is not None and job.ended_at, job_id
+    return job.created_at, job.ended_at
+
+
 def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
-        ui_shells, ui_contexts, ui_width_check, tmp_path):
+        ui_shells, ui_contexts, ui_times, ui_width_check, tmp_path):
     pytest.importorskip("moxi_usage.api", reason="usage is not installed")
     shell = ui_shells()
     _seed_full(shell, tmp_path)
 
     # 1. Home's modules view at desk width: launcher.queue and usage.limits sit on the same page.
-    ctx = ui_contexts(shell, viewport=DESK)
+    ctx = ui_times.context(shell, viewport=DESK)
     page = ctx.pages[0]
     page.goto("/m/ui/modules")
     queue_card = page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')
@@ -280,6 +288,7 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     expect(queue_card.locator('li[data-job="a-plain"] .kind')).to_have_text("claude, codex")
     expect(queue_card.locator('li[data-job="a-plain"] [data-field="reason"]')).to_have_text(
         "no-room b-claude: 5h at 92%; full z-codex")
+    ui_times.check(queue_card)
     _assert_no_overflow(page)
 
     # 2. Launcher panel at desk width: limits sits beside the queue, job opens, acts work.
@@ -300,9 +309,10 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     run_row = panel_queue.locator('[data-section="running"] li[data-job="run-job"]')
     expect(run_row).to_contain_text("gpt-5.6-sol")
     expect(run_row.locator(".kind")).to_have_text("codex")
-    expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("2026-12-01 14:00Z")
-    expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("14400 s")
-    expect(run_row.locator('[data-field="ends-by"]')).to_contain_text("from entry")
+    expect(run_row.locator('[data-field="meta"]')).to_contain_text(
+        f"since {kit.moment_text('2026-12-01T10:00:00Z', ui_times)}")
+    expect(run_row.locator('[data-field="ends-by"]')).to_have_text(
+        f"ends by {kit.moment_text('2026-12-01T14:00:00Z', ui_times)} (4h (14400 s) from entry)")
     expect(run_row.locator('[data-link="session"]')).to_be_visible()
     expect(run_row.locator('button[data-act]')).to_have_count(0)
 
@@ -315,12 +325,19 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     expect(done_row.locator('button[data-act]')).to_have_count(0)
     done_row.locator("button.toggle").click()
     detail = done_row.locator('[data-detail="done-job"]')
+    added, ended = _stored_times(shell, "done-job")
+    expect(done_row.locator('[data-field="meta"]')).to_contain_text(
+        f"ended {kit.moment_text(ended, ui_times)}")
+    added_row = detail.locator('[data-detail-part="settings"] .kv-row').filter(
+        has=done_row.page.locator('.kv-k', has_text="added"))
+    expect(added_row.locator(".kv-v")).to_have_text(f"{kit.moment_text(added, ui_times)} by ann")
     expect(detail.locator('[data-detail-part="settings"]')).to_contain_text("3600 s, the job's own")
     expect(detail.locator('[data-detail-part="settings"]')).to_contain_text("high")
     expect(detail.locator('[data-detail-part="brief"]')).to_contain_text(
         "Verify every view detail.")
     expect(detail.locator('[data-detail-part="runs"]')).to_contain_text("state: done")
     expect(detail.locator('[data-detail-part="events"]')).to_contain_text("launched")
+    ui_times.check(panel_queue)
 
     # Acts: Hold, Release, Remove on waiting job, and Tick now.
     plain_row = panel_queue.locator('[data-section="waiting"] li[data-job="a-plain"]')
@@ -383,7 +400,7 @@ _modules.load = _load
 
 
 def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
-        ui_shells, ui_contexts, ui_width_check, tmp_path):
+        ui_shells, ui_contexts, ui_times, ui_width_check, tmp_path):
     site_dir = tmp_path / "no-usage-site"
     site_dir.mkdir(parents=True, exist_ok=True)
     (site_dir / "sitecustomize.py").write_text(NO_USAGE_SITE, encoding="utf-8")
@@ -391,7 +408,7 @@ def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
     _seed_no_usage(shell, tmp_path)
 
     # Modules view without usage: queue block renders, no usage.limits card, no invented numbers.
-    ctx = ui_contexts(shell, viewport=DESK)
+    ctx = ui_times.context(shell, viewport=DESK)
     page = ctx.pages[0]
     page.goto("/m/ui/modules")
     queue_card = page.locator('section[data-block="launcher.queue"] moxi-launcher-queue')
@@ -415,8 +432,12 @@ def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
     expect(solo_row).to_have_attribute("data-state", "waiting")
     solo_row.locator('button[data-act="remove"]').click()
     expect(panel_queue.locator('[data-section="waiting"] li[data-job="solo-job"]')).to_have_count(0)
-    expect(panel_queue.locator('[data-section="ended"] li[data-job="solo-job"]')).to_have_attribute(
-        "data-state", "removed")
+    solo_ended = panel_queue.locator('[data-section="ended"] li[data-job="solo-job"]')
+    expect(solo_ended).to_have_attribute("data-state", "removed")
+    _, ended = _stored_times(shell, "solo-job")
+    expect(solo_ended.locator('[data-field="meta"]')).to_contain_text(
+        f"ended {kit.moment_text(ended, ui_times)}")
+    ui_times.check(panel_queue)
     panel_queue.locator('button[data-act="tick"]').click()
     expect(panel_queue.locator('[data-line="tick-result"]')).to_be_visible()
     _assert_no_overflow(page)

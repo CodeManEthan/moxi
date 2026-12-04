@@ -13,7 +13,7 @@ import pytest
 from moxi import exit as codes
 from moxi_dev.testing import assert_no_raw_times, time_settings
 
-from moxi_launcher import cli, exits, keepwarm, names, queue, queue_store, resume, room
+from moxi_launcher import cli, exits, keepwarm, listing, names, queue, queue_store, resume, room
 from moxi_launcher import state as state_mod
 from moxi_launcher import store, targets
 from moxi_launcher.compose import common
@@ -155,6 +155,18 @@ def test_bound_words_and_the_queue_listing_show_their_times_in_the_setting():
     time_settings("Asia/Kolkata", "12-hour")
     run = {"bound_s": 60, "bound_from": "entry", "ends_by": AT}
     assert queue.bound_words(run) == "wall clock 60 s from its entry, ends by 2026-11-09 12:42:30 AM"
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+def test_the_every_machine_log_line_shows_its_time_in_the_setting(clock):
+    time_settings("Asia/Kolkata", clock)
+    item = {"machine": "box-a", "created_at": AT, "request_id": "r-1", "harness": "codex",
+            "target": "headless", "state": "started", "run": "ended", "run_status": 0,
+            "cwd": "/w"}
+    line = listing.line(item)
+    assert line == (f"box-a  {KOLKATA[clock][1]}  r-1  codex/headless  started  "
+                    "ended, status 0  /w")
+    assert_no_raw_times(line, clock)
 
 
 @pytest.mark.parametrize("before", ["99999999999999", "9999-12-31T23:59:59-05:00"])

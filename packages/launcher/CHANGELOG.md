@@ -3,8 +3,9 @@
 ## 0.1.5 (unreleased)
 
 - Shown times follow the core time settings: the log, the exit log, the past-sessions
-  list, a session's state, holds, the run queue and a launch's name are in the shown
-  zone and clock, and `--before` reads back what the formatter prints, in either clock.
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
   work on another harness; a job only entries out of rotation take is added with a
