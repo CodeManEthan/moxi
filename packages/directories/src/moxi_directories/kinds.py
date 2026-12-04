@@ -206,8 +206,10 @@ def expand(text: str, env: Mapping[str, str] | None = None) -> str:
     import moxi.paths
 
     seps = ("/", "\\") if os.name == "nt" else ("/",)
-    if text == "~" or text.startswith(tuple("~" + sep for sep in seps)):
-        return str(moxi.paths.home(env)) + text[1:]
+    if text == "~":
+        return str(moxi.paths.home(env))
+    if text.startswith(tuple("~" + sep for sep in seps)):
+        return str(moxi.paths.home(env).joinpath(*Path(text[2:]).parts))
     return text
 
 
