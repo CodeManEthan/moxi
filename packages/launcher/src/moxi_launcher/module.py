@@ -75,6 +75,9 @@ OPTIONAL = {
     "loadout": "Loadout's project placements: the doctor reads project_folders to say "
                "when that setting still points at a folder a person-only harness reads. "
                "Without it the doctor still warns about the stale placement but gives no repair.",
+    "rounds": "Round leads for the cold-lead alert: the watch reads the open rounds' "
+              "leads and tells one whose launched session went cold with work out. "
+              "Without it the watch tells no lead.",
     "machines": "Other machines: run, show, log and signins take --machine NAME, a launch "
                 "handed to the launcher on that recorded machine over ssh, and log "
                 "--all-machines lists every machine's launches together. Without it "
@@ -184,8 +187,13 @@ ANNOUNCES = 3
 TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
                     "switch": "queue.enabled", "stop": "process",
                     "doc": "run the next queued jobs that have room"}}
-#: The launch log, the per-launch run files (prompt files and headless logs) and the
-#: handoff folder used when notes is absent. Each is made at its first write. The run
+#: The watch's timer, `watch`, every 5 minutes, declared at run time because it has no
+#: switch: a config file the gate can't read would stop a gated timer with the queue's,
+#: so the watch reads `watch.enabled` itself (`moxi_launcher.watch`).
+UNITS_FROM = "moxi_launcher.watch:declared"
+#: The launch log, the per-launch run files (prompt files and headless logs), the
+#: handoff folder used when notes is absent, the queue tick's stamp and the watch's
+#: record. Each is made at its first write. The run
 #: files' age is the shipped default of the `runs.keep_days` setting; the sweep that
 #: removes them reads the setting, so a user who changes it keeps them that long instead.
 STORES = {
@@ -197,6 +205,11 @@ STORES = {
     "handoffs": {"root": "data", "path": "handoffs", "kind": "dir",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
+    "queue-tick": {"root": "state", "path": "queue-tick.json", "kind": "file",
+                   "private": True, "retention": "keep", "rebuildable": True,
+                   "lazy": True},
+    "watch": {"root": "state", "path": "watch.json", "kind": "file",
+              "private": True, "retention": "keep", "rebuildable": True, "lazy": True},
 }
 #: The shipped skills, one subfolder each, placed for each harness at install.
 SKILLS = "skills"

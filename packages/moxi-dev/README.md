@@ -19,7 +19,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing (see below). It runs no `timed` test, in any
+  the change picks and runs nothing, and `--package NAME` runs one picked package's
+  steps alone (see both below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
@@ -183,6 +184,18 @@ workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr 
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
+
+`moxi-dev check --package NAME`, which may be given more than once, picks as the check
+does and then keeps only the named packages, by their folders under `packages/` as
+`--pick` prints them. It runs only the package steps: the environment sync, the named
+packages' import rules, their tests (chosen as the check chooses them) and the
+durations. The lock, the static steps, the build stamps and the web compare are left
+out and read `not run` in the summary line. A name the change doesn't pick stops the
+check with exit 2 and `moxi-dev check: --package NAME: the change does not pick it`.
+It goes with `--base`, `--with-dependents`, `--full` and `--finding`, and is a usage
+error with `--static`, `--only` or `--pick`. `queue.yml` runs each picked package in a
+job of its own this way, with `--with-dependents --base`, beside one job that runs the
+lock check and `--static` over the tree.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,
@@ -358,10 +371,25 @@ publishing needs on every package, whatever the change touched:
   `[tool.moxi-dev.operating-system-classifier-exception]` with a one-line `reason` and
   a `pointer` to the URL, round or issue that ends the exception. `unowned` records a
   pointer that still needs routing. The check prints every package with an exception.
-  Each package also has a `CHANGELOG.md` whose first version heading is its version and
-  which its source distribution's `only-include`, when it sets one, lists, and its
-  README links to nothing by a relative path (PyPI shows the README, where such a link
-  leads nowhere; a link to a heading of the same page is fine);
+  Each package also has a `CHANGELOG.md` which its source distribution's
+  `only-include`, when it sets one, lists, and its README links to nothing by a
+  relative path (PyPI shows the README, where such a link leads nowhere; a link to a
+  heading of the same page is fine);
+- the `CHANGELOG.md` has one `## Unreleased` heading, above every version heading,
+  where a build writes its lines; the first version heading after it is dated
+  (`## 0.1.4 (2026-11-08)`), and the headings below that are history. The package's
+  version is the newest dated version, or an undated one above it, which the next
+  release takes. A version heading between `## Unreleased` and the newest dated one, a
+  second `## Unreleased`, one below a version heading, and a version below the newest
+  dated one each fail, with the fix. A `CHANGELOG.md` with no `## Unreleased` is still
+  read the old way for now: its first version heading must be the package's version, and
+  a build adds no version heading to match;
+- where the check reads changed paths (a scoped check, `--base REV` or the default
+  `main`), a change may not alter a package's version or raise its floor on another
+  package, in its dependencies or any extra. The fork point (`git merge-base`) is
+  compared with the work tree. The release sets both (`moxi publishing bump`), and its
+  commit, which dates the version in the CHANGELOG, passes. A new requirement, a lowered
+  floor, a changed ceiling and a new package are no raise;
 - a README link to a file in the repository, `<Repository URL>/blob/<ref>/<path>`,
   names the package's own release tag at its current version as the ref
   (`moxi-comms-v0.3.0`), so the page the index shows for a version links to that
@@ -716,8 +744,9 @@ work stealing (`--dist worksteal`). Each worker starts with an even, contiguous 
 the tests, and one that runs out takes half of what the busiest worker has left. Slow
 tests that sit in neighbouring files, such as a package's browser tests, are spread over
 every worker instead of queued on the one or two that drew them while the rest wait.
-A package whose browser tests run takes at most 6 workers, since each of its workers keeps
-a Chromium of its own until it exits.
+A package whose browser tests run takes at most 6 workers when its declarations name
+Playwright or `moxi-ui[testing]`, since each of its workers keeps a Chromium of its own
+until it exits. A package found only by a `browser` marker keeps all N.
 
 ## The memory cap
 
@@ -804,11 +833,11 @@ where the watch can't run.
 
 ## Browser tests
 
-A package whose tests drive a browser (its declarations name Playwright, or
-`moxi-ui[testing]`) runs them in `moxi-dev check` in the same session as its other tests,
-when Playwright's Chromium starts there. Install Chromium once with
-`uv run playwright install chromium`. When it can't start, the check prints why and leaves
-those tests out, even the ones `--full` or a changed path would put back, and the summary
-line says so.
+A package with a `browser` marker in its tests, or whose declarations name Playwright or
+`moxi-ui[testing]`, runs those tests in `moxi-dev check` in the same session as its other
+tests when Playwright's Chromium starts there. Install Chromium once with
+`uv run playwright install chromium`. When it can't start, the check prints why and
+leaves those tests out, even the ones `--full` or a changed path would put back, and the
+summary line says so.
 
 MIT licensed; see `LICENSE`.

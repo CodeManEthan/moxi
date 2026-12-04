@@ -1604,6 +1604,16 @@ preset. `--preset` names one harness's preset, so it too takes a one-harness lis
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
 
+An agent job needs an entry to run on: a rotation entry of the presets file, in rotation
+or out of it, that takes its work on one of its harnesses (any entry, for `any`). With
+none, `queue add` refuses it (`no-entry-accepts`), naming the entries that take the work
+on another harness, or saying that none does; an `--again` copy is checked the same way.
+When only entries out of rotation take it, the job is added with a warning that names
+them (with `--json`, the `warnings` list), and it waits until one is back in rotation:
+
+    moxi launcher queue add --brief-file merge-main.md --work merge --harness codex
+    moxi launcher queue: no entry takes work merge on harness codex; it is taken by c1 (claude) [no-entry-accepts]
+
 **Moving jobs to the front.** `queue first` puts the named waiting, held or continuing
 jobs ahead of the others in their group, in the order named. A continuation still comes
 before every waiting job. In this example `cont-1` is continuing, `a`, `fix-typo-1`, `b`
@@ -1793,13 +1803,15 @@ The setting
 reaches it ends the job `failed`, `wall-clock-loop`, told. `queue show` prints each run's
 bound, where it came from (`job` or `entry`) and when it ends by.
 
-**The tick.** The launcher declares one timer, `queue`, whose command
+**The tick.** The launcher's timer `queue`, whose command
 `moxi-launcher-queue` runs one tick every minute while the switch `queue.enabled` is on
 (`moxi config set launcher queue.enabled true`, refused from inside an agent's session; off
-is never refused). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
+is never refused). Turn on `watch.enabled` too to have the queue owner told when the
+queue stops (see "The watch"). The tick finds a harness on the PATH its timer runs with, and `moxi doctor
 launcher`'s `queue.path` row says when one is missing there. What a tick starts outlives it on every system (the timer's
 `stop = "process"`). A tick takes the queue's lock (`queue.lock` beside the launch log)
-without waiting, so a slow tick never runs twice, then:
+without waiting, so a slow tick never runs twice, and writes `queue-tick.json` beside
+the launch log as it leaves (when, its outcome and whether the switch was on), then:
 
 1. settles each run that ended and was not settled by its waiter, and, with the switch
    on, launches again, with the same request id, a job whose launch never got its row;
@@ -1824,9 +1836,12 @@ without waiting, so a slow tick never runs twice, then:
    "Fork bases" says; a base job made there is walked at the job's current place;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
-   an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or
-   `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
-   by a fork base's build is not told a stall.
+   an entry holds it: the walk's reasons, `person-only` or `harness-not-in-rotation`. A
+   job held by hand, behind its `after` chain, by a busy folder or by a fork base's build
+   is not told a stall. A job waiting `no-entry-accepts` (an entry taken out of rotation
+   after it was added, say) is told sooner, whatever else holds it: once it has waited
+   on it 5 minutes, then once an hour while it still does, naming the entries out of
+   rotation that would take its work.
 
 **Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
 when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks
@@ -1916,6 +1931,61 @@ it go. `queue remove JOB` takes out a job with no run going; a running one is re
 slot, the tree ender for a headless run). When the run still runs after that, the job
 stays `running` (ended by hand), holding its folder, and is removed at the run's end. `moxi launcher log --table queue` lists the
 queue's events, newest first.
+
+### The watch
+
+The launcher's second timer, `watch`, runs `moxi-launcher-watch` every 5 minutes. It tells
+the queue owner (comms' `policy.queue_owner`) when the queue stops, and a round's lead
+when its launched session goes cold with work out. It acts only while `watch.enabled` is
+on (`moxi config set launcher watch.enabled true`); `moxi launcher watch` runs one pass by
+hand, `--dry-run` reads and prints what it would tell and writes and sends nothing, and
+`--json` prints `{queue: {reading, at, told}, cold: [{lead, session, since, told}],
+cold_failed}` on stdout, where `cold_failed` is null or why the cold-lead half failed, and
+sends the lines the pass says to stderr.
+
+**It has no switch of the core's.** A gated timer reads its switch from the launcher's
+config file through the core's gate, and a file that won't parse stops every timer gated
+on it. So `watch` is declared at run time with no switch, and each pass reads its settings
+itself and copies them into its record, `watch.json` beside the launch log. While the
+config can't be read (it won't parse, or holds a value of the wrong type), the watch acts
+on the settings it copied last, and does nothing if it never read them or they had the
+watch off. So a broken config is told too, once the watch was on before it broke.
+
+**A queue stop.** The watch never takes the queue's lock. It reads the queue timer's run
+lines (`STATE/launcher/runs.jsonl`, which the core's gate writes when a run ends) and
+`queue-tick.json`, and the first of these is a stop:
+
+1. no tick has finished for `watch.queue_stop_minutes` (default 10, 3 to 1440): one hung,
+   or none ran;
+2. the last `watch.queue_failed_runs` ticks (default 3, 1 to 60) failed, or couldn't read
+   the launcher's config; or ticks run while the config holds a value of the wrong type
+   (the gate reads only the switch, but a tick reads the whole file, takes the queue as
+   off and launches nothing);
+3. ticks run but none has taken the queue's lock for `watch.queue_stop_minutes`;
+4. the queue was switched off (`queue.enabled`), after the watch has seen it run.
+
+`launcher: the queue has stopped: <why>. Jobs waiting: <n>. Check: moxi launcher queue
+list` goes once per stop, under `console`, to the queue owner and each name in
+`watch.queue_stop_to` (default none); a name that is both is told once, and with no queue
+owner set only those names hear. When the queue runs again they get one more line,
+`launcher: the queue runs again (stopped <how long>).` With no run line at all nothing
+reads as a stop. What the watch can't cover: with the system's supervisor down, the
+machine asleep, or an install so broken neither script runs, both timers stop and nothing
+is told; with comms down nothing can be sent. `moxi doctor launcher`'s `queue` row says
+`on; nobody is told if it stops (watch.enabled is off)` while the queue is on and the
+watch off.
+
+**A cold lead.** With rounds installed, each launch running now whose comms name leads an
+open round is read: when cache reads its session cold for `watch.cold_notice_minutes`
+past its expiry (default 10, 0 to 1440) while it has work out (subagents at work, agents
+it directs at work, or keep-warm holds open, as keep-warm reads them), the lead is told
+once per cold spell: `launcher: your session went cold at <time> with work out: <what>.
+Their results wait for you; read them now.` comms holds that mail until the lead's next
+turn; where comms offers its heads-up, the name it sends heads-ups to hears that the lead
+has an alert it hasn't read. A plain harness's session, which cache doesn't read, and a
+lead started by hand, which has no launch, are never read. When this half can't run (a
+module it reads won't import), the pass says so in one line, still tells the queue's stop
+and writes its record, then exits 1, so the watch's own run line reads failed.
 
 ## The page
 
@@ -2347,6 +2417,7 @@ and the `launcher section` row says so.
 | `moxi launcher clear-expired [--session ID] [--dry-run] [--json]` | the expiry ask of every live launch that recycles on expiry, or of the one whose current session is ID, now |
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
+| `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, or a lead gone cold with work out (see "The watch") |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
@@ -2383,6 +2454,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
+| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch") | the watch tells no lead; it still tells a queue stop |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
