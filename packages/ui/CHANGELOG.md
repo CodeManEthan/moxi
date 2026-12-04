@@ -11,10 +11,11 @@
   an answer that can hurt asks first with the confirm Save shows for the same change. The
   choices leave the pane's other rows. A key set in the config file by hand counts as
   answered.
-- The shell shows one line under the top line on every page at the desk while any module
-  has an unanswered install choice, `N install choices to review`, linking to the Settings
-  page's first module holding one, from the new `GET /api/settings/review`. It counts again
-  after an answer or a save on the Settings page, when the modules change and when the
+- The shell shows one line before the page at the desk while any module has an unanswered
+  install choice: `N install choices to review`, linking to the Settings page's first
+  module holding one. The line follows the pages band when it is shown. The new
+  `GET /api/settings/review` counts again after an answer or a save on the Settings page,
+  when the modules change and when the
   browser signs in again, and goes when none is left. A page opened or drawn anew while
   a count is out, from a link, Back or Forward too, waits for that count, so the line's
   arrival never moves it.

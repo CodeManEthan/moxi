@@ -9,12 +9,13 @@
 // the phone it hides Settings, which only the desk reaches, and its signed-out notice
 // links to the gateway's sign-in page. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
-// At the desk, while some module's install choice is unanswered, one line under the top
-// line on every page says how many and links to the Settings page's first module holding
-// one (`review-model.ts`); it is read at the start, when the modules change, when the
-// browser signs in again, and on the Settings page's `REVIEW_EVENT`. Every draw of the
-// panel (at the start, at sign-in, because the modules changed it, or on a move within the
-// document: a link, `navigate`, Back or Forward) waits while a read is out and is made in
+// At the desk, while some module's install choice is unanswered, one line before the page
+// says how many and links to the Settings page's first module holding one
+// (`review-model.ts`); it follows the band when the band is shown. It is read at the start,
+// when the modules change, when the browser signs in again, and on the Settings page's
+// `REVIEW_EVENT`. Every draw of the panel (at the start, at sign-in, because the modules
+// changed it, or on a move within the document: a link, `navigate`, Back or Forward) waits
+// while a read is out and is made in
 // the task that puts the line in its place, so the line's arrival or absence never moves
 // it: nothing of the page is there, to be seen, pressed or measured, before the line is.
 //

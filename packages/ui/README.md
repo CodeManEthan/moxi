@@ -81,9 +81,9 @@ config`.
   per machine, each with its question and its value. One not answered yet shows the
   suggested answer selected, On or Off, and `Confirm` answers it with `moxi config answer`,
   after the confirm Save shows when the answer can hurt; an answered one is a toggle like
-  any setting. While any is unanswered, a line under the
-  top line on every page, `N install choices to review`, links to the first. A page
-  opened is drawn once that count is in, so the line never moves it.
+  any setting. While any is unanswered, a line before the page says
+  `N install choices to review` and links to the first; it follows the pages band when the
+  band is shown. A page opened is drawn once that count is in, so the line never moves it.
 - **Save.** Nothing is written until Save, except an install choice's `Confirm`, which
   answers it at once. Save writes the shown module's changes, each as its own
   `moxi config set` or `unset`, and says what was saved and when each change applies. A

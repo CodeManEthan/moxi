@@ -1747,9 +1747,11 @@ def test_home_never_moves_when_the_install_choices_line_comes_or_stays_away(
     # Seen at one place only, from its first frame: the line was in its place before it.
     tops = page.evaluate("window.panelTops")
     assert len(tops) == 1, tops
-    # With nothing to review no gap is kept: the panel starts where the top line ends.
+    # With nothing to review no gap is kept: the shown page band is the last thing above
+    # the panel, and the panel starts where it ends.
     if not left:
-        assert tops[0] == page.evaluate("document.querySelector('.moxi-top').getBoundingClientRect().bottom")
+        assert tops[0] == page.evaluate(
+            "document.querySelector('#moxi-pages').getBoundingClientRect().bottom")
 
 
 def test_a_page_opened_from_the_shell_while_the_review_is_out_waits_for_the_line(
@@ -1773,12 +1775,12 @@ def test_a_page_opened_from_the_shell_while_the_review_is_out_waits_for_the_line
         assert not [url for url in scripts if "/m/ui/page" in url], scripts
 
     nothing_drawn()
-    # Settings in the top line, a name in the band and Back each move within the document,
-    # and none draws a page while the review is out.
+    # Settings in the top line, a name in the shown band and Back each move within the
+    # document, and none draws a page while the review is out.
     page.locator("#moxi-settings").click()
     expect(page).to_have_url(re.compile(r"/m/ui/settings$"))
     nothing_drawn()
-    page.locator("#moxi-pages-button").click()
+    expect(page.locator("#moxi-pages")).to_be_visible()
     page.locator("#moxi-pages a[data-module=ui][data-route=modules]").click()
     expect(page).to_have_url(re.compile(r"/m/ui/modules$"))
     nothing_drawn()

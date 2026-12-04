@@ -56,10 +56,11 @@ answer` and reads the module again. Picking On or Off writes nothing. An answer 
 change the key's `hurts` names asks first, in the Save line's place, with the confirm Save
 shows for the same change; `Go back` writes nothing.
 
-While any module has an unanswered choice, the shell shows one line under the top line on
-every page at the desk, `N install choices to review`, linking to the Settings page's first
-module holding one. It counts again after an answer or a save on the page, when the modules
-change and when the browser signs in again, and goes when none is left. A page opened
+While any module has an unanswered choice, the shell shows one line before every page at
+the desk: `N install choices to review`, linking to the Settings page's first module
+holding one. The line follows the pages band when it is shown. It counts again after an
+answer or a save on the page, when the modules change and when the browser signs in again,
+and goes when none is left. A page opened
 while a count is out (at the start, from a link, Back or Forward), or drawn again at
 sign-in or because the modules changed, is drawn once that count is in, with the line or
 without it, so the line's arrival never moves the page. A
