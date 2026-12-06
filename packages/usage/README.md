@@ -433,7 +433,11 @@ stamped only with a mark it sets, so set `warn_at` on such a launch, its preset 
 `[defaults]` to be warned. The main session and each of its agents are measured against
 their own context and their own restart point, worked out afresh as their calls come in
 (see "Context and the restart point"); an agent's line also reaches its parent at the parent's next tool
-call. A mark fires once per rise past it: after a compaction brings the context below it,
+call. Each threshold is capped at 90% of the context window the session reports, or the
+model table's window when the session reports none. If the calls do not give a restart
+point yet, a hard mark uses that window bound while the warn mark stays unavailable. A
+model with neither a restart point nor a known window has no mark. A mark fires once per
+rise past it: after a compaction brings the context below it,
 the next rise past it warns again. A floor tells turns the context below which the main session's calls
 have nothing for usage to do, so they skip the listener. It sits halfway from S to the
 lowest armed mark, which a run of skipped calls can't bring the mark under until it has
@@ -485,7 +489,10 @@ The first time the main session's context is at or above the stop mark, the stop
 usage writes a latch, `STATE/usage/stop/<harness>-<session>.json`, and tells the model in
 one line (`stop.deny_text`). The stop never re-arms: a compaction leaves it latched, the
 latch outlives the endpoint so a resumed session stays stopped, and the doctor's `marks`
-row deletes latches older than `marks.max_age_days`.
+row deletes latches older than `marks.max_age_days`. Before it judges each Claude call,
+the guard also reads what the session record gained since the previous call. It latches
+on a request at the hard mark or a compaction recorded after the warn mark, so the next
+call is held even when the after-tool listener did not run.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's status, diff, add and commit forms in its working directory;
@@ -546,9 +553,20 @@ no argument and `make trailers` with one key, and refuses either with a word mor
 fewer.
 Both root lists start empty, and the one command allowed beyond git is `moxi repo rules`,
 which the refusal names.
+
+`[[ceiling.scopes]]` rows give selected agents live marks without changing the default
+token-growth rule. Each row has a distinct `name`, a `match` regular expression searched
+from the start of each line in the agent's first prompt, `warn_at` and `stop_at` as
+restart-point multiples such as `1x` and `1.5x`, and its own `allow_commands`. A matching
+agent uses those marks from its own calls, capped at 90% of its reported or model-table
+window. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
+If `match` captures a group named `root`, an existing absolute folder in that group is an
+extra hand-off root for the agent. The list starts empty, so existing installations keep
+the fixed token rule.
 Markers live in `STATE/usage/ceiling/<session>/<agent>/`; `moxi usage marks` lists the
-agents past the ceiling. The guard covers Claude and Codex subagents; turns runs no guard
-on OpenCode.
+agents past the ceiling. The guard covers Claude and Codex subagents, but a Codex child's
+own prompt is encrypted, so it cannot match a scope and falls under the default fixed-token
+rule. Turns runs no guard on OpenCode.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
