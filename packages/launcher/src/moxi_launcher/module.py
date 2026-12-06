@@ -143,7 +143,7 @@ COMPONENTS = {
                      "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
-                                             "when shown on the launcher panel"}}},
+                                             "on a host other than the modules view"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},

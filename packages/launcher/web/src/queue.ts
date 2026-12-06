@@ -1,12 +1,13 @@
-// <moxi-launcher-queue>: the run queue on Home's modules view and on the launcher's panel.
+// <moxi-launcher-queue>: the run queue, a block on Home's modules view.
 // It reads `/api/queue` and follows the `queue` topic, showing rotation entries in rotation
 // order, then running jobs, waiting jobs in the exact order `queue list` gives them (never
 // sorted here), and the last ended jobs. Clicking any job opens its settings, brief, runs,
 // hand-offs and events from `/api/queue-job`.
 //
-// When shown opened on the launcher's panel (outside `/m/ui/modules`, where ui places
-// usage's `limits` card beside it in the grid), it places usage's own `limits` block beside
-// itself through `place()`, leaving the column full width when usage is not installed.
+// On the modules view ui places usage's `limits` card beside it in the grid. A host that
+// sets `open` on it anywhere else gets usage's own `limits` block placed beside the queue
+// through `place()`, the column staying full width when usage is not installed. No Moxi
+// host sets `open` on it.
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
