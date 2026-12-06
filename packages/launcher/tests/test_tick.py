@@ -1813,6 +1813,31 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]
 
 
+def test_queue_list_shows_a_headless_codex_wrap_note(monkeypatch, capsys):
+    from moxi_launcher import compose
+
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("""\
+[project.codex-queue]
+harness = "codex"
+identity = "coder"
+
+[rotation.codex]
+harness = "codex"
+preset = "project.codex-queue"
+
+[rotation.codex.limit]
+wrap_marks = [{ window = "5h", percent = 92 }]
+""")
+    monkeypatch.setattr(compose, "installed", lambda: frozenset({"comms", "turns"}))
+    monkeypatch.setattr(compose, "host_script", lambda: "/host")
+
+    assert cli.main(["queue", "list"]) == codes.OK
+    assert "wrap_marks can't reach its runs: headless Codex runs as codex exec" in \
+        capsys.readouterr().out
+
+
 def test_queue_tick_by_hand_with_the_switch_off(capsys, monkeypatch):
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
     monkeypatch.setattr(tick, "teller_api", lambda: None)

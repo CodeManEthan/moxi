@@ -160,8 +160,8 @@ STAGE_CAPS = (
 )
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
-              "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
-              "private_files", "generated_files", "batches_at_once", "role_brief")
+              "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
+              "director", "private_files", "generated_files", "batches_at_once", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -181,6 +181,11 @@ GUARD_SWITCH = "watched_paths_guard.enabled"
 #: queue, where a finish joins the queue and the lander merges.
 LAND_FINISH = "finish"
 LAND_QUEUE = "queue"
+#: When a queue project's finish merges the target for a drift re-check
+#: (`drift_merge`): every time one is owed, or only when a trial merge of the tip and
+#: the target conflicts on a path that is not generated.
+DRIFT_MERGE_ALWAYS = "always"
+DRIFT_MERGE_ON_CONFLICT = "on_conflict"
 #: What `{base}` in a check's `scoped` command line is filled in with: the merge-base of
 #: the build's tip and its target.
 BASE_FIELD = "{base}"
@@ -203,7 +208,8 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
-                 "shared_paths": (), "drift_ignore": (), "keep_branch": False, "lock_ref": None,
+                 "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
+                 "keep_branch": False, "lock_ref": None,
                  "private_files": (), "generated_files": None}
 
 #: The keys of a project's `generated_files` table: the globs of the paths its commands
@@ -382,6 +388,13 @@ def _check_project(file, name, table) -> None:
             "command, and a queued build is checked by that command alone",
             f'give the check its scoped command too: check = {{ command = "...", '
             f'scoped = "... --base {BASE_FIELD}", timeout_s = N }} in [{key}]')
+    if (table.get("drift_merge") == DRIFT_MERGE_ON_CONFLICT
+            and table.get("land") != LAND_QUEUE):
+        raise ConfigError(
+            file, f"{key}.drift_merge", f"is \"{DRIFT_MERGE_ON_CONFLICT}\" in a project "
+            "whose land is not \"queue\", and only a queue's candidate runs CI on the "
+            "merged tree that a finish without the merge leaves to it",
+            f'set land = "queue" in [{key}], or drift_merge = "{DRIFT_MERGE_ALWAYS}"')
     if "sitting_at" in table:
         _check_sitting_at(file, f"{key}.sitting_at", table["sitting_at"])
     for cap in STAGE_CAPS:
@@ -451,6 +464,15 @@ def _check_land(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, which it cannot be",
                           f'use "{LAND_FINISH}" (each build lands by its own finish) or '
                           f'"{LAND_QUEUE}" (a finish joins the repo\'s queue)')
+
+
+def _check_drift_merge(file, where, value) -> None:
+    if value not in (DRIFT_MERGE_ALWAYS, DRIFT_MERGE_ON_CONFLICT):
+        raise ConfigError(file, where, f"is {value!r}, which it cannot be",
+                          f'use "{DRIFT_MERGE_ALWAYS}" (a drift re-check owed is a merge '
+                          f'of the target and a re-check) or "{DRIFT_MERGE_ON_CONFLICT}" '
+                          "(in a queue project, only when a trial merge conflicts on a "
+                          "path that is not generated)")
 
 
 def _check_grace(file, where, value) -> None:
@@ -1356,6 +1378,7 @@ _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "ci": _check_ci, "finish": _check_finish,
     "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
+    "drift_merge": _check_drift_merge,
     "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "private_files": _check_private_files,
@@ -1372,6 +1395,8 @@ __all__ = [
     "BUILD_KEYS",
     "COMMAND",
     "DEFAULT_FINISH",
+    "DRIFT_MERGE_ALWAYS",
+    "DRIFT_MERGE_ON_CONFLICT",
     "GENERATED_KEYS",
     "GENERATED_TIMEOUT_S",
     "GUARD_SWITCH",
