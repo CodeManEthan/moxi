@@ -4,7 +4,10 @@ The core's own checks cover the index as a declared store: that it is where it s
 be, with the right mode and size. These look at what rounds needs and keeps:
 
 - git: `fail` when there is no git on PATH, when it won't say its version, or when it
-  is older than `GIT_FLOOR`.
+  is older than `GIT_FLOOR`; `warn` when it is older than `trial.GIT_NEEDED` while a
+  project sets `drift_merge = "on_conflict"`, naming each such project: the trial merge
+  that setting reads is never read there, so each re-check owed for drift merges the
+  target as before.
 - rounds folders: `warn` for each project whose rounds folder can't be worked out, with
   the setting or the command that gives it one. A project nobody opens a round in is
   no fault, so this is not a failure; every verb that names such a project refuses.
@@ -83,7 +86,7 @@ from pathlib import Path
 from moxi import config, proc, store
 from moxi.doctor import Row
 
-from . import folders, index, paths, write
+from . import folders, index, paths, trial, write
 from .errors import RoundsError
 
 MODULE = "rounds"
@@ -308,7 +311,7 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     found = check_line.holder(path)
     if found is not None:
         warned, fixes = [], []
-        if _quiet(found, now_s):
+        if check_line.quiet(found, now_s):
             warned.append("it may be hung")
             output = found.get("output") or "no output file named"
             fixes.append(f"look at pid {found.get('pid')} (its output: {output}); if it "
@@ -404,21 +407,6 @@ def _output_words(found, now_s: float) -> str:
     name = os.path.basename(str(found["output"]))
     return (f"its output {name}, {_size(seen.st_size)}, last written "
             f"{_ago(now_s - seen.st_mtime)} ago")
-
-
-def _quiet(found, now_s: float) -> bool:
-    """Whether the holder's output has gone unwritten for `check_line.QUIET_S`: an
-    empty or missing output counts from when the lock was taken."""
-    from . import check_line
-
-    seen = _output_stat(found)
-    if seen is not None and seen.st_size > 0:
-        last_s = seen.st_mtime
-    else:
-        last_s = check_line.seconds(found.get("since"))
-        if last_s is None:
-            return False
-    return now_s - last_s >= check_line.QUIET_S
 
 
 def _size(size: int) -> str:
@@ -649,7 +637,29 @@ def _git() -> Row:
                    f"{said}, which is older than {_floor()}: rounds removes a build's "
                    "worktree with `git worktree remove`, which that git does not have",
                    install)
+    trial_projects = _trial_projects()
+    if trial_projects and version[:2] < trial.GIT_NEEDED:
+        return Row(MODULE, "git", "warn",
+                   f"{said}, which is older than {trial.needed()}: drift_merge = "
+                   f"\"on_conflict\" in {', '.join(trial_projects)} needs that git for "
+                   "its trial merge, and with none read each drift re-check merges the "
+                   "target as before",
+                   f"install git {trial.needed()} or later, and put it first on PATH")
     return Row(MODULE, "git", "ok", f"{said}, which is {_floor()} or later")
+
+
+def _trial_projects() -> list[str]:
+    """The projects whose `drift_merge` is `"on_conflict"`, sorted; none where the
+    settings can't be read (their own row says why)."""
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        return []
+    return sorted(repo for repo, table in settings["projects"].items()
+                  if isinstance(table, dict)
+                  and table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT)
 
 
 # -- the rounds folders ----------------------------------------------------------------------

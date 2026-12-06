@@ -8,6 +8,9 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
+                      [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
+                      [--as NAME]
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
@@ -51,6 +54,7 @@
     moxi rounds queue [--repo KEY] [--resume | --drop-undelivered] [--as NAME]
     moxi rounds line --first ROUND STAGE [--as NAME]
     moxi rounds land --repo KEY
+    moxi rounds throughput [--repo KEY] [--days N] [--round ROUND | --since WHEN] [--json]
     moxi rounds serve [--probe]
     moxi rounds next --schema design|build|step|majors|retro|answer
     moxi rounds show ROUND [--json]
@@ -177,6 +181,16 @@ skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. The
 tells the lead which standing rulings name the repo in their scope and are cited by no
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
+`brief` writes, for a stage's open build, the briefs its workers are handed
+(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
+stage's base brief; one per slice of a fix, the `--slices` file's groups of the
+`--report`'s open findings or one per open finding; one for a merge or a check. Each
+holds the data block, a fixed line naming the round, stage, role, lead and round
+folder, the commission block and the rulings changed since, the role's paragraph, the
+slice list with the brief's own marked (for a check, what `next` prints for the
+verification step), the stop line (not for a check), the repo's `role_brief` lines and
+the `--note`. Each worker's brief is sized as `mark --brief` sizes one, and no file is
+written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -1574,6 +1588,59 @@ def _commission(args, out) -> int:
     return codes.OK
 
 
+# -- brief -------------------------------------------------------------------------------
+
+def _declare_brief(verbs) -> None:
+    from .settings import BRIEF_ROLES
+
+    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
+            "build or a fix, in order, or one for a merge or a check; for a build, "
+            "the stage's base brief first. Each worker's brief is sized as mark --brief "
+            "sizes one. Prints the paths one a line, in order, the base brief first, "
+            "after 'base: '.")
+    parser = verbs.add_parser("brief", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND",
+                        help="the round's name, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>, with an open build")
+    parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
+                        help="whom the brief is for")
+    parser.add_argument("--slices", metavar="FILE",
+                        help="a build's slices, one a line, in the order they run; for a "
+                             "fix, the groups of the report's open findings, each line "
+                             "starting with their ids, then what they share; without "
+                             "it a fix has one slice per open finding")
+    parser.add_argument("--report", metavar="FILE",
+                        help="for a fix, the check or verification report whose open "
+                             "findings it fixes; for a check, the earlier report a "
+                             "re-check restates")
+    parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
+                        dest="base_reads",
+                        help="for a build, what its stage base brief gives every slice: a "
+                             "file of the round folder, whose text it holds, or a path in "
+                             "the repo, read as it was at the build's base commit; repeat "
+                             "for more")
+    parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
+    parser.add_argument("--out", metavar="FILE",
+                        help="for a merge or a check, the brief's file in the round folder "
+                             "(a relative path is read from the round folder)")
+    _writes(parser)
+
+
+def _brief(args, out) -> int:
+    from . import briefing
+
+    done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),
+                             slices=args.slices, report=args.report,
+                             base_reads=args.base_reads, note=args.note, out=args.out)
+    if done.base is not None:
+        print(f"base: {done.base}", file=out)
+    for path in done.briefs:
+        print(path, file=out)
+    for one in done.sized:
+        _warn_of(one.failed, args.prog, args.verb)
+    return codes.OK
+
+
 # -- claim -------------------------------------------------------------------------------
 
 def _declare_claim(verbs) -> None:
@@ -2452,12 +2519,170 @@ def _declare_land(verbs) -> None:
 
 
 def _land(args, out) -> int:
-    from . import batching, lander
+    from . import batching, lander, throughput
 
     def say(line: str) -> None:
         print(line, file=out, flush=True)
 
-    lander.run(args.repo, say=say, step=lambda repo: batching.step(repo, say=say))
+    watcher = throughput.Watcher(args.repo, say=say)
+
+    def step(repo: str) -> None:
+        batching.step(repo, say=say)
+        watcher.tell_if_due()
+
+    lander.run(args.repo, say=say, step=step)
+    return codes.OK
+
+
+# -- throughput --------------------------------------------------------------------------
+
+def _declare_throughput(verbs) -> None:
+    said = ("Show a queue project's build throughput, worked out each time from its "
+            "queue's records, its rounds' logs and its CI runs' job times: per UTC day "
+            "and over the last 7 days against the 7 before, the stages landed, "
+            "check-to-land time, the batch red rate and each red's cause, runner wait "
+            "and CI run length; the last 24 hours against the 7 days before, with the "
+            "standing rulings and landings of the 48 hours before a figure that "
+            "worsened; and the expected effects of the rounds landed in the last 14 "
+            "days. Run times are read from GitHub once and kept in a cache.")
+    parser = verbs.add_parser("throughput", help=said, description=said)
+    parser.add_argument("--repo", metavar="KEY",
+                        help="the queue project; left out, every project whose land is "
+                             "queue")
+    parser.add_argument("--days", type=int, default=None, metavar="N",
+                        help="how many UTC days to print a row for (default 14)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--round", dest="round_name", metavar="ROUND",
+                       help="in place of the table, the round's expected effects: the "
+                            "7 days before its newest landing against the 7 after")
+    group.add_argument("--since", metavar="WHEN",
+                       help="in place of the table, every figure the 7 days before WHEN "
+                            "against the 7 days after; WHEN is an ISO time, UTC when it "
+                            "names no zone, or a standing ruling's id S<n>")
+    parser.add_argument("--json", dest="as_json", action="store_true",
+                        help="print the figures as data, not as lines")
+
+
+def _throughput(args, out) -> int:
+    import json
+    from datetime import datetime, timezone
+
+    from . import lander, throughput
+    from . import settings as own
+
+    settings = own.load()
+    queue_repos = lander.queue_repos(settings)
+    if args.repo is not None and args.repo not in queue_repos:
+        raise BadArgument(f"{args.repo} does not land through a queue: its figures come "
+                          "from the queue's records",
+                          "name a project whose land is queue, or leave --repo out")
+    if args.days is not None and args.days < 1:
+        raise BadArgument(f"--days {args.days} is not a number of days",
+                          "give --days 1 or more")
+    days = throughput.DAYS if args.days is None else args.days
+    now = datetime.now(timezone.utc)
+    err = sys.stderr if args.as_json else out
+
+    def reading(count: int) -> None:
+        print(f"reading {count} CI runs from GitHub, once", file=err, flush=True)
+
+    if args.round_name is not None:
+        return _throughput_round(args, out, settings, queue_repos, now, reading)
+    repos = [args.repo] if args.repo else queue_repos
+    if not repos:
+        print("no project lands through a queue: set land = \"queue\" in its table",
+              file=out)
+        return codes.OK
+    if args.since is not None:
+        at = throughput.since_of(args.since)
+        if at is None:
+            resolved = []
+            for repo in repos:
+                try:
+                    resolved.append((repo, throughput.ruling_at(repo, args.since,
+                                                                 settings)))
+                except BadArgument:
+                    if args.repo is not None:
+                        raise
+            if not resolved:
+                raise BadArgument(f"no queue project has standing ruling {args.since}",
+                                  "give an ISO time, or name the ruling's project with "
+                                  "--repo KEY")
+        else:
+            resolved = [(repo, at) for repo in repos]
+        found = []
+        for repo, at in resolved:
+            records = throughput.load(repo, now=now, since=at - throughput.WEEK,
+                                      settings=settings, on_reading=reading)
+            label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"
+                                             if throughput.STANDING.fullmatch(args.since)
+                                             else "")
+            found.append((repo, records, throughput.effects(
+                records, label, at, [(one, None) for one in throughput.METRICS])))
+        if args.as_json:
+            out.write(json.dumps({"repos": [
+                {"repo": repo, "effects": [throughput.effect_json(one) for one in each],
+                 "not_read": records.timings.unread} for repo, records, each in found]},
+                indent=2) + "\n")
+            return codes.OK
+        for repo, records, each in found:
+            print(f"{repo}: the 7 days before against the 7 days after", file=out)
+            for line in throughput.as_words(each):
+                print(f"  {line}", file=out)
+            unread = throughput.unread_line(records)
+            if unread:
+                print(unread, file=out)
+        return codes.OK
+    reports = []
+    for repo in repos:
+        records = throughput.load(repo, now=now, since=throughput.since_for(now, days),
+                                  settings=settings, on_reading=reading)
+        reports.append(throughput.report(records, settings, days=days))
+    if args.as_json:
+        out.write(json.dumps({"repos": [throughput.as_json(one) for one in reports]},
+                             indent=2) + "\n")
+        return codes.OK
+    for index, one in enumerate(reports):
+        if index:
+            print(file=out)
+        for line in throughput.as_text(one):
+            print(line, file=out)
+    return codes.OK
+
+
+def _throughput_round(args, out, settings, queue_repos, now, reading) -> int:
+    """`throughput --round`: the round's expected effects."""
+    import json
+
+    from . import folders, throughput, write
+
+    name = args.round_name
+    folders.split(name)
+    rows = throughput.expected_of(name, settings)
+    if not rows:
+        raise BadArgument(f"{name}'s design names no expected effect",
+                          "give its design's data block an [[expect]] row with metric "
+                          "and way")
+    landed = throughput.round_landing(
+        name, [args.repo] if args.repo else queue_repos)
+    if landed is None:
+        raise BadArgument(f"{name} has no stage landed through a queue project's queue",
+                          "its expected effects are checked once a stage of it lands "
+                          "through a queue: moxi rounds finish")
+    repo, at = landed
+    records = throughput.load(repo, now=now, since=at - throughput.WEEK, settings=settings,
+                              on_reading=reading)
+    found = throughput.effects(records, name, at, rows)
+    if args.as_json:
+        out.write(json.dumps({"repo": repo, write.ROUND: name,
+                              "effects": [throughput.effect_json(one) for one in found],
+                              "not_read": records.timings.unread}, indent=2) + "\n")
+        return codes.OK
+    for line in throughput.as_words(found):
+        print(line, file=out)
+    unread = throughput.unread_line(records)
+    if unread:
+        print(unread, file=out)
     return codes.OK
 
 
@@ -2606,17 +2831,21 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_commission, _declare_brief,
+                                  _declare_claim, _declare_check,
                                   _declare_precheck,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
                                   _declare_mark, _declare_drop, _declare_next,
-                                  _declare_queue, _declare_line, _declare_land, _declare_serve,
+                                  _declare_queue, _declare_line, _declare_land,
+                                  _declare_throughput,
+                                  _declare_serve,
                                   _declare_show,
                                   _declare_list)
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
+                               "brief": _brief,
                                "commission": _commission, "claim": _claim,
                                "check": _check,
                                "precheck": _precheck,
@@ -2626,6 +2855,7 @@ _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict
                                "queue": _queue, "land": _land,
                                "line": _line,
                                "serve": _serve, "show": _show,
+                               "throughput": _throughput,
                                "list": _list}
 
 

@@ -12,7 +12,9 @@ A setting is read for a round or for a build. `round_setting` reads one of `ROUN
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
 repo. Each takes the project's own table first, then `defaults`, except `brief`, whose
 `defaults` lines come first and the project's own after them: a project's brief adds
-to the lines every build carries, it doesn't replace them.
+to the lines every build carries, it doesn't replace them. `role_brief` adds the same
+way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
+`moxi rounds brief` writes for that role.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
@@ -120,7 +122,10 @@ def check(settings):
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
+    _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
+                        settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    _check_role_brief(settings.file, "defaults.role_brief", settings["defaults.role_brief"])
     _check_lanes(settings.file, settings["lanes"])
     named: dict[str, str] = {}
     for name, table in settings["projects"].items():
@@ -154,11 +159,13 @@ STAGE_CAPS = (
 )
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
-              "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
-              "private_files", "generated_files", "batches_at_once")
+              "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
+              "director", "private_files", "generated_files", "batches_at_once", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
+#: The roles a worker's brief is written for, the keys `role_brief` takes.
+BRIEF_ROLES = ("build", "fix", "merge", "check")
 #: A project's own table of the lanes it sends checks to, `[projects.<key>.lanes.<name>]`.
 LANES_KEY = "lanes"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
@@ -173,6 +180,11 @@ GUARD_SWITCH = "watched_paths_guard.enabled"
 #: queue, where a finish joins the queue and the lander merges.
 LAND_FINISH = "finish"
 LAND_QUEUE = "queue"
+#: When a queue project's finish merges the target for a drift re-check
+#: (`drift_merge`): every time one is owed, or only when a trial merge of the tip and
+#: the target conflicts on a path that is not generated.
+DRIFT_MERGE_ALWAYS = "always"
+DRIFT_MERGE_ON_CONFLICT = "on_conflict"
 #: What `{base}` in a check's `scoped` command line is filled in with: the merge-base of
 #: the build's tip and its target.
 BASE_FIELD = "{base}"
@@ -181,6 +193,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The least and the most minutes `check_lock.stall_notice_minutes` takes.
+STALL_NOTICE_MINUTES = (10, 1440)
 
 #: What a finish action does.
 MERGE = "merge"
@@ -193,7 +207,8 @@ DEFAULT_FINISH = ({"do": MERGE},)
 #: project's table leaves it out. No `into` means the branch checked out at the repo's
 #: root, and no `lock_ref` rounds' own name for the lock.
 _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None, "ci": None, "finish": DEFAULT_FINISH,
-                 "shared_paths": (), "drift_ignore": (), "keep_branch": False, "lock_ref": None,
+                 "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
+                 "keep_branch": False, "lock_ref": None,
                  "private_files": (), "generated_files": None}
 
 #: The keys of a project's `generated_files` table: the globs of the paths its commands
@@ -216,11 +231,16 @@ def build_setting(settings, repo: str, key: str):
     """The value of `key`, one of `BUILD_KEYS`, for a build in the project `repo`: the
     project's own, else the `defaults` value, else what the key reads when unset.
     `finish` is the list of actions with each one's `id` filled in. `brief` is the
-    `defaults` lines, then the project's own."""
+    `defaults` lines, then the project's own; `role_brief` is, for each of
+    `BRIEF_ROLES`, the same."""
     if key not in BUILD_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a build")
     if key == "brief":
         return [*settings["defaults.brief"], *project_table(settings, repo).get(key, ())]
+    if key == "role_brief":
+        own_lines = project_table(settings, repo).get(key, {})
+        return {role: [*settings["defaults.role_brief"].get(role, ()),
+                       *own_lines.get(role, ())] for role in BRIEF_ROLES}
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
 
@@ -367,6 +387,13 @@ def _check_project(file, name, table) -> None:
             "command, and a queued build is checked by that command alone",
             f'give the check its scoped command too: check = {{ command = "...", '
             f'scoped = "... --base {BASE_FIELD}", timeout_s = N }} in [{key}]')
+    if (table.get("drift_merge") == DRIFT_MERGE_ON_CONFLICT
+            and table.get("land") != LAND_QUEUE):
+        raise ConfigError(
+            file, f"{key}.drift_merge", f"is \"{DRIFT_MERGE_ON_CONFLICT}\" in a project "
+            "whose land is not \"queue\", and only a queue's candidate runs CI on the "
+            "merged tree that a finish without the merge leaves to it",
+            f'set land = "queue" in [{key}], or drift_merge = "{DRIFT_MERGE_ALWAYS}"')
     if "sitting_at" in table:
         _check_sitting_at(file, f"{key}.sitting_at", table["sitting_at"])
     for cap in STAGE_CAPS:
@@ -379,6 +406,8 @@ def _check_project(file, name, table) -> None:
     if "batches_at_once" in table:
         _check_batches_at_once(file, f"{key}.batches_at_once",
                                table["batches_at_once"])
+    if "role_brief" in table:
+        _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
         _check_dir(file, f"{key}.dir", name, table["dir"])
 
@@ -388,6 +417,9 @@ def _check_as_default(file, where, name, value) -> None:
     that key."""
     declared = schema().keys[f"defaults.{name}"]
     kind = declared.type
+    if kind == "table":
+        # A table's own check reads it, after this.
+        return
     if kind == "list":
         _check_strings(file, where, value)
         return
@@ -433,6 +465,15 @@ def _check_land(file, where, value) -> None:
                           f'"{LAND_QUEUE}" (a finish joins the repo\'s queue)')
 
 
+def _check_drift_merge(file, where, value) -> None:
+    if value not in (DRIFT_MERGE_ALWAYS, DRIFT_MERGE_ON_CONFLICT):
+        raise ConfigError(file, where, f"is {value!r}, which it cannot be",
+                          f'use "{DRIFT_MERGE_ALWAYS}" (a drift re-check owed is a merge '
+                          f'of the target and a re-check) or "{DRIFT_MERGE_ON_CONFLICT}" '
+                          "(in a queue project, only when a trial merge conflicts on a "
+                          "path that is not generated)")
+
+
 def _check_grace(file, where, value) -> None:
     if value < 1:
         raise ConfigError(file, where, f"is {value}, below 1",
@@ -458,6 +499,16 @@ def _check_need(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the free memory a second run needs, in MiB, or 0 for the "
                           "sum of the runs' memory_mib")
+
+
+def _check_stall_notice(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not STALL_NOTICE_MINUTES[0] <= value <= STALL_NOTICE_MINUTES[1]):
+        low, high = STALL_NOTICE_MINUTES
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from {low} to {high}",
+                          "give the minutes a check may wait in the check line before "
+                          f"its round's lead is told, {low} to {high}")
 
 
 def _check_memory_mib(file, where, value) -> None:
@@ -657,6 +708,19 @@ def _check_bool(file, where, value) -> None:
     if not isinstance(value, bool):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a boolean",
                           "give true or false")
+
+
+def _check_role_brief(file, where, value) -> None:
+    """A `role_brief` table: a list of strings for each of the roles it names, one of
+    `BRIEF_ROLES`."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          "give a table of roles, as role_brief = { build = [\"...\"] }")
+    for role, lines in value.items():
+        if role not in BRIEF_ROLES:
+            raise ConfigError(file, f"{where}.{role}", "is not a role a brief is written for",
+                              "use one of " + ", ".join(BRIEF_ROLES))
+        _check_strings(file, f"{where}.{role}", lines)
 
 
 def _check_strings(file, where, value) -> None:
@@ -1360,6 +1424,7 @@ _PROJECT_CHECKS = {
     "into": lambda file, where, value: _check_string(file, where, value, "a branch's name"),
     "land": _check_land, "check": _check_project_check, "ci": _check_ci, "finish": _check_finish,
     "shared_paths": _check_strings, "drift_ignore": _check_drift_ignore,
+    "drift_merge": _check_drift_merge,
     "keep_branch": _check_bool,
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "private_files": _check_private_files,
@@ -1372,9 +1437,12 @@ _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 __all__ = [
     "BASE_FIELD",
+    "BRIEF_ROLES",
     "BUILD_KEYS",
     "COMMAND",
     "DEFAULT_FINISH",
+    "DRIFT_MERGE_ALWAYS",
+    "DRIFT_MERGE_ON_CONFLICT",
     "GENERATED_KEYS",
     "GENERATED_TIMEOUT_S",
     "GUARD_SWITCH",
@@ -1395,6 +1463,7 @@ __all__ = [
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
+    "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
     "check_text",

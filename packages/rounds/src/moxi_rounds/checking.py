@@ -94,7 +94,9 @@ while its command still runs. A run that must wait says once why, and again when
 reason changes, then where it got in; with `wait=False` (`--no-wait`) it takes a place
 only when no ticket waits and one can be taken now, and is refused at once otherwise,
 naming the holders, the number waiting and, when memory is short, the reading and the
-need, with nothing run or recorded. The record of a run names its place (`check_lock`)
+need, with nothing run or recorded. A run that waits past
+`check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
+of a run names its place (`check_lock`)
 and, for one started beside others, the reading and the need it met, and the room it
 kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
 moved during is caught by step 3. A waiting run reads `check_lock.at_once`, `need_mib`
@@ -135,8 +137,8 @@ from pathlib import Path
 
 from moxi import proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
-               paths, places, proof_gate, report_block, write)
+from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
+               open_builds, paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -452,7 +454,7 @@ def read_tip(worktree: Path, branch: str) -> Tip:
 
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
-            tips: Mapping[str, str] | None = None) -> dict:
+            tips: Mapping[str, str] | None = None, run_trial: bool = False) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -461,7 +463,11 @@ def seen_of(state: states.State, name: str, *, settings,
     that can't be read is given with its problem. Under no stage (`None`) is what the
     round's own steps read: the project's `ratify` setting, given whatever is open
     where the round's flow has a `ratify` step, and what `commission` refuses on while
-    `design.md` changed since its current version was frozen. Nothing is written."""
+    `design.md` changed since its current version was frozen. Nothing is written,
+    except with `run_trial`: a reader that decides a finish's drift gate (`finish`, the
+    join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
+    merge of each build whose drift asks for one, and keeps its answer
+    (`drift.with_trial`); every other reader reads the kept answer."""
     from . import closing, skips, steps, versions
 
     found: dict = {}
@@ -486,6 +492,7 @@ def seen_of(state: states.State, name: str, *, settings,
         read = open_builds.of_round(name, [one.repo for one in opened], settings=settings,
                                     tips=tips)
     tips = tips or {}
+    ran: dict | None = {} if run_trial else None
     for build in opened:
         now = read.get(build.stage)
         if now is None or now.problem is not None or now.status is None:
@@ -509,9 +516,11 @@ def seen_of(state: states.State, name: str, *, settings,
                      or set(Git(root).present([before, head])) != {before, head}
                      else Git(root).is_ancestor(before, head))
             since, moved = _since_verdict(state, build, now.status, Git(root),
-                                          head=head, settings=settings)
+                                          head=head, settings=settings,
+                                          run_trial=run_trial, ran=ran)
             reported = {step: _since_verdict(state, build, now.status, Git(root),
-                                             head=head, settings=settings, step=step)
+                                             head=head, settings=settings, step=step,
+                                             run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
             first_at = first_commit_at(Git(root), build.base, head)
@@ -591,11 +600,13 @@ def _tree(commissioned: Mapping, worktree: Path, *, here: bool) -> str | None:
 
 def _since_verdict(state: states.State, build: builds.Build, status: builds.Status,
                    git: Git, *, head: str | None, settings,
-                   step: str = findings.VERIFY_BUILD):
+                   step: str = findings.VERIFY_BUILD, run_trial: bool = False,
+                   ran: dict | None = None):
     """The commits from the head the build's newest verdict read to `head`, None when
-    it has no verdict or git does not hold that head; and the build's drift (`drift`).
-    With `step` a report step of the user's own, the same against that step's newest
-    verdict: each step is read on its own reports."""
+    it has no verdict or git does not hold that head; and the build's drift (`drift`),
+    its trial merge run with `run_trial`, once for each tip and target `ran` holds
+    (`drift.with_trial`). With `step` a report step of the user's own, the same against
+    that step's newest verdict: each step is read on its own reports."""
     from . import drift
 
     verdict = drift.newest_verdict(state, build, step)
@@ -603,7 +614,8 @@ def _since_verdict(state: states.State, build: builds.Build, status: builds.Stat
         return None, None
     since = (tuple(git.between(verdict.head, head))
              if verdict.head and git.present([verdict.head]) else None)
-    return since, drift.of_build(state, build, status, git, settings=settings, step=step)
+    return since, drift.of_build(state, build, status, git, settings=settings, step=step,
+                                 run_trial=run_trial, ran=ran)
 
 
 def _ci_now(settings, build: builds.Build, *, name: str, root, tip: str | None):
@@ -852,8 +864,15 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             looked[id(view)] = found
         return looked[id(view)]
 
+    at_once = lock_setting(settings, "at_once")
+    alert = None
+    if wait:
+        alert = check_wait.Alert(
+            lock_file(env), at_once=at_once, minutes=check_wait.minutes(settings),
+            recipient=lambda fields: check_wait.lead_name(name, settings, env),
+            say=say)
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
-                 limits=LockLimits(settings))
+                 limits=LockLimits(settings), on_poll=alert)
     first: list[_Look] = []
     ran_argv: list = []
 
@@ -930,8 +949,10 @@ class _Held:
     gets the waiting lines, the command that runs the check `again`, the `env` the lock
     file's place is read from, the round (`name`) and `step` its ticket and holder
     record name, the reader of the check lock's figures, called at every poll
-    (`limits`, a `LockLimits`; one run at a time when not given), and the free-memory
-    reader (`available`, `check_line.available_mib` when None)."""
+    (`limits`, a `LockLimits`; one run at a time when not given), the free-memory
+    reader (`available`, `check_line.available_mib` when None), and the waiting run's
+    alert (`on_poll`, a `check_wait.Alert`), called at each poll of a wait, None for
+    none."""
 
     wait: bool = True
     say: object = None
@@ -941,6 +962,7 @@ class _Held:
     step: str = ""
     limits: Callable[[], check_line.Limits] = _one_at_a_time
     available: object = None
+    on_poll: object = None
 
 
 @contextmanager
@@ -967,7 +989,7 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
         return
     try:
         with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
-                             wait=held.wait, say=held.say,
+                             wait=held.wait, say=held.say, on_poll=held.on_poll,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
@@ -1119,8 +1141,16 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     next_try = {lane: 0.0 for lane in found.lanes}
     reconnect = {lane: 0.0 for lane in found.lanes}
     last_reason: dict[str, str] = {}
+    unreached: dict[str, str] = {}
     last_progress = time.monotonic()
     previous_state: tuple | None = None
+
+    def lane_failed(lane: str, exc: Exception) -> None:
+        if isinstance(exc, sending.Unreachable):
+            unreached[lane] = exc.reason
+        if last_reason.get(lane) != exc.reason:
+            say(f"{exc.reason}; still trying this machine")
+            last_reason[lane] = exc.reason
 
     def close_all(except_lane: str | None = None) -> None:
         for lane, poll in tuple(polls.items()):
@@ -1155,9 +1185,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         polls[lane] = sending.PollSession(lane, machine, request, say=say)
                     except sending.LaneError as exc:
                         reconnect[lane] = now + LANE_RECONNECT_S
-                        if last_reason.get(lane) != exc.reason:
-                            say(f"{exc.reason}; still trying this machine")
-                            last_reason[lane] = exc.reason
+                        lane_failed(lane, exc)
                         continue
                 poll = polls.get(lane)
                 if poll is not None and now >= next_try[lane] and poll.answer_by is None:
@@ -1167,9 +1195,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     except sending.LaneError as exc:
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
-                        if last_reason.get(lane) != exc.reason:
-                            say(f"{exc.reason}; still trying this machine")
-                            last_reason[lane] = exc.reason
+                        lane_failed(lane, exc)
             tick = time.monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
             for lane, poll in tuple(polls.items()):
@@ -1179,13 +1205,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     polls.pop(lane, None)
                     poll.close()
                     reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
-                    if last_reason.get(lane) != exc.reason:
-                        say(f"{exc.reason}; still trying this machine")
-                        last_reason[lane] = exc.reason
+                    lane_failed(lane, exc)
                     continue
                 if answer is None:
                     continue
                 kind, value = answer
+                unreached.pop(lane, None)
                 if kind == "busy":
                     reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
                     if last_reason.get(lane) != reason:
@@ -1211,6 +1236,9 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         f"check line stalled for {check_line.STALL_S:g} s while waiting "
                         "for this machine or an eligible lane",
                         f"run the check again: {held.again}")])
+                if held.on_poll is not None:
+                    held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
+                                          if lane in unreached})
                 remaining = tick - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)

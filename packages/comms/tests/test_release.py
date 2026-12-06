@@ -142,6 +142,8 @@ def test_the_package_requires_the_core_and_turns_and_codex_is_an_extra():
                                                   "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
     assert [d.split(">")[0] for d in project["optional-dependencies"]["codex"]] == \
         ["moxi-turns[codex]"]
+    assert [_name_and_ceiling(d) for d in project["optional-dependencies"]["launcher"]] == \
+        ["moxi-launcher<0.2"]
     dev = PYPROJECT["dependency-groups"]["dev"]
     assert "pytest" in dev and any(d.startswith("websockets") for d in dev)
     assert "sources" not in PYPROJECT.get("tool", {}).get("uv", {}), \
@@ -195,7 +197,7 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert module.SETTINGS == "settings.toml"
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
-    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4, 5})
+    assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset({2, 3, 4, 5, 6})
     assert module.RESERVED_NAMES == ["comms-notices"]
 
 
