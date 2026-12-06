@@ -310,6 +310,86 @@ def test_a_pattern_s_star_stands_for_any_text_and_the_rest_for_itself(pattern, n
     assert ci.matches(pattern, name) is matched
 
 
+# The queue workflow's scoped job before and after its split into a tree job and a
+# matrix job per package, and the entries that read them: today's, the transitional one
+# that reads both shapes, and the final one.
+_BROWSERS = [job("browser (ui, chromium)"), job("browser (ui, firefox)")]
+OLD_SHAPE = [job("pick"), job("scoped"), job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_SHAPE = [job("pick"), job("scoped-tree"), job("scoped (rounds)"), job("scoped (comms)"),
+             job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_NONE_PICKED = [job("pick"), job("scoped-tree"), job("scoped", conclusion="skipped"),
+                   job("web (ubuntu-latest)"), job("browser", conclusion="skipped")]
+NEW_RED = [job("pick"), job("scoped-tree"), job("scoped (rounds)", conclusion="failure"),
+           job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_TREE_SKIPPED = [job("pick"), job("scoped-tree", conclusion="skipped"),
+                    job("scoped (rounds)"), job("web (ubuntu-latest)"), *_BROWSERS]
+NEW_RUNNING = [job("pick"), job("scoped-tree"),
+               job("scoped (rounds)", status="in_progress", conclusion=""),
+               job("web (ubuntu-latest)"), *_BROWSERS]
+BEFORE = ci.Workflow(FLOW, ("pick", "scoped", "web (ubuntu-latest)"), ("browser (*)",),
+                     "pick", reads_candidates=True, stands_for=(("scoped", "linux"),))
+BOTH = ci.Workflow(FLOW, ("pick", "web (ubuntu-latest)"), ("browser (*)", "scoped*"),
+                   "pick", reads_candidates=True,
+                   stands_for=(("scoped", "linux"), ("scoped-tree", "linux"),
+                               ("scoped (*)", "linux")))
+AFTER = ci.Workflow(FLOW, ("pick", "scoped-tree", "web (ubuntu-latest)"),
+                    ("browser (*)", "scoped (*)"), "pick", reads_candidates=True,
+                    stands_for=(("scoped-tree", "linux"), ("scoped (*)", "linux")))
+
+
+@pytest.mark.parametrize("flow, jobs, picked, fields, whole", [
+    (BEFORE, OLD_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    # Today's entry can't read the split: its `scoped` is missing.
+    (BEFORE, NEW_SHAPE, ("rounds", "comms"), {}, ci.ABSENT),
+    (BOTH, OLD_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    (BOTH, NEW_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    # Nothing picked: GitHub shows one skipped job under the matrix's id.
+    (BOTH, NEW_NONE_PICKED, (), {}, ci.GREEN),
+    (BOTH, NEW_RED, ("rounds",), {}, ci.RED),
+    # Under a pattern a skipped tree job reads skipped.
+    (BOTH, NEW_TREE_SKIPPED, ("rounds",), {}, ci.GREEN),
+    (BOTH, NEW_RUNNING, ("rounds",), {"status": "in_progress", "conclusion": ""},
+     ci.PENDING),
+    (AFTER, NEW_SHAPE, ("rounds", "comms"), {}, ci.GREEN),
+    (AFTER, NEW_NONE_PICKED, (), {}, ci.GREEN),
+    # A job named in `jobs` never reads skipped.
+    (AFTER, NEW_TREE_SKIPPED, ("rounds",), {}, ci.RED),
+    # The final entry can't read the old shape.
+    (AFTER, OLD_SHAPE, ("rounds", "comms"), {}, ci.ABSENT),
+], ids=["before-old", "before-new", "both-old", "both-new", "both-none-picked",
+        "both-red", "both-tree-skipped", "both-running", "after-new", "after-none-picked",
+        "after-tree-skipped", "after-old"])
+def test_the_scoped_split_is_read_by_the_entries_on_either_side_of_it(
+        flow, jobs, picked, fields, whole):
+    browsers = ["ui"] if picked else []
+    _each, got = ci.reading([flow], IDS, [run(**fields)], TIP, jobs_of=lambda one: jobs,
+                            picked_of=lambda one: {None: list(picked),
+                                                   "browser (*)": browsers})
+    assert got == whole
+
+
+def test_stood_for_takes_the_exact_key_then_the_first_matching_pattern():
+    table = {"scoped (*)": "linux", "scoped (rounds)": "rounds-job", "scoped*": "other",
+             "web": "web"}
+    assert ci.stood_for(table, "scoped (rounds)") == "rounds-job"
+    assert ci.stood_for(table, "scoped (comms)") == "linux"
+    assert ci.stood_for(table, "scoped-tree") == "other"
+    assert ci.stood_for(table, "web") == "web"
+    assert ci.stood_for(table, "webby") is None
+    assert ci.stood_for({}, "scoped") is None
+
+
+@pytest.mark.parametrize("stands_for", [
+    'stands_for = { scoped = "linux", "scoped-tree" = "linux", "scoped (*)" = "linux" }',
+    'stands_for = { "scoped-tree" = "linux", "scoped (*)" = "linux" }',
+])
+def test_the_config_check_accepts_stands_for_keys_that_are_patterns(stands_for):
+    settings.check_text(f'[projects.proj-a]\n{CHECK}ci = {{ workflows = ["a.yml", '
+                        f'{{ path = "q.yml", jobs = ["pick"], matrix = ["scoped*"], '
+                        f'pick = "pick", reads_candidates = true, {stands_for} }}], '
+                        f'local = "none" }}\n')
+
+
 def test_the_picks_are_the_last_picked_lines_of_the_log():
     log = "\n".join([
         'pick\tthe packages\t2026-11-23T10:00:00Z echo "picked: $picked"',

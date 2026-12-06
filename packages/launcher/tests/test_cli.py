@@ -157,7 +157,7 @@ def test_every_verb_has_a_handler():
                               "handoffs", "deliver", "fire", "child", "end-child", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
                               "clear-expired", "keep-warm", "show", "queue", "wait", "signins",
-                              "serve"}
+                              "serve", "watch"}
 
 
 REFUSED = [

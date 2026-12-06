@@ -1125,7 +1125,8 @@ def _check_workflow(file, where, entry) -> None:
     `jobs` read of its run by name, the `matrix` patterns of the jobs read by pattern
     (one of the two at least), the `pick` job among `jobs`, `reads_candidates`, true
     for the workflow a queue's candidate is read by, and `stands_for`, a table of job
-    names: each job of its run to the job of the target's full run it stands for."""
+    names: each job of its run, by its name or by a matrix pattern (`*` for any text),
+    to the job of the target's full run it stands for."""
     from pathlib import PurePosixPath
 
     path = entry
@@ -1169,8 +1170,10 @@ def _check_workflow(file, where, entry) -> None:
                            for pair in stands_for.items() for one in pair)):
             raise ConfigError(file, f"{where}.stands_for",
                               f"is {stands_for!r}, not a table of job names",
-                              "map each job of this run to the job of the target's full "
-                              'run it stands for: stands_for = { scoped = "linux" }')
+                              "map each job of this run, by its name or a matrix pattern, "
+                              "to the job of the target's full run it stands for: "
+                              'stands_for = { "scoped-tree" = "linux", '
+                              '"scoped (*)" = "linux" }')
     parts = PurePosixPath(path).parts if isinstance(path, str) else ()
     if (not isinstance(path, str) or not path.strip() or path.startswith(("/", "\\"))
             or ".." in parts or ":" in path.split("/")[0]):
