@@ -200,7 +200,7 @@
   configured queue owner while retaining a de-duplicated named copy. Queue add accepts
   no named recipient when an owner is configured, and otherwise still refuses it.
 - A manual hold writes and attempts an immediate notice and one reminder after the
-  existing stall interval. Queue events and the Launcher page expose owner/copy results;
+  existing stall interval. Queue events and Home's queue block expose owner/copy results;
   terminal jobs remain retained while their owner notice is unresolved.
 - On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
   row's kind reads `child`), on the harness its preset names or its parent's, whose context

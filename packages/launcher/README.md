@@ -1599,7 +1599,7 @@ is still open after `queue.stall_notice_minutes` (60 by default). Releasing and 
 again starts a new reminder clock.
 
 Notice obligations and their owner/copy results are queue events, so `queue show --json`
-and the Launcher page keep them visible when a send fails or comms is unavailable.
+and Home's queue block keep them visible when a send fails or comms is unavailable.
 Terminal jobs are retained past the normal queue sweep until the owner obligation is
 resolved.
 
