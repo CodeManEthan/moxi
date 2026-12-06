@@ -148,18 +148,24 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                         "which only your machine has")
     p = verbs.add_parser(
         "bump", help="set the release version of packages, for one commit",
-        description="For each PACKAGE: set its project.version to the release's, date its "
-                    "CHANGELOG's ## Unreleased section and open a new one above it, move "
-                    "its README's links into the repository to the new release tag; then "
-                    "run uv lock, and print the order to tag the packages in. The edits "
-                    "are left unstaged. The version comes from the CHANGELOG: one its "
-                    "newest dated heading names is raised by --part; an undated one is "
-                    "released as it stands, unless the raise is higher. Refuses, changing "
-                    "nothing, a version below the newest dated one, a package the tag "
-                    "gate's ready check would refuse, a CHANGELOG with no ## Unreleased "
-                    "heading, more than one or an empty one, a requirement another package "
-                    "places on one that the new version would not meet, and a cycle in "
-                    "the packages' dependencies.")
+        description="For each PACKAGE: set its project.version to the release's and its "
+                    "floors on the other packages it requires, date its CHANGELOG's "
+                    "## Unreleased section and open a new one above it, move its README's "
+                    "links into the repository to the new release tag; then run uv lock, "
+                    "and print the order to tag the packages in. The edits are left "
+                    "unstaged. The version comes from the CHANGELOG: one its newest dated "
+                    "heading names is raised by --part; an undated one is released as it "
+                    "stands, unless the raise is higher. A floor in dependencies rises to "
+                    "the version the run leaves in the tree; one in an extra does so only "
+                    "when that package is in the run or released at that version. Refuses, "
+                    "changing nothing, a run that leaves out a package its packages' "
+                    "dependencies need, directly or through others, that has unreleased "
+                    "changes (it prints the command that takes them along), a version "
+                    "below the newest dated one, a package the tag gate's ready check would "
+                    "refuse, a CHANGELOG with no ## Unreleased heading, more than one or an "
+                    "empty one, a floor to set on a requirement written with a clause other "
+                    "than >= and <, a requirement whose ceiling the new version would not "
+                    "meet, and a cycle in the packages' dependencies.")
     p.add_argument("packages", metavar="PACKAGE", nargs="+")
     p.add_argument("--part", choices=("patch", "minor", "major"), default="patch",
                    help="the part of the newest dated version to raise (default: patch)")
