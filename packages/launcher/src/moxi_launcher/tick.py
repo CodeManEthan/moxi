@@ -2319,7 +2319,7 @@ def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, 
             held = found.table(kind).get(name) if kind in presets.KINDS and name else None
             if held is not None and held.values.get("identity"):
                 values["identity"] = held.values["identity"]
-        ctx = compose.Context(modules=installed, host=host_path)
+        ctx = compose.Context(request_id="", modules=installed, host=host_path)
         try:
             chosen_mode, _ = compose.codex.mode(values, ctx)
         except compose.NotYet:
