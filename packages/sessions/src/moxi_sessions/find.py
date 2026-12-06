@@ -55,6 +55,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from moxi.archives import WAIT_S, first_holding
+
 from . import archives, claude, codex, cowork
 from .errors import Unreadable
 from .shape import CLAUDE, CODEX, HARNESSES, OPENCODE, UNKNOWN
@@ -280,11 +282,11 @@ def find(harness: str, session_id: str, *, root: Any = None,
     for what a root holds or whether it can be read: each is a probe's outcome.
 
     `include_archives` (with no `root`) asks the harness's archive folders after the
-    non-archive roots, in config order, when none of them holds the session. Those
-    folders are tested together first (`archives.archive_answers`), one wait at most; a
-    folder that doesn't answer is probed as `unreadable: <why>`, and the search goes on
-    to the next. Without it no archive folder is asked and no test starts. Raises
-    ValueError when `root` is given too.
+    non-archive roots, in config order, when none of them holds the session, by the core's
+    ordered walk (`moxi.archives.first_holding`): those folders are tested together first,
+    one wait of at most `archives.answer_wait_s`; a folder that doesn't answer is probed as
+    `unreadable: <why>`, and the search goes on to the next. Without it no archive folder
+    is asked and no test starts. Raises ValueError when `root` is given too.
     """
     _harness(harness)
     if include_archives and root is not None:
@@ -294,25 +296,23 @@ def find(harness: str, session_id: str, *, root: Any = None,
     if why is not None:
         return Found(harness, str(session_id),
                      tuple(Probe(str(hr.path), why, held_in=hr.held_in) for hr in targets))
-    probes = []
-    for target in targets:
+    asked_dirs = archives.archive_dirs(harness) if include_archives else ()
+    # first_holding asks every live folder in order before any archive folder, so the
+    # live calls take `targets` one by one, each read by its own kind.
+    pending = iter(targets)
+
+    def ask(location_dir: str) -> tuple[bool, Probe]:
+        target = next(pending, None) or HarnessRoot(Path(location_dir), ARCHIVE)
         probe = _probe_one(harness, target, session_id)
-        probes.append(probe)
-        if probe.hit:
-            return Found(harness, session_id, tuple(probes))
-    if include_archives:
-        asked_dirs = archives.archive_dirs(harness)
-        said = archives.archive_answers(asked_dirs) if asked_dirs else {}
-        for archive_dir in asked_dirs:
-            answer = said[archive_dir]
-            if not answer.ok:
-                probes.append(Probe(archive_dir, f"{UNREADABLE}: {answer.reason}",
-                                    held_in=ARCHIVE))
-                continue
-            probe = _probe_one(harness, HarnessRoot(Path(archive_dir), ARCHIVE), session_id)
-            probes.append(probe)
-            if probe.hit:
-                break
+        return probe.hit, probe
+
+    holding = first_holding(
+        [str(target.path) for target in targets], asked_dirs, ask,
+        wait_s=archives.configured_wait_s() if asked_dirs else WAIT_S)
+    probes = [look.value if look.answer is None or look.answer.ok
+              else Probe(look.location_dir, f"{UNREADABLE}: {look.answer.reason}",
+                         held_in=ARCHIVE)
+              for look in holding.looks]
     return Found(harness, session_id, tuple(probes))
 
 

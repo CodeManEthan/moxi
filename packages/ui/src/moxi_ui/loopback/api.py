@@ -51,7 +51,11 @@ read a page as data without importing handler code.
   its `Field`s can't refuse alone); `busy(name)` holds the idle exit; `Topics` and
   `Snapshot` feed the page's one stream route. A confirmed act (`Route(...,
   confirmed=True, status=...)`) needs an `Idempotency-Key`, runs at most once per key,
-  gets the key as `call.key` and returns `Accepted(...)`.
+  gets the key as `call.key` and returns `Accepted(...)`. An upload route
+  (`Route(..., "upload", ..., upload_cap_bytes=..., upload_dir=...)`) takes a file as its
+  body, streamed to a new owner-only file in that folder under the module's state
+  directory, and its handler gets it as `call.upload`, an `Upload` with its `path` and
+  `size_bytes`.
 * The fixed header set: `response_headers(...)` for a response of the caller's own, with
   `policy="gateway"` on the phone's listener, and `complete(headers)` to add whatever is
   missing from it.
@@ -103,6 +107,7 @@ from .server import (
     Refused,
     Snapshot,
     Topics,
+    Upload,
     app,
     busy,
     guard,
@@ -169,6 +174,7 @@ __all__ = [
     "Refused",
     "Snapshot",
     "Topics",
+    "Upload",
     "app",
     "busy",
     "guard",
@@ -269,6 +275,7 @@ async def _run_matrix(page: Page) -> list[tuple[str, str, int, int]]:
     asgi = guard(inner, lambda: profile)
     host = b"127.0.0.1:%d" % port
     json_type = [(b"content-type", b"application/json")]
+    octet_type = [(b"content-type", b"application/octet-stream")]
 
     rows: list[tuple[str, str, int, int]] = []
     failures: list[str] = []
@@ -296,13 +303,14 @@ async def _run_matrix(page: Page) -> list[tuple[str, str, int, int]]:
 
     for route in page.routes:
         act = route.kind == "act"
+        upload = route.kind == "upload"
         method = route.method
         # A request that would pass every gate, but for the one thing each case changes.
-        base_headers = json_type if act else []
-        base_body = b"{}" if act else b""
-        wrong = "GET" if act else "POST"
+        base_headers = json_type if act else octet_type if upload else []
+        base_body = b"{}" if act else b"x" if upload else b""
+        wrong = "POST" if route.kind == "read" else "GET"
         await case(route, "wrong method", 404, wrong, headers=json_type,
-                   body=b"" if act else b"{}")
+                   body=b"{}" if wrong == "POST" else b"")
         if act:
             key = _unknown_key(route.body)
             body = json.dumps({key: 0}, separators=(",", ":")).encode("ascii")
@@ -315,11 +323,14 @@ async def _run_matrix(page: Page) -> list[tuple[str, str, int, int]]:
         else:
             key = _unknown_key(route.query)
             await case(route, "unknown key", 400, method, query=f"{key}=0".encode("ascii"),
-                       error=f"unknown key: {key}")
+                       headers=base_headers, body=base_body, error=f"unknown key: {key}")
         await case(route, "missing token", 403, method, token_="", headers=base_headers,
                    body=base_body)
         if act:
             await case(route, "act without JSON", 403, method,
+                       headers=[(b"content-type", b"text/plain")], body=base_body)
+        if upload:
+            await case(route, "upload without application/octet-stream", 403, method,
                        headers=[(b"content-type", b"text/plain")], body=base_body)
         await case(route, "refused gate: Host", 403, method,
                    host_=b"localhost:%d" % port, headers=base_headers, body=base_body)
@@ -338,8 +349,10 @@ def gate_matrix(page: Page) -> list[tuple[str, str, int, int]]:
     status; raise `AssertionError` naming every case that got another.
 
     For each route: the wrong method (404), an unknown query or body key (400, naming the
-    key), no token (403), an act without `Content-Type: application/json` (403), and a
-    request refused at the Host, OPTIONS and Origin gates (403 each). The page is served in
+    key; an upload route's in its query), no token (403), an act without `Content-Type:
+    application/json` and an upload without `Content-Type: application/octet-stream` (403),
+    and a request refused at the Host, OPTIONS and Origin gates (403 each). No case makes
+    an upload route's folder. The page is served in
     process by `app` behind `guard`, with an upstream profile on TCP and strict projection,
     and every handler target is replaced by one that fails the case it is reached from, so
     no handler of the page is imported or run. Returns `(path, case, expected, got)` for

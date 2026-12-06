@@ -72,7 +72,8 @@ def test_every_offered_row_is_listed_once_and_the_hook_names_itself(conditions):
 
 def test_owned_and_per_seat_rows_are_absent_unless_the_file_sets_them(conditions):
     listed = rows(ALL)
-    for name in ("session_id", "resume", "takes_policy_directors", "update_check"):
+    for name in ("model_auto_compact_token_limit", "model_context_window", "resume",
+                 "session_id", "takes_policy_directors", "update_check"):
         assert name not in listed
     write('[defaults]\nsession_id = "x"\ntakes_policy_directors = false\n')
     listed = rows(ALL)
@@ -371,7 +372,8 @@ LIMIT_AT_LEFT_OUT = ("limit_at is left out: the launcher no longer compacts at a
                      "mark; remove limit_at (the relaunch line comes at warn_at).")
 COMPACT_LEFT_OUT = ("recycle_at_limit compact is left out: compact at the context limit is "
                     "gone; set recycle_at_limit off or relaunch, and recycle_on_expiry = "
-                    "compact to compact before the cache expires.")
+                    "clear to clear the session once its cache expires (compact there needs "
+                    "compaction.enabled).")
 
 
 def test_a_retired_row_is_listed_to_clear_and_never_set(conditions):

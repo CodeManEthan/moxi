@@ -1,0 +1,39 @@
+"""The announcement of Moxi's directories module, which moxi.modules reads.
+
+A directory kind is a set of folders, one per project, under the kind's root: media is
+the first, and a user adds more with settings alone. The kinds are a table of their own,
+`kinds.toml`, which `moxi config directories` shows and changes as `kinds.<kind>.<setting>`.
+
+It offers interface 1, the API in `moxi_directories.api`: the kinds' settings and each
+session's folder of them. Its verb is `moxi directories`.
+"""
+
+ANNOUNCES = 1
+INTERFACES = frozenset({1})
+API = "moxi_directories.api"
+#: What `moxi directories` runs, in process, as `main(argv, prog="moxi directories")`.
+CLI = "moxi_directories.cli:main"
+SUMMARY = ("Named directory kinds for every project, such as media: found for each "
+           "session, named in its start context and backed up by a command you set.")
+OPTIONAL = {
+    "projects": "A project's root anchors each kind's folder for every session inside "
+                "it, whichever subfolder or worktree it starts in.",
+    "notes": "A kind's root is refused when it nests with notes' root, so no file falls "
+             "under two backups.",
+}
+GATED = {}
+INTERNAL_ENV = {}
+#: The config schema: the two backup switches. Every key is read at its use.
+SETTINGS = "settings.toml"
+#: The kinds, in a file of their own; `moxi config` shows and changes their rows.
+CONFIG_TABLES = {"kinds": "moxi_directories.kinds:TABLE"}
+#: The timer the core writes (systemd, launchd or the Task Scheduler) once its switch is
+#: on: a backup pass for each kind that wants one, outside agent sessions, unsettled.
+TIMERS = {"backup": {"command": "moxi-directories-backup", "args": [], "every": "15m",
+                     "switch": "backup.timer",
+                     "doc": "back up each directory kind's root outside agent sessions"}}
+SETUP = None
+#: The doctor rows: the kinds file, and each kind's root, backup, folders outside the
+#: root, size and export, and the backup timer.
+DOCTOR = "moxi_directories.doctor:rows"
+SEGMENT = None
