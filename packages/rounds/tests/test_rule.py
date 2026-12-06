@@ -91,7 +91,7 @@ def test_mark_has_no_shown_form(rounds, capsys):
     assert main(["mark", "proj-a/a-round", "C1", "--shown", "--record",
                  "comms:20"]) == 2
 
-    assert "--shown" not in capsys.readouterr().err
+    assert "unrecognized arguments: --shown" in capsys.readouterr().err
     assert rulings(round_log(rounds)) == []
 
 

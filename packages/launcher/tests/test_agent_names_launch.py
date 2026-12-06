@@ -272,7 +272,7 @@ def test_preview_returns_resolved_identity_signs_it_and_copies_with_flag(
     assert spawned == [said["request_id"]]
 
 
-# -- the page's launch body against the real ticket, in a scope -------------------------------
+# -- the page server's launch body against the real ticket, in a scope ------------------------
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 REPO = Path(__file__).resolve().parents[3]

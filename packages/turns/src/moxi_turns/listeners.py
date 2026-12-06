@@ -28,6 +28,10 @@ named options. The events:
 - `prompt` adds context at each prompt: the texts, joined in module-name order. A row
   that fires a child answers `results.Fired` in place of text (or a list holding text
   and `Fired`s): turns registers its invocation and holds the prompt as it asks.
+- `stop` is each main-loop Stop, after a reporting child's check and before the session's
+  stop handler. A text answer holds the Stop once with that text as its reason. On the
+  second try (`stop_hook_active`) turns still tells the rows but ignores their answers,
+  so a listener cannot loop the Stop; the stop handler is asked as at any Stop.
 - `turn` (a main-loop turn ended) and `gone` (the endpoint is ending); answers ignored.
 - `after-tool`: a tool call ran; the text answer is added to what the model reads after
   it.
@@ -142,14 +146,29 @@ log = logging.getLogger("moxi.turns.listeners")
 #: The entry-point group.
 GROUP = "moxi.turns.listeners"
 #: The events a listener may name.
-EVENTS = ("ready", "start", "prompt", "turn", "gone", "after-tool", "usage", "codex_limits",
-          "load", "invocation")
+EVENTS = (
+    "after-tool",
+    "codex_limits",
+    "gone",
+    "invocation",
+    "load",
+    "prompt",
+    "ready",
+    "start",
+    "stop",
+    "turn",
+    "usage",
+)
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
 OPTIONS = ("floor", "wait_ms", "recent_turns")
 #: The events whose answers turns passes back.
-CONTEXT_EVENTS = ("start", "prompt")
+CONTEXT_EVENTS = (
+    "prompt",
+    "start",
+    "stop",
+)
 #: How listener texts are joined into one added context.
 JOIN = "\n\n"
 #: The most threads one after-tool row runs on.
@@ -687,11 +706,12 @@ def ask(registry: Registry, event: SessionEvent, wait_s: float, *,
 
     A `ready` or `start` event is the start moment: every `ready` row is told, and the
     start list's entries are asked; the result is the start context, or None. For
-    `prompt`, the texts joined in module-name order, or None. For `load`, `turn` and
-    `gone` the answers are ignored and this returns None at once, the calls running on,
-    unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's own end, so
-    a `gone` call is not cut off by the process exiting). `after`, when given, is called in
-    each listener's thread once its call returned (the endpoint reads floors there).
+    `prompt` or `stop`, the texts joined in module-name order, or None. For `load`,
+    `turn` and `gone` the answers are ignored and this returns None at once, the calls
+    running on, unless `wait` asks it to wait for them up to `wait_s` too (the endpoint's
+    own end, so a `gone` call is not cut off by the process exiting). `after`, when given,
+    is called in each listener's thread once its call returned (the endpoint reads floors
+    there).
     """
     if event.event in ("ready", "start"):
         return _start(registry, event, wait_s, after)

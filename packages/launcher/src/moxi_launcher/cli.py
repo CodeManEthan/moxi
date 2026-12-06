@@ -42,6 +42,7 @@ launched.
     moxi launcher keep-warm --session ID [--dry-run] [--json]
     moxi launcher keep-warm --dry-run [--json]
     moxi launcher keep-warm hold NAME | release NAME | holds [--json]
+    moxi launcher watch [--dry-run] [--json]
     moxi launcher show [SESSION_ID|REQUEST_ID] [--json]
     moxi launcher show SESSION_ID|REQUEST_ID --machine NAME [--json]
     moxi launcher signins [--harness H]... [--machine NAME] [--json]
@@ -677,8 +678,10 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         print(f"[child.{name}]   # from {shown_child['origin']}")
         values = dict(shown_child["values"])
         report = values.pop("report")
+        unused = set(shown_child["unused"])
         for key, value in values.items():
-            print(f"{key} = {catalog.toml_literal(value)}")
+            mark = "   # unused for a fork" if key in unused else ""
+            print(f"{key} = {catalog.toml_literal(value)}{mark}")
         print(f"\n[child.{name}.report]")
         for key, value in report.items():
             print(f"{key} = {catalog.toml_literal(value)}")
@@ -947,15 +950,18 @@ def _picked(key: str) -> list[str]:
 
 
 def _wait(args: argparse.Namespace, prog: str) -> int:
-    from . import tick, waiter
+    from . import tick, waiter, wrapup
 
     lock = Path(args.db).parent / tick.LOCK_NAME
 
     def after(conn, request_id: str, detail: dict) -> None:
         tick.on_run_end(conn, request_id, detail, lock=lock)
 
+    def watch(conn, request_id: str):
+        return wrapup.watch(conn, request_id, lock=lock, slot=bool(args.slot))
+
     if args.slot:
-        return tick.follow_slot(args.request_id, db=args.db, after=after)
+        return tick.follow_slot(args.request_id, db=args.db, after=after, watch=watch)
     if not (args.log and args.cwd and args.argv):
         print(f"{prog} wait: a headless waiter needs --log, --cwd and --argv",
               file=sys.stderr)
@@ -968,7 +974,7 @@ def _wait(args: argparse.Namespace, prog: str) -> int:
         print(f"{prog} wait: --argv is not a JSON list of strings", file=sys.stderr)
         return codes.USAGE
     return waiter.run(args.request_id, db=args.db, log=args.log, cwd=args.cwd,
-                      command=command, after=after)
+                      command=command, after=after, watch=watch)
 
 
 def _serve(args: argparse.Namespace, prog: str) -> int:
@@ -1189,6 +1195,20 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
     return _said(queue.remove(args.job, end=args.end), args)
 
 
+def _watch(args: argparse.Namespace, prog: str) -> int:
+    from . import queue, watch
+
+    def to_stderr(line: str) -> None:
+        print(line, file=sys.stderr)
+
+    try:
+        found = watch.run(dry_run=args.dry_run, say=to_stderr if args.json else print)
+    except watch.WatchBusy as exc:
+        return _said(queue.Said((str(exc),), {"outcome": "busy"}, exc.exit_code), args)
+    return _said(queue.Said(tuple(watch.lines(found)), found.data(), found.exit_code),
+                 args)
+
+
 # -- signins ------------------------------------------------------------------------------
 
 
@@ -1321,6 +1341,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "unpark": _unpark,
     "clear-expired": _clear_expired,
     "keep-warm": _keep_warm,
+    "watch": _watch,
     "show": _state,
     "queue": _queue,
     "signins": _signins,
@@ -1704,6 +1725,18 @@ def _act_parsers(verbs) -> None:
                                             "and the launches it replaced.")
     listed.add_argument("--json", action="store_true", help="print one JSON object")
 
+    watch = verbs.add_parser(
+        "watch", help="read whether the queue has stopped or a lead went cold, and tell "
+                      "each once", allow_abbrev=False,
+        description="Run one pass of the launcher's watch, as its timer does every 5 "
+                    "minutes: tell the queue owner and watch.queue_stop_to when the queue "
+                    "has stopped, and once more when it runs again; tell a round's lead "
+                    "whose launched session went cold with work out. It does nothing while "
+                    "watch.enabled is off.")
+    watch.add_argument("--dry-run", action="store_true",
+                       help="read and print what would be told; write and send nothing")
+    watch.add_argument("--json", action="store_true", help="print one JSON object")
+
     _queue_parsers(verbs)
 
     state = verbs.add_parser(
@@ -1785,14 +1818,16 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--preset", metavar="P", help="seat.NAME or project.NAME; default the "
                      "rotation entry's")
     add.add_argument("--run-limit-s", metavar="N", type=int,
-                     help="seconds each turn may run; refused for now (not-yet)")
+                     help="seconds each turn may run before turns refuses its further "
+                          "tool calls; 0 for no limit; below the run's wall clock")
     add.add_argument("--run-limit-calls", metavar="N", type=int,
-                     help="tool calls each turn may make; refused for now (not-yet)")
+                     help="tool calls each turn may make before turns refuses the rest; "
+                          "0 for no limit")
     add.add_argument("--max-budget-usd", metavar="N", type=float,
                      help="Claude's own dollar stop for a headless run")
     add.add_argument("--keep-open", action="store_true",
-                     help="a slot run stays open after its first turn; refused "
-                          "for now (not-yet)")
+                     help="a slot run stays open after its first turn, instead of its "
+                          "waiter exiting it once the turn has ended")
     add.add_argument("--wall-clock-s", metavar="N", type=int,
                      help="seconds each run may last, 60 to 86400, before its waiter ends "
                           "it; default its rotation entry's wall_clock_s")
@@ -1946,6 +1981,21 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi launcher") -> i
         return _refuse(prog, args.verb, exc)
 
 
-__all__ = ["LAUNCH_VERBS", "PRESET_ACTIONS", "PRESET_WRITES", "TABLES", "VERBS", "NoPreset", "build_parser",
-           "command_line", "log_line", "main", "parse", "preview_json", "refusal_lines",
-           "table_line"]
+__all__ = [
+    # keep-sorted start
+    "LAUNCH_VERBS",
+    "NoPreset",
+    "PRESET_ACTIONS",
+    "PRESET_WRITES",
+    "TABLES",
+    "VERBS",
+    "build_parser",
+    "command_line",
+    "log_line",
+    "main",
+    "parse",
+    "preview_json",
+    "refusal_lines",
+    "table_line",
+    # keep-sorted end
+]

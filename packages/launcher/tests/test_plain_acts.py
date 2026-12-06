@@ -294,9 +294,9 @@ def everything(module: str) -> bool:
 
 
 @pytest.mark.parametrize("harness", ["toy", "grok"])
-def test_both_launch_forms_leave_out_the_rows_a_plain_launch_cant_carry(harness):
-    # Each form reads `/api/catalog`'s fields: Home's options panel drops a row marked
-    # needs_absent, and the Launcher page draws it off with the note.
+def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
+    # Home's options panel reads `/api/catalog`'s fields and drops a row marked
+    # needs_absent.
     got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
     for name in NOT_CARRIED:
         assert got[name]["needs_absent"] is True, name
@@ -322,9 +322,11 @@ def test_claude_and_codex_forms_offer_every_row_their_modules_allow(harness):
 
 
 def test_a_shared_row_line_names_the_harnesses_that_have_it():
-    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
+    assert defaults.read_by(["claude", "codex"]) == (
+        "Claude Code and Codex launches both read it.")
+    # A harness with no row in the harness table is named by its own name.
     assert defaults.read_by(["claude", "codex", "toy"]) == (
-        "Claude, Codex and Toy launches all read it.")
+        "Claude Code, Codex and toy launches all read it.")
 
 
 @pytest.mark.parametrize("meta, hint", [

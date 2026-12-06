@@ -59,12 +59,20 @@ from types import MappingProxyType
 
 from moxi import exit as codes
 from moxi import files, modules, place
+from moxi import harnesses as harness_table
 from moxi.config import ConfigError, Schema
 from moxi.config import load as load_config
 from moxi.paths import Layout
 
-from . import catalog, fence, slots
-from .catalog import BadValue, NeedsModule, Owned, Refused
+# keep-sorted start
+from . import catalog
+from . import fence
+from . import slots
+from .catalog import BadValue
+from .catalog import NeedsModule
+from .catalog import Owned
+from .catalog import Refused
+# keep-sorted end
 
 MODULE = "launcher"
 FILE = "presets.toml"
@@ -757,25 +765,37 @@ def defaults_problems(table: Mapping[str, object], *,
     return problems + _bare_launch(values, avail)
 
 
+def _article(word: str) -> str:
+    """The indefinite article before `word`: "an" before a vowel, else "a"."""
+    return "an" if word[:1].casefold() in ("a", "e", "i", "o", "u") else "a"
+
+
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
-    typed meets from `defaults` (checked values): the rules between rows, as
-    `_value_rules` lays them, each keyed by the row its rule names; and, for a relaunch
-    those rules let through, the first item of the self-relaunch test that needs no
-    launch folder (`selfrecycle.missing`), keyed `recycle_at_limit`. The handoff folder's
-    item needs the launch's folder, so the launch tells it. A harness that is not offered
-    the key (its catalog's `links` leave the row's module out) leaves it out of its
-    launches, so meets nothing. One met on every harness offered the key says "a launch
-    with no preset"; one met on some names the harness."""
+    typed meets from `defaults` (checked values): a Muse-only config fence that leaves
+    the default out, the rules between rows as `_value_rules` lays them, each keyed by
+    the row its rule names; and, for a relaunch those rules let through, the first item
+    of the self-relaunch test that needs no launch folder (`selfrecycle.missing`), keyed
+    `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
+    tells it. A harness that is not offered the key (its catalog's `links` leave the row
+    out) meets nothing. One met on every harness offered the key says "a launch with no
+    preset"; one met on some names the harness."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
     for harness in catalog.HARNESSES:
+        launch_defaults = defaults
+        left_out = _contextual_default_problem(defaults, harness)
+        if left_out is not None:
+            met.setdefault((left_out.key, "left-out", left_out.problem, left_out.hint,
+                            left_out.code), []).append(harness)
+            launch_defaults = {key: value for key, value in defaults.items()
+                               if key != left_out.key}
         bare = Preset("project", "", MappingProxyType({"harness": harness}))
-        refused = _value_rules(bare, {}, defaults, harness, avail)
+        refused = _value_rules(bare, {}, launch_defaults, harness, avail)
         if refused:
             found = refused[0]
-            met.setdefault((found.key, True, found.problem, found.hint, found.code),
+            met.setdefault((found.key, "refused", found.problem, found.hint, found.code),
                            []).append(harness)
             continue
         if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
@@ -787,15 +807,20 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
             values=defaults, source=DEFAULTS, unplaced=True,
             slots_here=lambda: avail(slots.MODULE) and catalog.slots_here())
         if missing is not None:
-            met.setdefault((RECYCLE_AT_LIMIT, False, missing.problem, missing.hint,
+            met.setdefault((RECYCLE_AT_LIMIT, "relaunch", missing.problem, missing.hint,
                             "relaunch-" + missing.item), []).append(harness)
     out = []
-    for (key, is_refused, problem, hint, code), harnesses in met.items():
+    for (key, outcome, problem, hint, code), harnesses in met.items():
         takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
+        name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
-               else f"a {harnesses[0].capitalize()} launch with no preset")
-        words = (f"{who} is refused: {problem}" if is_refused else
-                 f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
+               else f"{_article(name)} {name} launch with no preset")
+        if outcome == "refused":
+            words = f"{who} is refused: {problem}"
+        elif outcome == "left-out":
+            words = f"{who} leaves {key} out: {problem}"
+        else:
+            words = f"recycle_at_limit relaunch does nothing on {who}: it {problem}"
         out.append(Problem("defaults", key, words, hint, code, WARNING))
     return out
 
@@ -837,12 +862,15 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
         if problem is None and key in values:
             # A default reaches every launch of each harness that takes the row; a
             # harness that passes nothing on leaves `extra_flags` out of its launches.
+            # Muse's config fence is contextual: a clashing default is left out only
+            # when the selected launch is Muse.
+            harnesses = ([h for h in catalog.HARNESSES if catalog.passes_on(h)]
+                         if key == catalog.EXTRA else
+                         [h for h in catalog.HARNESSES if key in catalog.load(h)])
+            if key == CONFIG:
+                harnesses = [h for h in harnesses if h != "muse"]
             problem = _passed_on_problem(where, key, values[key],
-                                         [h for h in catalog.HARNESSES
-                                          if catalog.passes_on(h)]
-                                         if key == catalog.EXTRA
-                                         else [h for h in catalog.HARNESSES
-                                               if key in catalog.load(h)])
+                                         harnesses)
         if problem is not None:
             values.pop(key, None)
             if problem.code == RETIRED:
@@ -856,16 +884,30 @@ def _passed_on_problem(where: str, key: str, value: object,
                        harnesses: Sequence[str]) -> Problem | None:
     """The refusal every launch of one of `harnesses` would meet at compose for `value`
     of `key`: flags passed on (`extra_flags`) that spell an owned or a posture row, or
-    stand in for one, and config overrides (`config`) keyed as a posture row."""
+    stand in for one, and config overrides (`config`) keyed as a posture row or with a
+    key the harness holds (`catalog.HELD_KEYS`)."""
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
                 catalog.refuse_passthrough(harness, value)
             elif key == CONFIG:
+                catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
         except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
+
+
+def _contextual_default_problem(defaults: Mapping[str, object],
+                                harness: str) -> Problem | None:
+    """The Muse config fence met by this launch's `[defaults]` value, if any.
+
+    Codex validates the shared `config` row in `_check_defaults`. Muse's prefix keys are
+    its own, so they are checked only for a Muse launch and leave that default out.
+    """
+    if harness != "muse" or CONFIG not in defaults:
+        return None
+    return _passed_on_problem("defaults", CONFIG, defaults[CONFIG], (harness,))
 
 
 def _check_preset(preset: Preset, base_harness: str, avail,
@@ -2481,6 +2523,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    contextual_left_out = _contextual_default_problem(from_defaults, harness)
+    if contextual_left_out is not None:
+        from_defaults.pop(contextual_left_out.key, None)
     if not catalog.passes_on(harness):
         # `[defaults]` serves every harness: one that passes nothing on leaves its
         # `extra_flags` out, and the others still take it.
@@ -2488,6 +2533,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
 
     chosen_preset: dict = {}
     warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
+    if contextual_left_out is not None:
+        warnings.append(f"{contextual_left_out.key} is left out: "
+                        f"{contextual_left_out.problem}; {contextual_left_out.hint}")
     if preset is not None:
         chosen_preset, problems = _check_preset(preset, defaults.get("harness")
                                                 or shipped_harness, avail, harness=harness)
@@ -2517,8 +2565,10 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
         for source, layer in layers:
             if name in layer:
                 values[name], sources[name] = _unset_as_default(row, layer[name]), source
-        if name in left_out or (sources[name] == SHIPPED
-                                and any(p.key == name for p in retired)):
+        if name in left_out or (sources[name] == SHIPPED and (
+                any(p.key == name for p in retired)
+                or contextual_left_out is not None
+                and contextual_left_out.key == name)):
             sources[name] = LEFT_OUT
     _one_spelling(layers, rows, values, sources)
 
@@ -2926,10 +2976,11 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
             available: Callable[[str], bool] | None = None) -> tuple[str, bool, list[str]]:
     """The command a launch composes, whether it goes with turns, and any warning line.
 
-    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `exec`
-    headless; in a terminal or slot `host` with turns, `interactive` without. A Codex
-    launch with turns but without turns' host installed runs as one without turns, with
-    a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
+    Claude: `interactive` in a terminal or slot, `print` headless. Codex: `host` with
+    turns, in a terminal, a slot or headless (with no window); without turns
+    `interactive`, or `exec` headless. A Codex launch with turns but without turns' host
+    installed, or headless where Python has no Unix sockets (Windows), runs as one without
+    turns, with a warning. A Codex launch with an identity runs comms' Codex wrapper, which execs
     turns' host, so it is `host` and refused where the host can't start or comms has no
     such wrapper. A headless launch with an identity runs comms' wrapper with its
     headless flags (Claude in `print` mode, Codex in `host`), and is refused (`NotYet`)
@@ -2960,14 +3011,18 @@ def mode_of(harness: str, target: str, *, identity: str | None = None,
                          "install moxi-turns with its codex extra, or launch without an "
                          "identity")
         return "host", True, []
-    if headless:
-        return "exec", False, []
     if not turns:
-        return "interactive", False, []
+        return ("exec" if headless else "interactive"), False, []
     if not _host_installed():
-        return "interactive", False, [f"turns' Codex host ({CODEX_HOST}) can't start "
-                                      "here, as it is not installed or turns lacks its "
-                                      "codex extra: launching codex without turns"]
+        return ("exec" if headless else "interactive"), False, [
+            f"turns' Codex host ({CODEX_HOST}) can't start here, as it is not installed "
+            "or turns lacks its codex extra: launching codex without turns"
+            + (", so no steer reaches its turn" if headless else "")]
+    if headless and not unix_sockets():
+        return "exec", False, [
+            f"turns' Codex host ({CODEX_HOST}) can't run a headless launch here, as this "
+            "system has no Unix sockets for it: launching codex exec without turns, so no "
+            "steer reaches its turn"]
     return "host", True, []
 
 
@@ -3064,6 +3119,15 @@ def codex_host() -> str | None:
 
 def _host_installed() -> bool:
     return codex_host() is not None
+
+
+def unix_sockets() -> bool:
+    """Whether this Python has Unix sockets, the way turns' Codex host reaches Codex's
+    app-server. Python has none on Windows, so there the host can't run a headless launch,
+    and a headless Codex launch stays `codex exec`."""
+    import socket
+
+    return hasattr(socket, "AF_UNIX")
 
 
 def _named(request, found: Presets) -> Preset | None:
@@ -3229,20 +3293,78 @@ def _show(value: object) -> str:
 
 
 __all__ = [
-    "Agent", "BadPreset", "CACHE_TIMER_ROWS", "CODEX_START_CEILING", "COLD_GAP",
-    "COMMS_INTERFACE", "ERROR", "FILLED", "HEADLESS_EXIT", "KINDS",
-    "INBOX", "LEFT_OUT", "PER_SEAT", "PLACE", "PLACE_ROWS", "Layered", "NeedsProjects",
-    "NotesUnreadable", "NotYet", "OffPosture", "PostureBrief",
-    "Preset", "Presets", "ChildTable", "ChildSaved",
-    "PresetChanged", "PresetExists", "PresetsBusy", "INLINE_TEXT", "Saved", "UNSPELLED", "Unsaved",
-    "Problem", "ProjectsBusy", "ProjectsUnreadable", "Request", "Resolved", "ScratchNotes",
-    "UnknownPreset", "UnknownProject", "WARNING", "check", "check_preset",
-    "check_resume_brief", "comms_api", "inbox_dir", "make_inbox",
+    # keep-sorted start
+    "Agent",
+    "BadPreset",
+    "CACHE_TIMER_ROWS",
+    "CODEX_START_CEILING",
+    "COLD_GAP",
+    "COMMS_INTERFACE",
+    "ChildSaved",
+    "ChildTable",
+    "ERROR",
+    "FILLED",
+    "HEADLESS_EXIT",
+    "INBOX",
+    "INLINE_TEXT",
+    "KINDS",
+    "LEFT_OUT",
+    "Layered",
+    "NeedsProjects",
+    "NotYet",
+    "NotesUnreadable",
+    "OffPosture",
+    "PER_SEAT",
+    "PLACE",
+    "PLACE_ROWS",
+    "PostureBrief",
+    "Preset",
+    "PresetChanged",
+    "PresetExists",
+    "Presets",
+    "PresetsBusy",
+    "Problem",
+    "ProjectsBusy",
+    "ProjectsUnreadable",
+    "Request",
+    "Resolved",
+    "Saved",
+    "ScratchNotes",
+    "UNSPELLED",
+    "UnknownPreset",
+    "UnknownProject",
+    "Unsaved",
+    "WARNING",
+    "check",
+    "check_preset",
+    "check_resume_brief",
+    "comms_api",
     "comms_bind_wait",
-    "comms_codex", "comms_codex_resume", "comms_ends_on_bind_timeout", "comms_has_policy",
-    "comms_headless", "defaults_problems", "harness_of",
-    "layered", "mode_of", "needed", "off_posture_rows", "path", "project_agents",
-    "projects_api", "read", "remove", "remove_child",
-    "resolve", "roles", "save", "save_child", "schema", "spelling",
+    "comms_codex",
+    "comms_codex_resume",
+    "comms_ends_on_bind_timeout",
+    "comms_has_policy",
+    "comms_headless",
+    "defaults_problems",
+    "harness_of",
+    "inbox_dir",
+    "layered",
+    "make_inbox",
+    "mode_of",
+    "needed",
+    "off_posture_rows",
+    "path",
+    "project_agents",
+    "projects_api",
+    "read",
+    "remove",
+    "remove_child",
+    "resolve",
+    "roles",
+    "save",
+    "save_child",
+    "schema",
+    "spelling",
     "typed_child_values",
+    # keep-sorted end
 ]

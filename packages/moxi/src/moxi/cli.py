@@ -10,6 +10,7 @@
     moxi shortcut [<module>]     the opt-in bare command for a module
     moxi config <module> ...     a module's settings and its config file
     moxi config set ...          changes one of them (`moxi config unset` removes one)
+    moxi config answer ...       answers one of a module's install questions
     moxi paths <module> [--json] where a module keeps its files
     moxi doctor [<module>...]    checks every module, its units, stores and records
     moxi help [<verb>|<module>]  help
@@ -59,6 +60,8 @@ commands:
                                      a module's settings and its config file
   config set|unset <module> <key> ...
                                      change one of a module's settings
+  config answer <module> <key> on|off
+                                     answer one of a module's install questions
   paths <module> [--json]            where a module keeps its files, and its stores
   doctor [<module>...] [--json] [--costs]
                                      check the modules, their settings, units and stores
@@ -77,17 +80,19 @@ CMD_SHORTCUT_MARKER = "rem moxi shortcut: "
 def main(argv: list[str] | None = None) -> int:
     """The `moxi` console script. Returns the exit code.
 
-    Run as the console script (no `argv` given), a `TZ` in its environment sets the run's
-    time zone (`moxi.times.use_run_zone`), and every command but `help`, `version` and
-    `run` first tells each stray not told before (`moxi.strays`), then records the
+    Run as the console script (no `argv` given), stdout prints a character its encoding
+    can't hold as an escape (`_escape_unprintable`), a `TZ` in its environment sets the
+    run's time zone (`moxi.times.use_run_zone`), and every command but `help`, `version`
+    and `run` first tells each stray not told before (`moxi.strays`), then records the
     terminal's environment when it changed and a person typed the command
-    (`_record_terminal`). A caller passing `argv` in process runs the command alone, in
-    the zone the settings give, and records nothing.
+    (`_record_terminal`). A caller passing `argv` in process runs the command alone, with
+    its streams as they are, in the zone the settings give, and records nothing.
     """
     console = argv is None
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         if console:
+            _escape_unprintable()
             _use_run_zone()
             _tell_strays(argv)
             _record_terminal(argv)
@@ -124,6 +129,46 @@ def _main(argv: list[str]) -> int:
         sys.stderr.write(USAGE)
         return 2
     return dispatch(first, rest)
+
+
+#: The error handler a stdout that held surrogateescape gets: `_surrogates_then_escape`.
+_SURROGATES_THEN_ESCAPE = "moxi.surrogateescape.backslashreplace"
+
+
+def _escape_unprintable() -> None:
+    """Have stdout write a character its encoding can't hold as a backslash escape
+    (写 as \\u5199) instead of raising, so one such character in a line (a folder named
+    写真 on a Windows stdout that is piped, so cp1252) costs that character, not the line
+    and every line after it. A strict stdout escapes. A surrogateescape stdout (a Windows
+    pipe, a C locale) still writes a surrogate back as the byte it stands for and escapes
+    the rest. A stdout given another handler (through PYTHONIOENCODING) keeps it; stderr
+    escapes already."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    errors = getattr(sys.stdout, "errors", None)
+    if reconfigure is None or errors not in ("strict", "surrogateescape"):
+        return
+    if errors == "surrogateescape":
+        import codecs
+
+        codecs.register_error(_SURROGATES_THEN_ESCAPE, _surrogates_then_escape)
+        errors = _SURROGATES_THEN_ESCAPE
+    else:
+        errors = "backslashreplace"
+    try:
+        reconfigure(errors=errors)
+    except (OSError, ValueError):
+        pass  # a stream that can't change keeps printing as it did
+
+
+def _surrogates_then_escape(exc: UnicodeError) -> tuple[str | bytes, int]:
+    """surrogateescape where it applies (a surrogate standing for a byte), else
+    backslashreplace."""
+    import codecs
+
+    try:
+        return codecs.lookup_error("surrogateescape")(exc)
+    except UnicodeError:
+        return codecs.backslashreplace_errors(exc)
 
 
 def _use_run_zone() -> None:
@@ -763,12 +808,15 @@ usage: moxi config <module> [show [--json]|path|check|init]
        moxi config set <module> <key> <value> [--by WHO] [--json]
        moxi config set <module> <key> (--add VALUE | --remove VALUE) [--by WHO] [--json]
        moxi config unset <module> <key> [--by WHO] [--json]
+       moxi config answer <module> <key> on|off [--by WHO] [--json]
 """
 
 
 def _config(argv: list[str]) -> int:
     if argv and argv[0] in ("set", "unset"):
         return _config_change(argv[0], argv[1:])
+    if argv and argv[0] == "answer":
+        return _config_answer(argv[1:])
     parser = _parser("config", "A module's settings and its config file, and any table "
                      "the module keeps in a file of its own (its rows named "
                      "<table>.<row>). `moxi config set` and `moxi config unset` change "
@@ -950,10 +998,11 @@ def _table_items(found) -> tuple[list[dict], bool]:
     --json` prints them, through each table's hook (see `moxi.config`): each in a config
     key's shape, named `<table>.<row>`, with `table_title`, `table_line`, `table_file`
     and `applies` from the hook, and the row's `warning` and `refused` (null when it
-    gives none) and `clear_only` (false when it gives none). A table whose hook can't run
-    or whose file can't be read is one item named by the table, holding `table_title`,
-    `table_line`, `table_file`, `table_error` and `table_fix` in place of its rows; the
-    bool is true when some table is."""
+    gives none), `clear_only` (false when it gives none) and `install` (null: a row is
+    no install question). A table whose hook can't run or whose file can't be read is
+    one item named by the table, holding `table_title`, `table_line`, `table_file`,
+    `table_error` and `table_fix` in place of its rows; the bool is true when some table
+    is."""
     from . import config
 
     env = os.environ
@@ -980,6 +1029,7 @@ def _table_items(found) -> tuple[list[dict], bool]:
             item["warning"] = row.get("warning")
             item["refused"] = row.get("refused")
             item["clear_only"] = bool(row.get("clear_only"))
+            item["install"] = None
             out.append(item)
     return out, failed
 
@@ -999,14 +1049,25 @@ def _config_json(module: str, found, schema) -> int:
 
     Each object holds the key's schema fields (`name`, `type`, `default`, `doc`,
     `values`, `read`, `env`, `needs`, `items`), its page fields, its `value` and its
-    `source` (`default`, `file` or `env`). The page fields are `label`, `line`, `group`,
-    `unit` and `elsewhere` (a string or null), `common` and `pick` (a bool, false when not
-    given), `choices` (one `{value, words}` per value it names, in the enum's order, or
-    null), `hurts` (`{when, says, confirm, stays}` or null) and `terminal` (`{on, off}` or
-    null). A switch table also holds `switch_table: true` and `entries`, one
-    `{name, value, source, named_by}` per entry in the file and per entry the module's
-    units, wraps and questions name as a switch (see `_switch_names`). When the file
-    cannot be read the output is one `{"error", "fix"}` object instead, and the exit 1.
+    `source` (`default`, `file` or `env`), and its `install` mark. The page fields are
+    `label`, `line`, `group`, `unit` and `elsewhere` (a string or null), `common` and
+    `pick` (a bool, false when not given), `choices` (one `{value, words}` per value it
+    names, in the enum's order, or null), `hurts` (`{when, says, confirm, stays}` or null)
+    and `terminal` (`{on, off}` or null). A switch table also holds `switch_table: true`
+    and `entries`, one `{name, value, source, named_by, install}` per entry in the file
+    and per entry the module's units, wraps and questions name as a switch (see
+    `_switch_names`). When the file cannot be read the output is one `{"error", "fix"}`
+    object instead, and the exit 1.
+
+    `install` is null unless the key is one of the module's install questions
+    (`QUESTIONS`); then it is `{question, answered, suggested}`: the question's text,
+    whether it counts as answered, and whether its question suggests yes
+    (`QUESTIONS_YES`). A key counts as answered by the test `moxi install` uses to not
+    ask it: `questions.json` records it or the config file sets it
+    (`moxi._settle.unanswered`). A switch table's
+    entry that is an install question carries its own `install` the same way. The read
+    records nothing, so a key set in the file stays unrecorded until an install or
+    `moxi config answer` records it.
 
     A module that declares tables in `CONFIG_TABLES` lists their rows after its own keys
     (`_table_items`), and exits 1 when a table's file can't be read; when its own config
@@ -1038,6 +1099,7 @@ def _keys_json(module: str, found, schema, settings) -> list[dict]:
     """The module's own live keys as `show --json` prints them."""
     from . import config
 
+    marks = _install_marks(module, found)
     names: list = []
     out = []
     for key in schema.live():
@@ -1047,6 +1109,7 @@ def _keys_json(module: str, found, schema, settings) -> list[dict]:
         item.update(_page_json(key))
         item["value"] = _plain_json(settings[key.name])
         item["source"] = settings.source(key.name)
+        item["install"] = marks.get(key.name)
         if config.is_switch_table(key):
             if not names:
                 names.append(_switch_names(module, found))
@@ -1054,11 +1117,26 @@ def _keys_json(module: str, found, schema, settings) -> list[dict]:
             item["switch_table"] = True
             item["entries"] = _switch_entries(key.name, settings, named,
                                               with_named=unavailable is None)
+            for entry in item["entries"]:
+                entry["install"] = marks.get(f"{key.name}.{entry['name']}")
             if unavailable is not None:
                 item["declarations"] = "unavailable"
                 item["reason"] = unavailable
         out.append(item)
     return out
+
+
+def _install_marks(module: str, found) -> dict[str, dict]:
+    """`show --json`'s `install` mark of each of the module's install questions, by key:
+    `{question, answered, suggested}`. Reads only; records nothing."""
+    if found is None or not found.questions:
+        return {}
+    from . import _settle
+
+    left = set(_settle.unanswered(module, found))
+    return {key: {"question": text, "answered": key not in left,
+                  "suggested": key in found.questions_yes}
+            for key, text in found.questions.items()}
 
 
 def _page_json(key) -> dict:
@@ -1225,6 +1303,69 @@ def _config_change(op: str, argv: list[str]) -> int:
         if any(not a.ok for a in applied):
             return 1
     return 0
+
+
+def _config_answer(argv: list[str]) -> int:
+    """`moxi config answer`: set one of a module's install questions on or off, as `moxi
+    config set` would, and record it in `questions.json`, as an install does when it is
+    answered at the keyboard. Both happen in one held span, the key set first, so an
+    answer cut short between the two leaves the key set in the file, which counts as
+    answered."""
+    parser = _parser("config answer",
+                     "Answer one of a module's install questions: set its key on or off, "
+                     "as `moxi config set` does, and record it as answered, so no "
+                     "install asks it again and the Settings page shows it as answered. "
+                     "A key that is not one of the module's install questions is "
+                     "refused.")
+    parser.add_argument("module", help="the module whose install question it is")
+    parser.add_argument("key", help="the question's setting, as `moxi config <module> "
+                                    "show --json` names it")
+    parser.add_argument("answer", choices=("on", "off"), help="the answer")
+    parser.add_argument("--by", default="cli", metavar="WHO",
+                        help="who answers, for the history (default: cli)")
+    parser.add_argument("--json", action="store_true",
+                        help="print one JSON object, {changed, problem, fix, units}, and "
+                             "nothing else on stdout; the exit code is the same")
+    args = parser.parse_args(argv)
+    from . import _questions, config, modules
+    from . import exit as codes
+    from ._settle import held
+
+    value = "true" if args.answer == "on" else "false"
+    refused = None
+    found = None
+    if not names.is_module_name(args.module):
+        refused = f"{args.module!r} is not a module name"
+    elif args.module != names.HARNESS:
+        found = modules.load(args.module)
+        if found.state != modules.PRESENT:
+            refused = found.reason
+    if refused is None and (found is None or args.key not in found.questions):
+        refused = f"{args.key} is not one of {args.module}'s install questions"
+    if refused is None:
+        refused = _timer_fence(args.module, args.key, "set", value)
+    if refused is not None:
+        if args.json:
+            _change_json(changed=False, problem=refused, fix=None, units=[])
+        else:
+            _error(f"config answer {args.module} {args.key}: {refused}")
+        return codes.REFUSED
+    try:
+        with held():
+            changed = config._change(args.module, args.key, "set", value, by=args.by,
+                                     text=True)
+            _questions.record(args.module, args.key)
+    except config.ConfigError as exc:
+        return _change_refused(args, exc)
+    if args.json:
+        units: list[str] = []
+        failed = any(not a.ok for a in config.apply_units(args.module, args.key,
+                                                          say=units.append))
+        _change_json(changed=changed, problem=None, fix=None, units=units)
+        return 1 if failed else 0
+    print(f"{args.module}: {args.key} answered {args.answer} (by {args.by})")
+    applied = config.apply_units(args.module, args.key)
+    return 1 if any(not a.ok for a in applied) else 0
 
 
 def _timer_fence(module: str, key: str, op: str, value) -> str | None:

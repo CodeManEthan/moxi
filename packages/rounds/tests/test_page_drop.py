@@ -16,7 +16,7 @@ import pytest
 from test_page_acts import ROUND, everything_logged, folded, kit  # noqa: F401 -- fixture
 from test_page_answers import Comms
 
-from moxi_rounds import builds, log, opening, pageacts, places, pointers
+from moxi_rounds import builds, log, opening, pageacts, places, pointers, step_workers
 from moxi_rounds.pageacts import RECORDED, REFUSED, Receipts
 
 LEADLESS = "atlas/payroll"
@@ -65,6 +65,14 @@ def test_the_confirm_names_the_build_its_worktree_and_scratch_and_what_stays(kit
     assert facts["tip"] == git_repo.rev("work-b1")
     assert [(one["kind"], one["path"], one["goes"]) for one in facts["folders"]] == [
         ("worktree", event["worktree"], True), ("scratch", event["scratch"], True)]
+
+
+def test_the_confirm_names_a_builder_set_by_a_later_mark(kit):
+    step_workers.mark(ROUND, "build", stage="B1", worker="builder-2", by="atlas-lead")
+
+    facts = pageacts.drop_facts(ROUND, "B1")
+
+    assert facts["builder"] == "builder-2"
 
 
 def test_the_confirm_says_a_worktree_with_untracked_work_will_be_kept(kit):

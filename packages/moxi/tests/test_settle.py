@@ -1455,6 +1455,53 @@ def test_the_left_line_counts_every_module_s_unanswered_questions(w, capsys, mon
     assert _settle.left_line(3).startswith("3 install choices left at their defaults")
 
 
+def test_a_question_whose_setting_needs_an_absent_module_waits_for_it(
+        w, capsys, monkeypatch):
+    """Not asked, recorded or counted while the module it needs is absent; asked once it
+    is present."""
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.tray": "Guard the tray"})
+    w.site.write("moxi_demo/settings.toml", QSETTINGS + """
+[guard.tray]
+type = "bool"
+default = false
+doc = "Guard the tray."
+read = "use"
+needs = "ears"
+""")
+    moxi.modules.reset()
+    asked = at_terminal(monkeypatch, "")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard pushes to main? [y/N] "]
+    assert value("guard.tray") == (False, "default")
+    assert set(recorded_questions()["demo"]) == {"guard.push"}
+    assert _settle.left_main(["demo"]) == 0
+    assert capsys.readouterr().out.strip() == "0"
+    # show --json's mark still calls it unanswered; only install leaves it alone.
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["guard.tray"]
+    w.site.module("ears")
+    moxi.modules.reset()
+    assert _settle.left_main(["demo"]) == 0
+    assert capsys.readouterr().out.strip() == "1"
+    # With the module present, no one at the keyboard still answers nothing: no terminal,
+    # or a terminal an agent's tool holds.
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    for stdin, agent in ((None, None), (Tty(), "claude")):
+        monkeypatch.setattr(sys, "stdin", stdin)
+        monkeypatch.setattr("moxi.terminal.agent", lambda *a, _agent=agent, **k: _agent)
+        code, out = settle(w, capsys, monkeypatch)
+        assert code == 0, out
+        assert value("guard.tray") == (False, "default")
+        assert set(recorded_questions()["demo"]) == {"guard.push"}
+    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
+    asked = at_terminal(monkeypatch, "y")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert asked == ["demo: Guard the tray? [y/N] "]
+    assert value("guard.tray") == (True, "file")
+    assert set(recorded_questions()["demo"]) == {"guard.push", "guard.tray"}
+
+
 def test_an_upgrade_asks_only_the_key_it_adds_and_never_resets_one(w, capsys, monkeypatch):
     qmodule(w, {"guard.push": "Guard pushes to main"})
     at_terminal(monkeypatch, "n")
@@ -1599,6 +1646,129 @@ def test_a_question_s_setting_and_record_are_one_held_span(w, capsys, monkeypatc
     assert code == _settle.INTERRUPTED
     assert set(_questions.recorded("demo")) == {"guard.push"}   # the second never asked
     assert value("guard.force") == (False, "default")
+
+
+
+# -- install questions on the Settings page: show --json's marks and moxi config answer ----------
+
+def shown(capsys) -> dict:
+    """`moxi config demo show --json`, by key, each key's entries by `<key>.<entry>`."""
+    from moxi import cli
+
+    capsys.readouterr()
+    assert cli.main(["config", "demo", "show", "--json"]) == 0
+    items = {}
+    for item in json.loads(capsys.readouterr().out):
+        items[item["name"]] = item
+        for entry in item.get("entries", ()):
+            items[f"{item['name']}.{entry['name']}"] = entry
+    return items
+
+
+def test_show_json_marks_each_install_question_and_records_nothing(w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes",
+                "guards.ask": "Guard questions"}, QUESTIONS_YES="('guard.push',)")
+    at_terminal(monkeypatch, "n")
+    monkeypatch.setattr(_settle, "keyboard", lambda: False)
+    items = shown(capsys)
+    assert items["guard.push"]["install"] == {"question": "Guard pushes to main",
+                                              "answered": False, "suggested": True}
+    assert items["guard.force"]["install"] == {"question": "Guard force pushes",
+                                               "answered": False, "suggested": False}
+    assert items["guards.ask"]["install"] == {"question": "Guard questions",
+                                              "answered": False, "suggested": False}
+    assert items["guard.ask"]["install"] is None and items["count"]["install"] is None
+    assert recorded_questions() == {}
+
+
+def test_a_key_the_file_sets_but_no_record_holds_shows_answered_and_stays_unrecorded(
+        w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes"},
+            QUESTIONS_YES="('guard.push',)")
+    config.set_value("demo", "guard.push", value=False, by="test")
+    items = shown(capsys)
+    assert items["guard.push"]["install"]["answered"] is True
+    assert items["guard.push"]["value"] is False and items["guard.push"]["source"] == "file"
+    assert items["guard.force"]["install"]["answered"] is False
+    assert recorded_questions() == {}
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["guard.force"]
+
+
+def test_a_recorded_key_shows_answered(w, capsys, monkeypatch):
+    from moxi import _questions
+
+    qmodule(w, {"guard.push": "Guard pushes to main"})
+    _questions.record("demo", "guard.push")
+    assert shown(capsys)["guard.push"]["install"]["answered"] is True
+
+
+@pytest.mark.parametrize("answer, on", [("on", True), ("off", False)])
+def test_answer_sets_and_records_the_key(w, capsys, monkeypatch, answer, on):
+    from moxi import cli
+
+    qmodule(w, {"guard.push": "Guard pushes to main", "guards.ask": "Guard questions"})
+    capsys.readouterr()
+    assert cli.main(["config", "answer", "demo", "guard.push", answer, "--by", "ui"]) == 0
+    assert capsys.readouterr().out == f"demo: guard.push answered {answer} (by ui)\n"
+    assert value("guard.push") == (on, "file")
+    assert set(recorded_questions()["demo"]) == {"guard.push"}
+    assert config.history("demo", "guard.push")[-1]["by"] == "ui"
+    assert shown(capsys)["guard.push"]["install"]["answered"] is True
+    # A switch table's entry is answered the same way; --json says what changed.
+    assert cli.main(["config", "answer", "demo", "guards.ask", answer, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"changed": True, "problem": None,
+                                                   "fix": None, "units": []}
+    assert value("guards.ask") == (on, "file")
+    assert set(recorded_questions()["demo"]) == {"guard.push", "guards.ask"}
+    # A later install asks neither.
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
+    monkeypatch.setattr(sys, "stdin", Tty())
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+
+
+@pytest.mark.parametrize("module, key", [("demo", "count"), ("demo", "guard.force"),
+                                         ("moxi", "guard.push"), ("nosuch", "guard.push")])
+def test_answer_refuses_a_key_that_is_no_install_question(w, capsys, monkeypatch, module,
+                                                         key):
+    from moxi import cli
+
+    qmodule(w, {"guard.push": "Guard pushes to main"})
+    before = config_text()
+    capsys.readouterr()
+    assert cli.main(["config", "answer", module, key, "on"]) == 3
+    assert f"moxi: config answer {module} {key}: " in capsys.readouterr().err
+    assert cli.main(["config", "answer", module, key, "on", "--json"]) == 3
+    said = json.loads(capsys.readouterr().out)
+    assert said["changed"] is False and said["problem"]
+    assert config_text() == before and recorded_questions() == {}
+
+
+def test_answer_refuses_a_value_but_on_or_off(w, capsys):
+    from moxi import cli
+
+    qmodule(w, {"guard.push": "Guard pushes to main"})
+    assert cli.main(["config", "answer", "demo", "guard.push", "true"]) == 2
+    assert "invalid choice: 'true'" in capsys.readouterr().err
+    assert recorded_questions() == {}
+
+
+def test_answer_s_setting_and_record_are_one_held_span(w, capsys, monkeypatch):
+    """A stop request while the answer is written lets the record follow it."""
+    from moxi import cli
+
+    qmodule(w, {"guard.push": "Guard pushes to main"})
+    real = config._change
+
+    def change_then_signal(*a, **k):
+        done = real(*a, **k)
+        _settle._on_signal(signal.SIGINT, None)   # what the handler does on a signal
+        return done
+    monkeypatch.setattr(config, "_change", change_then_signal)
+    with pytest.raises(_settle.Interrupted):
+        cli.main(["config", "answer", "demo", "guard.push", "on"])
+    assert value("guard.push") == (True, "file")
+    assert set(recorded_questions()["demo"]) == {"guard.push"}
 
 
 # -- the listeners ----------------------------------------------------------------------------

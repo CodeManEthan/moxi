@@ -10,18 +10,98 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
-from moxi_dev import temp
+from moxi_dev import temp, testing
 from moxi_dev.temp import FENCED_ENV, TEMP_ENV, TEMPROOT_ENV
 from moxi_dev.testing import DURATIONS_ENV
 
 LINUX = sys.platform.startswith("linux")
+
+
+def _playwright_browsers(env: Mapping[str, str], platform: str) -> str:
+    """Playwright's browser directory before the test fence moves account folders."""
+    if given := env.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return given
+    if platform == "darwin":
+        root = Path(env.get("HOME") or Path.home()) / "Library" / "Caches"
+    elif platform == "win32":
+        root = Path(env.get("LOCALAPPDATA")
+                    or Path(env.get("USERPROFILE") or Path.home()) / "AppData" / "Local")
+    else:
+        root = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return str(root / "ms-playwright")
+
+
+BROWSERS = _playwright_browsers(os.environ, sys.platform)
+
+
+def _marked_work_ancestor(path: Path, *, stop: Path | None = None) -> Path | None:
+    """The nearest real ancestor with a regular work marker before `stop`, if any."""
+    current = Path(os.path.realpath(path))
+    boundary = Path(os.path.realpath(stop)) if stop is not None else None
+    while True:
+        try:
+            if stat.S_ISREG(os.lstat(current / "moxi-work.marker").st_mode):
+                return current
+        except OSError:
+            pass
+        if current == boundary:
+            return None
+        parent = current.parent
+        if parent == current:
+            return None
+        current = parent
+
+
+def _process_temp_env(path: Path) -> dict[str, str]:
+    return {"TEMP" if os.name == "nt" else "TMPDIR": str(path)}
+
+
+@pytest.mark.parametrize("depth", [0, 2])
+def test_the_marked_work_predicate_finds_a_regular_marker(tmp_path, depth):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "moxi-work.marker").write_text("marker")
+    given = work.joinpath(*(["one", "two"][:depth]))
+    given.mkdir(parents=True, exist_ok=True)
+
+    assert testing._inside_marked_work(_process_temp_env(given))
+
+
+@pytest.mark.parametrize("marker_kind", ["directory", "sibling"])
+def test_the_marked_work_predicate_ignores_a_non_file_marker(
+        tmp_path, marker_kind):
+    work = tmp_path / "work"
+    given = work / "tmp"
+    given.mkdir(parents=True)
+    marker_parent = work if marker_kind == "directory" else tmp_path / "sibling"
+    marker_parent.mkdir(exist_ok=True)
+    (marker_parent / "moxi-work.marker").mkdir()
+
+    assert not testing._inside_marked_work(_process_temp_env(given))
+
+
+def test_the_marked_work_predicate_ignores_a_link_marker(tmp_path, needs_symlinks):
+    work = tmp_path / "work"
+    given = work / "tmp"
+    given.mkdir(parents=True)
+    target = tmp_path / "marker-target"
+    target.write_text("marker")
+    (work / "moxi-work.marker").symlink_to(target)
+
+    assert not testing._inside_marked_work(_process_temp_env(given))
+
+
+def test_the_marked_work_predicate_rejects_an_unset_temp():
+    assert not testing._inside_marked_work({})
 
 
 class FakeMachine:
@@ -52,8 +132,26 @@ class FakeMachine:
 
     def conftest(self) -> str:
         where = {key: value for key, value in vars(self.places).items() if key != "statvfs"}
-        return (f"from moxi_dev import temp\n"
+        return (f"import os, stat\n"
+                f"from pathlib import Path\n"
+                f"from moxi_dev import temp, testing\n"
                 f"temp.use_places(temp.Places(**{where!r}))\n"
+                f"_FAKE_ROOT = Path({str(self.base)!r})\n"
+                f"def _inside_fake_machine_work(env):\n"
+                f"    name = 'TEMP' if os.name == 'nt' else 'TMPDIR'\n"
+                f"    value = env.get(name) or (env.get('TMP') if os.name == 'nt' else None)\n"
+                f"    if not value:\n"
+                f"        return False\n"
+                f"    current = Path(os.path.realpath(value))\n"
+                f"    while current.is_relative_to(_FAKE_ROOT):\n"
+                f"        try:\n"
+                f"            if stat.S_ISREG(os.lstat(current / 'moxi-work.marker').st_mode):\n"
+                f"                return True\n"
+                f"        except OSError:\n"
+                f"            pass\n"
+                f"        current = current.parent\n"
+                f"    return False\n"
+                f"testing._inside_marked_work = _inside_fake_machine_work\n"
                 f"pytest_plugins = ['moxi_dev.testing']\n")
 
     def leftover(self, root: Path, name: str = "mx-old000") -> Path:
@@ -132,6 +230,360 @@ def _child_tests(pytester: pytest.Pytester, expects: str) -> None:
 def _printed(result: pytest.RunResult, key: str) -> list[Path]:
     return [Path(line.split(key, 1)[1].strip()) for line in result.outlines
             if f"{key} " in line]
+
+
+BROWSER_FIXTURE_TESTS = r'''
+import json, os, subprocess, sys, tempfile
+from pathlib import Path
+import pytest
+from moxi_dev import temp as moxi_temp
+
+PRIMARY = PRIMARY_NAME
+EXPECT_MOVE = EXPECTED_MOVE
+NAMES = ("TMPDIR", "TEMP", "TMP")
+START_ENV = {name: os.environ.get(name) for name in NAMES}
+START_TEMPFILE = tempfile.gettempdir()
+
+def snapshot():
+    code = ("import json, os; names = ('TMPDIR', 'TEMP', 'TMP'); "
+            "print(json.dumps({name: os.environ.get(name) for name in names}))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          check=True)
+    return json.loads(done.stdout)
+
+def fresh_system_temp():
+    saved = tempfile.tempdir
+    tempfile.tempdir = None
+    try:
+        return moxi_temp.real_places().system_temp
+    finally:
+        tempfile.tempdir = saved
+
+@pytest.fixture(scope="session")
+def ui_browser():
+    seen = snapshot()
+    Path(seen[PRIMARY], "browser-left").write_text("left")
+    yield seen
+
+@pytest.fixture(scope="session")
+def another_fixture(ui_browser):
+    return {"child": snapshot(), "process": {name: os.environ.get(name) for name in NAMES},
+            "system_temp": fresh_system_temp(), "tempfile": tempfile.gettempdir()}
+
+def test_only_the_browser_fixture_moves(ui_browser, another_fixture, fence):
+    browser_dir = Path(ui_browser[PRIMARY])
+    print("BROWSER_DIR", browser_dir)
+    if EXPECT_MOVE:
+        assert browser_dir.name.startswith("mx-")
+        assert another_fixture["tempfile"] != str(browser_dir)
+    else:
+        assert another_fixture["tempfile"] == str(browser_dir)
+    assert another_fixture["child"] == START_ENV
+    assert another_fixture["process"] == START_ENV
+    assert snapshot() == {name: os.environ.get(name) for name in NAMES}
+    assert another_fixture["tempfile"] == START_TEMPFILE
+    assert another_fixture["system_temp"] == START_TEMPFILE
+'''
+
+
+def _browser_fixture_tests(pytester: pytest.Pytester, *, moved: bool = True) -> None:
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    body = BROWSER_FIXTURE_TESTS.replace("PRIMARY_NAME", repr(primary))
+    pytester.makepyfile(test_browser=body.replace("EXPECTED_MOVE", repr(moved)))
+
+
+@pytest.mark.parametrize(("platform", "env", "expected"), [
+    ("linux", {"XDG_CACHE_HOME": "/cache"}, "/cache/ms-playwright"),
+    ("darwin", {"HOME": "/account"}, "/account/Library/Caches/ms-playwright"),
+    ("win32", {"LOCALAPPDATA": "C:/Users/ann/AppData/Local"},
+     "C:/Users/ann/AppData/Local/ms-playwright"),
+])
+def test_playwrights_default_browser_dir_is_platform_specific(platform, env, expected):
+    assert Path(_playwright_browsers(env, platform)) == Path(expected)
+
+
+@pytest.mark.parametrize("starting", ["set", "unset"])
+def test_only_ui_browsers_setup_gets_the_owned_temp(pytester, machine, top_level_run,
+                                                     monkeypatch, starting):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    if starting == "set":
+        monkeypatch.setenv(primary, str(machine.system))
+        if os.name == "nt":
+            monkeypatch.setenv("TMP", str(machine.system))
+    else:
+        monkeypatch.delenv(primary, raising=False)
+        if os.name == "nt":
+            monkeypatch.delenv("TMP", raising=False)
+    _browser_fixture_tests(pytester)
+
+    result = top_level_run()
+
+    result.assert_outcomes(passed=1)
+    (browser_dir,) = _printed(result, "BROWSER_DIR")
+    assert browser_dir.parent == machine.disk
+    assert not browser_dir.exists() and not temp.record_of(browser_dir).exists()
+
+
+@pytest.mark.parametrize("depth", [0, 2])
+def test_a_marked_work_temp_keeps_the_browser_inside_it(pytester, machine, top_level_run,
+                                                        monkeypatch, depth):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    work = machine.system / "moxi-work" / "run"
+    work.mkdir(parents=True)
+    (work / "moxi-work.marker").write_text("tool=moxi remote run\njob=test\n")
+    given = work.joinpath(*(["one", "two"][:depth]))
+    given.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(primary, str(given))
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(given))
+        monkeypatch.setenv("TMPDIR", str(given))
+    _browser_fixture_tests(pytester, moved=False)
+
+    result = top_level_run(setting="ram")
+
+    result.assert_outcomes(passed=1)
+    assert _printed(result, "BROWSER_DIR") == [given]
+    assert machine.contents(machine.disk) == []
+
+
+def test_the_wrapper_keeps_a_marked_runs_temp(pytester, machine, top_level_run,
+                                               monkeypatch):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    work = machine.system / "moxi-work" / "run"
+    given = work / "tmp"
+    given.mkdir(parents=True)
+    (work / "moxi-work.marker").write_text("tool=moxi remote run\njob=test\n")
+    monkeypatch.setenv(primary, str(given))
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(given))
+        monkeypatch.setenv("TMPDIR", str(given))
+    _browser_fixture_tests(pytester, moved=False)
+
+    result = top_level_run()
+
+    result.assert_outcomes(passed=1)
+    assert _printed(result, "BROWSER_DIR") == [given]
+    assert (given / "browser-left").is_file()
+
+
+@pytest.mark.parametrize("marker_kind", ["dir", "sibling"])
+def test_a_non_file_or_sibling_marker_does_not_claim_the_browser_temp(
+        pytester, machine, top_level_run, monkeypatch, marker_kind):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    work = machine.system / "moxi-work" / "run"
+    given = work / "one"
+    given.mkdir(parents=True)
+    marker_parent = work if marker_kind == "dir" else work.with_name("sibling")
+    marker_parent.mkdir(parents=True, exist_ok=True)
+    marker = marker_parent / "moxi-work.marker"
+    marker.mkdir() if marker_kind == "dir" else marker.write_text("marker")
+    monkeypatch.setenv(primary, str(given))
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(given))
+    _browser_fixture_tests(pytester)
+
+    result = top_level_run(setting="ram")
+
+    result.assert_outcomes(passed=1)
+    (browser_dir,) = _printed(result, "BROWSER_DIR")
+    assert browser_dir.parent == machine.disk and not browser_dir.exists()
+
+
+def test_a_link_marker_does_not_claim_the_browser_temp(pytester, machine, top_level_run,
+                                                        monkeypatch, needs_symlinks):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    work = machine.system / "moxi-work" / "run"
+    given = work / "one"
+    given.mkdir(parents=True)
+    target = machine.base / "marker-target"
+    target.write_text("marker")
+    (work / "moxi-work.marker").symlink_to(target)
+    monkeypatch.setenv(primary, str(given))
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(given))
+    _browser_fixture_tests(pytester)
+
+    result = top_level_run(setting="ram")
+
+    result.assert_outcomes(passed=1)
+    (browser_dir,) = _printed(result, "BROWSER_DIR")
+    assert browser_dir.parent == machine.disk and not browser_dir.exists()
+
+
+RAISING_BROWSER_TEST = '''
+import os
+import pytest
+
+PRIMARY = PRIMARY_NAME
+
+@pytest.fixture(scope="session")
+def ui_browser():
+    print("BROWSER_DIR", os.environ[PRIMARY], flush=True)
+    raise RuntimeError("setup failed on purpose")
+
+def test_setup(ui_browser):
+    pass
+'''
+
+
+def test_a_raising_browser_setup_restores_the_env(pytester, machine, top_level_run,
+                                                  monkeypatch):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    monkeypatch.setenv(primary, str(machine.system))
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(machine.system))
+    pytester.makeconftest(machine.conftest() + f'''\nimport os\ndef pytest_sessionfinish(session, exitstatus):\n    print("AFTER_RAISE", os.environ.get({primary!r}), flush=True)\n''')
+    pytester.makepyfile(test_browser=RAISING_BROWSER_TEST.replace(
+        "PRIMARY_NAME", repr(primary)))
+
+    result = top_level_run(setting="ram")
+
+    result.assert_outcomes(errors=1)
+    assert any(f"AFTER_RAISE {machine.system}" in line for line in result.outlines)
+    (browser_dir,) = _printed(result, "BROWSER_DIR")
+    assert browser_dir.parent == machine.disk
+    assert not browser_dir.exists() and not temp.record_of(browser_dir).exists()
+
+
+HANGING_BROWSER_TEST = '''
+import os, time
+import pytest
+
+PRIMARY = PRIMARY_NAME
+
+@pytest.fixture(scope="session")
+def ui_browser():
+    print("BROWSER_DIR", os.environ[PRIMARY], flush=True)
+    return object()
+
+def test_hangs(ui_browser):
+    time.sleep(600)
+'''
+
+
+def test_a_killed_run_s_browser_dir_goes_at_the_next_sweep(
+        pytester, machine, top_level_run, monkeypatch):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    pytester.makeconftest(machine.conftest())
+    pytester.makepyfile(test_browser=HANGING_BROWSER_TEST.replace(
+        "PRIMARY_NAME", repr(primary)))
+    monkeypatch.delenv(FENCED_ENV, raising=False)
+    monkeypatch.delenv(TEMPROOT_ENV, raising=False)
+    assert _marked_work_ancestor(machine.system, stop=machine.base) is None
+    env = {**os.environ, TEMP_ENV: "ram",
+           "TEMP": str(machine.system), "TMP": str(machine.system),
+           "TMPDIR": str(machine.system)}
+    child = subprocess.Popen(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "no:randomly",
+         "-s", str(pytester.path)], cwd=pytester.path, env=env, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True)
+    browser_dir = None
+    try:
+        while browser_dir is None:
+            line = child.stdout.readline()
+            assert line, "the child ended before its browser fixture started"
+            if "BROWSER_DIR " in line:
+                browser_dir = Path(line.split("BROWSER_DIR ", 1)[1].strip())
+    finally:
+        child.kill()
+        child.communicate(timeout=60)
+    assert browser_dir.parent == machine.disk
+    assert browser_dir.is_dir() and temp.record_of(browser_dir).is_file()
+    past = time.time() - temp.SWEEP_MIN_AGE_S - 30
+    os.utime(browser_dir, (past, past))
+    pytester.makepyfile(test_browser="def test_one():\n    pass\n")
+
+    result = top_level_run(setting="ram")
+
+    result.assert_outcomes(passed=1)
+    assert not browser_dir.exists() and not temp.record_of(browser_dir).exists()
+
+
+REAL_BROWSER_TEST = r'''
+import json, os
+from pathlib import Path
+import pytest
+from moxi_ui import testing as ui_testing
+
+BROWSER_ROOT = os.environ["BROWSER_ROOT"]
+
+def playwright_dirs(root):
+    return sorted(str(path) for path in Path(root).rglob("playwright-*") if path.is_dir())
+
+def test_the_driver_keeps_its_temp_in_the_given_root(ui_browser, request):
+    context = ui_browser.new_context()
+    context.tracing.start(screenshots=True, snapshots=True, sources=True)
+    page = context.new_page()
+    page.set_content("<p>temp</p>")
+    page.screenshot()
+    before = playwright_dirs(BROWSER_ROOT)
+    print("PLAYWRIGHT_BEFORE", json.dumps(before), flush=True)
+    assert before
+    request.config.stash[ui_testing._DRIVER].end("the browser temp test")
+    after = playwright_dirs(BROWSER_ROOT)
+    print("PLAYWRIGHT_AFTER", json.dumps(after), flush=True)
+    assert after
+'''
+
+BROWSER_PATH_HOOK = r'''
+import os
+import pytest
+
+_BROWSERS = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_fixture_setup(fixturedef, request):
+    if fixturedef.argname != "ui_browser":
+        return (yield)
+    before = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = _BROWSERS
+    try:
+        return (yield)
+    finally:
+        if before is None:
+            os.environ.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+        else:
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = before
+'''
+
+
+def _json_line(result: pytest.RunResult, key: str) -> list[str]:
+    line = next(line for line in result.outlines if key in line)
+    return json.loads(line.split(key, 1)[1].strip())
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("marked", [False, True], ids=["owned", "marked-work"])
+def test_a_real_browsers_killed_driver_leaves_temp_only_in_the_owned_place(
+        pytester, machine, top_level_run, monkeypatch, marked):
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    if marked:
+        browser_root = machine.system / "moxi-work" / "run" / "tmp"
+        browser_root.mkdir(parents=True)
+        (browser_root.parent / "moxi-work.marker").write_text(
+            "tool=moxi remote run\njob=test\n")
+    else:
+        browser_root = machine.disk
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", BROWSERS)
+    monkeypatch.setenv(primary, str(browser_root if marked else machine.system))
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(browser_root if marked else machine.system))
+    monkeypatch.setenv("BROWSER_ROOT", str(browser_root))
+    pytester.makeconftest(machine.conftest() + BROWSER_PATH_HOOK)
+    pytester.makepyfile(test_browser=REAL_BROWSER_TEST)
+
+    result = top_level_run(setting="ram")
+
+    result.assert_outcomes(passed=1)
+    before = [Path(path) for path in _json_line(result, "PLAYWRIGHT_BEFORE")]
+    after = [Path(path) for path in _json_line(result, "PLAYWRIGHT_AFTER")]
+    assert before and after
+    if marked:
+        assert all(path.is_relative_to(browser_root) for path in [*before, *after])
+    else:
+        assert all(path.parent.parent == machine.disk for path in before)
+        assert machine.contents(machine.disk) == []
+    assert not list(machine.system.glob("playwright-*"))
 
 
 @pytest.mark.parametrize("workers", [[], ["-n", "2", "--dist", "loadfile"]], ids=["serial", "xdist"])
@@ -223,11 +675,19 @@ def test_a_shared_basetemp_stops_before_pytest_deletes_it(pytester, machine,
 NESTED_TESTS = '''
 import os
 from pathlib import Path
+import pytest
 from moxi_dev import testing
 
-def test_short_dirs_go_in_the_outer_tests(fence):
+PRIMARY = PRIMARY_NAME
+
+@pytest.fixture(scope="session")
+def ui_browser():
+    return os.environ.get(PRIMARY)
+
+def test_short_dirs_go_in_the_outer_tests(fence, ui_browser):
     # An in-process run uses the outer test's short directory. A subprocess adds its
     # own run directory beneath it. Compare filesystem identity for resolved aliases.
+    assert ui_browser == OUTER_TEMP
     assert os.path.samefile(Path(fence.short).parents[DEPTH], Path(OUTER))
     with testing.short_dir() as where:
         assert os.path.samefile(where.parent, Path(fence.short))
@@ -241,8 +701,12 @@ def test_a_nested_run_chooses_records_and_sweeps_nothing(pytester, machine, monk
     leftover = machine.leftover(machine.ram)
     before = {root: machine.contents(root) for root in (machine.disk, machine.ram)}
     pytester.makeconftest(machine.conftest())
-    pytester.makepyfile(test_nested=NESTED_TESTS.replace("OUTER", repr(str(fence.short)))
-                        .replace("DEPTH", "0" if how == "in_process" else "1"))
+    primary = "TEMP" if os.name == "nt" else "TMPDIR"
+    body = NESTED_TESTS.replace("PRIMARY_NAME", repr(primary))
+    body = body.replace("OUTER_TEMP", repr(os.environ.get(primary)))
+    body = body.replace("OUTER", repr(str(fence.short)))
+    pytester.makepyfile(test_nested=body.replace(
+        "DEPTH", "0" if how == "in_process" else "1"))
     monkeypatch.setenv(TEMP_ENV, "ram")
     run = pytester.runpytest if how == "in_process" else pytester.runpytest_subprocess
     result = run("-p", "no:cacheprovider")

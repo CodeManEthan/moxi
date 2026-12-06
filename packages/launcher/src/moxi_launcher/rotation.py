@@ -274,7 +274,10 @@ def check_entry(item: Entry, found: presets.Presets, *,
     `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
     (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
-    Each fork-base table is checked by `fork_base_problems`."""
+    `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
+    warning `wrap-unreachable`; a preset run limit the entry's bound would cut short, the
+    warning `wall-clock-under-run-limit`. Each fork-base table is checked by
+    `fork_base_problems`. `available` says which modules are here."""
     where, values = item.where, item.values
     out: list[Problem] = []
 
@@ -328,8 +331,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
             f"the run limit its preset sets, run_limit_s {limit_s}",
-            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit",
-            WARNING)
+            "write a wall_clock_s above the run limit; until then a job that sets no "
+            "--wall-clock-s, --run-limit-s or --preset of its own is passed over on it",
+            "wall-clock-under-run-limit", WARNING)
+    if harness is not None and isinstance(values.get("limit"), Mapping) \
+            and values["limit"].get("wrap_marks"):
+        why = steer_unreachable(harness, item.target, available=available)
+        if why:
+            bad("limit.wrap_marks", f"limit.wrap_marks can't reach this entry's runs: {why}",
+                "its runs get no wrap-up steer, and run until they end or reach "
+                "wall_clock_s", "wrap-unreachable", WARNING)
     if "limit" in values:
         limit = values["limit"]
         if not isinstance(limit, Mapping):
@@ -359,6 +370,26 @@ def check_entry(item: Entry, found: presets.Presets, *,
     if "fork_base" in values:
         out += fork_base_problems(item, harness)
     return out
+
+
+def steer_unreachable(harness: str, target: str, *,
+                      available: Callable[[str], bool] | None = None) -> str | None:
+    """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
+    when turns can reach it: turns reaches no plain harness's session; without turns
+    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
+    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
+    if catalog.plain(harness):
+        return f"turns reaches no {harness} session"
+    if not presets._avail(available)("turns"):
+        return "turns is not installed"
+    if harness == "codex" and not presets._host_installed():
+        return ("turns' Codex host can't start here (turns lacks its codex extra), so a "
+                + ("headless Codex run is codex exec" if target == "headless"
+                   else "Codex run is not under turns"))
+    if harness == "codex" and target == "headless" and not presets.unix_sockets():
+        return ("turns' Codex host can't run a headless launch here (this system has no "
+                "Unix sockets for it), so a headless Codex run is codex exec")
+    return None
 
 
 def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
@@ -486,15 +517,50 @@ def ref_commit(repo: str, ref: str) -> str | None:
 
 def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
     """The run limit, `run_limit_s`, a run on `item` gets from its own preset, else from
-    `[defaults]`; None when neither sets a whole number."""
+    `[defaults]`; None when neither sets a whole number above 0."""
+    return preset_run_limit(found, item.preset)
+
+
+def preset_run_limit(found: presets.Presets | None, preset: str | None) -> int | None:
+    """The run limit, `run_limit_s`, a launch starting from `preset` (`seat.NAME` or
+    `project.NAME`, or None for no preset) gets: the preset's own, else `[defaults]`'s;
+    None when neither sets a whole number above 0 (0 is no limit)."""
+    if found is None:
+        return None
     value = found.defaults.get("run_limit_s")
-    kind, _, name = (item.preset or "").partition(".")
+    kind, _, name = (preset or "").partition(".")
     held = found.table(kind).get(name) if kind in presets.KINDS and name else None
     if held is not None and "run_limit_s" in held.values:
         value = held.values["run_limit_s"]
-    if isinstance(value, bool) or not isinstance(value, int):
+    return run_limit_value(value)
+
+
+def run_limit_value(value: object) -> int | None:
+    """A `run_limit_s` value as a limit: the whole number above 0, else None (0 is no
+    limit)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     return value
+
+
+def run_pair(settings: Mapping[str, object], item: Entry,
+             found: presets.Presets | None) -> tuple[int, int | None]:
+    """The wall-clock bound and the run limit a run of a job with `settings` on `item`
+    runs under, in seconds: the job's own `wall_clock_s`, else the entry's; the job's own
+    `run_limit_s`, else that of the preset the run starts from (the job's `preset`, else
+    the entry's), else `[defaults]`'s. The limit is None when nothing sets one above 0."""
+    own = settings.get("wall_clock_s")
+    bound = int(own) if wall_clock_ok(own) else item.wall_clock_s  # type: ignore[arg-type]
+    if "run_limit_s" in settings and settings["run_limit_s"] is not None:
+        return bound, run_limit_value(settings["run_limit_s"])
+    preset = settings.get("preset") or item.preset
+    return bound, preset_run_limit(found, preset if isinstance(preset, str) else None)
+
+
+def pair_holds(bound_s: int, limit_s: int | None) -> bool:
+    """Whether a wall-clock bound leaves a run its run limit: no limit, or a bound above
+    it. A bound at or under the limit would end the run before turns refused anything."""
+    return limit_s is None or bound_s > limit_s
 
 
 def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
@@ -722,4 +788,5 @@ __all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS", "KEYS",
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
            "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
            "line", "off_posture_rows", "parse_value", "person_only", "remove",
-           "run_limit_of", "save", "wall_clock_ok"]
+           "pair_holds", "preset_run_limit", "run_limit_of", "run_limit_value", "run_pair",
+           "save", "steer_unreachable", "wall_clock_ok"]

@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32",
 T = api.testing
 #: With comms, the launcher and notes absent, as the fixture below has them, each link is
 #: a row of its own and there is no `links` row.
-NAMES = ["index", "ingest", "folders", "sets", "start", "sessions", "comms link",
+NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "comms link",
          "launcher link", "notes link", "retention", "recall"]
 
 
@@ -317,7 +317,8 @@ def test_the_announcement_names_every_part():
     assert module.SETUP == "moxi_memory.setup:setup"
     assert module.TEARDOWN == "moxi_memory.setup:teardown"
     assert module.DOCTOR == "moxi_memory.doctor:rows"
-    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes"}
+    assert set(module.OPTIONAL) == {"comms", "launcher", "connector", "secrets", "notes",
+                                     "repo"}
     assert module.TIMERS["ingest"] == {
         "command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
         "switch": "ingest.timer.enabled",

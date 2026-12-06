@@ -8,8 +8,9 @@ three functions of `PROVIDER`, each taking and answering plain dicts (comms' own
   sentence, runs `rounds ask`'s own gates on a read with nothing appended, and renders
   the block comms adds after the sender's text. Nothing is written.
 - `record(plan, message_id)`, after the post: records each new question asked by the
-  sender, from `comms:<message id>`, holding no stage and with no options; and writes a
-  `question.put` event on each question put by ref, with the same pointer.
+  sender, from `comms:<message id>`, holding no stage, with no options and with the
+  send's references; and writes a `question.put` event on each question put by ref,
+  with the same pointer.
 - `replied(reply)`, after a person's reply posts: finds the questions the message it
   replies to put, and marks them (`answering`). A question that was moved counts once,
   as the record it is now.
@@ -30,6 +31,13 @@ lives. A log that can't be read is left out, and the send says how many were.
 
 **A ref** (`<project>/<slug>:Q<n>` or `<project>:P<n>`) must name a question that reads
 open and is not marked answered, or the send is refused.
+
+**References.** The request's `see` are references for every new question of the send:
+checked as `rounds ask --see` checks them (each a pointer, at most `questions.SEE_MOST`),
+listed once after the new sentences in the block, and recorded with each question. The
+answer says `see: true` once they are read, so comms can tell a member that reads them
+from one that would drop them. A question put by ref shows the references it has under
+its line.
 """
 
 from __future__ import annotations
@@ -52,6 +60,8 @@ PUT = "question.put"
 #: The block's headings.
 KEPT = "Questions kept in rounds (answer by id):"
 NEW = "New, recorded as this message is sent:"
+#: What starts the line of the new questions' references in the block.
+SEE = "See:"
 
 #: A ref: a round's question or a project's.
 REF = re.compile(r"(?P<holder>[^\s:]+):(?P<id>[QP][1-9][0-9]*)")
@@ -187,7 +197,8 @@ def _options(question: states.Question) -> str | None:
     return f"  {line}"
 
 
-def _block(kept: list[tuple[str, states.Question]], new: list[str]) -> str:
+def _block(kept: list[tuple[str, states.Question]], new: list[str],
+           see: Iterable[str] = ()) -> str:
     lines: list[str] = []
     if kept:
         lines.append(KEPT)
@@ -196,9 +207,14 @@ def _block(kept: list[tuple[str, states.Question]], new: list[str]) -> str:
             options = _options(question)
             if options:
                 lines.append(options)
+            if question.see:
+                lines.append(f"  see: {' '.join(question.see)}")
     if new:
         lines.append(NEW)
         lines += [f"- {sentence}" for sentence in new]
+        see = tuple(see)
+        if see:
+            lines.append(f"{SEE} {' '.join(see)}")
     return "\n".join(lines)
 
 
@@ -213,15 +229,18 @@ def prepare(request: Mapping) -> dict:
     settings = own.load()
     ask = [str(one) for one in request.get("ask") or ()]
     refs = [str(one) for one in request.get("asks") or ()]
+    see = [str(one) for one in request.get("see") or ()]
+    # Said on every answer that is no refusal, so comms knows the references were read.
+    read = {"see": True} if see else {}
     target, refusal = _target(request.get("on"), request.get("folder"), settings)
     if refusal is not None:
         return _refused([refusal])
     if target is None:
         return {"refusal": None, "uses_rounds": False, "block": "", "notes": [],
-                "plan": None}
+                "plan": None, **read}
     if not ask and not refs:
         return {"refusal": None, "uses_rounds": True, "block": "", "notes": [],
-                "plan": None}
+                "plan": None, **read}
     why: list[str] = []
     notes: list[str] = []
     kept: list[tuple[str, states.Question]] = []
@@ -276,12 +295,16 @@ def prepare(request: Mapping) -> dict:
             if matched is not None:
                 why.append(matched)
         why += _gates(target, settings)
+    if see:
+        why += [unmet.reason for unmet in questions.references_unmet(
+            see, (), f"moxi rounds ask {target} Q<n> --see PTR")]
     if why:
         return _refused(why)
+    see = list(pointers.added(see))
     plan = {"target": target, "sender": str(request.get("sender") or ""), "ask": ask,
-            "asks": [[name, question.id] for name, question in kept]}
-    return {"refusal": None, "uses_rounds": True, "block": _block(kept, ask),
-            "notes": notes, "plan": plan}
+            "asks": [[name, question.id] for name, question in kept], "see": see}
+    return {"refusal": None, "uses_rounds": True, "block": _block(kept, ask, see),
+            "notes": notes, "plan": plan, **read}
 
 
 def _sentence(sentence: str, target: str) -> str | None:
@@ -335,11 +358,12 @@ def _quote(text: str, *, shell: str | None = None) -> str:
     return shlex.quote(text)
 
 
-def _ask_command(target: str, sentence: str, pointer: str, *,
+def _ask_command(target: str, sentence: str, pointer: str, *, see: Iterable[str] = (),
                  shell: str | None = None) -> str:
     blocks = " --blocks none" if "/" in target else ""
+    given = "".join(f" --see {_quote(one, shell=shell)}" for one in see)
     return (f"moxi rounds ask {target} {_quote(sentence, shell=shell)} --from {pointer}"
-            f"{blocks}")
+            f"{blocks}{given}")
 
 
 def record(plan, message_id) -> dict:
@@ -353,16 +377,17 @@ def record(plan, message_id) -> dict:
     failed: list[str] = []
     commands: list[str] = []
     settings = own.load()
+    see = [str(one) for one in plan.get("see") or ()]
     for sentence in plan.get("ask") or ():
         try:
             asked = asking.ask(target, sentence, by=sender, origin=pointer,
                                blocks=questions.NONE if "/" in target else None,
-                               settings=settings)
+                               see=see, settings=settings)
         except UnfencedTest:
             raise
         except RoundsError as exc:
             failed.append(exc.reason)
-            commands.append(_ask_command(target, sentence, pointer))
+            commands.append(_ask_command(target, sentence, pointer, see=see))
             continue
         lines.append(f"recorded as {asked.name} {asked.id}")
     for holder, question_id in plan.get("asks") or ():

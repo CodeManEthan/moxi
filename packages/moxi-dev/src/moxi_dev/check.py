@@ -39,10 +39,14 @@ package name stops it there, before any step runs. Then, in order:
    Then the release step over every workspace member, whatever the change picks
    (`moxi_dev.release`): the core's catalogue lists exactly the module packages, every
    requirement one member places on another admits that member's version, and each
-   member has the metadata, the CHANGELOG entry and the README links PyPI needs. A
+   member has the metadata, the CHANGELOG shape and the README links PyPI needs. A
    package that does not support every CI system may declare an operating-system
    classifier exception with its reason and the work that ends it; each exception is
-   printed. Each problem's line names the member, the field and the fix.
+   printed. Where the check reads changed paths (not under `--full` or `--static`), the
+   step also compares each member's `pyproject.toml` at the fork point (step 3) with the
+   work tree: a change that alters a member's version or raises its floor on another
+   member fails, unless it is that member's release, which dates the version in its
+   CHANGELOG. Each problem's line names the member, the field and the fix.
    Then the pronoun step (`moxi_dev.pronouns`): the text each package shows or ships
    (its Python string literals and docstrings, its web sources' strings and comments,
    its README, docs and bundled skills) names the operator neutrally. Each refused word
@@ -77,9 +81,9 @@ package name stops it there, before any step runs. Then, in order:
    dependencies or dependency groups, is picked too, and so on until nothing is added: a
    plain path filter would skip a dependent's tests and its contract check. An edge to
    `moxi-dev` is left out of that, since every package lists it in its dev group.
-   `--with-dependents` goes with `--base`, `--finding`, `--pick` and `--leave-out`;
-   with `--full`, `--static`, `--only` or `--package` it is a usage error. `--full`
-   picks every package.
+   `--with-dependents` goes with `--base`, `--finding`, `--pick`, `--leave-out` and the
+   merge queue's package jobs; with `--full`, `--static` or `--only` it is a usage
+   error. `--full` picks every package.
 
    `--package NAME` and `--leave-out NAME` select packages by hand, each given once for
    each package it names; a NAME is a package's folder under `packages/` or its
@@ -125,7 +129,14 @@ package name stops it there, before any step runs. Then, in order:
    pass is never serial, so N is passed explicitly: pytest-xdist's
    `PYTEST_XDIST_AUTO_NUM_WORKERS` (which can turn `-n auto` into a serial run) and the
    caller's `PYTEST_ADDOPTS` are dropped from the suites' environment, and an option that
-   would undo the workers (`--pdb`) makes pytest refuse the run.
+   would undo the workers (`--pdb`) makes pytest refuse the run. Each session hands its
+   tests to its workers by pytest-xdist's work stealing (`--dist worksteal`): a worker
+   starts with an even, contiguous share of the collection and, once it runs out, takes
+   half of what the busiest worker has left, so a run of slow tests in neighbouring files
+   is spread over the workers instead of waiting on one. A session that runs browser tests
+   with declared browser tooling takes at most `BROWSER_WORKERS` of them, since each of
+   its workers drives its own Chromium; a package found only by its `browser` marker
+   keeps all N.
 
    Each package's run has a wall-clock bound, `SUITE_BOUND_S` (900 s) unless
    `MOXI_TEST_SUITE_BOUND_S` sets another number of seconds. At the bound the check ends
@@ -157,11 +168,11 @@ package name stops it there, before any step runs. Then, in order:
    `L<n>: its tests are timed; moxi-dev timed --finding L<n> runs them` and passes
    having run none of them. A `live` test never runs here.
 
-   A package whose tests drive a browser (its declarations name Playwright, or moxi-ui
-   with its `testing` extra) runs its browser tests as well, beside the rest, when
-   Playwright's Chromium starts in the check's environment. When it can't, a printed
-   line says why and the package's browser tests are left out, even those `--full` or a
-   changed path would put back (`MOXI_TEST_LEAVE_OUT=browser`).
+   A package with a `browser` marker in its tests, or whose declarations name Playwright
+   or moxi-ui with its `testing` extra, runs its browser tests as well, beside the rest,
+   when Playwright's Chromium starts in the check's environment. When it can't, a
+   printed line says why and the package's browser tests are left out, even those
+   `--full` or a changed path would put back (`MOXI_TEST_LEAVE_OUT=browser`).
 
    A test marked `timed` asserts a wall-clock budget, which a busy machine breaks
    whatever the check does (`moxi_dev.testing`, Timed tests). The check runs no timed
@@ -248,7 +259,9 @@ on stdout when the workspace or the base can't be read.
 
 `--package` and `--leave-out` refuse each other, `--static`, `--only` and `--pick` (a
 usage error, exit 2); they combine with `--full`, `--base` and `--finding`. `--package`
-refuses `--with-dependents` too, since it adds no dependent; `--leave-out` takes it.
+normally adds no dependent. With `--with-dependents`, a merge-queue package job instead
+keeps the named package from the wider pick and runs only its package steps; a name the
+pick does not hold stops the check with exit 2. `--leave-out` takes the wider pick.
 `--test-file` and `--leave-out-test-file` refuse each other, and each refuses a check
 without exactly one `--package` (a usage error, exit 2).
 """
@@ -279,19 +292,42 @@ from . import (durations, lint, machine_text, naming, pronouns, refs, release, r
                ruff_check, scope, stamp, tags, temp)
 from .scope import SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
-                      LEAVE_OUT_ENV, PARENT_PID_ENV, STACKS_AT_ENV, STACKS_ENV, TIERS_ENV,
-                      TIMED_ENV, durations_journal, durations_journals)
+                      LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
+                      STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
+                      durations_journals)
 
 PYTHON = "3.12"
 ENV_DIR = Path(".moxi-dev") / f"env-{PYTHON}"
 LINT_DIR = Path(".moxi-dev") / "lint"
 RUN_DIR = Path(".moxi-dev") / "run"       # this run's changed paths and suites' durations
+SYNC_ARGS = (
+    "uv",
+    "sync",
+    "--locked",
+    "--all-packages",
+    "--all-extras",
+    "--all-groups",
+    "--python",
+    PYTHON,
+)
 #: Seconds one package's test run may take before the check ends it, in place of
 #: `SUITE_BOUND_S`.
 SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
 #: How long one package's test run may take, wall clock, before the check ends it: well
 #: under an hour, and a few times the slowest package's run on a 16-CPU machine.
 SUITE_BOUND_S = 900.0
+#: How the check's suites hand tests to their workers: pytest-xdist's work stealing. Each
+#: worker starts with an even, contiguous share of the collection, and one that runs out
+#: takes half of what the busiest has left, so slow tests in neighbouring files are spread
+#: over the workers instead of queued on one. The check, the pre-check's parts and its
+#: settings all read them here, so the three agree.
+DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
+#: The most workers a suite takes that runs browser tests with declared browser tooling
+#: (`declares_browser`). Under work stealing every worker of such a suite drives its own
+#: Chromium until it exits, so its memory grows
+#: with its workers; this many keeps a check's held memory where it was before the
+#: workers stole work.
+BROWSER_WORKERS = 6
 #: How long before a run's bound its processes write their stacks (the kit's
 #: `MOXI_TEST_STACKS_AT`); at most half the bound.
 STACKS_LEAD_S = 10.0
@@ -338,7 +374,10 @@ class Package:
     dist: str                # its distribution name, normalized
     path: Path
     requires: frozenset[str] = frozenset()   # the workspace packages it depends on
-    browser: bool = False    # its tests drive a browser
+    browser: bool = False    # it has browser tests or declares browser test tooling
+    # its declarations name browser test tooling, whose fixtures start a Chromium in
+    # every worker of its session
+    declares_browser: bool = False
 
 
 def normalize(name: str) -> str:
@@ -348,6 +387,7 @@ def normalize(name: str) -> str:
 
 _NAME = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)")
 _EXTRAS = re.compile(r"\s*\[([^\]]*)\]")
+_BROWSER_MARK = re.compile(rb"\bpytest\s*\.\s*mark\s*\.\s*browser\b")
 
 
 def requirement_name(requirement: str) -> str | None:
@@ -381,15 +421,26 @@ def _requirements(data: dict) -> set[str]:
     return {name for name in map(requirement_name, _requirement_strings(data)) if name}
 
 
-def drives_a_browser(data: dict) -> bool:
-    """Whether a package's tests drive a browser: its declarations name Playwright, or
-    moxi-ui with its `testing` extra, whose fixtures bring a browser."""
+def declares_browser(data: dict) -> bool:
+    """Whether a package's declarations name Playwright, or moxi-ui with its `testing`
+    extra, whose fixtures start a Chromium in every worker that runs a browser test."""
     for requirement in _requirement_strings(data):
         name = requirement_name(requirement)
         if name in ("playwright", "pytest-playwright"):
             return True
         if name == "moxi-ui" and "testing" in requirement_extras(requirement):
             return True
+    return False
+
+
+def has_browser_marker(path: Path) -> bool:
+    """Whether a Python file under a package's `tests/` names the `browser` marker."""
+    for test_path in (path / "tests").rglob("*.py"):
+        try:
+            if _BROWSER_MARK.search(test_path.read_bytes()):
+                return True
+        except OSError:
+            continue
     return False
 
 
@@ -412,12 +463,14 @@ def load_workspace(root: Path) -> list[Package]:
         except (KeyError, TypeError) as exc:
             raise CheckError(f"workspace member {member}: its pyproject.toml names no "
                              f"project") from exc
+        declared = declares_browser(package_data)
         loaded.append((path, normalize(name), _requirements(package_data),
-                       drives_a_browser(package_data)))
-    dists = {dist for _, dist, _, _ in loaded}
+                       declared or has_browser_marker(path), declared))
+    dists = {dist for _, dist, _, _, _ in loaded}
     return [Package(dir=path.name, dist=dist, path=path,
-                    requires=frozenset((requires & dists) - {dist}), browser=browser)
-            for path, dist, requires, browser in loaded]
+                    requires=frozenset((requires & dists) - {dist}), browser=browser,
+                    declares_browser=declared)
+            for path, dist, requires, browser, declared in loaded]
 
 
 # The check's own distribution. Every package lists it in its dev group, so picking
@@ -576,13 +629,18 @@ def _names(output: str) -> list[str]:
     return [name for name in output.split("\0") if name]
 
 
-def changed_paths(root: Path, base: str = "main") -> list[str]:
-    """Paths changed since HEAD left `base`, and in the working tree, sorted."""
+def fork_point(root: Path, base: str = "main") -> str:
+    """The commit where HEAD left `base`."""
     try:
-        fork = _git(root, "merge-base", base, "HEAD").strip()
+        return _git(root, "merge-base", base, "HEAD").strip()
     except CheckError as exc:
         raise CheckError(f"no merge base of {base} and HEAD; pass --base REV or --full "
                          f"({exc})") from exc
+
+
+def changed_paths(root: Path, base: str = "main") -> list[str]:
+    """Paths changed since HEAD left `base`, and in the working tree, sorted."""
+    fork = fork_point(root, base)
     # --no-renames: a file moved between packages counts in both.
     diff = ("diff", "--name-only", "--no-renames", "-z")
     paths = set(_names(_git(root, *diff, fork, "HEAD")))
@@ -700,12 +758,73 @@ def _base_env(env: Mapping[str, str]) -> dict[str, str]:
 #: than the package's own configuration says; the kit's selection and durations
 #: variables are the check's own to set, and the memory scope's marker names the
 #: check's own scope.
-SUITE_DROPPED_ENV = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "PYTEST_ADDOPTS", TIERS_ENV,
-                     CHANGED_ENV, FINDING_ENV, DURATIONS_ENV, TIMED_ENV, LEAVE_OUT_ENV,
-                     SCOPE_ENV)
+SUITE_DROPPED_ENV = tuple(dict.fromkeys((
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "PYTEST_ADDOPTS",
+    *SELECTION_ENV,
+    DURATIONS_ENV,
+    SCOPE_ENV,
+)))
+
+STATIC_STEPS = (
+    "tags",
+    "refs",
+    "names",
+    "ruff",
+    "renames",
+    "release",
+    "pronouns",
+    "machine",
+)
+
+
+@dataclass(frozen=True)
+class SuiteCommand:
+    """One package suite's command, directory and complete environment."""
+
+    argv: tuple[str, ...]
+    cwd: Path
+    env: Mapping[str, str]
+
+
+def sync_suite_env(root: Path, env: Mapping[str, str], run: Run
+                   ) -> tuple[Path, dict[str, str]] | None:
+    """Sync the check environment and return its venv and suite environment."""
+    base_env = _base_env(env)
+    venv = root / ENV_DIR
+    if run(SYNC_ARGS, root, {**base_env, "UV_PROJECT_ENVIRONMENT": str(venv)}) != 0:
+        return None
+    suite_env = {key: value for key, value in base_env.items()
+                 if key not in SUITE_DROPPED_ENV}
+    suite_env.update({"VIRTUAL_ENV": str(venv),
+                      "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
+                                                            base_env.get("PATH")]))})
+    return venv, suite_env
+
+
+def suite_command(package: Package, venv: Path, workers: Sequence[str],
+                  suite_env: Mapping[str, str], *, browser_args: Sequence[str],
+                  browser_env: Mapping[str, str], durations_file: Path,
+                  selection_env: Mapping[str, str], stacks_env: Mapping[str, str]
+                  ) -> SuiteCommand:
+    """Build a suite exactly as the check and pre-check run it."""
+    python = str(venv_program(venv, "python"))
+    env = {**suite_env, **selection_env, **browser_env, TIMED_ENV: "hold",
+           DURATIONS_ENV: str(durations_file), **stacks_env}
+    return SuiteCommand(argv=(python, "-m", "pytest", *workers, *DIST_ARGS, *browser_args),
+                        cwd=package.path, env=env)
 
 #: pytest's exit code when it ran no test.
 NO_TESTS = 5
+
+
+def suite_tiers(changed: Sequence[str] | None) -> str:
+    """The `TIERS_ENV` value the suites run under: every tier for a `--full` run
+    (`changed` None), and none, the plain tiers with what the changed paths lift, for a
+    scoped run or a pre-check part. The caller's own value never reaches a suite
+    (`SUITE_DROPPED_ENV`)."""
+    return "all" if changed is None else ""
+
 
 #: The marker expression a browser package's suite runs with when Chromium starts: what
 #: a plain run deselects (moxi_dev.testing's tiers), less the browser tier.
@@ -927,7 +1046,7 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
           finding: Sequence[str] = (), static: bool = False,
           named: Sequence[str] = (), left_out: Sequence[str] = (),
           test_files: Sequence[str] = (), left_out_files: Sequence[str] = (),
-          with_dependents: bool = False,
+          with_dependents: bool = False, packages: Sequence[str] = (),
           env: Mapping[str, str] | None = None, run: Run | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
           sweep: Sweep | None = None) -> Result:
@@ -939,7 +1058,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
     every package it would otherwise take but those (`--leave-out`); give at most one of
     them. `test_files` runs only those test files of the one package `named` names
     (`--test-file`), `left_out_files` all of its files but those (`--leave-out-test-file`);
-    give at most one of them."""
+    give at most one of them. With `packages`, keep only those folders of the pick, a
+    name it doesn't pick being a `CheckError`, and run only the package steps; this is
+    the merge queue's `--with-dependents --package` mode."""
     env = os.environ if env is None else env
     run = run or _run
     plan = plan or lint.plan
@@ -954,14 +1075,16 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                 _swept(sweep)
             findings = check_findings(finding)
             result.commit = _commit(root)
-            packages = load_workspace(root)
+            members = load_workspace(root)
             if static:
                 result.packages = []
-                steps = _Steps(root, packages, (), env, run, plan, result, probe=probe)
+                steps = _Steps(root, members, (), env, run, plan, result, probe=probe)
                 result.code = 0 if steps.static() else 1
                 result.seconds = time.monotonic() - started
                 return result
-            given = chosen_packages(packages, named) if named else None
+            if packages and (named or left_out or test_files or left_out_files):
+                raise CheckError("picked packages cannot be combined with a manual selection")
+            given = chosen_packages(members, named) if named else None
             file_args = []
             if test_files or left_out_files:
                 if given is None or len(given) != 1:
@@ -971,23 +1094,25 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             dropped = set()
             if left_out:
                 dropped = {package.dist for package
-                           in chosen_packages(packages, left_out, "--leave-out")}
+                           in chosen_packages(members, left_out, "--leave-out")}
             workers = worker_args(env)
             bound_s = suite_bound(env)
             changed = None if full else changed_paths(root, base or "main")
             if given is not None:
                 chosen = given
             else:
-                chosen = (list(packages) if changed is None
-                          else pick(packages, changed, with_dependents=with_dependents))
+                chosen = (list(members) if changed is None
+                          else pick(members, changed, with_dependents=with_dependents))
                 chosen = [package for package in chosen if package.dist not in dropped]
+            if packages:
+                chosen = only_named(chosen, packages)
             result.packages = [package.dir for package in chosen]
-            steps = _Steps(root, packages, workers, env, run, plan, result,
+            steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
                            file_args=file_args,
                            with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep))
-            result.code = 0 if steps.all(chosen) else 1
+            result.code = 0 if steps.all(chosen, whole_tree=not packages) else 1
         except CheckError as exc:
             print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
             result.code = 2
@@ -996,6 +1121,17 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                 _swept(sweep)
         result.seconds = time.monotonic() - started
         return result
+
+
+def only_named(chosen: Sequence[Package], names: Sequence[str]) -> list[Package]:
+    """The packages of `chosen` whose folder under `packages/` is one of `names`, in
+    `chosen`'s order. A name `chosen` doesn't hold is a `CheckError`: `--package` names
+    a package of the pick the job that runs it read from the same commit and base."""
+    picked = {package.dir for package in chosen}
+    for name in names:
+        if name not in picked:
+            raise CheckError(f"--package {name}: the change does not pick it")
+    return [package for package in chosen if package.dir in names]
 
 
 def stacks_said(written: int, stacks_dir: Path) -> str:
@@ -1026,32 +1162,35 @@ class _Steps:
     suite_bound_s: float = SUITE_BOUND_S
     sweep: Callable[[], None] = lambda: None
 
-    def all(self, chosen: Sequence[Package]) -> bool:
+    def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
         the result; True when all passed. Outside `--full` a failed static step stops the
         check before the stamps, and a failed lint before the suites; a step it never
-        reaches reads `not run`."""
+        reaches reads `not run`. Without `whole_tree` (`--package`) the lock, the static
+        steps, the stamps and the web compare are left out and read `not run`."""
         root, run, result = self.root, self.run, self.result
         full = self.changed is None
         env = _base_env(self.check_env)
-        ok = run(["uv", "lock", "--check"], root, env) == 0
-        result.lock = "pass" if ok else "fail"
-        if not ok:
-            return False
-        ok = self.static()
-        if not ok and not full:
-            if not chosen:
-                result.stamps = result.web = result.sync = "skipped"
+        ok = True
+        if whole_tree:
+            ok = run(["uv", "lock", "--check"], root, env) == 0
+            result.lock = "pass" if ok else "fail"
+            if not ok:
                 return False
-            print("moxi-dev check: a static step failed, so the check stops before the "
-                  "packages' steps", flush=True)
-            return False
-        if not _stamps(root, chosen, result):
-            return False
+            ok = self.static()
+            if not ok and not full:
+                if not chosen:
+                    result.stamps = result.web = result.sync = "skipped"
+                    return False
+                print("moxi-dev check: a static step failed, so the check stops before "
+                      "the packages' steps", flush=True)
+                return False
+            if not _stamps(root, chosen, result):
+                return False
         if not chosen:
             result.web = result.sync = "skipped"
             return ok
-        if not _web(root, env, run, result):
+        if whole_tree and not _web(root, env, run, result):
             return False
         synced = self.sync()
         if synced is None:
@@ -1068,40 +1207,42 @@ class _Steps:
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,
-        extra and group, recorded in the result; the environment and the lint's and
-        suites' variables for it, or None when the sync failed."""
-        env = _base_env(self.check_env)
-        venv = self.root / ENV_DIR
-        synced = self.run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                           "--all-groups", "--python", PYTHON],
-                          self.root, {**env, "UV_PROJECT_ENVIRONMENT": str(venv)}) == 0
-        self.result.sync = "pass" if synced else "fail"
-        if not synced:
-            return None
-        suite_env = {key: value for key, value in env.items()
-                     if key not in SUITE_DROPPED_ENV}
-        return venv, {**suite_env, "VIRTUAL_ENV": str(venv),
-                      "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
-                                                            env.get("PATH")]))}
+        extra and group (`sync_suite_env`), recorded in the result; the environment and the
+        lint's and suites' variables for it, or None when the sync failed."""
+        synced = sync_suite_env(self.root, self.check_env, self.run)
+        self.result.sync = "pass" if synced is not None else "fail"
+        return synced
 
     def static(self) -> bool:
         """The tag, comment-reference, naming, Ruff, renames, release, pronoun and
         machine-text steps over the whole tree, each run even when one before it failed;
         True when all passed."""
-        ok = self.tags()
-        ok = self.references() and ok
-        ok = self.names() and ok
-        ok = self.ruff() and ok
-        ok = self.renames() and ok
-        ok = self.release() and ok
-        ok = self.pronouns() and ok
-        return self.machine() and ok
+        ok = True
+        for name in STATIC_STEPS:
+            ok = self.static_step(name) and ok
+        return ok
+
+    def static_step(self, name: str) -> bool:
+        """Run one name in `STATIC_STEPS`; True when it passed."""
+        methods = {
+            "machine": self.machine,
+            "names": self.names,
+            "pronouns": self.pronouns,
+            "refs": self.references,
+            "release": self.release,
+            "renames": self.renames,
+            "ruff": self.ruff,
+            "tags": self.tags,
+        }
+        if name not in methods:
+            raise CheckError(f"unknown static step {name!r}")
+        return methods[name]()
 
     def selection_env(self, work: Path) -> dict[str, str]:
         """The kit's variables for what the suites run besides the plain run."""
         env = {}
         if self.changed is None:
-            env[TIERS_ENV] = "all"
+            env[TIERS_ENV] = suite_tiers(None)
         else:
             listed = work / "changed-paths"
             listed.write_text("".join(path + "\0" for path in self.changed),
@@ -1125,7 +1266,6 @@ class _Steps:
         # inherit them. The suite's own arm keeps a set already published.
         if (published := publish_real_places()) is not None:
             env[REAL_PLACES_ENV] = published
-        python = str(venv_program(venv, "python"))
         ok, ran = True, False
         # Each package's (passed, tests); passed None: it ran nothing.
         runs: dict[str, tuple[bool | None, dict | None]] = {}
@@ -1142,12 +1282,17 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
+            command = suite_command(
+                package, venv, self.suite_workers(package), suite_env,
+                browser_args=args,
+                browser_env=extra,
+                durations_file=where,
+                selection_env=env,
+                stacks_env=self.stacks_env(stacks_dir),
+            )
             code: int | None
             try:
-                code = run([python, "-m", "pytest", *self.workers, *args,
-                            *self.file_args], package.path,
-                           {**env, **extra, TIMED_ENV: "hold", DURATIONS_ENV: str(where),
-                            **self.stacks_env(stacks_dir)},
+                code = run([*command.argv, *self.file_args], command.cwd, command.env,
                            timeout_s=self.suite_bound_s)
             except subprocess.TimeoutExpired:
                 code = None
@@ -1199,6 +1344,14 @@ class _Steps:
         self.timings({name: one for name, (_, one) in timed.items()},
                      {name: one for name, (passed, one) in timed.items() if passed})
         return ok
+
+    def suite_workers(self, package: Package) -> list[str]:
+        """The `-n N` of a package's session: the check's N, at most `BROWSER_WORKERS`
+        when its browser tests run in it and its declared tooling starts a Chromium in
+        each worker."""
+        if package.declares_browser and package.dir not in self.result.no_browser:
+            return ["-n", str(min(int(self.workers[1]), BROWSER_WORKERS))]
+        return list(self.workers)
 
     def stacks_env(self, stacks_dir: Path) -> dict[str, str]:
         """The kit's variables that have each process of a package's run write its stacks
@@ -1302,7 +1455,10 @@ class _Steps:
         return not hits
 
     def release(self) -> bool:
-        problems, exceptions = release.audit(self.root)
+        """The release step; where the check reads changed paths, it also compares each
+        member's version and floors with the fork point's."""
+        fork = None if self.changed is None else fork_point(self.root, self.base)
+        problems, exceptions = release.audit(self.root, fork=fork)
         for exception in exceptions:
             print(f"moxi-dev check: {exception.member}: operating-system classifier "
                   f"exception: {exception.reason}; pointer: {exception.pointer}", flush=True)
@@ -1494,7 +1650,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--package", metavar="NAME", action="append", default=[],
                         help="check exactly this package, by its folder under packages/ "
                              "or its distribution name, and no dependent of it; give it "
-                             "once for each package")
+                             "once for each package; with --with-dependents, keep it "
+                             "from that pick and run only its package steps")
     parser.add_argument("--leave-out", metavar="NAME", action="append", default=[],
                         help="check every package the check would otherwise take but "
                              "this one; give it once for each package")
@@ -1639,10 +1796,6 @@ def main(argv: list[str]) -> int:
     if splitting and len(args.package) != 1:
         _parser().error(f"{splitting} needs exactly one --package: it splits that "
                         "package's suite by file")
-    if args.package and args.with_dependents:
-        _parser().error("--package cannot be combined with --with-dependents: --package "
-                        "checks exactly the packages it names; give a dependent its own "
-                        "--package, or leave --package out for the wider pick")
     if args.only and (args.full or args.base or args.finding):
         _parser().error("--only cannot be combined with --full, --base or --finding")
     if args.static and (args.only or args.full or args.base or args.finding):
@@ -1654,6 +1807,8 @@ def main(argv: list[str]) -> int:
     if args.with_dependents and (args.only or args.full or args.static):
         _parser().error("--with-dependents cannot be combined with --only, --full or "
                         "--static")
+    if args.package and (args.static or args.only or args.pick):
+        _parser().error("--package cannot be combined with --static, --only or --pick")
     try:
         root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
     except CheckError as exc:
@@ -1709,10 +1864,12 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     host = scope.find_host(system) if found is not None else None
     why = scope.skip_reason(found, host)
     if why is not None:
+        picked = args.package if args.with_dependents else []
+        named = [] if args.with_dependents else args.package
         result = check(root, full=args.full, base=args.base, finding=args.finding,
-                       with_dependents=args.with_dependents, named=args.package,
+                       with_dependents=args.with_dependents, named=named,
                        left_out=args.leave_out, test_files=args.test_file,
-                       left_out_files=args.leave_out_test_file, env=env)
+                       left_out_files=args.leave_out_test_file, packages=picked, env=env)
         result.memory = f"not capped ({why})"
         print(result.line(), flush=True)
         return result.code
@@ -1755,10 +1912,12 @@ def _inner(root: Path, args: argparse.Namespace, unit: str) -> int:
     and print the summary with the scope's memory field."""
     cgroup_dir = scope.own_cgroup()
     sampler = scope.Sampler(cgroup_dir).start()
+    picked = args.package if args.with_dependents else []
+    named = [] if args.with_dependents else args.package
     result = check(root, full=args.full, base=args.base, finding=args.finding,
-                   with_dependents=args.with_dependents, named=args.package,
+                   with_dependents=args.with_dependents, named=named,
                    left_out=args.leave_out, test_files=args.test_file,
-                   left_out_files=args.leave_out_test_file)
+                   left_out_files=args.leave_out_test_file, packages=picked)
     held = sampler.stop()
     if cgroup_dir is not None and unit.startswith("moxi-dev-check-"):
         count = scope.end_leftovers(cgroup_dir, keep=os.getpid())

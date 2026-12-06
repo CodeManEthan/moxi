@@ -550,6 +550,24 @@ def test_a_rebuild_with_subagents_off_and_tails_lowered():
                for r in index_rows("tails"))
 
 
+def test_a_child_records_the_cwd_and_a_rebuild_fills_a_row_without_one(
+        tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    t = claude(cwd=str(project / "sub"))
+    t.user("a prompt")
+    t.write()
+    run()
+    sc = state.connect()
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
+    # A row indexed before the column has none until a rebuild reads its session again.
+    sc.execute("UPDATE sessions SET cwd = NULL")
+    run()
+    assert table.row(sc, "claude", t.session_id).cwd is None
+    run("rebuild")
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
+
+
 def test_a_rebuild_drops_gone_sessions_and_keeps_labels_and_relabel_rederives(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)

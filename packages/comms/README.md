@@ -168,7 +168,7 @@ meets.
 |---|---|
 | `moxi comms send <name> --posture none\|optional\|once\|open "text"` | message one or more names (comma-separated) |
 | `moxi comms reply <message-id> "text"` | answer a message |
-| `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps (also on `reply`) |
+| `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--see PTR ...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps, with references for the new ones (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
 | `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
@@ -302,6 +302,15 @@ to the module after it posts. Without such a module, or with `person_answers = "
 `--ask` and `--asks` are refused and nothing is checked. While one answers, comms'
 context block, the `send` and `reply` tools' descriptions and `moxi comms send --help`
 carry the line that teaches the options.
+
+`--see PTR`, given once for each (`see` on the tools and the API), gives every new
+question the message asks a reference: a pointer to a file, design section, message or
+session that bears on it, such as `file:design.md#<anchor>`. It goes to the module with
+the questions, which checks and records it; a module that answers without reading it
+refuses the send, so no reference is dropped unseen, and with no project that keeps
+questions it goes as one plain `See:` line after the `Question:` lines. `--see` with no
+`--ask` is refused: a question already recorded gains references with `moxi rounds ask
+<round> Q<n> --see PTR`.
 
 No message reaches an agent live while its prompt cache is cold, because a message that
 wakes an agent on an expired cache writes all of its context to cache again at full

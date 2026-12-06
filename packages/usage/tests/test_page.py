@@ -270,6 +270,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/requests": ("read", {"session", "agent", *FILTERS}, False),
         "/api/prices": ("read", {"models", "providers", "q"}, False),
         "/api/status": ("read", set(), False),
+        "/api/skill-loads": ("read", {"tz"}, False),
         "/api/restart-point": ("read", {"harness", "session", "agent"}, False),
         "/api/cost": ("read", set(), False),
         "/api/summary": ("read", set(), False),
@@ -332,6 +333,8 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
         "lanes[].root", "lanes[].unreadable[].path", "lanes[].imports_path",
         "total.held_rows[].path", "total.duplicate_rows[].path",
         "total.duplicate_rows[].of_path"}
+    assert marked("/api/skill-loads", "path") == {"rows[].dir", "missing[].dir"}
+    assert marked("/api/skill-loads", "redact") == set()
     for path in ("/api/limits", "/api/daily", "/api/models", "/api/cost", "/api/summary",
                  "/api/terms", "/api/requests", "/api/prices", "/api/restart-point",
                  "/api/pass", "/api/model-price", "/api/events"):
@@ -371,15 +374,23 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_8_and_no_other():
+def test_usage_offers_interfaces_1_to_10_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=9).ok
+    assert not modules.load("usage", interface=11).ok
+    # what interface 10 adds is the skills report and its one-object answer
+    assert "skills" in api.KINDS and callable(api.skills_answer)
+    # what interface 9 adds is the queue stop's stamps and fired-purpose reading
+    assert callable(api.fired_purposes)
+    assert api.session_readers() == ("claude", "codex", "opencode")
+    assert (api.STOP_HANDOFF_ENV, api.STOP_WAY_OUT_ENV) == (
+        "MOXI_USAGE_STOP_HANDOFF", "MOXI_USAGE_STOP_WAY_OUT")
+    assert api.QUEUE_STOP_WAY_OUT == "queue"
     # what interface 7 adds is usage's state-root variable
     assert api.STATE_HOME_ENV == "MOXI_USAGE_STATE_HOME"
     # what interface 6 adds is there to call: the room answer
@@ -1202,12 +1213,16 @@ def priced_point(monkeypatch):
     monkeypatch.setattr(models, "table", lambda *a, **k: point_table())
 
 
-def call(t, tokens, *, read, request_id, write=0, write_1h=0):
+def call(t, tokens, *, read, request_id, write=0, write_1h=0, carried=False):
     """One prompt and the request answering it, `tokens` its whole prompt."""
     t.user("go")
-    t.assistant("ok", usage=usage(input_tokens=tokens - read - write, cache_read=read,
-                                  cache_write=write, cache_write_1h=write_1h),
-                model=POINT_MODEL, request_id=request_id)
+    request = t.request(usage_block=usage(
+        input_tokens=tokens - read - write, cache_read=read,
+        cache_write=write, cache_write_1h=write_1h), model=POINT_MODEL,
+        request_id=request_id)
+    fields = ({"forkedFrom": {"sessionId": PARENT, "messageUuid": request_id}}
+              if carried else {})
+    request.text("ok", **fields)
 
 
 #: The parent's calls, as (context, read): a warm start, then steady growth.
@@ -1228,7 +1243,7 @@ def parent_and_fork():
              write_1h=write)
         if n < 6:
             call(fork, tokens, read=read, request_id=f"req_p{n}", write=write,
-                 write_1h=write)
+                 write_1h=write, carried=True)
     fork.synthetic()
     aside = fork.request(request_id="req_aside", model=POINT_MODEL,
                          usage_block=usage(input_tokens=5_000, cache_read=0))
@@ -1265,7 +1280,7 @@ def test_a_forks_restart_point_from_the_index_is_the_one_its_transcript_gives(
     assert won == {0: 6, 1: 4}, "the fork's carried requests are counted under the parent"
     body = get("/api/restart-point", harness="claude", session=FORK)
     found = usage_api.session_restart_point(FORK, harness="claude")
-    assert found.point.calls == 9 and found.point.available
+    assert found.point.calls == 3 and found.point.available
     assert body == answer_of(found)
     assert body["model"] == POINT_MODEL and body["reason"] is None
     one, half, two = (mark["tokens"] for mark in body["marks"])

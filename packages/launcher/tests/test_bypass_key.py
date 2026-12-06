@@ -1,8 +1,7 @@
-"""The bypass warning's skip key: a `bypassPermissions` Claude slot launch passes one
-`--settings`, a run file of its own holding `skipDangerousModePermissionPrompt`, merged
-with the launch's own `--settings` (a JSON string, or a file read and never changed); a
-terminal launch, a headless one, or a slot launch in another mode passes no key; and the
-sweep removes the run file with the launch's others."""
+"""Claude's run settings file: with compaction off it carries the two compaction keys;
+a `bypassPermissions` slot launch also carries `skipDangerousModePermissionPrompt`.
+Those keys merge with the launch's own `--settings` (a JSON string, or a file read and
+never changed), and the sweep removes the run file with the launch's others."""
 
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ import pytest
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
+from moxi.paths import Layout
 from moxi_launcher import api, catalog, compose, store, targets
 from moxi_launcher.api import LaunchRequest
 from moxi_launcher.compose import Context, claude, common
@@ -26,6 +26,7 @@ TESTS = Path(__file__).resolve().parent
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
 KEY = common.SKIP_BYPASS_WARNING
 BYPASS = {"permission_mode": "bypassPermissions"}
+COMPACTION_OFF = {"autoCompactEnabled": False, "idleCompaction": False}
 
 pytestmark = pytest.mark.touches("packages/launcher/src/moxi_launcher/compose/claude.py",
                                  "packages/launcher/src/moxi_launcher/compose/common.py")
@@ -126,7 +127,10 @@ def test_no_other_launch_passes_the_key(more):
     assert settings_args(got.argv) == ["/u/s.json"]
 
 
-def test_the_users_settings_are_read_only_for_a_launch_that_carries_the_key(tmp_path):
+def test_the_users_settings_are_read_only_when_the_launcher_needs_to_merge_them(tmp_path):
+    config = Layout("launcher").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
     missing = str(tmp_path / "nowhere.json")
     plain = compose.context(values(extra_flags=["--settings", missing], cwd=str(tmp_path)),
                             request_id="r1", session_id=SID, modules=frozenset())
@@ -162,7 +166,7 @@ def test_a_bypass_slot_launch_writes_its_run_file_with_the_key(work, harness, ri
     assert got.state == "started"
     [start] = rig.calls("start")
     assert settings_args(start["argv"]) == [str(run_file())]
-    assert json.loads(run_file().read_text()) == {KEY: True}
+    assert json.loads(run_file().read_text()) == {**COMPACTION_OFF, KEY: True}
     if os.name == "posix":
         assert run_file().stat().st_mode & 0o777 == 0o600
 
@@ -176,8 +180,8 @@ def test_a_users_settings_file_is_read_and_never_changed(work, harness, rig, tmp
     assert hashlib.sha256(own.read_bytes()).hexdigest() == before
     [start] = rig.calls("start")
     assert settings_args(start["argv"]) == [str(run_file())]
-    assert json.loads(run_file().read_text()) == {"env": {"A": "1"}, "model": "opus",
-                                                  KEY: True}
+    assert json.loads(run_file().read_text()) == {
+        **COMPACTION_OFF, "env": {"A": "1"}, "model": "opus", KEY: True}
 
 
 @pytest.mark.slot_target
@@ -185,15 +189,17 @@ def test_a_users_settings_string_is_merged(work, harness, rig):
     launch(work, extra=["--settings", '{"model": "opus"}'], **BYPASS)
     [start] = rig.calls("start")
     assert settings_args(start["argv"]) == [str(run_file())]
-    assert json.loads(run_file().read_text()) == {"model": "opus", KEY: True}
+    assert json.loads(run_file().read_text()) == {
+        **COMPACTION_OFF, "model": "opus", KEY: True}
 
 
 @pytest.mark.slot_target
-def test_a_slot_launch_in_another_mode_writes_no_run_file(work, harness, rig):
+def test_a_slot_launch_in_another_mode_writes_only_the_compaction_settings(
+        work, harness, rig):
     launch(work, permission_mode="acceptEdits")
     [start] = rig.calls("start")
-    assert settings_args(start["argv"]) == []
-    assert not run_file().exists()
+    assert settings_args(start["argv"]) == [str(run_file())]
+    assert json.loads(run_file().read_text()) == COMPACTION_OFF
 
 
 @pytest.mark.slot_target

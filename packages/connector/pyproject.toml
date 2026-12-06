@@ -61,7 +61,18 @@ connector = "moxi_connector.module"
 # loopback, behind a TLS relay whose certificate cryptography makes on the spot.
 # moxi-ui's testing extra is how a package here brings its tests a browser; the test
 # imports Playwright and cryptography itself, so both are named too.
-dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2", "cryptography>=46"]
+# tests/test_join_comms.py reaches comms' test rig and tests/test_join_read_tools.py
+# imports memory and sessions' APIs.
+dev = [
+    "cryptography>=46",
+    "moxi-comms",
+    "moxi-dev",
+    "moxi-memory",
+    "moxi-sessions",
+    "moxi-ui[testing]",
+    "playwright>=1.56,<2",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling>=1.27"]

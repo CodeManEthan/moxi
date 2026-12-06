@@ -31,8 +31,11 @@ run's end when it exits. The target returns once the waiter has written the star
 comms identity runs comms' wrapper with its headless flags instead, the brief on
 `--brief`; the detached deliverer then starts with the wrapper's pid, as for this
 terminal, to settle the bind (a name the wrapper could not take ends the row `failed`)
-and send nothing, since no first turn is owed. A deliverer that can't start ends the
-wrapper (SIGTERM), and with it the session, and the row `failed`.
+and send nothing, since no first turn is owed. A Codex launch under turns' host has no
+prompt on its argv: the host runs with no window, and the deliverer, started with the
+host's pid, sends the first turn through turns and ends the host once that turn ends. A
+deliverer that can't start ends the wrapper or host (SIGTERM), and with it the session,
+and the row `failed`.
 
 **A tmux slot** (`slot`; Linux, macOS and WSL2, with slots installed). A launch that names
 a slot (a number or a name) goes only there, and `check` refuses it when slots says it is
@@ -122,8 +125,8 @@ RUNS = "runs"
 LOG_CAP = 8 * 1024 * 1024
 #: The line a cut run log starts with.
 CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
-#: The suffix of a page launch's request file, after its request id: what the page asked
-#: for, which the launch job reads, and deletes when it ends.
+#: The suffix of a page server launch's request file, after its request id: what the page
+#: server was asked for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
 #: The suffix of a headless adapter's latest harness-turn result.
 TURN_RESULT_FILE = ".turn.json"
@@ -438,15 +441,17 @@ class Headless(Target):
     """Headless: started detached, its output in the run log, and left. A launch under
     comms' wrapper also starts the detached deliverer with the wrapper's pid, which owes
     no first turn (the wrapper carries it on `--brief`) and settles the bind: a name the
-    wrapper could not take ends the row `failed` with comms' cause. When the deliverer
-    can't start, the wrapper gets SIGTERM, which ends its session before or after the
-    bind, and the row ends `failed`, `no-deliverer`."""
+    wrapper could not take ends the row `failed` with comms' cause. A launch under turns'
+    Codex host with no window owes its first turn: the deliverer, started with the host's
+    pid, sends it and ends the host once that turn ends (`first.deliver`). When the
+    deliverer can't start, the wrapper or host gets SIGTERM, which ends its session, and
+    the row ends `failed`, `no-deliverer`."""
 
     name = "headless"
 
     def prepare(self, composition: Composition, env: Mapping[str, str]) -> str:
         command = command_of(composition, env)
-        if _wrapped(composition):
+        if _wrapped(composition) or composition.first is not None:
             try:
                 first.deliverer_argv("-", 0)
             except FileNotFoundError:
@@ -473,19 +478,21 @@ class Headless(Target):
             why = whys[-1] if whys and whys[-1] else f"{launch.argv[0]} could not be started"
             return Started("failed", failed_exit(reason), reason=reason,
                            line=f"launch {rid} failed: {why}")
-        if _wrapped(launch.composition):
+        if _wrapped(launch.composition) or launch.first_owed:
             try:
                 first.start_deliverer(rid, pid=pid, env=launch.deliverer_env)
             except OSError as exc:
-                # Nothing would watch the bind, and the row can't say whether the name
-                # was taken: end the wrapper, which ends the session before or after
-                # its bind, so nothing runs under the name while the row says failed.
+                # Nothing would watch the bind or send the first turn, and the row can't
+                # say whether the name was taken: end the wrapper or host, which ends
+                # the session, so nothing runs with no first turn while the row says
+                # failed.
                 _end_process(pid)
+                what = ("watches its comms bind" if _wrapped(launch.composition)
+                        else "sends its first turn")
                 return replace(fail(
                     launch.conn, rid, NO_DELIVERER,
-                    f"the deliverer that watches its comms bind could not be started "
-                    f"({exc}), so the headless session was ended (SIGTERM to pid {pid})"),
-                    pid=pid)
+                    f"the deliverer that {what} could not be started ({exc}), so the "
+                    f"headless session was ended (SIGTERM to pid {pid})"), pid=pid)
         return Started("started", exits.OK, pid=pid,
                        line=f"launch {rid} started headless, pid {pid}; its output goes "
                             f"to {output}")

@@ -249,6 +249,13 @@ removes the whole basetemp at the run's end, failed tests' files and browser tra
 with it; the basetemp and each worker's are recorded so a later sweep can remove them
 if the run is killed. On disk pytest's own retention stands.
 
+Only while the session fixture named `ui_browser` sets up, the kit points the driver's
+temp variables at that process's owned short directory, then restores them. A `ram` run
+uses a second owned short directory on disk for the browser. This keeps Playwright's
+profiles, traces and artifacts out of the system temp folder without changing pytest's
+process, another fixture or a test. Inside a marked remote run, a regular
+`moxi-work.marker` above the run's temp leaves the driver there for the run to remove.
+
 Symlinks: Windows lets an account make one only with the symlink privilege or with
 Developer Mode on. `can_symlink()` tries a real one once per process and keeps the
 answer; a test that needs one asks for the `needs_symlinks` fixture, or calls
@@ -437,6 +444,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import faulthandler
 import functools
 import inspect
@@ -452,6 +460,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import stat
 import sys
 import sysconfig
 import tempfile
@@ -465,7 +474,7 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 import pytest
-from moxi import _harness_rows, writes
+from moxi import _harness_rows, modules, names, writes
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
                         publish_real_places, register_fence)
@@ -535,6 +544,18 @@ TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
 TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"
 #: Tiers this run never puts back, comma-separated (module doc, Selection).
 LEAVE_OUT_ENV = "MOXI_TEST_LEAVE_OUT"
+#: `k/n`: keep the tests whose stable node-id hash has residue `k - 1` modulo `n`.
+SHARD_ENV = "MOXI_TEST_SHARD"
+#: Every kit variable that chooses which collected tests a run keeps. Commands that
+#: start suites clear these before setting their own selection.
+SELECTION_ENV = (
+    CHANGED_ENV,
+    FINDING_ENV,
+    LEAVE_OUT_ENV,
+    SHARD_ENV,
+    TIERS_ENV,
+    TIMED_ENV,
+)
 #: The directory each process of a run writes its stacks to (module doc, Stacks).
 STACKS_ENV = "MOXI_TEST_STACKS"
 #: When, in seconds since the epoch, the processes write them (module doc, Stacks).
@@ -708,8 +729,6 @@ PYCACHE = "pycache"
 _P = TypeVar("_P", bound=PurePath)
 
 _KEPT_PREFIXES = ("LC_",)
-_GROUP = "moxi.modules"
-_MODULE_NAME = re.compile(r"[a-z0-9]+")
 _REAL_FSYNC = os.fsync
 _REAL_FDATASYNC = getattr(os, "fdatasync", None)
 
@@ -983,11 +1002,17 @@ def _make_test_short_dir(root: str) -> Path:
 
 
 def _modules() -> list[str]:
-    """The installed Moxi modules, by their `moxi.modules` entry points."""
-    from importlib import metadata
+    """The installed Moxi modules, by their `moxi.modules` entry points.
 
-    found = {ep.name for ep in metadata.entry_points(group=_GROUP)}
-    return sorted(name for name in found if _MODULE_NAME.fullmatch(name))
+    A declaring distribution whose metadata lacks its name or version still counts, as
+    in the raw entry-point read: Python warns (`DeprecationWarning`) on reading a missing
+    field, which a run that turns warnings into errors would raise at configure."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        found = modules.installed()
+    return sorted({entry.name for entry in found if names.is_module_name(entry.name)})
 
 
 def _spelled_long(path: _P) -> _P:
@@ -1524,6 +1549,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
     config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
+    config.pluginmanager.register(_ShardCount(), "moxi-dev-shard-count")
     asked = idle(os.environ)
     if asked is not None:
         config.stash[_GATE] = gate = _Gate(config, asked)
@@ -1682,6 +1708,7 @@ class Selection:
     findings: frozenset[str] = frozenset()
     timed: str = ""                     # "", "hold" or "only"
     left_out: frozenset[str] = frozenset()   # tiers never put back
+    shard: tuple[int, int] | None = None      # one-based k, power-of-two n
 
     def lifts(self, item: pytest.Item) -> bool:
         """Whether this run puts `item` back: a `browser`, `slow` or `build` test, never
@@ -1730,8 +1757,24 @@ def selection(env: Mapping[str, str]) -> Selection:
     if bad:
         raise pytest.UsageError(f"{LEAVE_OUT_ENV} names tiers of {', '.join(LIFTABLE)}, "
                                 f"comma-separated; {', '.join(map(repr, bad))} is not one")
+    shard = _shard(env.get(SHARD_ENV, "").strip())
     return Selection(all_tiers=tiers == "all", changed=changed, findings=frozenset(names),
-                     timed=timed, left_out=frozenset(left_out))
+                     timed=timed, left_out=frozenset(left_out), shard=shard)
+
+
+def _shard(raw: str) -> tuple[int, int] | None:
+    """The one-based shard in `raw`; a bad value is a pytest usage error."""
+    if not raw:
+        return None
+    try:
+        k_text, n_text = raw.split("/", 1)
+        k, n = int(k_text), int(n_text)
+    except (TypeError, ValueError):
+        k = n = 0
+    if n < 1 or n & (n - 1) or not 1 <= k <= n:
+        raise pytest.UsageError(
+            f"{SHARD_ENV} is k/n with n a power of two and k from 1 to n; it is {raw!r}")
+    return k, n
 
 
 def findings_of(item: pytest.Item) -> set[str]:
@@ -1843,6 +1886,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if dropped:
             config.hook.pytest_deselected(items=dropped)
             items[:] = keep
+    if chosen.shard is not None:
+        k, n = chosen.shard
+        keep = [item for item in items
+                if int.from_bytes(hashlib.sha256(item.nodeid.encode()).digest(), "big") % n
+                == k - 1]
+        kept_ids = {id(item) for item in keep}
+        dropped = [item for item in items if id(item) not in kept_ids]
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
+            items[:] = keep
     lifted = False
     for item in items:
         if chosen.lifts(item):
@@ -1853,6 +1906,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 _HELD = pytest.StashKey[list[str]]()
+_SHARD_KEY = "moxi_dev_shard_selected"
+_SHARD_SELECTED = pytest.StashKey[int]()
 
 
 class _TimedSplit:
@@ -1877,6 +1932,35 @@ class _TimedSplit:
             config.stash[_HELD] = held
             if hasattr(config, "workeroutput"):
                 config.workeroutput[_HELD_KEY] = held
+
+
+class _ShardCount:
+    """Counts the tests a shard runs, once every selection (the kit's, `-m`, `-k`, the
+    timed hold) is made, and writes the count into the run's durations file at once, so a
+    run ended at its bound still says how many tests it held."""
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config,
+                                      items: list[pytest.Item]) -> Any:
+        result = yield
+        chosen = config.stash.get(_SELECTION, None)
+        if chosen is None or chosen.shard is None:
+            return result
+        config.stash[_SHARD_SELECTED] = len(items)
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[_SHARD_KEY] = len(items)
+        given = os.environ.get(DURATIONS_ENV)
+        if given:
+            # Each xdist worker writes the same count; the run's end writes the whole file.
+            path = Path(given)
+            k, n = chosen.shard
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_name(f"{path.name}.{os.getpid()}.part")
+            part.write_text(json.dumps({"format": 1, "selected": len(items),
+                                        "shard": f"{k}/{n}"}, sort_keys=True) + "\n",
+                            encoding="utf-8")
+            os.replace(part, path)
+        return result
 
 
 # --- durations -------------------------------------------------------------------------
@@ -1907,6 +1991,7 @@ class _Durations:
         self.held: set[str] = set()
         self.journal: Any = None
         self.journal_path: Path | None = None
+        self.selected: int | None = None
 
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         """Start the controller's journal before a test can report."""
@@ -1924,6 +2009,9 @@ class _Durations:
         """An xdist worker is done: keep the tests it held back."""
         output = getattr(node, "workeroutput", None) or {}
         self.held.update(output.get(_HELD_KEY) or ())
+        selected = output.get(_SHARD_KEY)
+        if isinstance(selected, int):
+            self.selected = selected if self.selected is None else max(self.selected, selected)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         entry = self.tests.setdefault(report.nodeid, {})
@@ -1971,6 +2059,11 @@ class _Durations:
         part = path.with_name(path.name + ".part")
         body: dict[str, Any] = {"format": 1, "tests": self.tests}
         chosen = self.config.stash.get(_SELECTION, None)
+        if chosen is not None and chosen.shard is not None:
+            k, n = chosen.shard
+            body["shard"] = f"{k}/{n}"
+            body["selected"] = (self.selected if self.selected is not None
+                                else self.config.stash.get(_SHARD_SELECTED, 0))
         if chosen is not None and chosen.timed == "hold":
             body["held"] = sorted(self.held | set(self.config.stash.get(_HELD, [])))
         gate = self.config.stash.get(_GATE, None)
@@ -1995,6 +2088,25 @@ _TMP_PATH = pytest.StashKey[Path]()
 _FAILED = pytest.StashKey[bool]()
 
 
+def _inside_marked_work(env: Mapping[str, str]) -> bool:
+    """Whether the process temp is inside a folder with a regular work marker."""
+    name = "TEMP" if WINDOWS else "TMPDIR"
+    value = env.get(name) or (env.get("TMP") if WINDOWS else None)
+    if not value:
+        return False
+    current = Path(os.path.realpath(value))
+    while True:
+        try:
+            if stat.S_ISREG(os.lstat(current / "moxi-work.marker").st_mode):
+                return True
+        except OSError:
+            pass
+        parent = current.parent
+        if parent == current:
+            return False
+        current = parent
+
+
 def _workers(config: pytest.Config) -> int:
     """The run's xdist worker count, 1 without workers."""
     count = getattr(config.option, "numprocesses", None)
@@ -2015,6 +2127,7 @@ class _TempRun:
         self.choice = choice
         self.swept = swept
         self.process_dir: temp.Held | None = None
+        self.browser_dir: temp.Held | None = None
         self.basetemp: temp.Held | None = None
 
     @classmethod
@@ -2077,6 +2190,52 @@ class _TempRun:
             lines.append(f"moxi-dev temp: {removed}")
         return lines
 
+    def _browser_temp_dir(self) -> Path:
+        """The owned directory Playwright's driver inherits from this process."""
+        if self.choice.mode != temp.RAM:
+            assert self.process_dir is not None
+            return self.process_dir.path
+        if self.browser_dir is None:
+            self.browser_dir = temp.make_process_dir(temp.disk_short_root())
+        return self.browser_dir.path
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_fixture_setup(self, fixturedef: Any,
+                             request: pytest.FixtureRequest) -> Iterator[Any]:
+        """Give only `ui_browser`'s setup an owned temp directory.
+
+        The driver and browser inherit the temporary environment at their spawn. A
+        marked remote run keeps the browser temp and removes it with the run.
+        """
+        if self.choice.is_nested or fixturedef.argname != "ui_browser" \
+                or _inside_marked_work(os.environ):
+            return (yield)
+        tempfile.gettempdir()          # fill the process's cache before the environment moves
+        before_temp = os.environ.get("TEMP") if WINDOWS else None
+        before_tmp = os.environ.get("TMP") if WINDOWS else None
+        before_tmpdir = os.environ.get("TMPDIR") if not WINDOWS else None
+        browser_temp = str(self._browser_temp_dir())
+        try:
+            if WINDOWS:
+                os.environ["TEMP"] = os.environ["TMP"] = browser_temp
+            else:
+                os.environ["TMPDIR"] = browser_temp
+            return (yield)
+        finally:
+            if WINDOWS:
+                if before_temp is None:
+                    os.environ.pop("TEMP", None)
+                else:
+                    os.environ["TEMP"] = before_temp
+                if before_tmp is None:
+                    os.environ.pop("TMP", None)
+                else:
+                    os.environ["TMP"] = before_tmp
+            elif before_tmpdir is None:
+                os.environ.pop("TMPDIR", None)
+            else:
+                os.environ["TMPDIR"] = before_tmpdir
+
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_setup(self, item: pytest.Item) -> Iterator[None]:
         try:
@@ -2110,6 +2269,9 @@ class _TempRun:
             if is_controller:
                 _drop_user_dir(self.basetemp.path)
             self.basetemp = None
+        if self.browser_dir is not None:
+            self.browser_dir.release()
+            self.browser_dir = None
         if self.process_dir is not None:
             self.process_dir.release()
             self.process_dir = None
@@ -3370,6 +3532,7 @@ __all__ = ["ANCHOR_HOME_ENV", "BROWSERS_ENV", "CHANGED_ENV", "CHILD_ENV", "DURAT
            "LIVE_ENV", "MARKERS", "NOT_MEASURED", "NO_BYTE_CODE_ENV", "PARENT_GRACE_S",
            "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT", "PROC_WAIT_S",
            "PYCACHE_PREFIX_ENV", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
+           "SELECTION_ENV", "SHARD_ENV",
            "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS",
            "TIERS_ENV", "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV",
            "TIMED_SLACK_ENV", "UV_DIRS_ENV", "UV_DOWNLOADS_ENV", "UV_PYTHON_ENV",

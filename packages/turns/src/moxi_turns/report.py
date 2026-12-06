@@ -12,14 +12,14 @@ place it is accepted:
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
   one, and answers that it is held and checked when the agent stops (`HELD`); nothing
   goes anywhere yet. With no invocation open the command is refused `no-report-owed`.
-- At each Stop of the main loop, before the session's stop handler, the endpoint checks
-  the candidate (`check`). While refusals are left (`tries`) a failing candidate refuses
-  the stop with the reason. One that passes is announced to the parent's endpoint
-  (`report.accepted`); on `in-flight` it is posted through the report route under the
-  child's granted sender, and a post the route refuses is told to the parent as
-  `undeliverable`; only then does the stop pass. A nothing-found answer with delivery off
-  is told as `nothing-found`, and the last try's failure as `failed`, each answered before
-  the stop passes.
+- At each Stop of the main loop, before the `stop` listeners and the session's stop
+  handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
+  a failing candidate refuses the stop with the reason, on a second try too. One that
+  passes is announced to the parent's endpoint (`report.accepted`); on `in-flight` it is
+  posted through the report route under the child's granted sender, and a post the route
+  refuses is told to the parent as `undeliverable`; only then does the stop pass. A
+  nothing-found answer with delivery off is told as `nothing-found`, and the last try's
+  failure as `failed`, each answered before the stop passes.
 - An invocation the child's endpoint has neither announced nor ended when its endpoint
   ends is told to the parent as `child-gone`.
 - A child that lives with its parent takes each later brief as a turn of its own, handed
@@ -183,11 +183,12 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
 def duty_line(duty: Duty) -> str:
     """The start line telling the agent its report duty."""
     parts = [f"[turns: you are the child {duty.child!r}. Before you stop, run exactly "
-             "`moxi turns report '<text>'`; this command is admitted even if another "
-             "shell call was refused. Put the report in one single-quoted argument; it "
-             "cannot contain an apostrophe. It answers that the report is held: the check "
-             "runs when you stop, so stop without sending it again. A report that fails "
-             "refuses your stop with the reason; fix it and send it again."]
+             "`moxi turns report \"<text>\"`; this command is admitted even if another "
+             "shell call was refused. Put the report in one double-quoted argument; an "
+             "apostrophe needs no escape. Backslash-escape each backslash, dollar sign, "
+             "backtick or double quote inside it. It answers that the report is held: the "
+             "check runs when you stop, so stop without sending it again. A report that "
+             "fails refuses your stop with the reason; fix it and send it again."]
     if duty.fields:
         parts.append("It must hold a line starting with each of: "
                      + ", ".join(f"`{f}:`" for f in duty.fields) + ".")

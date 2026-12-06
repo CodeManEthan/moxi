@@ -361,6 +361,95 @@ def test_the_exit_codes_of_a_write():
         settings.change("demo", "on", cwd="/rt", env=None, run=Run())
 
 
+# --- install choices ----------------------------------------------------------------------
+
+
+def _asked(name, *, answered, suggested=False, value=False, source="default", **extra):
+    return _key(name, "bool", value=value, default=False, source=source,
+                install={"question": f"the {name} question", "answered": answered,
+                         "suggested": suggested}, **extra)
+
+
+#: A recorded `show --json` with three install questions: one unanswered and suggested on,
+#: one unanswered, and one the file sets, which counts as answered.
+ASKED = [_asked("guard.push", answered=False, suggested=True),
+         _asked("guard.ask", answered=False),
+         _asked("guard.force", answered=True, value=True, source="file"),
+         _key("count", "int", 3, 1)]
+
+
+def test_an_install_question_carries_its_mark_and_every_other_key_none():
+    keys = _by_name(settings.descriptor("demo", item) for item in ASKED)
+    assert keys["guard.push"]["install"] == {"question": "the guard.push question",
+                                             "answered": False, "suggested": True}
+    assert keys["guard.force"]["install"]["answered"] is True
+    assert keys["count"]["install"] is None
+    # An older core prints no mark; a mark of the wrong shape reads as none.
+    plain = _key("x", "bool", value=False, default=False)
+    assert settings.descriptor("demo", plain)["install"] is None
+    assert settings.descriptor("demo", {**plain, "install": {"answered": False}})["install"] is None
+    assert all(set(key) == set(settings.KEY_SHAPE.items) for key in keys.values())
+
+
+def test_an_answer_runs_moxi_config_answer_by_ui_after_the_schema_read():
+    run = Run(stdout=b"demo: guard.push answered on (by ui)\n", schema=ASKED)
+    done = settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None, run=run)
+    assert done == {"ok": True, "lines": ["demo: guard.push answered on (by ui)"],
+                    "warning": None, "fix": None}
+    argv, kwargs = run.writes[0]
+    assert argv == [str(python()), "-P", "-m", "moxi", "config", "answer", "--by", "ui", "--",
+                    "demo", "guard.push", "on"]
+    assert kwargs == {"timeout_s": settings.WRITE_TIMEOUT_S, "cwd": "/rt", "env": None}
+    settings.answer("demo", "guard.ask", on=False, cwd="/rt", env=None, run=run)
+    assert run.writes[1][0][-1] == "off"
+
+
+def test_an_answer_is_refused_for_a_key_no_question_names_and_a_locked_key():
+    run = Run(schema=ASKED)
+    for key in ("count", "nosuch"):
+        with pytest.raises(Refused) as refused:
+            settings.answer("demo", key, on=True, cwd="/rt", env=None, run=run)
+        assert refused.value.text == f"{key} is not one of demo's install questions"
+    with pytest.raises(Refused) as refused:
+        settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None,
+                        locked={"demo.guard"}, run=run)
+    assert "locked for this run" in refused.value.text
+    terminal = [_asked("gate", answered=False, terminal={"on": "moxi demo gate enable",
+                                                         "off": "moxi demo gate disable"})]
+    with pytest.raises(Refused) as refused:
+        settings.answer("demo", "gate", on=True, cwd="/rt", env=None,
+                        run=Run(schema=terminal))
+    assert refused.value.text == "demo gate is changed at the terminal: moxi demo gate enable"
+    assert run.writes == []
+
+
+def test_an_answer_to_a_question_answered_since_the_read_is_a_conflict_and_writes_nothing():
+    run = Run(schema=ASKED)
+    with pytest.raises(Conflict) as moved:
+        settings.answer("demo", "guard.force", on=False, cwd="/rt", env=None, run=run)
+    assert "answered since the page read it" in moved.value.text
+    assert run.writes == []
+
+
+def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module():
+    listing = [{"name": "zeta", "state": "present", "settings": "s.toml",
+                "questions": {"a": "A?"}},
+               {"name": "beta", "state": "present", "settings": "s.toml", "questions": {}},
+               {"name": "alpha", "state": "present", "settings": "s.toml",
+                "questions": {"b": "B?"}},
+               {"name": "gone", "state": "broken", "settings": "s.toml",
+                "questions": {"c": "C?"}}]
+    assert settings.review_modules(listing) == ["alpha", "zeta"]
+
+    def section(module, keys):
+        return {"module": module, "keys": [settings.descriptor(module, k) for k in keys]}
+    elsewhere = _asked("hidden", answered=False, elsewhere="Set on another page.")
+    sections = [section("alpha", [_asked("x", answered=True), elsewhere]),
+                section("zeta", ASKED)]
+    assert settings.review_of(sections) == {"count": 2, "module": "zeta"}
+    assert settings.review_of(sections[:1]) == {"count": 0, "module": None}
+
+
 # --- a real `moxi config` ----------------------------------------------------------------
 
 
@@ -394,6 +483,8 @@ def test_the_settings_routes_are_on_the_shells_page():
     assert paths["/api/settings"].kind == "read"
     assert paths["/api/settings/set"].kind == "act"
     assert paths["/api/settings/unset"].kind == "act"
+    assert paths["/api/settings/answer"].kind == "act"
+    assert paths["/api/settings/review"].kind == "read"
 
 
 # --- through a real shell ----------------------------------------------------------------

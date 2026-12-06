@@ -475,7 +475,7 @@ def test_the_dir_filter_matches_the_cwd_whatever_key_a_file_carries(conn):
         with pytest.raises(reports.ReportError, match="whole path"):
             count(work_dir=bad)
     for kind, fn in reports.REPORTS.items():
-        if kind == "status":
+        if kind in ("status", "skills"):
             continue
         given = {"session": "s2"} if kind in ("session", "requests") else {}
         found = fn(conn, work_dir="/w/app-wt", table=table(), **given)
@@ -526,6 +526,9 @@ def test_no_report_reads_projects(conn, monkeypatch):
 
 def test_an_empty_index_gives_an_empty_report(conn):
     for kind, fn in reports.REPORTS.items():
+        if kind == "skills":                   # counts loads, not tokens
+            assert fn(conn, table=table()).rows == []
+            continue
         report = fn(conn, table=table(),
                     **({"session": "s1"} if kind in ("session", "requests") else {}))
         assert report.rows == [] and report.total["requests"] == 0 and report.complete
@@ -1151,9 +1154,9 @@ def test_report_with_no_index_is_empty_and_says_so(monkeypatch):
         api.report("weekly", fresh=False)
 
 
-def test_report_kinds_are_the_designed_nine():
+def test_report_kinds_are_the_designed_ten():
     assert api.KINDS == ("daily", "monthly", "sessions", "models", "projects", "session",
-                         "terms", "requests", "status")
+                         "terms", "requests", "status", "skills")
     assert tuple(reports.REPORTS) == api.KINDS
 
 

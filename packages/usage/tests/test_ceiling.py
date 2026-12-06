@@ -19,12 +19,13 @@ from moxi.config import ConfigError
 from moxi.paths import Layout
 from moxi.units import switch_problem
 from moxi_sessions import api as sessions
-from moxi_usage import ceiling, cli, doctor, settings
+from moxi_usage import ceiling, cli, doctor, settings, thresholds
 
 from conftest import write_config
 
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
+spawn_meta = sessions.testing.spawn_meta
 token_usage = sessions.testing.token_usage
 usage = sessions.testing.usage
 
@@ -60,16 +61,18 @@ def write_turns_config(text: str) -> None:
 class Agent:
     """A Claude session with one subagent whose context the test sets call by call."""
 
-    def __init__(self, agent_id=AGENT):
+    def __init__(self, agent_id=AGENT, *, first_prompt="look"):
         self.t = ClaudeTranscript(Path(sessions.root("claude")), session_id=SESSION)
         self.t.user("go")
         self.t.assistant("ok", usage=usage(input_tokens=10_000, cache_read=0, cache_write=0),
                          model=MODEL)
         self.agent_id = agent_id
         self.child = self.t.subagent(agent_id)
+        self.first_prompt = first_prompt
 
     def context(self, tokens):
-        self.child.user("look")
+        self.child.user(self.first_prompt or "look")
+        self.first_prompt = None
         self.child.assistant("found", usage=usage(input_tokens=tokens - 10, cache_read=10,
                                                   cache_write=0), model=MODEL)
         self.t.write()
@@ -175,6 +178,185 @@ def test_marks_reads_only_ceiling_on_when_turns_is_absent(monkeypatch):
     assert doctor.marks_row(now=NOW).state == "ok"
     write_config("[ceiling]\nenabled = true\n")
     assert doctor.marks_row(now=NOW).state == "warn"
+
+
+# --- first-prompt scopes ---------------------------------------------------------------
+
+def scope_config(*, default=False, window=None):
+    fixed = f"warn_tokens = 500000\nhard_tokens = 600000\n" if default else ""
+    model = "" if window is None else f'''\n[[model]]
+id = "{MODEL}"
+window = {window}
+'''
+    return f'''[ceiling]
+enabled = true
+{fixed}[[ceiling.scopes]]
+name = "build"
+match = "Brief for round .+, stage N4, role (?:build|fix); round folder (?P<root>\\\\S+)"
+warn_at = "1x"
+stop_at = "1.5x"
+allow_commands = [["make", "handoff"]]
+{model}'''
+
+
+def scoped(root, *, prompt=None):
+    line = prompt or f"Brief for round example, stage N4, role build; round folder {root}"
+    a = Agent(first_prompt=line)
+    for _ in range(4):
+        a.context(40_000)
+    assert ceiling.judge(a.call()) is None
+    return a
+
+
+def scope_at(mark_name):
+    agent = ceiling._agent("claude", SESSION, AGENT)
+    candidate = thresholds.point(agent.fold, marks=(mark_name,)).marks[mark_name].tokens
+    for _ in range(20):
+        future = agent.fold.copy()
+        future.add(thresholds.Call(candidate, cache_read=10, write_5m=0, write_1h=0,
+                                   model=MODEL))
+        limit = thresholds.point(future, marks=(mark_name,)).marks[mark_name].tokens
+        if candidate >= limit:
+            return candidate
+        candidate = limit
+    raise AssertionError("scope threshold did not settle")
+
+
+def test_a_matching_scope_takes_live_marks_commands_and_its_captured_root(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.context(scope_at("1x"))
+    assert isinstance(ceiling.judge(a.call(turns_call=True)), turns.Allow)
+    a.context(scope_at("1.5x"))
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert ceiling.judge(a.call("Write", {"file_path": str(root / "build-report.md"),
+                                           "content": "state: left"})) is None
+    assert ceiling.judge(a.call("Bash", {"command": "make handoff"})) is None
+
+
+def test_a_scope_matches_only_from_a_lines_start_and_an_unmatched_agent_keeps_default(tmp_path):
+    write_config(scope_config(default=True))
+    quoted = f"Someone quoted Brief for round x, stage N4, role build; round folder {tmp_path}"
+    a = scoped(tmp_path, prompt=quoted)
+    a.context(640_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert ceiling._agent("claude", SESSION, AGENT).scope is None
+
+
+@pytest.mark.parametrize("root", ["relative/report", "missing/report"])
+def test_a_relative_or_missing_scope_root_is_not_a_hand_off_root(tmp_path, root):
+    captured = root if root.startswith("relative") else str(tmp_path / root)
+    write_config(scope_config())
+    scoped(captured)
+    assert ceiling._agent("claude", SESSION, AGENT).handoff_root is None
+
+
+def test_a_scope_bounds_both_marks_and_uses_the_bound_as_its_hard_mark(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config(window=100_000))
+    a = scoped(root)
+    a.context(90_000)
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+    assert (ceiling.marker_dir(SESSION, AGENT) / "hard-90000").is_file()
+
+
+def test_a_scope_latches_on_a_compaction_past_its_warn_mark(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    a.child.compaction(pre_tokens=scope_at("1x"))
+    a.t.write()
+    assert isinstance(ceiling.judge(a.call()), turns.Deny)
+
+
+def test_a_scope_does_not_latch_when_a_below_mark_compaction_precedes_a_request(tmp_path):
+    root = tmp_path / "round"
+    root.mkdir()
+    write_config(scope_config())
+    a = scoped(root)
+    agent = ceiling._agent("claude", SESSION, AGENT)
+    warn = thresholds.point(agent.fold, marks=("1x",)).marks["1x"].tokens
+    assert warn is not None
+    a.child.compaction(pre_tokens=warn - 1)
+    a.context(8_000)
+    assert ceiling.judge(a.call()) is None
+    assert not list(ceiling.marker_dir(SESSION, AGENT).glob("hard-*"))
+
+
+def test_a_codex_child_skips_carried_history_and_keeps_the_default_rule(tmp_path):
+    write_config(scope_config(default=True))
+    parent = "0190c000-0000-7000-8000-0000000004c3"
+    meta = spawn_meta(parent)
+    meta["subagent_history_start_ordinal"] = 5
+    r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD, meta_fields=meta)
+    r.user(f"Brief for round example, stage N4, role build; round folder {tmp_path}")
+    r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
+    r.assistant("parent history ends")
+    r.event("agent_message", encrypted_content="gAAAA")
+    r.request(token_usage(input_tokens=30_000, cached=0), response_id="child-1")
+    r.request(token_usage(input_tokens=700_000, cached=0), response_id="child-2")
+    r.write()
+    call = SimpleNamespace(harness="codex", session_id=parent, agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(r.path), env={})
+    assert isinstance(ceiling.judge(call), turns.Deny)
+    agent = ceiling._agent("codex", parent, THREAD)
+    assert agent.scope is None and agent.scope_checked
+    assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
+
+
+def test_a_nested_codex_child_takes_its_history_start_from_line_one_only(tmp_path):
+    """A child of a child carries its parent's line-1 `session_meta`, with the parent's
+    own, smaller history start. Only line 1's start counts, so the brief in the parent's
+    own range stays carried history and matches no scope."""
+    write_config(scope_config(default=True))
+    grandparent = "0190c000-0000-7000-8000-0000000004c2"
+    parent = "0190c000-0000-7000-8000-0000000004c3"
+    meta = spawn_meta(parent, depth=2)
+    meta["subagent_history_start_ordinal"] = 10
+    r = CodexRollout(Path(sessions.root("codex")), thread_id=THREAD, meta_fields=meta)
+    carried = spawn_meta(grandparent)
+    carried["subagent_history_start_ordinal"] = 2
+    assert r.line("session_meta", {"session_id": parent, "id": parent, **carried}) == 2
+    r.request(token_usage(input_tokens=5_000, cached=0), response_id="grandparent")
+    assert r.user("Brief for round example, stage N4, role build; "
+                  f"round folder {tmp_path}") == 5
+    r.request(token_usage(input_tokens=10_000, cached=0), response_id="parent")
+    r.assistant("parent history")
+    r.assistant("parent history ends")
+    r.assistant("spawning")
+    assert r.event("agent_message", encrypted_content="gAAAA") == 11
+    r.request(token_usage(input_tokens=30_000, cached=0), response_id="child-1")
+    r.request(token_usage(input_tokens=700_000, cached=0), response_id="child-2")
+    r.write()
+    call = SimpleNamespace(harness="codex", session_id=parent, agent_id=THREAD,
+                           tool="exec_command", input={}, cwd="/work/project",
+                           record_path=str(r.path), env={})
+    assert isinstance(ceiling.judge(call), turns.Deny)
+    agent = ceiling._agent("codex", parent, THREAD)
+    assert agent.history_start == 10
+    assert agent.prompt is None
+    assert agent.scope is None and agent.scope_checked
+    assert (ceiling.marker_dir(parent, THREAD) / "hard-600000").is_file()
+
+
+@pytest.mark.parametrize("row,said", [
+    ('name = "build"\nmatch = "["\nwarn_at = "1x"\nstop_at = "1.5x"',
+     "invalid match"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "soon"\nstop_at = "1.5x"',
+     "warn_at"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1.5x"\nstop_at = "1x"',
+     "stop_at"),
+    ('name = "build"\nmatch = "Brief"\nwarn_at = "1x"\nstop_at = "1.5x"\nextra = 1',
+     "unknown keys"),
+])
+def test_a_bad_scope_is_refused(row, said):
+    with pytest.raises(ConfigError, match=said):
+        settings.check(f"[[ceiling.scopes]]\n{row}\n")
 
 
 # --- the bands --------------------------------------------------------------------------

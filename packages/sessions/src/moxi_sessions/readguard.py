@@ -31,9 +31,9 @@ paths are compared without regard to case, a word holding a `\\` is read as a pa
 a program is named with or without its `.exe`.
 
 The roots are each harness's roots in `source.roots()` over the launch's environment
-(`transcript_roots`) but its archive folders and Cowork roots: the live root (the
-configured root when a config key names one, else the harness's own rule) and any other
-root that is not one of those, compared by path text and by real path. Each archive folder
+(`transcript_roots`) but its archive folders and Cowork roots: every live root (the
+reading process's own and, for Claude, `claude.account_dirs`) and any other root that is
+not one of those, compared by path text and by real path. Each archive folder
 sessions' config names (`claude.archives`, `codex.archives`) is a transcript root too. An
 archive folder is compared by its path as written (normalized by its text alone, as
 `archives.archive_dirs` gives it), never resolved, and a path under it is

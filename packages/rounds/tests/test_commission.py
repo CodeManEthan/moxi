@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 from moxi_dev.testing import toml_string
 
-from moxi_rounds import by_branch, commissioning, log, opening, places, steps, write
+from moxi_rounds import (by_branch, commissioning, freezing, log, opening, places, steps,
+                         write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadArgument, Refused
@@ -685,6 +686,70 @@ def test_a_stage_commissioned_by_its_id_warns_of_no_slice(repo, opened):
 
     assert commissioning.commission(ROUND, "B1", builder="coder",
                                     by="planner").oversized == ()
+
+
+# -- the stage-size cap ------------------------------------------------------------------
+
+CAPS = "[projects.proj-a]\nstage_files = 15\nstage_packages = 2\n"
+
+
+def folded_with(tmp_path, *size):
+    """Open the round on a flow with a design, and fold a design whose one stage, B1 on
+    `work`, declares the TOML lines `size`."""
+    opening.open_round(ROUND, description="a placeholder round", by="planner",
+                       flow="small")
+    block = "\n".join(['[[stage]]', 'id = "B1"', 'repo = "proj-a"', 'branch = "work"',
+                       "after = []", *size])
+    (tmp_path / "notes" / "rounds" / "a-round" / "design.md").write_text(
+        f"# A design\n\n```toml rounds\n{block}\n```\n", encoding="utf-8")
+    freezing.freeze(ROUND, by="planner")
+
+
+def test_a_stage_over_the_cap_is_commissioned_with_the_warning_the_fold_gave(
+        repo, tmp_path, write_config, capsys):
+    write_config(CAPS)
+    folded_with(tmp_path, "files = 20", 'packages = ["rounds", "moxi", "ui"]')
+    capsys.readouterr()
+
+    assert run(ROUND, "B1", "--builder", "coder") == 0
+
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if line.startswith("warning:")]
+    assert warnings == [
+        "warning: stage B1 declares 20 files and 3 packages; the project caps a stage "
+        "at 15 files (stage_files) and 2 packages (stage_packages)"]
+    assert len(events(log.round_log(tmp_path / "notes" / "rounds" / "a-round"),
+                      "build.commissioned")) == 1
+
+
+def test_the_cap_is_read_at_the_commission_and_a_count_missing_warns(
+        repo, tmp_path, write_config):
+    folded_with(tmp_path, "files = 20")
+    write_config("[projects.proj-a]\nstage_packages = 2\n")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    assert made.caps == {"stage_files": 0, "stage_packages": 2}
+    assert made.over_cap == ({"stage": "B1", "over": {}, "missing": ["stage_packages"]},)
+
+
+def test_caps_of_0_warn_of_no_stage_at_commission(repo, tmp_path):
+    folded_with(tmp_path, "files = 900")
+
+    made = commissioning.commission(ROUND, "B1", builder="coder", by="planner")
+
+    assert made.over_cap == ()
+
+
+def test_a_stage_declared_at_commission_has_no_count_and_no_warning(
+        repo, opened, write_config):
+    write_config(CAPS)
+    opened(stages=())
+
+    made = declare(repo="proj-a", branch="work")
+
+    assert made.over_cap == ()
+    assert made.caps == {"stage_files": 15, "stage_packages": 2}
 
 
 def test_the_stage_declared_takes_the_lowest_id_the_round_has_not_used(repo, opened):

@@ -2,8 +2,8 @@
 
 A positive seconds or call limit needs turns and is available on Claude Code. The
 launcher stamps both numbers as JSON in turns' `RUN_LIMIT_ENV`; turns counts the open
-turn and refuses later calls once either limit is reached. Zero means no limit of that
-kind, and two zeroes write no stamp.
+turn's calls after every guard admits them and refuses later calls once either limit is
+reached. Zero means no limit of that kind, and two zeroes write no stamp.
 """
 
 from __future__ import annotations

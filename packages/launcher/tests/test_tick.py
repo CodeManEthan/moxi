@@ -139,7 +139,7 @@ def _flags(argv) -> dict:
             flag = "job_id"
         if flag == "after":
             out.setdefault("after", []).append(value)
-        elif flag == "wall_clock_s":
+        elif flag in ("wall_clock_s", "run_limit_s", "run_limit_calls"):
             out[flag] = int(value)
         else:
             out[flag] = value
@@ -614,8 +614,8 @@ def test_a_person_only_harness_holds_the_job(usage, brief, tmp_path, monkeypatch
 
 def test_work_no_entry_accepts_holds_the_job(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
     add(brief, tmp_path, "--id", "j")
+    rotation.save("a1", {"accepts": ["check"]})
     run_tick(usage)
     assert find("j").reason == "no-entry-accepts build"
 
@@ -1688,15 +1688,78 @@ def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, bri
     """A hold no entry can lift is a stall like no room; the count is the job and the
     jobs held behind it."""
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
-    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
     add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    write_rotation(("b1", HARNESS_B, 1))
     start = datetime.now(timezone.utc)
     comms = Comms()
     run_tick(usage, comms=comms, at=start)
     run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
     assert [t for _, _, t in comms.sent if "wait on" in t] == [
-        "queue: j: 2 job(s) wait on no-entry-accepts build."]
+        f"queue: j: 2 job(s) wait on {HARNESS_A}: harness-not-in-rotation."]
+
+
+def test_a_job_no_entry_takes_is_told_within_ten_minutes_then_hourly(usage, brief,
+                                                                    tmp_path):
+    """An entry taken out of rotation after the job was added: the job is told on its own
+    clock, naming the entry out of rotation, and never also as a stall."""
+    write_rotation(("a1", HARNESS_A, 1), ("a2", HARNESS_A, 1))
+    rotation.save("a1", {"accepts": ["check"]})
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    rotation.save("a2", {"in_rotation": False})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+
+    def told_at(minutes):
+        run_tick(usage, comms=comms, at=start + timedelta(minutes=minutes))
+        return [(to, t) for _, to, t in comms.sent
+                if t.startswith("queue: j:") and ("waits on" in t or "wait on" in t)]
+
+    assert told_at(0) == []
+    assert find("j").reason == "no-entry-accepts build"
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES - 1) == []
+    text = (f"queue: j: j waits on no-entry-accepts build: no entry in rotation can take "
+            f"work build on harness {HARNESS_A}; out of rotation, a2 ({HARNESS_A}) would "
+            "take it. Held behind it: 1 job(s), first k.")
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES) == [(["lead"], text)]
+    assert tick.NO_ENTRY_FIRST_MINUTES <= 10
+    # k waits on j too, and could not run after it either: it is told on its own.
+    assert [t for _, _, t in comms.sent if t.startswith("queue: k: k waits on after j; "
+                                                         "no-entry-accepts build")]
+    for minutes in (30, 61, tick.NO_ENTRY_FIRST_MINUTES + 59):
+        assert len(told_at(minutes)) == 1
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES + 60) == [(["lead"], text)] * 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 119)) == 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 120)) == 3
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=130))
+    assert find("j").state == "running"
+    assert "no_entry_since" not in find("j").settings
+
+
+def test_a_job_whose_hold_lifts_stops_its_no_entry_clock(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    rotation.save("a1", {"accepts": ["check"]})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    assert find("j").settings["no_entry_since"]
+    usage.full.add(HARNESS_A)
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=1))
+    assert find("j").reason.startswith("no-room a1")
+    assert "no_entry_since" not in find("j").settings
+    rotation.save("a1", {"accepts": ["check"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=2))
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=6))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == []
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=7))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == [
+        "queue: j: j waits on no-entry-accepts build: no entry in rotation can take work "
+        "build on any harness; no entry out of rotation takes it either. Held behind it: "
+        "0 job(s)."]
 
 
 def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
@@ -2188,6 +2251,68 @@ def test_an_entry_whose_bound_undercuts_the_jobs_run_limit_is_passed_over(usage,
         queue_store.update(conn, job.seq, settings={**job.settings, "run_limit_s": 600})
     finally:
         conn.close()
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def write_limited(bound: int, limit: int) -> None:
+    """Entry a1 on claude at `bound` seconds, its own preset setting run_limit_s
+    `limit`: a pair `presets check` warns of."""
+    text = (f"\n[project.limited]\nharness = \"{HARNESS_A}\"\nrun_limit_s = {limit}\n"
+            f"\n[rotation.a1]\nharness = \"{HARNESS_A}\"\npreset = \"project.limited\"\n"
+            f"wall_clock_s = {bound}\n")
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_a_jobs_own_bound_above_the_entrys_preset_limit_is_added_and_run_on_it(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j", "--wall-clock-s", "900")
+    launcher = Launcher()
+    done = run_tick(usage, launcher)
+    assert find("j").state == "running"
+    assert launcher.requests[0].wall_clock_s == 900
+    assert "a1: wall_clock_s 600 would end each run" in "\n".join(done.lines)
+
+
+def test_a_job_with_no_side_of_its_own_is_added_and_passed_over_on_a_warned_entry(
+        usage, brief, tmp_path):
+    write_limited(600, 600)
+    add(brief, tmp_path, "--id", "j")
+    done = run_tick(usage)
+    assert find("j").state == "waiting"
+    assert "row-refused a1: run_limit_s" in json.dumps(done.data)
+
+
+def test_a_jobs_own_bound_at_the_entrys_preset_limit_is_refused_at_add(brief, tmp_path):
+    write_limited(1200, 600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--wall-clock-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    assert "rotation entry a1" in str(refused.value)
+
+
+def test_a_jobs_own_run_limit_over_the_entrys_bound_is_refused_and_one_under_it_runs(
+        usage, brief, tmp_path):
+    write_bounded(600)
+    with pytest.raises(queue.QueueRefused) as refused:
+        add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    assert refused.value.code == "wall-clock-under-run-limit"
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "300", "--run-limit-calls", "40")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    typed = launcher.requests[0].typed
+    assert (typed["run_limit_s"], typed["run_limit_calls"]) == (300, 40)
+
+
+def test_a_rotation_change_after_add_passes_the_entry_over_at_the_pick(usage, brief,
+                                                                       tmp_path):
+    write_bounded(1200)
+    add(brief, tmp_path, "--id", "j", "--run-limit-s", "600")
+    write_bounded(600)
     done = run_tick(usage)
     assert find("j").state == "waiting"
     assert "row-refused a1: run_limit_s" in json.dumps(done.data)
@@ -2880,3 +3005,33 @@ def test_two_launches_in_one_tick_on_one_name_sequence_take_two_names(usage, bri
     finally:
         conn.close()
     assert names == ["crew-lead", "crew-helper"]
+
+
+def test_a_slot_runs_waiter_calls_its_watch_with_the_row_while_the_run_lives(
+        usage, brief, tmp_path, monkeypatch):
+    monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kw: None)
+    monkeypatch.setattr(tick, "slot_server_answers", lambda row: True)
+    job = launched(usage, brief, tmp_path, "--target", "slot")
+    harness = sleeper()
+    try:
+        as_harness(job.request_id, harness, bound=600)
+        made, seen = [], []
+
+        def watch(conn, request_id):
+            made.append(request_id)
+
+            def call(row):
+                seen.append((row.request_id, row.pid))
+                harness.kill()
+                harness.wait(timeout=30)
+            return call
+
+        assert tick.follow_slot(job.request_id, db=str(store.path()), poll_s=0.05,
+                                watch=watch) == codes.OK
+    finally:
+        if harness.poll() is None:
+            harness.kill()
+            harness.wait(timeout=30)
+    assert made == [job.request_id]
+    assert seen == [(job.request_id, harness.pid)]
+    assert len(_ended(job.request_id)) == 1

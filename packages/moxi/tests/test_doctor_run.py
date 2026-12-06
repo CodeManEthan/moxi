@@ -1828,3 +1828,109 @@ def test_the_install_fix_follows_the_placer_s_own_package_test(pl, tmp_path):
     row = pl.rows()[("demo", "placement claude demo-send")]
     assert row.detail.startswith(f"source missing: {old}")
     assert row.fix == "moxi install demo"
+
+
+# -- the memory cap rows ------------------------------------------------------------------------
+
+def memory_rows(rows) -> dict[str, Row]:
+    return {row.name: row for row in rows if row.name.startswith("memory cap")}
+
+
+def test_the_memory_cap_row_names_the_backend_and_that_every_cap_ships_off():
+    from moxi.doctor import _run
+
+    rows = memory_rows(_run.run(["moxi"]))
+    row = rows["memory cap"]
+    assert (row.module, row.state) == ("moxi", "ok")
+    assert "required off; caps on: none" in row.detail
+    assert row.detail.split()[0] in ("scope", "job", "watch")
+
+
+def test_a_memory_cap_figure_below_zero_fails_its_row():
+    from moxi.doctor import _run
+
+    moxi.config.set_value("moxi", "memory_cap.tests_max_mib", -5, by="test")
+    row = memory_rows(_run.run(["moxi"]))["memory cap"]
+    assert row.state == "fail"
+    assert "below 0" in row.detail and row.fix == "set it to 0 or more MiB"
+
+
+def test_required_on_a_machine_with_no_job_scope_backend_warns():
+    from moxi import _cap
+
+    moxi.config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    rows = _cap.doctor_rows(system=_cap.System(env={}, platform="darwin"))
+    assert [row.name for row in rows] == ["memory cap"]
+    assert rows[0].state == "warn"
+    assert "no job-scope backend" in rows[0].detail
+    assert "every queue job, session and pane start is refused" in rows[0].detail
+
+
+def scope_host(tmp_path, units: dict[str, str]):
+    """A host with a delegating user manager whose `moxi-*.scope` units are `units`
+    (name: description), each active."""
+    from moxi import _cap
+
+    root = tmp_path / "cgroup"
+    manager = root / "user.slice/user-1000.slice/user@1000.service"
+    manager.mkdir(parents=True)
+    (manager / "cgroup.subtree_control").write_text("memory\n")
+    (manager / "memory.stat").write_text("anon 1\nshmem 1\nkernel 1\nslab_reclaimable 1\n")
+    acts = []
+
+    def output(argv):
+        if argv == ["systemd-run", "--version"]:
+            return 0, "systemd 259\n"
+        args = argv[2:]
+        if "--property=Version" in args:
+            return 0, "259\n"
+        if args[:2] == ["show", "--property=ControlGroup"]:
+            return 0, "/user.slice/user-1000.slice/user@1000.service\n"
+        if args[0] == "list-units":
+            return 0, "".join(f"{name} loaded active running x\n" for name in units)
+        if args[0] == "show" and "--property=MemoryMax,ControlGroup" in args:
+            return 0, f"MemoryMax={12608 << 20}\nControlGroup=\n"
+        if args[0] == "show":
+            return 0, "\n\n".join(f"Id={name}\nDescription={words}\nControlGroup=\n"
+                                  f"ActiveState=active" for name, words in units.items()
+                                  if name in args) + "\n"
+        acts.append(args)
+        return 0, ""
+
+    return _cap.System(env={}, platform="linux", output=output, which=lambda name: name,
+                       cgroup_root=root), acts
+
+
+def test_on_the_scope_backend_the_doctor_shows_the_group_and_lists_an_orphan(tmp_path):
+    from moxi import _cap
+
+    moxi.config.set_value("moxi", "memory_cap.tests_max_mib", 12608, by="test")
+    system, acts = scope_host(tmp_path, {"moxi-test-aaaaaaaaaaaa.scope":
+                                         "moxi cap; waiter 4194305:1"})
+    rows = {row.name: row for row in _cap.doctor_rows(system=system)}
+    assert rows["memory cap"].detail.startswith("scope (")
+    assert "caps on: memory_cap.tests_max_mib" in rows["memory cap"].detail
+    group = rows["memory cap tests group"]
+    assert group.state == "ok"
+    assert "memory_cap.tests_max_mib 12608 MiB, the slice reads 12608 MiB" in group.detail
+    orphan = rows["memory cap scopes"]
+    assert (orphan.state, orphan.fix) == ("warn", "moxi doctor --fix")
+    assert "moxi-test-aaaaaaaaaaaa.scope (waiter 4194305:1)" in orphan.detail
+    assert acts == []
+    fixed = {row.name: row for row in _cap.doctor_rows(system=system, fix=True)}
+    assert fixed["memory cap scopes"].state == "ok"
+    assert fixed["memory cap scopes"].detail.startswith("ended 1: moxi-test-aaaaaaaaaaaa")
+    assert ["stop", "moxi-test-aaaaaaaaaaaa.scope"] in acts
+
+
+def test_doctor_fix_reaches_the_memory_cap_rows(monkeypatch, capsys):
+    from moxi import _cap
+    from moxi.doctor import _run
+
+    seen = []
+    monkeypatch.setattr(_cap, "doctor_rows", lambda *, fix: seen.append(fix) or [])
+    assert _run.main(["moxi", "--fix"]) in (0, 1)
+    assert _run.main(["moxi"]) in (0, 1)
+    assert seen == [True, False]
+    with pytest.raises(SystemExit):
+        _run.main(["--clear", "moxi", "key", "--fix"])
