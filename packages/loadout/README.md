@@ -151,7 +151,10 @@ With the folder in a git work tree and a branch checked out, it:
    `private-names`, the sets notes' gates judge): the lines it adds, its author and
    committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
    scans them), its message (at `@message`) and the path of each file it adds (at
-   `@path`, line N the Nth new file in git's path order);
+   `@path`, line N the Nth new file in git's path order). Repo's shared reader of what
+   a push adds (`read_added`, repo's interface 3) reads all of it, so loadout's scan reads
+   what notes' and publishing's gates read; a merge brings in only what it adds against
+   every parent, and a new file it doesn't add leaves its number empty;
 3. commits the folder's changes through repo's committer, whose prepare step scans what
    it staged, and the paths of the files it adds, with the same sets, then, in a second
    pass, pushes the branch;
