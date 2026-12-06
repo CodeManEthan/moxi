@@ -10,7 +10,7 @@ import pytest
 from moxi_notes import gates, judge
 
 from gate_kit import (allow_line, break_private_names, index_tree, notes_repo,
-                      private_names, sh, staged, token, tree, write)
+                      private_names, sh, signed_commit, staged, token, tree, write)
 from notes_kit import configure, git_env
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32",
@@ -311,7 +311,7 @@ def failing_git(event: str, command: str, **kw):
 
     class Failing(HookContext):
         def git(self, *args, **more):
-            if args[:1] == (command,):
+            if [a for a in args if not a.startswith("-")][:1] == [command]:
                 return subprocess.CompletedProcess(["git", *args], 128, b"",
                                                    "fatal: could not read")
             return super().git(*args, **more)
@@ -449,3 +449,63 @@ def test_a_git_read_that_fails_refuses_the_push(pushing, monkeypatch, command):
     assert out.kind == "refuse", out
     assert out.lines[0].startswith("the commits to push could not be read")
     assert f"git {command} exited 128: fatal: could not read" in out.lines[0]
+
+
+# -- what the push gate reads: the objects sent, the identities alone ----------------------
+
+def clean_twin(root: Path, sha: str) -> str:
+    """A commit like `sha` with `plan.md` clean, on the same parent."""
+    blob = sh(root, "hash-object", "-w", "--stdin", stdin_data="fine\n").stdout.strip()
+    sh(root, "read-tree", sha)
+    sh(root, "update-index", "--cacheinfo", f"100644,{blob},plan.md")
+    tree_id = sh(root, "write-tree").stdout.strip()
+    sh(root, "read-tree", "HEAD")
+    return sh(root, "commit-tree", tree_id, "-p", f"{sha}^", "-m", "twin").stdout.strip()
+
+
+def test_a_commit_with_a_replacement_ref_is_judged_as_the_push_sends_it(pushing):
+    root, remote = pushing
+    add_commit(root, "plan.md", secret())
+    sha = sh(root, "rev-parse", "HEAD").stdout.strip()
+    sh(root, "replace", sha, clean_twin(root, sha))
+    assert sh(root, "show", "HEAD:plan.md").stdout == "fine\n"
+    done = push(root, "origin", "main")
+    assert done.returncode != 0 and "  plan.md:1 credentials/github-pat" in done.stderr
+
+
+def test_a_blob_with_a_replacement_ref_is_judged_as_the_push_sends_it(pushing):
+    root, remote = pushing
+    add_commit(root, "plan.md", secret())
+    blob = sh(root, "rev-parse", "HEAD:plan.md").stdout.strip()
+    clean = sh(root, "hash-object", "-w", "--stdin", stdin_data="fine\n").stdout.strip()
+    sh(root, "replace", blob, clean)
+    assert sh(root, "cat-file", "blob", blob).stdout == "fine\n"
+    done = push(root, "origin", "main")
+    assert done.returncode != 0 and "  plan.md:1 credentials/github-pat" in done.stderr
+
+
+def test_a_signature_check_git_log_prints_is_not_judged_as_the_identity(pushing,
+                                                                          tmp_path):
+    root, _ = pushing
+    private_names("quillon")
+    signed_commit(root, tmp_path, "quillon@example.invalid")
+    done = push(root, "origin", "main")
+    assert done.returncode == 0, done.stderr
+
+
+def test_identities_are_read_in_the_encoding_git_log_prints_in(tmp_path):
+    from moxi_notes import blobs
+    from notes_kit import repo
+
+    root = repo(tmp_path / "plain")
+
+    def run(*args, **kw):
+        from moxi_repo.api import git
+
+        return git(root, *args, **kw)
+
+    assert blobs.log_encoding(run) == "UTF-8"
+    sh(root, "config", "i18n.commitEncoding", "ISO-8859-1")
+    assert blobs.log_encoding(run) == "ISO-8859-1"
+    sh(root, "config", "i18n.logOutputEncoding", "UTF-16")
+    assert blobs.log_encoding(run) == "UTF-16"

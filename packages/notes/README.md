@@ -222,6 +222,11 @@ refuses it at push. Conclude such a step with `git commit` to have it judged the
 
 The push gate is the backstop: it judges every commit the remote lacks, each new file and
 each author and committer line, and refuses the push on any hit not kept by an allowlist.
+It reads what a push carries through repo's shared reader (`moxi_repo.api.read_added`),
+the same one loadout's and publishing's gates use, and judges the objects git sends:
+a replacement ref (`git replace`) never stands in for a commit or a blob, and an author
+or committer is judged as `git log` prints it, with no signature check in it when
+`log.showSignature` is on.
 
 ### Redaction, and what it costs you
 

@@ -3,8 +3,9 @@
 Both judge whole blobs read from git's object store (`moxi_notes.judge`), never a diff.
 
 **The pre-commit gate** reads the index the commit will use (a pathspec commit's own
-index included) with `git diff-index --cached --raw -z --no-renames`, and judges every
-added or changed blob. What a file with a finding does depends on the commit:
+index included) through repo's shared reader (`moxi_repo.api.read_added`, index mode),
+and judges every added or changed blob. What a file with a finding does depends on the
+commit:
 
 - a hand commit under `action = leave-out`: the file is left out and the rest commits.
   Every path with a finding is unstaged; when one of them is an added file, every staged
@@ -23,10 +24,13 @@ added or changed blob. What a file with a finding does depends on the commit:
   changed after it, and the next pass judges it again. Nothing prints on a commit that
   passes, so a quiet pass leaves no record.
 
-**The push gate** judges, for each ref the push updates, every commit the remote lacks:
-each new blob, and each author and committer line, scanned for private names at the path
-`@author`. Any finding refuses the whole push. It is the backstop for whatever slips past
-either action.
+**The push gate** judges, for each ref the push updates, every commit the remote lacks,
+read through repo's shared reader: each new blob, and each author and committer as
+`git log` prints them, scanned for private names at the path `@author`. Any finding
+refuses the whole push. It is the backstop for whatever slips past either action.
+
+Both gates read objects as stored, never through a replacement ref, and an identity
+carries no signature output, so what is judged is what git sends.
 
 The gates' index writes and reads keep the git hook's index and read every path
 literally, whatever the user's environment sets: they run through `moxi_repo.api.git`
@@ -64,10 +68,6 @@ class _Refusal(Exception):
     def __init__(self, *lines: str):
         super().__init__(lines[0])
         self.lines = lines
-
-
-def _zero(oid: str) -> bool:
-    return not oid.strip("0")
 
 
 def pathspecs_off() -> dict[str, str]:
@@ -162,11 +162,10 @@ def pre_commit(ctx):
     try:
         settings, allow, problem = _setup(ctx)
         try:
-            base = _base(ctx)
-            entries = _staged(ctx, base)
+            [index] = blobs.added(ctx.git, index=True, want=("files",))
         except blobs.GitError as exc:
             raise _Refusal(f"the staged files could not be read: {exc}") from None
-        found = _judge(ctx, [(e.path, e.blob) for e in entries if e.blob], settings, allow)
+        found = _judge(ctx, list(index.files), settings, allow)
         if not found:
             return Outcome.ok()
         empty = [f"notes judged with no allowances: {problem}"] if problem else []
@@ -190,6 +189,12 @@ def pre_commit(ctx):
                 f"{_count(found)} the clean filter did not redact", *_lines(found), *empty,
                 "fix: git add the file again so the filter redacts it, or remove the "
                 f"secret, or {ALLOWANCE}")
+        try:
+            # The leave-out's own read: each file's status, and the deletions it holds.
+            base = _base(ctx)
+            entries = _staged(ctx, base)
+        except blobs.GitError as exc:
+            raise _Refusal(f"the staged files could not be read: {exc}") from None
         return _leave_out(ctx, base, entries, found, problem)
     except _Refusal as exc:
         return Outcome.refuse(*exc.lines)
@@ -260,37 +265,18 @@ def _leave_out(ctx, base, entries, found, problem):
 
 # -- pre-push -----------------------------------------------------------------------------
 
-def _known(ctx, oid: str) -> bool:
+def _pushed(ctx, want):
+    """repo's reader over every commit the remote lacks, for each ref the push updates; a
+    delete adds none."""
     from . import blobs
 
-    done = ctx.git("cat-file", "-e", f"{oid}^{{commit}}", timeout_s=blobs.TIMEOUT)
-    return done.returncode == 0
-
-
-def _new_commits(ctx) -> list[str]:
-    """Every commit the remote lacks, over every ref the push updates; a delete adds
-    none."""
-    from . import blobs
-
-    remote = ctx.args[0] if ctx.args else ""
-    out: dict[str, None] = {}
-    for u in ctx.updates:
-        if _zero(u.local_sha):
-            continue
-        if not _zero(u.remote_sha) and _known(ctx, u.remote_sha):
-            args = ("rev-list", u.local_sha, f"^{u.remote_sha}")
-        elif remote:
-            args = ("rev-list", u.local_sha, "--not", f"--remotes={remote}")
-        else:
-            args = ("rev-list", u.local_sha)
-        for oid in os.fsdecode(blobs.run(ctx.git, *args)).split():
-            out[oid] = None
-    return list(out)
+    return blobs.added(ctx.git, remote=ctx.args[0] if ctx.args else "",
+                       updates=ctx.updates, want=want, to=blobs.log_encoding(ctx.git))
 
 
 def pre_push(ctx):
     """The push gate (see the module's text). Returns a `moxi_repo` `Outcome`."""
-    from moxi_repo.api import Outcome
+    from moxi_repo.api import Outcome, identity
     from moxi_secrets import SetUnavailable
 
     from . import blobs, judge
@@ -298,27 +284,19 @@ def pre_push(ctx):
     try:
         settings, allow, problem = _setup(ctx)
         try:
-            commits = _new_commits(ctx)
-            if not commits:
-                return Outcome.ok()
-            listing = ("\n".join(commits) + "\n").encode("ascii")
-            entries = blobs.parse_raw(blobs.run(
-                ctx.git, "diff-tree", "--stdin", "-r", "-z", "--raw", "-m", "--root",
-                "--no-renames", stdin_data=listing))
-            people = blobs.run(ctx.git, "log", "--no-walk=unsorted", "--stdin", "-z",
-                               "--format=%an <%ae>%x00%cn <%ce>", stdin_data=listing)
+            commits = _pushed(ctx, ("files", "headers"))
         except blobs.GitError as exc:
             raise _Refusal(f"the commits to push could not be read: {exc}") from None
-        pairs = list(dict.fromkeys((e.path, e.blob) for e in entries if e.blob))
+        if not commits:
+            return Outcome.ok()
+        pairs = list(dict.fromkeys(pair for batch in commits for pair in batch.files))
         found = _judge(ctx, pairs, settings, allow)
-        fields = os.fsdecode(people).split("\0")
         names: list[str] = []
         try:
-            for i, oid in enumerate(commits):
-                for who, text in (("author", fields[2 * i:2 * i + 1]),
-                                  ("committer", fields[2 * i + 1:2 * i + 2])):
-                    for f in judge.scan_names(text[0] if text else "", allow):
-                        names.append(f"  {who} of {oid[:12]}: {f.rule}")
+            for batch in commits:
+                for who in ("author", "committer"):
+                    for f in judge.scan_names(identity(batch, who), allow):
+                        names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
         except SetUnavailable as exc:
             raise _Refusal(f"a set notes judges with can't run: {exc}") from None
         if not found and not names:

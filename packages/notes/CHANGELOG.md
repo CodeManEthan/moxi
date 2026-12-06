@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The pre-commit gate, the push gate and setup's preview (and so `moxi notes scan`) read
+  what a commit or push adds through repo's shared reader, `moxi_repo.api.read_added`
+  (repo interface 3), in place of reads of their own. They judge what they judged before,
+  with the same allowances and lines. Two reads change. Every read of a commit, a tree or
+  a blob, the export's copy included, skips replacement refs, so a local `git replace`
+  stand-in is never judged in place of the object a push sends. And an author or
+  committer is judged without the signature check `git log` prints above it when
+  `log.showSignature` is on, which before could be judged as part of the identity. notes
+  needs moxi-repo 0.1.3 or later.
 - Per-project exports. A row of the new `exports` table (`moxi config set notes
   exports.NAME '{ folder = "...", clone = "..." }'`) names a notes folder and a clone of
   a private repo. `moxi notes export [NAME ...] [--all] [--no-push] [--json]` copies the
