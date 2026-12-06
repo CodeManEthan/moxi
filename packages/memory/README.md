@@ -264,8 +264,15 @@ Which sessions:
   after the worktree is removed.
 - A session in a nested project goes to the nearest root: one inside another root of
   `export.dirs`, or inside a git work tree nested in this root, is left out and counted.
-- A session launched as scratch, fork or child (a child preset's launch) is left out, as
+- A session launched as scratch or child (a child preset's launch) is left out, as
   default search leaves it out.
+- A session launched as a fork holds a copy of its parent's turns, which keep the parent's
+  times, so it gives only its own turns: the rows whose time is at or after the moment the
+  launcher wrote the fork's first launch row (a resumed fork keeps that first moment).
+  The launcher gives that moment (`fork_points`, launcher 0.1.5, which the `launcher`
+  extra requires). Without the launcher, with an older one, or for a fork it no longer
+  knows, the fork is left out whole and counted, and the export goes on. A fork made by
+  hand inside a harness has no launch row and is exported whole, as any session.
 
 What it writes: `sessions/<session id>.jsonl`, one JSON line per stored row (its tier,
 kind, text, time, ids and label; a row's key as a digest, since a key can hold a

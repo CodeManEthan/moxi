@@ -171,6 +171,185 @@ def test_a_child_launch_is_left_out_and_counted_with_scratch_and_fork(world):
     assert any("1 launched as scratch, fork or child" in line for line in done.lines)
 
 
+# -- a fork's own turns ---------------------------------------------------------------------
+
+#: When the launcher wrote a fork's launch row, in epoch seconds: a whole second, so a time
+#: a millisecond before it is written exactly.
+FORKED_AT = 1_796_544_000.0
+PARENT_ID = "0190b000-0000-7000-8000-00000000f000"
+FORK_ID = "0190b000-0000-7000-8000-00000000f001"
+FORK2_ID = "0190b000-0000-7000-8000-00000000f002"
+
+
+def timed(cwd, sid, *turns):
+    """A transcript whose user lines are written at the times given: (time, text)."""
+    _serial[0] += 1
+    t = T.ClaudeTranscript(api.root("claude"), session_id=sid, cwd=str(cwd), step=0.0)
+    t._count = _serial[0] * 1000
+    for at, text in turns:
+        t.clock = at
+        t.user(text)
+    t.write()
+    return t
+
+
+def launch_row(request_id, session_id, at, **more):
+    """A launch row written to the launch log by the launcher itself, at `at` (epoch
+    seconds); returns the row's `created_at` as the log holds it."""
+    from datetime import datetime, timezone
+
+    store = pytest.importorskip("moxi_launcher.store")
+    conn = store.connect()
+    try:
+        row = store.insert(conn, request_id=request_id, by="someone", harness="claude",
+                           target="slot", cwd="/work", values={"cwd": "/work"},
+                           argv=["claude"], env={}, posture="operator",
+                           session_id=session_id,
+                           at=store.stamp(datetime.fromtimestamp(at, timezone.utc)),
+                           **more).row
+    finally:
+        conn.close()
+    return row.created_at
+
+
+def mark(kind, *session_ids):
+    with state.connect() as sc:
+        for sid in session_ids:
+            sc.execute("UPDATE sessions SET kind = ? WHERE session_id = ?", (kind, sid))
+
+
+def texts_of(out_dir, sid):
+    return [line["text"] for line in lines_of(out_dir / "sessions" / f"{sid}.jsonl")]
+
+
+COPIED = ((FORKED_AT - 60, "copied from the parent long before"),
+          (FORKED_AT - 0.001, "copied a millisecond before the fork"))
+OWN = ((FORKED_AT, "the fork's own turn at its launch"),
+       (FORKED_AT + 5, "the fork's own later turn"))
+
+
+def test_a_fork_exports_its_own_turns_from_its_launch_on(world):
+    timed(world["a"], PARENT_ID, *COPIED)
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    created = launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    assert created.endswith("Z") and export.epoch(created) == FORKED_AT
+    run()
+    mark(table.FORK, FORK_ID)
+    with state.connect() as sc:
+        assert sc.execute("SELECT kind FROM sessions WHERE session_id = ?",
+                          (FORK_ID,)).fetchone()[0] == "fork"
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 2 and done.scratch == 0
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
+    assert texts_of(world["out"], PARENT_ID) == [text for _, text in COPIED]
+    times = [line["time"] for line in lines_of(world["out"] / "sessions"
+                                                   / f"{FORK_ID}.jsonl")]
+    assert times == [FORKED_AT, FORKED_AT + 5]
+
+
+def test_a_resumed_fork_keeps_the_cutoff_of_its_first_launch(world):
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    launch_row("f2", FORK_ID, FORKED_AT + 3, fork_of=PARENT_ID, resume_of="f1",
+               starting_s=0.0)
+    run()
+    mark(table.FORK, FORK_ID)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 1
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
+
+
+def test_a_fork_of_a_fork_leaves_out_its_parents_and_grandparents_turns(world):
+    second = ((FORKED_AT + 100, "the second fork's own turn"),)
+    timed(world["a"], PARENT_ID, *COPIED)
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    timed(world["a"], FORK2_ID, *COPIED, *OWN, *second)
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    launch_row("f2", FORK2_ID, FORKED_AT + 100, fork_of=FORK_ID)
+    run()
+    mark(table.FORK, FORK_ID, FORK2_ID)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 3
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
+    assert texts_of(world["out"], FORK2_ID) == [text for _, text in second]
+
+
+def _forks_left_out_whole(world):
+    timed(world["a"], PARENT_ID, *COPIED)
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    run()
+    mark(table.FORK, FORK_ID)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 1 and done.scratch == 1
+    assert files_in(world["out"]) == [f"{PARENT_ID}.jsonl"]
+    assert any("1 launched as scratch, fork or child" in line for line in done.lines)
+
+
+def test_without_the_launcher_a_fork_is_left_out_whole_and_counted(world, monkeypatch):
+    import moxi.modules
+
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    real = moxi.modules.available
+    monkeypatch.setattr(moxi.modules, "available",
+                        lambda name: name != "launcher" and real(name))
+    assert links.launcher_forks().state == links.NONE
+    _forks_left_out_whole(world)
+
+
+def test_a_launcher_without_interface_6_leaves_a_fork_out_whole(world, monkeypatch):
+    import moxi.modules
+
+    module = pytest.importorskip("moxi_launcher.module")
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    monkeypatch.setattr(module, "INTERFACES", frozenset({1, 2, 3, 4, 5}))
+    moxi.modules.reset()
+    try:
+        link = links.launcher_forks()
+        assert link.state == links.NONE and links.NO_INTERFACE in link.reason
+        _forks_left_out_whole(world)
+    finally:
+        moxi.modules.reset()
+
+
+def test_a_fork_the_launcher_doesnt_know_or_cant_read_is_left_out_whole(world,
+                                                                        monkeypatch):
+    launcher_api = pytest.importorskip("moxi_launcher.api")
+    _forks_left_out_whole(world)
+
+    def busy(ids, **kw):
+        raise launcher_api.Busy("the launch log is busy")
+
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    monkeypatch.setattr(launcher_api, "fork_points", busy)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.scratch == 1 and files_in(world["out"]) == [
+        f"{PARENT_ID}.jsonl"]
+
+
+def test_a_fork_made_by_hand_has_no_kind_and_is_exported_whole(world):
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    run()
+    with state.connect() as sc:
+        assert sc.execute("SELECT kind FROM sessions WHERE session_id = ?",
+                          (FORK_ID,)).fetchone()[0] is None
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 1 and done.scratch == 0
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in (*COPIED, *OWN)]
+
+
+def test_the_launcher_extra_asks_for_the_launcher_with_fork_points():
+    from importlib.metadata import requires
+
+    from packaging.requirements import Requirement
+
+    [req] = [req for req in map(Requirement, requires("moxi-memory"))
+             if req.name == "moxi-launcher" and req.marker
+             and req.marker.evaluate({"extra": "launcher"})]
+    assert "0.1.4" not in req.specifier and "0.1.5" in req.specifier
+    assert "0.2.0" not in req.specifier
+    assert export.LEFT_KINDS == (table.SCRATCH, table.CHILD)
+
+
 def test_the_files_hold_the_rows_and_never_the_roots_path(world):
     t = session(world["a"], "a prompt about widgets")
     run()
