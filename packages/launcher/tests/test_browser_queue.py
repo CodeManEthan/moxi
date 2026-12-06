@@ -5,9 +5,9 @@ Verifies rotation entries in rotation order (harness, in-rotation state, running
 max, wall-clock bound, usage's last room answer or unread, refusals and wrap_marks note),
 running jobs with model/ends-by/session link, waiting jobs in queue list's exact pick
 order with first badge and position, last ended jobs, opening a job to its settings,
-brief, runs, hand-offs and events, usage's limits block beside it where usage is
-installed, and the four page acts (Hold, Release, Remove, Tick now) with no add,
-rotation edit or queue first controls.
+brief, runs, hand-offs and events, usage's limits card beside it on the modules view
+where usage is installed, and the four acts (Hold, Release, Remove, Tick now) with no
+add, rotation edit or queue first controls.
 """
 
 from __future__ import annotations
@@ -239,7 +239,7 @@ def _stored_times(shell, job_id: str) -> tuple[str, str]:
     return job.created_at, job.ended_at
 
 
-def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
+def test_full_install_queue_on_modules_view_at_desk_and_390px(
         ui_shells, ui_contexts, ui_times, ui_width_check, tmp_path):
     pytest.importorskip("moxi_usage.api", reason="usage is not installed")
     shell = ui_shells()
@@ -292,22 +292,9 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     ui_times.check(queue_card)
     _assert_no_overflow(page)
 
-    # 2. Launcher panel at desk width: limits sits beside the queue, job opens, acts work.
-    panel = kit.open_panel(page)
-    panel_queue = panel.locator('[data-part="queue"] moxi-launcher-queue')
-    panel_limits = panel_queue.locator('[data-part="limits"] moxi-usage-limits')
-    expect(panel_limits).to_be_visible()
-
-    # Limits sits beside the main column at desk width.
-    boxes = panel_queue.evaluate("""el => {
-      const main = el.shadowRoot.querySelector('.main').getBoundingClientRect();
-      const limits = el.shadowRoot.querySelector('[data-part="limits"]').getBoundingClientRect();
-      return {mainRight: main.right, limitsLeft: limits.left, limitsWidth: limits.width};
-    }""")
-    assert boxes["limitsWidth"] > 0 and boxes["limitsLeft"] >= boxes["mainRight"] - 2, boxes
-
+    # 2. The same queue block at desk width: a job opens, and the acts work.
     # Running job shows model, ends-by with bound and source, and session link; no acts.
-    run_row = panel_queue.locator('[data-section="running"] li[data-job="run-job"]')
+    run_row = queue_card.locator('[data-section="running"] li[data-job="run-job"]')
     expect(run_row).to_contain_text("gpt-5.6-sol")
     expect(run_row.locator(".kind")).to_have_text("codex")
     expect(run_row.locator('[data-field="meta"]')).to_contain_text(
@@ -318,11 +305,11 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     expect(run_row.locator('button[data-act]')).to_have_count(0)
 
     # A running command keeps its command summary even though its active harness is command.
-    command_row = panel_queue.locator('[data-section="running"] li[data-job="command-job"]')
+    command_row = queue_card.locator('[data-section="running"] li[data-job="command-job"]')
     expect(command_row.locator(".kind")).to_have_text("command · python check.py")
 
     # Opening an ended job reveals settings, brief, runs, hand-offs and events.
-    done_row = panel_queue.locator('[data-section="ended"] li[data-job="done-job"]')
+    done_row = queue_card.locator('[data-section="ended"] li[data-job="done-job"]')
     expect(done_row.locator('button[data-act]')).to_have_count(0)
     done_row.locator("button.toggle").click()
     detail = done_row.locator('[data-detail="done-job"]')
@@ -343,10 +330,10 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
         "Verify every view detail.")
     expect(detail.locator('[data-detail-part="runs"]')).to_contain_text("state: done")
     expect(detail.locator('[data-detail-part="events"]')).to_contain_text("launched")
-    ui_times.check(panel_queue)
+    ui_times.check(queue_card)
 
     # Acts: Hold, Release, Remove on waiting job, and Tick now.
-    plain_row = panel_queue.locator('[data-section="waiting"] li[data-job="a-plain"]')
+    plain_row = queue_card.locator('[data-section="waiting"] li[data-job="a-plain"]')
     plain_row.locator('button[data-act="hold"]').click()
     expect(plain_row).to_have_attribute("data-state", "held")
     expect(plain_row.locator('[data-field="position"]')).to_have_text("no position")
@@ -357,30 +344,24 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     expect(plain_row.locator('[data-field="position"]')).to_have_text("position 3 of 3")
 
     plain_row.locator('button[data-act="remove"]').click()
-    expect(panel_queue.locator('[data-section="waiting"] li[data-job="a-plain"]')).to_have_count(0)
-    expect(panel_queue.locator('[data-section="ended"] li[data-job="a-plain"]')).to_have_attribute(
+    expect(queue_card.locator('[data-section="waiting"] li[data-job="a-plain"]')).to_have_count(0)
+    expect(queue_card.locator('[data-section="ended"] li[data-job="a-plain"]')).to_have_attribute(
         "data-state", "removed")
 
-    panel_queue.locator('button[data-act="tick"]').click()
-    expect(panel_queue.locator('[data-line="tick-result"]')).to_have_text(
+    queue_card.locator('button[data-act="tick"]').click()
+    expect(queue_card.locator('[data-line="tick-result"]')).to_have_text(
         re.compile(r"queue\.enabled|nothing to do|ticked"))
 
     # Only hold, release, remove and tick acts exist: no add, rotation edit or queue first.
-    acts = set(panel_queue.locator("button[data-act]").evaluate_all(
+    acts = set(queue_card.locator("button[data-act]").evaluate_all(
         "els => els.map(el => el.dataset.act)"))
     assert acts <= {"tick", "hold", "release", "remove"}, acts
-    assert panel_queue.locator("form, input, textarea, select").count() == 0
+    assert queue_card.locator("form, input, textarea, select").count() == 0
     _assert_no_overflow(page)
 
-    # 3. 390 px narrow viewport: no horizontal overflow on panel or modules view; limits stacks.
+    # 3. 390 px narrow viewport: no horizontal overflow on the modules view.
     page.set_viewport_size(NARROW)
     _assert_no_overflow(page)
-    narrow_boxes = panel_queue.evaluate("""el => {
-      const main = el.shadowRoot.querySelector('.main').getBoundingClientRect();
-      const limits = el.shadowRoot.querySelector('[data-part="limits"]').getBoundingClientRect();
-      return {mainBottom: main.bottom, limitsTop: limits.top};
-    }""")
-    assert narrow_boxes["limitsTop"] >= narrow_boxes["mainBottom"] - 2, narrow_boxes
     ui_width_check(page)
 
     page.goto("/m/ui/modules")
@@ -425,27 +406,22 @@ def test_without_usage_queue_shows_cleanly_at_desk_and_390px(
         "usage is not installed")
     _assert_no_overflow(page)
 
-    # Launcher panel without usage: limits aside hidden, acts still work.
-    panel = kit.open_panel(page)
-    panel_queue = panel.locator('[data-part="queue"] moxi-launcher-queue')
-    expect(panel_queue.locator('[data-part="limits"]')).to_be_hidden()
-    expect(panel_queue.locator('moxi-usage-limits')).to_have_count(0)
-
-    solo_row = panel_queue.locator('[data-section="waiting"] li[data-job="solo-job"]')
+    # The acts still work without usage.
+    solo_row = queue_card.locator('[data-section="waiting"] li[data-job="solo-job"]')
     solo_row.locator('button[data-act="hold"]').click()
     expect(solo_row).to_have_attribute("data-state", "held")
     solo_row.locator('button[data-act="release"]').click()
     expect(solo_row).to_have_attribute("data-state", "waiting")
     solo_row.locator('button[data-act="remove"]').click()
-    expect(panel_queue.locator('[data-section="waiting"] li[data-job="solo-job"]')).to_have_count(0)
-    solo_ended = panel_queue.locator('[data-section="ended"] li[data-job="solo-job"]')
+    expect(queue_card.locator('[data-section="waiting"] li[data-job="solo-job"]')).to_have_count(0)
+    solo_ended = queue_card.locator('[data-section="ended"] li[data-job="solo-job"]')
     expect(solo_ended).to_have_attribute("data-state", "removed")
     _, ended = _stored_times(shell, "solo-job")
     expect(solo_ended.locator('[data-field="meta"]')).to_contain_text(
         f"ended {kit.moment_text(ended, ui_times)}")
-    ui_times.check(panel_queue)
-    panel_queue.locator('button[data-act="tick"]').click()
-    expect(panel_queue.locator('[data-line="tick-result"]')).to_be_visible()
+    ui_times.check(queue_card)
+    queue_card.locator('button[data-act="tick"]').click()
+    expect(queue_card.locator('[data-line="tick-result"]')).to_be_visible()
     _assert_no_overflow(page)
 
     # 390 px narrow viewport without usage: clean layout and no horizontal overflow.

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, openPlace, ordered, parseRunning, rowAttrs, rowReport,
-  shownSessions, SHOWN, WAITING, whereText,
+  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, onHome, openPlace, ordered, parseRunning, rowAttrs,
+  rowReport, shownSessions, SHOWN, WAITING, whereText,
 } from "../src/running-model.ts";
 
 const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
@@ -230,16 +230,28 @@ test("a phone row has no time, no message and no where, and says where it runs o
 
 // --- where the links go -------------------------------------------------------------------------
 
-test("Open goes to the transcript with sessions installed, else to the launcher's page", () => {
+test("Open goes to the transcript with sessions installed, else to the launch's row on Home", () => {
   assert.deepEqual(openPlace(entry("r1"), true), { module: "sessions", route: `claude/${SID}` });
-  assert.deepEqual(openPlace(entry("r1"), false), { module: "launcher", route: "" });
-  assert.deepEqual(openPlace(entry("r1", { session_id: null }), true), { module: "launcher", route: "" });
+  assert.deepEqual(openPlace(entry("r1"), false), { module: "ui", route: "#launch-r1" });
+  assert.deepEqual(openPlace(entry("r1", { session_id: null }), true), { module: "ui", route: "#launch-r1" });
+  assert.deepEqual(openPlace(entry("a b"), false), { module: "ui", route: "#launch-a%20b" });
   assert.equal(hrefOf(openPlace(entry("r1"), true)), `/m/sessions/claude/${SID}`);
+  assert.equal(hrefOf(openPlace(entry("r1"), false)), "/m/ui/#launch-r1");
+  assert.equal(onHome(openPlace(entry("r1"), false)), true);
+  assert.equal(onHome(openPlace(entry("r1"), true)), false);
 });
 
-test("All sessions goes to sessions' list, else to the launcher's page", () => {
-  assert.deepEqual(allPlace(true), { module: "sessions", route: "" });
-  assert.deepEqual(allPlace(false), { module: "launcher", route: "" });
+test("All sessions goes to sessions' list, else turns' Live sessions, else Home's Launches list", () => {
+  assert.deepEqual(allPlace(true, true), { module: "sessions", route: "" });
+  assert.deepEqual(allPlace(true, false), { module: "sessions", route: "" });
+  assert.deepEqual(allPlace(false, true), { module: "turns", route: "" });
+  assert.deepEqual(allPlace(false, false), { module: "ui", route: "#launches" });
+  assert.equal(hrefOf(allPlace(false, false)), "/m/ui/#launches");
+  assert.equal(onHome(allPlace(false, false)), true);
+  assert.equal(onHome(allPlace(false, true)), false);
+  // A page of another module is never on Home, whatever its route.
+  assert.equal(onHome({ module: "sessions", route: "#x" }), false);
+  assert.equal(onHome({ module: "ui", route: "box/resume/x" }), false);
 });
 
 test("times are the time of day, and nothing for no time", () => {

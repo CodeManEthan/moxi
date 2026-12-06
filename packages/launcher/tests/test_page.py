@@ -191,7 +191,7 @@ def test_the_removed_keep_warm_route_is_not_found():
 
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js",
+    assert exported["assets"] == ["build-stamp.txt", "launches.js",
                                   "project-facts.js", "prompt.js", "queue.js", "running.js",
                                   "sessions.js", "state.js"]
 
@@ -1265,22 +1265,23 @@ def test_a_failed_targets_read_without_slots_does_not_say_slots_are_unread(monke
 
 # --- the announcement, and the launcher without the UI ---------------------------------------
 
-def test_the_announcement_names_the_page_and_the_ui_link():
+def test_the_announcement_names_the_page_server_and_the_ui_link():
     from moxi_launcher import module
 
     assert module.PAGE == "moxi_launcher.page:PAGE"
-    assert module.OPTIONAL["ui"].startswith("The launcher's page in the browser UI shell")
+    assert module.OPTIONAL["ui"].startswith("Home in the browser UI shell")
     found = modules.load("launcher")
     assert found.ok and found.page == module.PAGE
 
 
-def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
+def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_no_panel():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "queue",
+    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue",
                                       "sessions", "state", "project-facts"}
+    # No panel: the launcher's work is on Home, so nothing of it sits in the band.
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
-        "page": "page", "prompt": "block", "running": "block", "launches": "block",
+        "prompt": "block", "running": "block", "launches": "block",
         "queue": "block", "sessions": "block", "state": "inline",
         "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
@@ -1310,9 +1311,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["contract"] == 1
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
-    assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
-                                                  "queue", "sessions", "state",
-                                                  "project-facts"}
+    assert found.ok and set(found.components) == {"prompt", "running", "launches", "queue",
+                                                  "sessions", "state", "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1350,8 +1350,8 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
-    # Home's Launches row reads the launch log and the live launches' states as the panel
-    # does, follows both topics, and places a state per opened live launch.
+    # Home's Launches row reads the launch log and the live launches' states,
+    # follows both topics, and places a state per opened live launch.
     launches = (WEB / "launches.js").read_text(encoding="utf-8")
     for route in ("api/launches", "api/state"):
         assert f'"{route}"' in launches, route
@@ -1368,16 +1368,14 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert "api/catalog" not in facts
     assert '"launcher",' in facts and '"running"' in facts
     assert "fetch(" not in facts and "WebSocket" not in facts and "EventSource" not in facts
-    # The panel reads and acts only through its own routes, follows both topics, draws the
-    # launch form with the shell's one form renderer and places a state per live row.
-    panel = (WEB / "page.js").read_text(encoding="utf-8")
-    assert "fetch(" not in panel and "WebSocket" not in panel and "EventSource" not in panel
-    for route in ("api/catalog", "api/presets", "api/launches", "api/state", "api/sessions",
-                  "api/preview", "api/launch", "api/resume"):
-        assert f'"{route}"' in panel, route
-    assert '"launcher","launches"' in panel and '"launcher","sessions"' in panel
-    assert "moxi-ui-form" in panel and 'mode="submit"' in panel
-    assert '"launcher","state"' in panel
+    # Home's box reads and acts only through the launcher's own routes, and draws its
+    # Options with the shell's one form renderer.
+    prompt = (WEB / "prompt.js").read_text(encoding="utf-8")
+    assert "fetch(" not in prompt and "WebSocket" not in prompt and "EventSource" not in prompt
+    for route in ("api/catalog", "api/presets", "api/form", "api/preview", "api/launch",
+                  "api/resume", "api/running"):
+        assert f'"{route}' in prompt, route
+    assert "moxi-ui-form" in prompt
     # Red is drawn with the theme's error colour; a live session that's fine with its live
     # colour.
     for text in (sessions, state):
@@ -1427,12 +1425,6 @@ def test_the_launcher_works_without_the_ui(tmp_path):
     out = json.loads(done.stdout.strip().splitlines()[-1])
     assert out["code"] == 0 and out["rows"] > 0
     assert out["loaded"] == []
-    assert out["refused"].startswith("the launcher's page needs the ui module")
+    assert out["refused"].startswith("the launcher's page server needs the ui module")
     assert out["findings"] == []
 
-
-def test_the_page_states_its_group_and_order_among_the_pages():
-    from moxi_launcher import module
-
-    page_decl = module.COMPONENTS["page"]
-    assert (page_decl["group"], page_decl["order"]) == ("daily", 10)

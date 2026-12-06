@@ -14,6 +14,8 @@
 //
 // Every string here goes into the page as text.
 
+import { addressOf, LIST_ADDRESS } from "./launch-address.ts";
+
 /** Where a running launch runs. `folder` is its directory's last segment, never a path. */
 import type { Times } from "/m/ui/client.js";
 
@@ -94,7 +96,11 @@ export interface RowAttrs {
   rest: string | null;
 }
 
-/** Where a link goes: `navigate(module, route)`. */
+/** The module whose page is Home. */
+const HOME = "ui";
+
+/** Where a link goes: `navigate(module, route)`, or for an address on Home (`onHome`) that
+ * address written in place of Home's own. */
 export interface Place {
   module: string;
   route: string;
@@ -312,18 +318,27 @@ export function allLabel(value: Running): string {
 }
 
 /** Where `Open` goes: with sessions installed, the session's transcript on its page, by
- * the route that page takes (`<harness>/<session id>`, each part encoded); else,
- * or for a launch with no session id, the launcher's page. */
+ * the route that page takes (`<harness>/<session id>`, each part encoded); else, or for a
+ * launch with no session id, the launch's row in Home's Launches list, opened
+ * (`#launch-<request id>`). */
 export function openPlace(entry: RunningEntry, sessions: boolean): Place {
   if (sessions && entry.session_id) {
     return { module: "sessions", route: [entry.harness, entry.session_id].map(encodeURIComponent).join("/") };
   }
-  return { module: "launcher", route: "" };
+  return { module: HOME, route: addressOf(entry.request_id) };
 }
 
-/** Where `All sessions` goes: sessions' list, else the launcher's page. */
-export function allPlace(sessions: boolean): Place {
-  return sessions ? { module: "sessions", route: "" } : { module: "launcher", route: "" };
+/** Where `All sessions` goes: sessions' list; else turns' Live sessions, which lists every
+ * running session; else Home's Launches list (`#launches`). */
+export function allPlace(sessions: boolean, turns: boolean): Place {
+  if (sessions) return { module: "sessions", route: "" };
+  if (turns) return { module: "turns", route: "" };
+  return { module: HOME, route: LIST_ADDRESS };
+}
+
+/** Whether `place` is an address on Home itself, which Home's own page follows in place. */
+export function onHome(place: Place): boolean {
+  return place.module === HOME && place.route.startsWith("#");
 }
 
 /** A place as a link's `href`. */

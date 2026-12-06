@@ -168,7 +168,7 @@ ultra.
 
 **Antigravity.** Antigravity starts as bare `agy`, in a terminal or a slot, with nothing
 sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
-the page's Launch button may start it, on every sign-in; presets, agents, the queue,
+a launch from Home's box may start it, on every sign-in; presets, agents, the queue,
 replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
 MCP server or settings of its own to the session. The person guard also refuses a hosted
 agent's tool call that would start or drive `agy`, directly or through the command
@@ -213,7 +213,7 @@ with no session running and no hold, making a missing one again, else a new slot
 that made a new slot says so on its line ("made slot N: no slot was free"), a launch that
 then fails included, records a
 `slot-made` event with the number, and carries `slot_made: true` in `resume --json` and
-`fork --json` and in the page's answer for that launch (`/api/launches?request=`). Where
+`fork --json` and in the page server's answer for that launch (`/api/launches?request=`). Where
 slots' `max_slots` cap is reached, slots refuses the new slot and the launch ends
 `failed`, `no-free-slot`, exit 3, with slots' words naming the setting.
 
@@ -284,9 +284,8 @@ default, there is no line.
   sit idle, so `preview` and `run` refuse it (`posture-brief`). On a launch that binds no
   comms identity, words typed after `--` on the command line count too, whatever they
   are: they go last on the harness's argv. Nothing else passed on counts: not an unknown
-  flag typed before `--`, not `extra_flags` from a preset or `[defaults]`, and not the
-  page's extra flags, so a `go` launch from the page needs a brief, a brief file or a
-  handoff. A relaunch launches its row again and is not checked. A resumed session does
+  flag typed before `--`, not `extra_flags` from a preset or `[defaults]`, so a `go` launch from Home's box needs
+  a brief, a brief file or a handoff. A relaunch launches its row again and is not checked. A resumed session does
   not wake itself either, so a resume of a `go` launch needs a brief (`--brief` or
   `--brief-file`), and is refused without one (`posture-brief`). That holds for the
   session a `go` launch was relaunched into too: a resume reads the posture the launch was
@@ -399,7 +398,7 @@ launch lines ahead of the instructions, since turns cuts a long answer from its 
 **Policy directors.** comms' config names policy directors (`[policy] directors`) that
 direct every comms session on the box, on top of the directors its launch names. A seat
 or project preset opts its sessions out with `takes_policy_directors = false` (needs comms;
-`--no-takes-policy-directors` for one launch, an unticked box on the page), and the
+`--no-takes-policy-directors` for one launch, an unticked box in Home's `Options`), and the
 launcher passes comms' wrapper `--no-policy-directors`. The seat keeps its own `director`
 lines. `[defaults]` refuses the row by name (`per-seat`): one line there would opt every
 seat out. A launch with an identity that opts out is refused (`not-yet`) when the
@@ -461,7 +460,7 @@ first.
 
 The page server writes a preset the same way: `POST /api/preset` takes the preset's
 `kind` and `name`, the rows set (`values`, spelled as a launch request spells them) and
-the rows taken out (`cleared`), and the table as the page read it from `/api/presets`
+the rows taken out (`cleared`), and the table as the caller read it from `/api/presets`
 (`was`, with `was_rows` naming every row it held). A table that differs in the file now
 is refused `preset-changed`, naming the rows that differ: reopen it to read it as it is
 now, and save again. A save with no `was` makes a new preset, refused `preset-exists`
@@ -576,8 +575,8 @@ An empty nested table turns the child on as saved. A child that reports to its c
 the exception: `[defaults.child.NAME]` turns it on for no launch and only changes the
 keys `launch_child` launches it with. Installing a module that ships a child
 preset turns nothing on. An attachment cannot set `from`; inheritance belongs to the
-top-level definition. The page and launcher API can save or detach attachments under
-defaults, seats and project presets. Saving a seat or project may change its flat rows and
+top-level definition. The page server's routes and the launcher API can save or detach
+attachments under defaults, seats and project presets. Saving a seat or project may change its flat rows and
 attachments in one locked edit.
 
 A child on for a launch is checked with the launch, and a problem refuses the launch with
@@ -1412,7 +1411,7 @@ follow it: moxi launcher log --machine win-b
 the launch's session id or request id there, which `log --machine NAME` lists). The acts on
 a launched session there (`exit-session`, `relaunch`, `resume`, `fork`, `park`,
 `keep-warm`) run there over ssh meanwhile: `ssh <host> moxi launcher ...`. A queued job, a
-preset or `[defaults]` naming a machine, and the page's machine choice are not there yet.
+preset or `[defaults]` naming a machine, and a machine choice in Home's box are not there yet.
 
 ### Sign-ins
 
@@ -1559,7 +1558,7 @@ queued job's declaration is checked at add and used by its first run. The refusa
 declare and run the launch again. `run --help` passes, and so does every other verb. Where
 comms isn't installed it lets every call through, since there a launch takes no name but a
 seat's. It judges only an agent's tool calls: a launch you type in a terminal, or make
-from the page, never meets it. It ships off; turn it on with
+from Home's box, never meets it. It ships off; turn it on with
 `moxi config set launcher declare_guard.enabled true`, which takes effect from each
 session's next start, or name `launcher.declare` on turns' `guards.run`.
 
@@ -2021,52 +2020,46 @@ lead started by hand, which has no launch, are never read. When this half can't 
 module it reads won't import), the pass says so in one line, still tells the queue's stop
 and writes its record, then exits 1, so the watch's own run line reads failed.
 
-## The page
+## In the UI shell
 
-With the UI shell installed (`moxi install launcher --with ui`), the launcher has a page
-in the shell and six pieces other pages can show: the box on the shell's home that
-starts a session, the Sessions row under it, the Launches row last of Home's rows, a
-launched session's state, red when it needs a look, a block on the modules view listing
-each running launched session with its state, and its facts on the Projects page.
+With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
+shell's Home and has no page of its own: the band shows no Launcher entry. It gives the
+shell seven pieces: the box on Home that starts a session, the Sessions row under it, the
+Launches row last of Home's rows, a launched session's state, red when it needs a look, a
+block on the modules view listing each running launched session with its state, a block
+there listing the run queue's jobs with their state (see "The run queue"), and its facts on
+the Projects page.
 
-The page has four parts.
+- **Launch** from Home's box (below): the place, a seat or a project preset, the harness
+  and model chip, `Options` with every other row of the catalog, and a preview with every
+  reason the launch would be refused. Presets are made and changed in the box's side
+  sheet.
+- **Running sessions** show on Home's Sessions row, and in the `sessions` block on the
+  modules view, which gives each one's state, whether it needs a look, and its relaunch,
+  recycle and keep-warm lines. The block's heading is plain text; with nothing running it
+  reads "No launched session is running. Start one from Home's box, or with `moxi
+  launcher run`." With sessions installed, the Sessions page's running rows show the
+  same state.
+- **The launch log** is Home's Launches row.
+- **Past sessions** resume from `Resume` on an ended launch in Home's Launches list, on
+  every install, and, with sessions, from an opened row of the Sessions page; both open
+  Home's box on that session.
 
-- **Launch.** Pick a seat or a project preset to start from: its values and your
-  defaults fill the form, which shows the same flag rows as `moxi launcher catalog`, each
-  with a note saying who set its value. Change what you want. An emptied field is left
-  out of this launch, as `--leave-out` leaves it out: a word field offers a "leave out"
-  choice naming the word that then launches, and a switch or box turned off is left out.
-  A brief or standing instructions that the preset or your `[defaults]` writes inline is
-  not shown; a ticked box beside the form keeps it, and unticking the box leaves it out.
-  Choosing another preset fills the form afresh and drops your edits; changing the
-  harness keeps your edits to the rows both harnesses have. The page only reads the
-  presets file: nothing you do in the form changes a preset. "Preview" shows the
-  command, the environment stamps, the first turn and every warning, and every reason the
-  launch would be refused, each beside its field. A launch from the page needs a
-  directory, a project or scratch to start in. A launch in a slot or headless then starts
-  with "Launch": the page server hands it to a detached job and the job runs it, so
-  closing the page doesn't stop it. A preview can be launched once, within
-  `page.launch_wait_s` seconds (600), and only as it was previewed. The page never runs a
-  launch in a terminal: it gives the `moxi launcher run` command to copy into a terminal
-  of your own, with the preset, the fields you changed and a `--leave-out` for each field
-  left out. The preview lists the left-out rows on a "Left out" line.
-- **Sessions.** The block the shell's home shows: each running launched session, whether
-  it needs a look, and its relaunch, recycle and keep-warm lines.
-- **Launches.** The newest launches, updated as they happen. A running session shows its
-  state beside it, and keeps showing it when a clear or a compact gives the session a new
-  id. When a launch is refused after "Launch" but before its row is written (its
-  directory went away since the preview, say), the refusal shows under the launch.
-- **Past sessions.** `GET /api/sessions` lists each launch's session, newest first, and
-  `?request=ID` reads one launch's entry. A session that ran in a slot
-  resumes from here, in a detached job as a launch does; one that ran in a terminal gives
-  the `moxi launcher resume` command to copy, with the brief. Each row takes a brief, or a
-  brief file (an absolute path), sent as the resumed session's first turn; a session
-  launched with posture `go` needs one. The refusals `moxi launcher resume` gives
-  (headless, live, a relaunch or recycle still under way, no brief for a `go` launch) come
-  back at once.
+The launcher's page server runs what the browser asks. A launch in a slot or headless is
+handed to a detached job that runs it, so closing the browser doesn't stop it. A preview can be launched once, within `page.launch_wait_s` seconds (600), and
+only as it was previewed. A launch in your terminal is never run from the browser: it
+gives the `moxi launcher run` command to copy, with the preset, the rows changed and a
+`--leave-out` for each row left out. `GET /api/sessions` lists each launch's session,
+newest first, and `?request=ID` reads one launch's entry. `POST /api/resume` resumes a
+session that ran in a slot in a detached job, as a launch runs, and answers one that ran in
+a terminal with the `moxi launcher resume` command to copy. It takes a brief, or a brief
+file (an absolute path), sent as the resumed session's first turn, and `plain`, which
+resumes with neither. The refusals `moxi launcher resume` gives (headless, live, a
+relaunch or recycle still under way, no brief for a `go` launch that isn't `plain`) come
+back at once.
 
-**The box on Home.** The shell's home opens on a box that starts a session without a
-visit to the page. Type what the agent should do and press the button. The line above the
+**The box on Home.** The shell's home opens on a box that starts a session. Type what the
+agent should do and press the button. The line above the
 box says where the session starts, a project, a folder or `Scratch`, a throwaway folder
 the launcher makes: it opens on the place you last launched in (after a launch in
 `Scratch`, which is not kept as a place, on the place before it), and its menu takes a
@@ -2165,7 +2158,7 @@ reservation, the parked session. With slots it starts at the slot a launch namin
 would take (the lowest with no session running and no hold), without slots at your
 terminal, and the choice is not kept from one visit to the next. A launch from the box runs where its button says,
 whatever `[defaults]` or the preset sets for `target` and `slot`; every other row is
-filled from the preset and `[defaults]` as the page's form is. The first turn is what
+filled from the preset and `[defaults]` as `Options` shows them. The first turn is what
 Home shows: the text in the box, and a handoff on its line under the box. A brief your
 `[defaults]` or the preset writes inline does not go with a launch from the box unless you
 ask: a dim line under the box names it (`Seat planner's brief is not sent`) with `Send it
@@ -2184,11 +2177,11 @@ handoff from a file, and offers to continue your last session in the place on th
 with `Scratch` on the line there is none to continue. A continue sends the box's text as
 the resume's brief, or the brief file while one is set, and the box empties once the
 resume starts, as after a launch. An empty box sends no brief and resumes the session
-with no first turn, a `go` session too, where the page refuses that for a `go` session. A
-session that ran in a terminal gives its resume command to copy as the page does; from an
+with no first turn, a `go` session too, as a `plain` resume. A
+session that ran in a terminal gives its resume command to copy; from an
 empty box the command carries `--plain`, so it resumes the same way when you run it. A
 slot or headless launch is
-previewed and handed to a detached job as on the page, and a line under the box says
+previewed and handed to a detached job, and a line under the box says
 where it started, or why it failed or was refused. A terminal launch is not run: its
 command is copied for you to paste.
 
@@ -2210,13 +2203,12 @@ its preset and its place, as a pick of it in the seat palette does. `/m/ui/box/p
 path segment, encoded. The shell shows the address as Home.
 
 `Preview`, the last entry of the button's menu, previews the launch the button would
-start where it points, without starting it, and shows the page's whole preview under the
+start where it points, without starting it, and shows the whole preview under the
 box: every reason it would be refused, the harness and where it runs, the resolved comms
 identity (when the launch binds one), the command, the
 environment stamps, the first turn, the rows not applied or left out, the warnings, and
 for your terminal the command to copy. While nothing refuses it and it runs in a slot or
-headless, `Launch` under the preview starts it with the preview's ticket, as the page's
-does, and the line under the box follows it as after a press. Once the box, the place,
+headless, `Launch` under the preview starts it with the preview's ticket, and the line under the box follows it as after a press. Once the box, the place,
 the preset, an option or where it runs changes, the preview says so in place of `Launch`.
 A press of the button, or another preview, takes it away.
 
@@ -2257,9 +2249,13 @@ or when it was launched. A session that waits on agents, subagents or open holds
 its cache is warm, with nothing set to keep it warm, comes first and says in heavy type when its cache
 goes cold and what it waits on; the row then names it while closed and rises above the
 rows that need nothing. `Open` goes to the session's transcript on the sessions page, and
-`All sessions (N)` to that page's list; without sessions installed both go to the
-launcher's page. On the phone the list is always open and shows each session's name,
-where it runs and its cache, with no time, no message and no `Open`. The row reads
+`All sessions (N)` to that page's list. Without sessions installed, `Open` goes to the
+launch's row in Home's Launches list, opened (`#launch-<request id>`), and `All sessions`
+to turns' Live sessions, or with turns not installed either to Home's Launches list
+(`#launches`); neither names a module that isn't installed. On the phone the list is
+always open and shows each session's name, where it runs and its cache, with no time, no
+message and no `Open`; with neither sessions nor turns it has no `All sessions`, since the
+phone's Home shows no Launches list. The row reads
 `GET /api/running` and follows the stream's topic `running`; that route is the one the
 phone's gateway reaches, and it sends no path: a launch's folder goes by its name alone.
 Each entry also carries `model` and `effort`, the values the launch was made with as the
@@ -2275,7 +2271,7 @@ whenever keep-warm would not nudge the session, and not marked.
 
 **Keep warm on the row.** A session that waits with nothing keeping it warm (one of
 those that come first) is a warning and nothing more: `goes cold at …` and `waiting on
-…`, with `Open` alone, and nothing on the page to press. Keep-warm is set when a session
+…`, with `Open` alone, and nothing on the row to press. Keep-warm is set when a session
 is launched (`--keep-warm on`, a preset, or the launch form's `Keep warm`), not from the
 row.
 
@@ -2320,17 +2316,18 @@ reason under it in the error colour. Click a launch to open it: where it ran and
 comms name, its folder, `launch <request id>`, `Resume` on an ended launch that can be
 resumed (opening Home's box on `/m/ui/box/resume/<session id>` without launching anything
 itself), its reason, and for a live launch its
-session's state, red when it needs a look, as the page's Launches part shows them.
+session's state, red when it needs a look.
 `All launches` shows every launch read and reads the next older page of the log in
 place, until there is none. Each launch has an address on Home, `#launch-<request id>`
 (`/m/ui/#launch-<request id>`), which opens its row and brings it into view; a launch
-older than the rows read is read by its id and shown under them. When the box stops
+older than the rows read is read by its id and shown under them. `#launches`
+(`/m/ui/#launches`) brings the list itself into view. When the box stops
 watching a launch, or one is late, the line under the box names `Launches` with a link
 to that launch's row. The row reads `GET /api/launches`, `GET /api/state` and
 `GET /api/sessions` (matching each `/api/launches` page on `before`, or `?request=ID` for
 an addressed launch, joined on `request_id`, and read again when a launch turns `running`
 to `ended` or a new launch arrives; a failed read draws no `Resume` and no error), and
-follows the stream's topics `launches` and `sessions`, as the page does; each row of
+follows the stream's topics `launches` and `sessions`; each row of
 `/api/launches` carries `name`, what the launch is called wherever it is listed, and
 `model` and `effort` as `/api/running` gives them. The phone's gateway reaches none of
 those routes, so the phone's Home shows no Launches row.
@@ -2368,9 +2365,10 @@ clause. A time that can't be read is left out, never guessed. The project's
 `last active` time comes from the sessions running there, so without sessions the
 launcher gives the row no time.
 
-A launch from the page or from the box runs with the shell's environment, so its harness
+A launch from the box runs with the shell's environment, so its harness
 must be on the shell's `PATH`; the preview says which `PATH` it searched when it isn't.
-The page server starts when the page or the shell's home is first opened and stops once
+The page server starts when the shell's home, or a page showing one of the launcher's
+pieces, is first opened and stops once
 nothing has used it for a while.
 
 ## In the Claude apps
@@ -2484,8 +2482,8 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | projects | `project` keys, a project's agent listing, a directory's project key; with ui, the launcher's facts on the Projects page; the Projects, Topics and Agents tabs of Home's place menu | `cwd` paths and scratch launches only; the place menu is One-offs' list alone |
 | notes | the `notes_dir` row, and notes' handoff folder; a launch notes gives no notes directory has none; the `inbox` row, a launch in a new inbox one-off, with `+ New inbox folder` and the kept inbox folders in Home's place menu, and its Topics tab | the launcher's own handoff folder; no `inbox` row, inbox folders or Topics tab |
 | usage | the `warn_at`, `recycle_at_limit` and `stop_at` rows | the rows are not offered |
-| ui | the launcher's page, and its state views on other pages | the command line only |
-| sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched, and its links go to the launcher's page |
+| ui | Home's box, Sessions row and Launches list, the sessions and queue blocks on the modules view, and its state views on other pages | the command line only |
+| sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch") | the watch tells no lead; it still tells a queue stop |
@@ -2558,7 +2556,7 @@ if you want them gone.
 
 Set with `moxi config set launcher <key> <value>`:
 
-- `page.launch_wait_s` (600): how long a launch made from the page may take, and how long
+- `page.launch_wait_s` (600): how long a launch made from Home's box may take, and how long
   a preview stays good for launching.
 - `ready.wait_s` (60): how long a slot launch, and the first-turn sender, wait for the session to be ready.
 - `first.wait_s` (120): how long it then waits for the first turn to start.
