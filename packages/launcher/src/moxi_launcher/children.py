@@ -26,19 +26,28 @@ nested settings: `[defaults.child.NAME]` (every launch), the named preset's
 `--leave-out child.NAME` takes one out. Layers resolve as rows do, each later one
 winning key by key: the saved child preset, `[defaults.child.NAME]`, the preset's
 `child.NAME`. The command line turns a child on by name only. Moxi ships no child turned
-on.
+on. A child that reports to its caller runs only through `launch_child`, so
+`[defaults.child.NAME]` turns it on for no launch: it is the layer `launch_child` reads
+over the saved preset. Named in a preset's nested table or with `--child`, it is refused
+(`child-no-caller`).
 
 **The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general; a child
 preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
 the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
-(`child-fork-row`). A fresh child takes any row.
+(`child-fork-row`). A fresh child takes any row. A fork leaves the context keys
+(`FORK_UNUSED`) unused: setting one on a fork is refused (`child-key`).
 
 **Refusals**, each a `ChildRefused` with its code: `unknown-child`, `child-conflict`,
 `child-key` (a key no child takes, a key of the wrong type or out of range, a `from`
 chain deeper than one, a brief set two ways), `child-fork-row`, `child-needs` (an unmet
 need: a module or a condition, from the child's keys or its `requires`),
 `child-no-parent`, `child-no-caller`, and `not-yet` (a value this launcher can't run
-yet). A key this launcher does not know is refused like any other: the child never runs
+yet).
+
+**Where a session child runs** is the first of its `target` list that can run here
+(`target_here`): `slot` where slots run, `headless` everywhere, so `["slot",
+"headless"]` falls back to headless where slots don't run. A list none of whose places
+can run here is refused `child-needs`. A key this launcher does not know is refused like any other: the child never runs
 with a key left out.
 
 `resolve_on` is what a launch calls: the children on, each `Child` with its settings
@@ -53,7 +62,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+# keep-sorted start
 from .catalog import Refused
+# keep-sorted end
 
 #: The entry point group a module ships its child presets in.
 GROUP = "moxi.launcher.presets"
@@ -143,16 +154,18 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
 #: run limits, which the child may make narrower than the copied parent rows.
 FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
                        "run_limit_calls"})
+#: The child keys a fork leaves unused: it carries the session's own conversation, so
+#: the context a fresh child copies means nothing to it. A fork setting one is refused
+#: (`child-key`); `show` and the page mark them unused for a fork.
+FORK_UNUSED = frozenset({"context", "context_turns"})
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
 #: the page's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
-#: `not-yet`, naming the value.
-NOT_YET: Mapping[str, frozenset] = MappingProxyType({
-    "lifetime": frozenset({"with-parent"}),
-})
+#: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
+NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
 #: A child's name, as comms' sender form takes a word: lower-case letters and digits,
 #: starting with a letter.
 NAME_FORM = re.compile(r"[a-z][a-z0-9]*")
@@ -537,10 +550,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
             and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
         refuse("child-key", f"brief_from {settings['brief_from']!r} must be "
                "<module>.<name>", "name a module's brief builder")
-    if not reads_refused("start") \
-            and settings["start"] == "fork" and "context" in values:
-        refuse("child-key", "a fork takes no context: it carries the session's own",
-               "drop context, or set start = \"fresh\"")
+    if not reads_refused("start") and settings["start"] == "fork":
+        for key in sorted(FORK_UNUSED):
+            if key in values and not reads_refused(key):
+                refuse("child-key", f"a fork takes no {key}: it carries the session's "
+                       "own conversation", f"drop {key}, or set start = \"fresh\"")
     if not reads_refused("start") and settings["start"] == "fork":
         for row_name in rows:
             found = catalog.row(harness, row_name)
@@ -579,6 +593,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         if settings[key] in values_not_yet:
             refuse("not-yet", f"{key} = {settings[key]!r} is not built yet",
                    _hint_leave_out(name))
+    if not reads_refused("route", "lifetime") and settings["route"] == "subagent" \
+            and settings["lifetime"] == "with-parent":
+        refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
+               "route, whose child ends with its round",
+               "set lifetime = \"until-report\", or route = \"session\"")
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":
         refuse("child-needs", f"child.{name} runs as a subagent, and {harness} offers "
@@ -596,10 +615,6 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                 f"to set its {', '.join(unsupported)} setting on",
                 "drop that setting, or use route = \"session\"",
             )
-    if not reads_refused("route", "target") and settings["route"] != "subagent" \
-            and any(t == "headless" for t in settings["target"][:1]):
-        refuse("not-yet", "target headless is not built yet",
-               "put slot first in target, " + _hint_leave_out(name))
     if not reads_refused("hold", "report.to") \
             and settings["hold"] == "until-report" and to == "none":
         refuse("child-key", "a hold until the report needs a report",
@@ -619,10 +634,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                        "install the module that provides it, or remove it from "
                        "report.references")
     if not reads_refused("route", "target") and settings["route"] != "subagent" \
-            and settings["target"][0] == "slot" \
-            and not conditions("slots-here"):
+            and target_here(settings, available=lambda _module: True,
+                            conditions=conditions) is None:
+        # A slots module that isn't installed is refused by the needs above.
         refuse("child-needs", f"child.{name} runs in a slot, and slots don't run here",
-               _hint_leave_out(name))
+               "add headless after slot in target, " + _hint_leave_out(name))
     brief_from = str(settings["brief_from"])
     if not reads_refused("brief_from") and brief_from \
             and not (briefs or registered)(brief_from):
@@ -741,8 +757,9 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
         out.append(("turns", "turns' guard enforces its run limit"))
     if settings.get("route") == "subagent":
         out.append(("turns", "turns' runner runs it as a subagent"))
-    if settings.get("route") != "subagent" \
-            and (settings.get("target") or [None])[0] == "slot":
+    targets = list(settings.get("target") or ())
+    if settings.get("route") != "subagent" and "slot" in targets \
+            and "headless" not in targets:
         out.append(("slots", "it runs in a slot"))
     found = _BRIEF_FROM.fullmatch(str(settings.get("brief_from") or ""))
     if found:
@@ -750,6 +767,20 @@ def needs(settings: Mapping[str, object]) -> list[tuple[str, str]]:
     for module in settings.get("requires") or ():
         out.append((str(module), "the child preset requires it"))
     return list(dict.fromkeys(out))
+
+
+def target_here(settings: Mapping[str, object], *, available: Callable[[str], bool],
+                conditions: Callable[[str], bool]) -> str | None:
+    """The first of a session child's `target` list that can run here, or None when none
+    can: `slot` where slots is installed and slots run here (`slots-here`), `headless`
+    on every system. So `["slot", "headless"]` is a slot where slots run and headless
+    elsewhere."""
+    for place in settings.get("target") or ():
+        if place == "headless":
+            return "headless"
+        if place == "slot" and available("slots") and conditions("slots-here"):
+            return "slot"
+    return None
 
 
 # -- the brief ---------------------------------------------------------------------------
@@ -895,6 +926,12 @@ def nested(table: Mapping[str, object] | None) -> dict[str, Mapping[str, object]
             for name, value in held.items()}
 
 
+def reports_to_caller(values: Mapping[str, object]) -> bool:
+    """Whether a child's values send its report to the caller that launched it."""
+    report = values.get("report")
+    return isinstance(report, Mapping) and report.get("to") == "caller"
+
+
 def resolve_on(cat: Catalogue, *, harness: str,
                defaults: Mapping[str, Mapping[str, object]] | None = None,
                preset: Mapping[str, Mapping[str, object]] | None = None,
@@ -907,8 +944,10 @@ def resolve_on(cat: Catalogue, *, harness: str,
     saved preset, `[defaults.child.NAME]`, the preset's `child.NAME`) and checked.
     `defaults` and `preset` are the nested tables (`nested`); `typed` the names `--child`
     turns on; `left_out` the launch's `--leave-out` names, of which `child.NAME` takes one
-    out. `has_parent_name` is None when checking presets without resolving a launch.
-    Raises `ChildRefused`."""
+    out. A child that reports to its caller and is named only in `defaults` is not on:
+    no launch here has a caller, and that table is the layer `launch_child` reads over
+    the saved preset. `has_parent_name` is None when checking presets without resolving a
+    launch. Raises `ChildRefused`."""
     defaults = dict(defaults or {})
     preset = dict(preset or {})
     dropped = {n[len(LEAVE_OUT_PREFIX):] for n in left_out if n.startswith(LEAVE_OUT_PREFIX)}
@@ -921,6 +960,8 @@ def resolve_on(cat: Catalogue, *, harness: str,
     for name in names:
         saved = cat.resolved(name)
         values = merge(merge(saved.values, defaults.get(name, {})), preset.get(name, {}))
+        if name not in preset and name not in typed and reports_to_caller(values):
+            continue
         out.append(check_child(name, values, harness, available=available,
                                conditions=conditions, parent=parent,
                                has_parent_name=has_parent_name,
@@ -937,7 +978,8 @@ def resolve_on(cat: Catalogue, *, harness: str,
 
 def show(cat: Catalogue, name: str) -> dict[str, object]:
     """`moxi launcher presets show child.NAME`: the preset resolved (its `from` taken in),
-    every key at its value, with where it came from."""
+    every key at its value, with where it came from, and `unused`: the keys its start
+    leaves unused (`FORK_UNUSED` for a fork, none for a fresh child)."""
     saved = cat.resolved(name)
     settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
     settings.pop("from", None)
@@ -948,7 +990,8 @@ def show(cat: Catalogue, name: str) -> dict[str, object]:
         else:
             settings[key] = _plain(value)
     settings["report"] = report
-    return {"name": name, "origin": saved.origin, "values": settings}
+    unused = sorted(FORK_UNUSED) if settings["start"] == "fork" else []
+    return {"name": name, "origin": saved.origin, "values": settings, "unused": unused}
 
 
 def customization(cat: Catalogue, name: str) -> dict[str, object]:
@@ -966,10 +1009,50 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
     return {"copy": copy, "edit": snapshot}
 
 
-__all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
-           "REPORT_KEYS", "FORK_ROWS", "NO_CHILDREN", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
-           "Child", "shipped", "Catalogue", "merge", "check_child", "check_child_keys",
-           "check_child_problems", "needs", "nested", "runs_children",
-           "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
-           "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
-           "build_brief", "session_name", "codex_hook_bounds"]
+__all__ = [
+    # keep-sorted start
+    "BRIEFS_GROUP",
+    "BRIEF_BOUND_S",
+    "BUILT",
+    "Brief",
+    "BriefFacts",
+    "Catalogue",
+    "Child",
+    "ChildRefused",
+    "DECLINED",
+    "FORK_ROWS",
+    "FORK_UNUSED",
+    "GROUP",
+    "KEYS",
+    "KeySpec",
+    "LAUNCH_FAILED",
+    "LEAVE_OUT_PREFIX",
+    "NAME_FORM",
+    "NOT_YET",
+    "NO_CHILDREN",
+    "REPORT_KEYS",
+    "Saved",
+    "TABLE",
+    "USER",
+    "brief_bound_s",
+    "build_brief",
+    "builders",
+    "check_child",
+    "check_child_keys",
+    "check_child_problems",
+    "codex_hook_bounds",
+    "customization",
+    "merge",
+    "needs",
+    "nested",
+    "registered",
+    "reports_to_caller",
+    "resolve_on",
+    "runs_children",
+    "session_name",
+    "shipped",
+    "show",
+    "target_here",
+    "tool_rows",
+    # keep-sorted end
+]

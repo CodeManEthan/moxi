@@ -156,7 +156,8 @@ def test_every_verb_has_a_handler():
     assert set(cli.VERBS) == {"run", "preview", "declare", "log", "presets", "catalog", "handoff",
                               "handoffs", "deliver", "fire", "child", "end-child", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
-                              "clear-expired", "keep-warm", "show", "queue", "wait"}
+                              "clear-expired", "keep-warm", "show", "queue", "wait", "signins",
+                              "serve", "watch"}
 
 
 REFUSED = [
@@ -341,7 +342,7 @@ def test_run_whose_start_fails_exits_1_and_the_row_says_why(work, harness, monke
 @pytest.mark.parametrize("argv, code, short", [
     (["run", "--seat", "nobody"], codes.REFUSED, "no-preset"),
     (["run", "--effort", "lots"], codes.USAGE, "bad-value"),
-    (["run", "--harness", "opencode"], codes.USAGE, "bad-value"),
+    (["run", "--harness", "kilo"], codes.USAGE, "bad-value"),
     (["run", "--permission-mode", "bypassPermissions"], codes.REFUSED, "off-posture"),
     (["run", "--", "--session-id", "x"], codes.REFUSED, "owned"),
     (["run", "--cwd", "/no/such/place"], codes.REFUSED, "no-cwd"),
@@ -688,6 +689,25 @@ def test_presets_show_a_name_shows_every_preset_of_it(capsys):
     assert "[project.planner]" in out and "scratch = true" in out
 
 
+def test_presets_show_child_marks_the_keys_a_fork_leaves_unused(capsys):
+    write_presets('[child.fork]\nbrief = "look"\n\n'
+                  '[child.fresh]\nstart = "fresh"\ncontext = "prompt"\n')
+    code, out, _ = run(["presets", "show", "child.fork"], capsys)
+    assert code == codes.OK
+    lines = out.splitlines()
+    assert 'context = "none"   # unused for a fork' in lines
+    assert "context_turns = 3   # unused for a fork" in lines
+    assert 'brief = "look"' in lines
+    shown = json.loads(run(["presets", "show", "child.fork", "--json"], capsys)[1])
+    assert shown["unused"] == ["context", "context_turns"]
+    assert shown["values"]["context"] == "none"
+    code, out, _ = run(["presets", "show", "child.fresh"], capsys)
+    assert code == codes.OK
+    assert 'context = "prompt"' in out.splitlines() and "unused" not in out
+    shown = json.loads(run(["presets", "show", "child.fresh", "--json"], capsys)[1])
+    assert shown["unused"] == []
+
+
 def test_presets_show_one_kind(capsys):
     write_presets(PRESETS)
     code, out, _ = run(["presets", "show", "project.planner", "--json"], capsys)
@@ -880,7 +900,8 @@ def test_catalog_lists_every_group_with_its_rows(capsys):
     assert cli.main(["catalog"]) == codes.OK
     out = capsys.readouterr().out
     groups = [line for line in out.splitlines() if not line.startswith(" ")]
-    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity"]
+    assert groups == ["launcher", "claude", "codex", "grok", "muse", "antigravity",
+                      "opencode"]
     assert "--permission-mode" in out
     assert "set by the launcher" in out
 
@@ -941,8 +962,8 @@ def test_catalog_of_every_harness_names_what_a_plain_harness_leaves_out(capsys):
 
 
 def test_catalog_of_an_unknown_harness_exits_2(capsys):
-    assert cli.main(["catalog", "opencode"]) == codes.USAGE
-    assert "no harness 'opencode'" in capsys.readouterr().err
+    assert cli.main(["catalog", "kilo"]) == codes.USAGE
+    assert "no harness 'kilo'" in capsys.readouterr().err
 
 
 # -- handoff dir and handoffs ---------------------------------------------------------------

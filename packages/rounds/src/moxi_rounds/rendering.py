@@ -202,7 +202,11 @@ def _flow(shown_as: dict) -> list[str]:
         lines += _item(f"skipped: {showing.skip_line(one)}")
     planned = [*showing.version_lines(shown_as["versions"], shown_as["standing"],
                                      shown_as["threads"], shown_as["trace"]),
-               *(f"stage {showing.stage_line(one)}" for one in shown_as["stages"])]
+               *(f"stage {showing.stage_line(one)}" for one in shown_as["stages"]),
+               *(f"step worker {showing.step_worker_line(one)}"
+                 for one in shown_as.get("step_workers", ())),
+               *(f"step claim {showing.step_claim_line(one)}"
+                 for one in shown_as.get("step_claims", ()))]
     if planned:
         lines.append("")
     for line in planned:
@@ -338,6 +342,8 @@ def _builds(shown_as: dict) -> list[str]:
     for one in listed:
         lines += _item(showing.build_line(one))
         said = [f"commissioned: {one['at']}"]  # noqa: MX7 -- a stamp in a generated record file, kept UTC ISO, ruled
+        if one.get("queued"):
+            said.append(showing.queued_line(one))
         if one["record"] is not None:
             said.append(f"go: {one['record']}")
         said += [showing.check_line(run) for run in [one.get("check"),

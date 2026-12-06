@@ -66,9 +66,10 @@ def codex(roots, n: int, **kw) -> CodexRollout:
     return r
 
 
-def item(harness: str, session: str, name=None, work_dir=None, started=None) -> dict:
-    return {"harness": harness, "session": session, "name": name, "folder": work_dir,
-            "started": started}
+def item(harness: str, session: str, name=None, work_dir=None, started=None,
+         held_in: str = "live") -> dict:
+    return {"harness": harness, "session": session, "held_in": held_in, "name": name,
+            "folder": work_dir, "started": started}
 
 
 @pytest.fixture
@@ -155,7 +156,7 @@ def test_the_name_is_the_one_a_list_row_carries(roots):
 
     assert len(rows) == 3
     assert answer["sessions"] == [
-        {key: row[key] for key in ("harness", "session", "name", "folder", "started")}
+        {key: row[key] for key in ("harness", "session", "held_in", "name", "folder", "started")}
         for row in rows]
 
 

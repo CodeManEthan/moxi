@@ -1,12 +1,16 @@
 """Releasing a package: `moxi publishing bump`, `tag` and the `ci` steps.
 
-`bump` sets the next version of each package named, in edits it leaves unstaged for one
-commit: its `[project] version`; its CHANGELOG, whose `## Unreleased` heading becomes the
-version's dated heading under a new empty `## Unreleased`; each README link into the
-repository from the old release tag to the new one; then `uv lock`. It refuses, writing
-nothing, a package whose CHANGELOG has no `## Unreleased` or has more than one, and a
-requirement another member places on a bumped package that the new version would no
-longer meet.
+`bump` releases each package named, in edits it leaves unstaged for one commit: its
+`[project] version`; its CHANGELOG, whose `## Unreleased` heading becomes the version's
+dated heading under a new empty `## Unreleased`; each README link into the repository from
+the old release tag to the new one; then `uv lock`. The version comes from the CHANGELOG:
+a version its newest dated heading names is raised by `--part`, and an undated one (above
+that heading, or with none) is released as it stands unless the raise is higher. It
+refuses, writing nothing, a version below the newest dated one, a package the tag gate's
+check 4 would refuse, a CHANGELOG with no `## Unreleased`, more than one, or an empty one,
+a requirement another member places on a bumped package that the new version would no
+longer meet, and a cycle in the `dependencies` of the packages named. It prints the order
+to tag them in.
 
 `tag` runs the tag gate (`moxi_publishing.tags.gate`) at a commit of main and makes the
 package's annotated release tag only when every check passes; it pushes nothing. The
@@ -93,21 +97,110 @@ def _set_version(text: str, old: str, new: str) -> str | None:
     return None
 
 
-def _unreleased_lines(text: str) -> list[int]:
-    """The line numbers, from 1, of each `## Unreleased` heading in `text`. A merge can
-    leave two, when both sides opened the section."""
-    return [i for i, line in enumerate(text.split("\n"), 1) if line.rstrip() == UNRELEASED]
+def _date_changelog(text: str, number: int, version: str, date: str) -> str:
+    """`text` with its `## Unreleased` heading on line `number` (from 1) become
+    `## <version> (<date>)` under a new empty `## Unreleased`, line endings kept."""
+    lines = text.splitlines(keepends=True)
+    line = lines[number - 1]
+    eol = line[len(line.rstrip("\r\n")):] or "\n"
+    lines[number - 1] = f"{UNRELEASED}{eol}{eol}## {version} ({date})" + (
+        eol if line.endswith(("\r", "\n")) else "")
+    return "".join(lines)
 
 
-def _date_changelog(text: str, version: str, date: str) -> str | None:
-    """`text` with its `## Unreleased` heading become `## <version> (<date>)` under a new
-    empty `## Unreleased`, or None when it has no such heading."""
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
-        if line.rstrip() == UNRELEASED:
-            lines[i:i + 1] = [UNRELEASED, "", f"## {version} ({date})"]
-            return "\n".join(lines)
-    return None
+def _release_version(version: str, newest: str | None,
+                     part: str) -> tuple[str, bool] | None:
+    """The version a release of a member at `version` takes, and whether `version` is
+    dated: the newest dated version `newest` raised by `part` when `version` is it;
+    otherwise (undated) the higher of `version` and `newest` raised, or `version` when
+    nothing is dated. None when `version` is below `newest`. Raises `InvalidVersion`
+    when `newest` is no version."""
+    from packaging.version import Version
+
+    if newest is None:
+        return version, False
+    raised = next_version(newest, part)
+    if Version(version) == Version(newest):
+        return raised, True
+    if Version(version) < Version(newest):
+        return None
+    return (version if Version(version) >= Version(raised) else raised), False
+
+
+def _place(member) -> str:
+    """How a refusal names a member: its folder, or its name for a root member."""
+    return member.dist if member.path == "." else member.path
+
+
+def _tag_order(ws, plan: dict[str, str]) -> tuple[list[str], list[str]]:
+    """The lines saying the order to tag the run `plan` ({dist: new version}) in, read
+    over `dependencies` only, and the refusal of a cycle among them, if any."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    from moxi_publishing import tags
+
+    needs: dict[str, list[str]] = {}
+    for dist in plan:
+        needs[dist] = []
+        for text in ws.members[dist].project.get("dependencies") or []:
+            try:
+                name = canonicalize_name(Requirement(text).name)
+            except (InvalidRequirement, TypeError):
+                continue
+            if name in plan and name != dist and name not in needs[dist]:
+                needs[dist].append(name)
+    cycle = _cycle(needs)
+    if cycle:
+        return [], [f"{' -> '.join(cycle)}: a cycle in dependencies; the tag gate's check 5 "
+                    "holds each tag until the members it requires are on the index, so no "
+                    "order can tag them"]
+    order: list[str] = []
+    while len(order) < len(plan):
+        order.append(next(d for d in plan if d not in order
+                          and all(n in order for n in needs[d])))
+    lines = ["once this commit is on main, tag the run in this order:"]
+    for dist in order:
+        name = tags.tag_name(dist, _spelled(plan[dist]))
+        if not needs[dist]:
+            lines.append(f"  tag {name} and push it")
+            continue
+        waits = [f"{n} {_spelled(plan[n])}" for n in needs[dist]]
+        said = waits[0] if len(waits) == 1 else f"{', '.join(waits[:-1])} and {waits[-1]}"
+        lines.append(f"  when {said} {'is' if len(waits) == 1 else 'are'} on the index, "
+                     f"tag {name} and push it")
+    return lines, []
+
+
+def _cycle(needs: dict[str, list[str]]) -> list[str]:
+    """A cycle in the graph `needs`, as its members with the first repeated at the end;
+    empty when there is none."""
+    done: set[str] = set()
+    for start in needs:
+        if start in done:
+            continue
+        path = [start]
+        stack = [(start, iter(needs[start]))]
+        while stack:
+            node, rest = stack[-1]
+            nxt = next(rest, None)
+            if nxt is None:
+                stack.pop()
+                path.pop()
+                done.add(node)
+            elif nxt in path:
+                return path[path.index(nxt):] + [nxt]
+            elif nxt not in done:
+                stack.append((nxt, iter(needs[nxt])))
+                path.append(nxt)
+    return []
+
+
+def _spelled(version: str) -> str:
+    """`version` in its normalised spelling, as a release tag writes it."""
+    from packaging.version import Version
+
+    return str(Version(version))
 
 
 def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
@@ -120,6 +213,7 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
 
     from packaging.requirements import InvalidRequirement, Requirement
     from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
 
     from moxi import files
     from moxi_publishing import flag, tags
@@ -131,9 +225,13 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
         ws = tags.work_tree_workspace(root)
     except tags.ReleaseError as exc:
         raise Failure(f"the workspace can't be read: {exc}", 1) from None
+    git = tags.repo_git(root)
     date = today or datetime.date.today().isoformat()  # noqa: MX7 -- a date written to a file
     plan: dict[str, str] = {}
+    seen: set[str] = set()
+    notes: list[str] = []
     problems: list[str] = []
+    edits: dict[str, bytes] = {}
     for package in packages:
         dist = canonicalize_name(package)
         member = ws.members.get(dist)
@@ -141,37 +239,77 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
             raise Failure(f"{package} is no workspace member", 2)
         if member.version is None:
             raise Failure(f"{member.file('pyproject.toml')} has no static version", 1)
-        plan[dist] = next_version(member.version, part)
-    edits: dict[str, bytes] = {}
-    for dist, new in plan.items():
-        member = ws.members[dist]
+        try:
+            Version(member.version)
+        except InvalidVersion:
+            raise Failure(f"{member.file('pyproject.toml')}: project.version "
+                          f"{member.version!r} is no version", 1) from None
+        if dist in seen:
+            continue
+        seen.add(dist)
         old = member.version
         changelog = member.file(tags.CHANGELOG)
         text = _read(root, changelog)
-        twice = [] if text is None else _unreleased_lines(text)
-        dated = None if text is None else _date_changelog(text, new, date)
-        if len(twice) > 1:
+        read = tags.read_changelog(text or "")
+        newest = read.newest.version if read.newest is not None else None
+        try:
+            released = _release_version(old, newest, part)
+        except InvalidVersion:
+            problems.append(f"{changelog}: the newest dated heading, "
+                            f"{read.newest.line.strip()!r}, names no version")
+            continue
+        if released is None:
+            problems.append(f"{_place(member)}: project.version {old} is below the newest "
+                            f"dated heading, {newest}; set it back to the version main has, "
+                            "and leave it to the release")
+            continue
+        new, dated = released
+        plan[dist] = new
+        try:
+            why = tags.why_not_ready(ws, dist)
+        except tags.ReleaseError as exc:
+            raise Failure(f"the release lists can't be read: {exc}", 1) from None
+        if why is not None:
+            problems.append(f"{why}; the tag gate's check 4 would refuse its tag")
+        if dated and tags.release_commit(git, dist, old) is None:
+            notes.append(f"{dist}: {old} is dated but has no release tag here, so this run "
+                         f"releases {new} and {old} stays untagged; if {old}'s release "
+                         "commit is waiting for its tag, discard these edits and tag it "
+                         f"first (moxi publishing tag {dist})")
+        if len(read.unreleased) > 1:
             problems.append(f"{changelog} has {UNRELEASED} on lines "
-                            f"{', '.join(map(str, twice))}; join them into one section, "
-                            "or the lines under the others stay out of the release")
-        elif dated is None:
+                            f"{', '.join(map(str, read.unreleased))}; join them into one "
+                            "section, or the lines under the others stay out of the release")
+        elif not read.unreleased:
             problems.append(f"{changelog} has no {UNRELEASED} heading to release")
+        elif not read.section:
+            problems.append(f"{changelog}'s {UNRELEASED} section is empty; write what this "
+                            "release changes")
+        elif read.dated(new) is not None:
+            problems.append(f"{changelog} already dates {new}; a dated version is never "
+                            "dated again")
         else:
-            edits[changelog] = dated.encode("utf-8")
-        pyproject = member.file("pyproject.toml")
-        versioned = _set_version(_read(root, pyproject) or "", old, new)
-        if versioned is None:
-            problems.append(f"{pyproject}: no [project] version = \"{old}\" line to set")
-        else:
-            edits[pyproject] = versioned.encode("utf-8")
+            edits[changelog] = _date_changelog(text, read.unreleased[0], new,
+                                               date).encode("utf-8")
+        if new != old:
+            pyproject = member.file("pyproject.toml")
+            versioned = _set_version(_read(root, pyproject) or "", old, new)
+            if versioned is None:
+                problems.append(f"{pyproject}: no [project] version = \"{old}\" line to set")
+            else:
+                edits[pyproject] = versioned.encode("utf-8")
         readme = member.project.get("readme")
         readme = readme if isinstance(readme, str) else "README.md"
         readme_path = member.file(readme)
         text = _read(root, readme_path)
         if text is not None:
-            old_tag, new_tag = tags.tag_name(dist, old), tags.tag_name(dist, new)
-            moved = text.replace(f"/blob/{old_tag}/", f"/blob/{new_tag}/").replace(
-                f"/tree/{old_tag}/", f"/tree/{new_tag}/")
+            new_tag = tags.tag_name(dist, _spelled(new))
+            moved = text
+            for was in dict.fromkeys(v for v in (old, newest) if v is not None):
+                old_tag = tags.tag_name(dist, _spelled(was))
+                if old_tag != new_tag:
+                    moved = moved.replace(f"/blob/{old_tag}/", f"/blob/{new_tag}/").replace(
+                        f"/tree/{old_tag}/", f"/tree/{new_tag}/")
             if moved != text:
                 edits[readme_path] = moved.encode("utf-8")
     for other in ws.members.values():
@@ -191,13 +329,15 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
                     plan[name], prereleases=True):
                 problems.append(f"{other.file('pyproject.toml')}: {text!r} would not admit "
                                 f"{name} {plan[name]}; change it in the same commit")
+    order, cycle = _tag_order(ws, plan)
+    problems += cycle
     if problems:
         return Result(problems + ["nothing was changed"], 3)
     for rel, data in edits.items():
         target = os.path.join(root, rel)
         files.atomic_write(target, data, mode=os.stat(target).st_mode & 0o777)
     result = Result([f"{dist}: {ws.members[dist].version} -> {new}"
-                     for dist, new in plan.items()])
+                     for dist, new in plan.items()] + notes)
     if lock:
         from moxi import proc
 
@@ -210,14 +350,17 @@ def bump(path: str, packages, *, part: str = "patch", today: str | None = None,
             raise Failure(f"the versions are set, but uv lock failed: {err}", 1)
         result.lines.append("uv.lock updated")
     result.lines.append("the edits are left unstaged for one commit")
+    result.lines += order
     return result
 
 
 def _read(root: str, rel: str) -> str | None:
+    """The text of the file `rel` under `root`, its line endings as written; None when
+    it is missing."""
     import os
 
     try:
-        with open(os.path.join(root, rel), encoding="utf-8") as fh:
+        with open(os.path.join(root, rel), encoding="utf-8", newline="") as fh:
             return fh.read()
     except FileNotFoundError:
         return None

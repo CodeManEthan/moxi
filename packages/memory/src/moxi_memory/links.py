@@ -1,4 +1,4 @@
-"""memory's optional links, comms, the launcher and notes, each reached through
+"""memory's optional links, comms, the launcher, notes and repo, each reached through
 `moxi.modules.load` at the moment it is needed.
 
 A link is in one of three states:
@@ -7,7 +7,8 @@ A link is in one of three states:
   API module.
 - `NONE`: the module is not installed, or is installed without that interface. memory
   runs as it does without it: no identities without comms, no launch kinds without the
-  launcher, and a recall that reads past sessions only without notes.
+  launcher, a recall that reads past sessions only without notes, and an export that
+  writes its files and leaves the commit and push to the user without repo.
 - `FAILING`: the module is installed and offers the interface, but loading it failed.
   A caller treats it as a link it can't ask this time, not as a missing one.
 
@@ -32,13 +33,15 @@ COMMS_INTERFACE = 2
 #: The launcher interface memory speaks: `launch_kind` and `launch_kinds`.
 LAUNCHER = "launcher"
 LAUNCHER_INTERFACE = 1
-#: The launcher interface the chat recall's headless route speaks: `launch`, `preview`,
-#: `prepare`, `child_env`, `settable_rows`, `continue_headless`, `run_log`,
-#: `end_headless`, `running` and a launch's `stamps`.
-LAUNCHER_HEADLESS_INTERFACE = 4
+#: The launcher interface a chat recall speaks: `launch_child`, which launches the
+#: chat-recall child preset for the recall tool, and `wait_report`, its checked report.
+LAUNCHER_CHILD_INTERFACE = 5
 #: The notes interface memory speaks: `notes_dir`, `root` and `NOTES_DIR_ENV`.
 NOTES = "notes"
 NOTES_INTERFACE = 1
+#: The repo interface memory's export speaks: the committer (`Spec`, `commit`).
+REPO = "repo"
+REPO_INTERFACE = 1
 
 
 class Link(NamedTuple):
@@ -86,10 +89,15 @@ def launcher() -> Link:
     return load(LAUNCHER, LAUNCHER_INTERFACE)
 
 
-def launcher_headless() -> Link:
-    """The link to the launcher that runs, continues and ends a headless launch, for a
-    chat recall."""
-    return load(LAUNCHER, LAUNCHER_HEADLESS_INTERFACE)
+def launcher_child() -> Link:
+    """The link to the launcher that launches a child preset for a caller and reads its
+    report back, for a chat recall."""
+    return load(LAUNCHER, LAUNCHER_CHILD_INTERFACE)
+
+
+def repo() -> Link:
+    """The link to repo, for the commit and push of an export."""
+    return load(REPO, REPO_INTERFACE)
 
 
 def notes() -> Link:
@@ -98,6 +106,6 @@ def notes() -> Link:
 
 
 __all__ = ["READY", "NONE", "FAILING", "NO_INTERFACE", "COMMS", "COMMS_INTERFACE",
-           "LAUNCHER", "LAUNCHER_INTERFACE", "LAUNCHER_HEADLESS_INTERFACE", "NOTES",
-           "NOTES_INTERFACE", "Link", "load", "comms", "launcher", "launcher_headless",
-           "notes"]
+           "LAUNCHER", "LAUNCHER_INTERFACE", "LAUNCHER_CHILD_INTERFACE", "NOTES",
+           "NOTES_INTERFACE", "REPO", "REPO_INTERFACE", "Link", "load", "comms",
+           "launcher", "launcher_child", "notes", "repo"]

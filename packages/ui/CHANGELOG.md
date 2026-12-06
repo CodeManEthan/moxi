@@ -2,13 +2,48 @@
 
 ## 0.2.9 (unreleased)
 
+- For module authors, a page may declare an upload route, `Route(path, "upload", handler,
+  upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
+  to a new owner-only file in a folder of that one name under the module's state
+  directory, never holding it whole, and the handler gets it as `call.upload` (an
+  `Upload` with `path` and `size_bytes`). The cap is required and has no 1 MiB ceiling; a
+  body past it is a 413. A refused body, a client gone mid-body, a short body and a
+  handler that raises leave no file. The request carries `Content-Type:
+  application/octet-stream`, and an upload route is never reached through the gateway.
+  The shell's proxy sends it as an act, its body streamed. The export carries
+  `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
+- The band of pages is shown by default wider than a phone (above 720 px), and stays
+  shown across a pick, Escape, a click on the page and a focus moving away. The page's
+  name in the top line hides it and shows it again, and the browser keeps that choice
+  (`localStorage` item `moxi-ui-band`) across moves and reloads. At a phone's width it
+  starts hidden on every page, opens from the page's name and hides again on a pick, and
+  nothing is kept; there it still closes on Escape, a click outside and a focus moving
+  away, quiets the list keys while open, and keeps Tab in the order it is seen. Wider
+  than a phone the list keys stay with the page, and Tab walks the band in the document's
+  order, after the top line.
+- The band of pages takes room under the top line while it is shown, at every width, and
+  the page moves down under it. It was a layer over the page, and its lower edge cut
+  through whatever the page showed first, such as the Rounds page's `Go through in
+  order`.
+- `moxi_ui.testing.browser.check_clipped`, the clipped-text check, and its fixture
+  `ui_clip_check`: at 1280, 1440, 1920 and 390 px, with the band of pages hidden, shown,
+  hidden again and shown again, no text or control is cut off by a box that clips it,
+  runs past the page's edge, or sits under a layer of the page's layout. An ellipsis or
+  line clamp that hides a quarter of its text or less, and a deliberate overlay (a
+  dropdown, popover, dialog, sheet or toast), pass.
+
+- The kit's surfaces and tabs draw their edges: cards, the pages band, page-server boxes
+  and the desktop reading pane use `--moxi-border-strong`; rows, list dividers, tags,
+  badges, switches, toasts, inline Markdown code and Settings' pick selects and grid
+  tables draw 1 px `--moxi-border` edges; and each tab is edged top, left and right with
+  the selected tab open onto its view.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
-- The open band of pages closes on a focus outside the top line and the band only when a
-  person's key or press moved that focus. A page that focuses itself as it arrives, such
-  as Home's launch box taking the caret, no longer closes a band opened in Home's first
-  moments; a Tab or a press out of the band still closes it.
+- The band of pages opened at a phone's width closes on a focus outside the top line and
+  the band only when a person's key or press moved that focus. A page that focuses itself
+  as it arrives, such as Home's launch box taking the caret, no longer closes a band
+  opened in Home's first moments; a Tab or a press out of the band still closes it.
 - Pages show times by the core's time settings. The shell's document carries
   `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
   gives each time it is served, and the gateway's document carries them beside its own

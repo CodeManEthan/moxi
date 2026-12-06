@@ -1,6 +1,6 @@
 """The doctor's runner: every check `moxi doctor` makes, and the command itself.
 
-    moxi doctor [MODULE...] [--json] [--costs]
+    moxi doctor [MODULE...] [--json] [--costs] [--fix]
     moxi doctor --clear MODULE KEY
 
 `run(modules)` makes the checks in this order and returns their rows:
@@ -39,9 +39,14 @@
     13. the time row, on module `moxi`: the zone and clock times are shown in and where
         each came from, failing on a setting that can't be used and warning on a
         fallback, an ignored `TZ` or a macOS clock forced against its locale (`time_row`);
-    14. each `moxi.doctor` extension entry's rows;
-    15. each module's `DOCTOR` rows;
-    16. with `costs=True`, each module's active daemons against its `BUDGETS`. On
+    14. the memory cap rows, on module `moxi`: the backend this machine's caps get and
+        what it measures, `memory_cap.required` and which caps are on, failing on a
+        setting that can't be used; on the scope backend the `tests` group's figure and
+        use, and each Moxi scope whose waiter is gone, ended with `fix=True`
+        (`moxi._cap.doctor_rows`);
+    15. each `moxi.doctor` extension entry's rows;
+    16. each module's `DOCTOR` rows;
+    17. with `costs=True`, each module's active daemons against its `BUDGETS`. On
         Windows their open handles are shown and never compared with the `fds` budget,
         a POSIX fd limit: a handle count also holds events, threads and registry keys.
 
@@ -51,9 +56,10 @@ each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or retu
 another type is a `fail` row naming it, and a thread that overran is left to finish on
 its own (a daemon thread, its result dropped).
 
-The checks only read (the placements too: the doctor never places or removes one), with one
-exception: `--costs` appends one sample per measured
-daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against.
+The checks only read (the placements too: the doctor never places or removes one), with two
+exceptions: `--costs` appends one sample per measured
+daemon to `STATE/moxi/costs.jsonl`, the history its idle CPU rate is taken against, and
+`--fix` ends each Moxi memory scope whose waiter is gone.
 """
 
 from __future__ import annotations
@@ -97,18 +103,20 @@ _SIZES = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}
 # -- the run -----------------------------------------------------------------------------------
 
 def run(modules: Iterable[str] | None = None, *, costs: bool = False,
-        runner=None) -> list[Row]:
+        runner=None, fix: bool = False) -> list[Row]:
     """Every check, in order, for `modules` (every module and the core when None).
 
     `runner` is the supervisor runner `moxi.units.status` is given (tests pass a fake).
+    With `fix`, the memory cap check ends each Moxi scope whose waiter is gone.
     """
     ctx = _Context(modules, runner)
+    ctx.fix = fix
     rows: list[Row] = []
     failed: list[Row] = []
     checks = [_check_modules, _check_settings, _check_extensions, _check_units,
               _check_stores, _check_home, _check_strays, _check_setup, _check_records,
-              _check_placements, _check_terminal, _check_units_path, _check_time, _check_entries,
-              _check_doctors]
+              _check_placements, _check_terminal, _check_units_path, _check_time,
+              _check_memory_cap, _check_entries, _check_doctors]
     if costs:
         checks.append(_check_costs)
     for check in checks:
@@ -135,6 +143,7 @@ class _Context:
         self.present = [found for found in self.scan
                         if found.state == modules.PRESENT and self.wanted(found.name)]
         self.states: list = []
+        self.fix = False
 
     def wanted(self, module: str) -> bool:
         return self.selected is None or module in self.selected
@@ -1484,6 +1493,12 @@ def time_row() -> Row:
     return Row(names.HARNESS, "time", "ok", detail)
 
 
+def _check_memory_cap(ctx: _Context) -> list[Row]:
+    from .. import _cap, names
+
+    return _cap.doctor_rows(fix=ctx.fix) if ctx.wanted(names.HARNESS) else []
+
+
 def _check_terminal(ctx: _Context) -> list[Row]:
     from .. import names
 
@@ -1639,9 +1654,11 @@ def main(argv: list[str]) -> int:
                         help="also measure each module's daemons against its BUDGETS")
     parser.add_argument("--clear", nargs=2, metavar=("MODULE", "KEY"),
                         help="remove the record KEY a program left for MODULE, and exit")
+    parser.add_argument("--fix", action="store_true",
+                        help="end each Moxi memory scope whose waiter is gone")
     args = parser.parse_args(argv)
     if args.clear is not None:
-        if args.modules or args.json or args.costs:
+        if args.modules or args.json or args.costs or args.fix:
             parser.error("--clear takes a module and a key and nothing else")
         module, key = args.clear
         try:
@@ -1654,7 +1671,7 @@ def main(argv: list[str]) -> int:
     for name in args.modules:
         if not names.is_module_name(name):
             parser.error(f"{name!r} is not a module name")
-    rows = run(args.modules or None, costs=args.costs)
+    rows = run(args.modules or None, costs=args.costs, fix=args.fix)
     if args.json:
         print(json.dumps([as_json(row) for row in rows], indent=2))
     else:

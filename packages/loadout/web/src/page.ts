@@ -50,7 +50,7 @@ import { api, navigate, WaitClock } from "/m/ui/client.js";
 
 import { CHANGED, Feed, parseJob, parseProjects, parseReplacePreview, parseSourceDir } from "./feed.ts";
 import type { Job, Projects, ReplacePreview, SourceDir, View, ViewRow } from "./feed.ts";
-import { addAct, commandOf, globalOffAct, installAct, jobId, replaceAct } from "./acts-model.ts";
+import { addAct, commandOf, copyBackAct, globalOffAct, installAct, jobId, replaceAct, sectionOf } from "./acts-model.ts";
 import { ADD_KINDS, ADD_NOTE, BY_NAME, harnessPicker, notListed, pickerOf } from "./add-model.ts";
 import type { HarnessOption, NotListedRow, Picker } from "./add-model.ts";
 import { confirmView, replaceRows } from "./confirm-model.ts";
@@ -71,8 +71,8 @@ import { followLine, keptLines, showView } from "./job-model.ts";
 import type { Unfollowed } from "./job-model.ts";
 import { fromParts, openedGlobal, openedItem, replaceArgv } from "./opened-model.ts";
 import type { HarnessLine, OpenedGlobal, OpenedItem } from "./opened-model.ts";
-import { INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
-import type { PlacedView, Problem, ProblemAct } from "./placed-model.ts";
+import { COPY_BACK, INSTALL_ALL, placedView, problemsOf } from "./placed-model.ts";
+import type { CopyBack, PlacedView, Problem, ProblemAct } from "./placed-model.ts";
 import { harnessWord, kindFolded, kindWord } from "./words.ts";
 import { jobRefusal, parseKept, startedOf } from "./views.ts";
 import type { Kept } from "./views.ts";
@@ -166,6 +166,12 @@ const STYLES = css`
   .sm { font-size: 13px; line-height: 18px; }
   .act { flex: none; font-size: 13px; line-height: 18px; color: var(--moxi-text); }
   .act.d { color: var(--moxi-text-dim); }
+  /* A problem line with two acts: they stay together at the right, and when the fix
+     words would be squeezed beside them they take the line below. */
+  .line.pair { flex-wrap: wrap; row-gap: 2px; }
+  .line.pair > :first-child { flex: 1 1 260px; }
+  .acts { flex: none; margin-left: auto; white-space: nowrap; }
+  .acts .act + .act { margin-left: 14px; }
 
   .prob { padding-top: 14px; }
   .prob .l1 b { font-weight: 600; }
@@ -802,6 +808,15 @@ export class LoadoutPage extends LitElement {
       @click=${() => void this.#act(installAct(act.scope), place)}>${act === INSTALL_ALL ? "Install all" : "Install"}</button>`;
   }
 
+  /** `Copy your edit into the folder`, beside the problem's Replace: it runs at once,
+   * since what it writes over in the folder is kept. */
+  #copyBackButton(copyBack: CopyBack | null, typed: boolean, place: string) {
+    if (copyBack === null || typed) return nothing;
+    return html`<button type="button" class="act" data-action="copy-back" ?disabled=${this.#busy}
+      @click=${() => void this.#act(copyBackAct(copyBack.id, sectionOf(copyBack.section), freshJob()), place)}>${
+      COPY_BACK}</button>`;
+  }
+
   #command(act: ProblemAct | null, key: string) {
     if (act === null) return nothing;
     const command = actCommand(act);
@@ -830,12 +845,18 @@ export class LoadoutPage extends LitElement {
   #problem(problem: Problem, ctx: Ctx) {
     const typed = ctx.typed;
     const place = problemPlace(problem.key);
+    const twoActs = problem.copy === null && problem.copyBack !== null && !typed;
     return html`<div class="prob" data-problem=${problem.key} data-word=${problem.word}>
       <div class="line l1"><span data-line="sentence">${problem.sentence}</span><b class="r" data-line="word">${problem.word}</b></div>
       <p class="d sm" data-line="where">${problem.where}</p>
-      <div class="line sm"><span class="d" data-line="fix">${fixLine(problem, { typed })}${problem.fixNote !== null
+      <div class=${twoActs ? "line sm pair" : "line sm"}><span class="d" data-line="fix">${fixLine(problem, { typed })}${problem.fixNote !== null
         ? html` <span class="d" data-line="fix-note">${problem.fixNote}</span>` : nothing}</span>${
-        problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy) : this.#actButton(problem.act, typed, place)}</div>
+        problem.copy !== null ? this.#copyButton(`copy:${problem.key}`, problem.copy)
+          : twoActs ? html`<span class="acts">${this.#copyBackButton(problem.copyBack, typed, place)}${
+            this.#actButton(problem.act, typed, place)}</span>`
+          : this.#actButton(problem.act, typed, place)}</div>
+      ${typed && problem.copyBack !== null ? this.#typed(copyBackAct(problem.copyBack.id, sectionOf(problem.copyBack.section), "").argv,
+                                                           `${problem.key}:copy-back`) : nothing}
       ${typed ? this.#command(problem.act, problem.key) : nothing}
       ${ctx.confirm !== null && ctx.confirm.problem === problem.key ? this.#confirm(ctx.confirm, ctx, place, NOTHING_OPEN) : nothing}
       ${this.#jobsAt(place, ctx) /* noqa: MX7 -- jobs at a place */}
