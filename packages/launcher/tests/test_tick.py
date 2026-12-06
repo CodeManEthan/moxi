@@ -493,6 +493,28 @@ def test_jobs_moved_first_are_walked_first_by_their_rank(usage, brief, tmp_path)
     assert all(find(job_id).state == "waiting" for job_id in ("a", "b", "d"))
 
 
+def test_an_urgent_job_added_last_launches_first_when_a_lane_frees(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    for job_id in ("a", "b", "c"):
+        add(brief, tmp_path, "--id", job_id)
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    a = find("a")
+    assert a.state == "running"
+    queue.move_first(["c"])
+    work_dir = tmp_path / "work" / "fix"
+    work_dir.mkdir(parents=True)
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work_dir), job_id="fix",
+                          caller_cwd=str(tmp_path), urgent=True))
+    run_tick(usage, launcher)
+    assert find("fix").state == "waiting"
+    end_row(a.request_id, 0)
+    run_tick(usage, launcher)
+    assert find("fix").state == "running"
+    assert launcher.requests[-1].request_id == find("fix").request_id
+    assert all(find(job_id).state == "waiting" for job_id in ("b", "c"))
+
+
 def test_a_held_moved_job_is_passed_over_and_goes_first_once_released(
         usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))

@@ -7,13 +7,15 @@ as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: t
 number, the request id minted for it before its launch, its rotation entry, the branch
 and HEAD it started on, its waiter and its end; its hand-off file is not stored, it is
 `queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
-as they were added. The `first_rank` settings key puts a job before those in added order;
-within the continuing and waiting groups, `walk_order` sorts ranked jobs by rank and then
-the rest by `seq`; a base job with no rank of its own walks just before the job whose
-decision made it, at that job's current rank and `seq`, while that job is walked, and at its
-own place when it is not. Only `write_first_ranks` writes or removes that key. `update` keeps the
-stored value through every other settings write. A job id is held by at most one job not
-yet ended, compared without case; an ended job's id may be taken again.
+as they were added. The `urgent` settings key, set at add, puts a job ahead of every job
+in its group that has none; the `first_rank` settings key puts a job before those in
+added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
+first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
+rest by `seq`; a base job with no rank of its own walks just before the job whose
+decision made it, at that job's current urgency, rank and `seq`, while that job is walked,
+and at its own place when it is not. Only `write_first_ranks` writes or removes that key.
+`update` keeps the stored value through every other settings write. A job id is held by at
+most one job not yet ended, compared without case; an ended job's id may be taken again.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
@@ -69,6 +71,8 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+#: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
+URGENT = "urgent"
 
 #: A base build's states and the failures in a row that latch its generation.
 BASE_STATES = ("building", "ready", "failed")
@@ -132,6 +136,10 @@ class Job:
     @property
     def ended(self) -> bool:
         return self.state in ENDED
+
+    @property
+    def urgent(self) -> bool:
+        return self.settings.get(URGENT) is True
 
     @property
     def first_rank(self) -> int | None:
@@ -322,18 +330,18 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
-def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, int, int, int]:
-    """A job's order within its continuing or waiting group. A base job with no rank of
-    its own is ordered just before the job whose decision made it, by that job's rank and
-    `seq` now, when `walked` (the walked jobs by `seq`) holds that job; else at its own
-    place."""
-    rank, seq, before = job.first_rank, job.seq, 1
+def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, bool, int, int, int]:
+    """A job's order within its continuing or waiting group: urgent first, then by rank
+    and added order. A base job with no rank of its own is ordered just before the job
+    whose decision made it, by that job's urgency, rank and `seq` now, when `walked` (the
+    walked jobs by `seq`) holds that job; else at its own place."""
+    urgent, rank, seq, before = job.urgent, job.first_rank, job.seq, 1
     made = job.settings.get("base")
     maker = (walked.get(made["seq"]) if rank is None and isinstance(made, Mapping)
              and _whole(made.get("seq")) else None)
     if maker is not None:
-        rank, seq, before = maker.first_rank, maker.seq, 0
-    return (rank is None, rank if rank is not None else 0, seq, before)
+        urgent, rank, seq, before = maker.urgent, maker.first_rank, maker.seq, 0
+    return (not urgent, rank is None, rank if rank is not None else 0, seq, before)
 
 
 def walked_by_seq(jobs: Iterable[Job]) -> dict[int, Job]:
@@ -347,8 +355,8 @@ def _whole(value: object) -> bool:
 
 
 def walk_order(jobs: Iterable[Job]) -> list[Job]:
-    """The jobs the pick walks: continuations, then waiting jobs, each by rank and
-    added order."""
+    """The jobs the pick walks: continuations, then waiting jobs, each urgent first, then
+    by rank and added order."""
     found = list(jobs)
     walked = walked_by_seq(found)
     return (sorted((job for job in found if job.state == "continuing"),
