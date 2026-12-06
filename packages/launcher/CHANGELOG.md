@@ -2,6 +2,49 @@
 
 ## 0.1.5 (unreleased)
 
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
+- The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
+  and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
+  asked by `moxi install` under the core's rules, suggesting no, in place of the
+  launcher's own setup, which is gone. Each needs slots, so install asks them only with
+  slots installed. With no one at the keyboard, an agent's terminal included, install
+  now records nothing for them and they wait as install choices on the Settings page,
+  counted by the shell's review line; `moxi config answer launcher <key> on|off` answers
+  one. A key an earlier install wrote into the config file counts as answered and is not
+  asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
+  setting needs an absent module alone.
+- The Launcher page is gone: the launcher declares no `page` component, so the band has no
+  Launcher entry. Its parts live on Home: launching in the box, its Options and preset
+  sheet; the launch log in Home's Launches list; past sessions through `Resume` there (and
+  on the Sessions page with sessions); running sessions on Home's Sessions row and the
+  modules view's `sessions` block. The page server, every route, and every other
+  component stay.
+- Without sessions installed, Home's Sessions row's `Open` and the Seat palette's `Open`
+  go to the launch's row in Home's Launches list, opened (`#launch-<request id>`), read by
+  its id when it is older than the list's first page. `All sessions` goes to turns' Live
+  sessions, or with turns not installed either to Home's Launches list, at the new address
+  `#launches`; on the phone it is then left out.
+- The `sessions` block's heading is plain text, and with nothing running it says to start
+  a session from Home's box or with `moxi launcher run`.
+- The person-only refusal for Antigravity names Home's box where it named the page.
+- Claude launches can set `settings` and `strict_mcp_config` in defaults, presets or
+  flags. A launch that writes its own run settings file merges the settings row into it:
+  every Claude launch while compaction is off (the default), and a bypass slot launch
+  always. A `~` in the row's file name is expanded, and a launch with both the row and a
+  passed-on `--settings` is refused. The row shares its name with Antigravity's
+  `settings` posture row, so a `[defaults]` `settings` value reaches Antigravity
+  launches too, passed as written with no `~` expansion. Codex presets can switch MCP servers off through
+  their existing `config` row in interactive, exec and turns-host launches; a Codex
+  profile remains refused in host mode because turns' host has no profile flag.
+
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
   work on another harness; a job only entries out of rotation take is added with a
@@ -104,6 +147,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 6 adds `fork_points(session_ids)`: each fork's parent session id and when the
+  launcher wrote its first launch row (`ForkPoint`), read in one opening of the launch
+  log. A resumed fork is followed back to the launch that made it, so it keeps its first
+  time; an id that is no fork, no launch holds, or whose first launch the log no longer
+  holds answers None.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with

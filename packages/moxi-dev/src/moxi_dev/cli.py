@@ -17,8 +17,8 @@ def _parser() -> argparse.ArgumentParser:
                     "`moxi-dev <verb> --help` shows a verb's own arguments.")
     verbs = parser.add_subparsers(dest="verb", metavar="<verb>", required=True)
     verbs.add_parser("cap", add_help=False,
-                     help="cap [--] CMD [ARG...]: run one command in a memory scope of its "
-                          "own")
+                     help="cap [--workers N] [--] CMD [ARG...]: run one command in a "
+                          "memory cap of its own")
     verbs.add_parser("check", add_help=False,
                      help="run the checks a change must pass before it merges")
     verbs.add_parser("contract", add_help=False,

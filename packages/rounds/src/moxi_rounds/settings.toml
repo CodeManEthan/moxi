@@ -163,6 +163,14 @@ read = "use"
 label = "Brief lines for every build"
 line = "Printed in each commission block before the project's own brief lines, which add to them."
 
+[defaults.role_brief]
+type = "table"
+default = {}
+doc = "Lines each worker's brief that moxi rounds brief writes carries for its role, in every project, before the project's own role_brief lines: a table whose keys are roles (build, fix, merge, check), each a list of strings. A project's role_brief adds to them, role by role; it does not replace them."
+read = "use"
+label = "Brief lines for each worker's role"
+line = "A list of lines per role (build, fix, merge, check), printed in the briefs moxi rounds brief writes, before the project's own."
+
 [sweep.armed]
 type = "bool"
 default = false
@@ -205,6 +213,15 @@ label = "Free memory a second check needs"
 line = "0 sums each run's memory_mib."
 unit = "MiB"
 
+[check_lock.stall_notice_minutes]
+type = "int"
+default = 120
+doc = "Minutes a moxi rounds check, or a lander's ci.local run, may wait in this machine's check line before it tells its round's lead (a lander's run: the project's director) once, through comms: how many wait ahead of it, what runs, a run that may be hung, and each lane its wait found unreachable. From 10 to 1440."
+read = "use"
+label = "Wait in the check line before the lead is told"
+line = "10 to 1440. Told once per wait."
+unit = "minutes"
+
 [check_lock.reserve_growth]
 type = "bool"
 default = false
@@ -234,7 +251,7 @@ hurts = { when = "off", says = "turns this guard off", confirm = "From the next 
 [projects]
 type = "table"
 default = {}
-doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s and memory_mib, the most memory one run holds, in MiB; pick: command and timeout_s for a scoped check's package-list command, plus folder, a relative template holding {name}; timeout_s defaults to 300 and folder to {name}; and the pre-check's precheck_run, the command line moxi rounds precheck runs for one part of a build's pre-check, {base} and {part} filled in with the merge-base and the part, settings, the command line whose last line, a JSON object, makes with this machine's name the settings fingerprint a part's result is recorded under, which come together, and precheck_from, the commit, written as its 40 hex digits, a build's merge-base must hold for the pre-check to apply to it), ci (and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included; timeout_s is a number of seconds above 0 and defaults to 300; with no reach a moved target ends a batch as before), finish, shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (globs of paths the drift gate leaves out, relative to the repo's root, with /; a carry does not read this list), drift_merge (in a queue project, when a re-check owed for drift merges the target: \"always\", the default, or \"on_conflict\", only when a trial merge of the tip and the target conflicts on a path generated_files.paths does not match; a clean trial, or one whose conflicts are all generated, leaves the merge to the lander; needs land = \"queue\"), keep_branch, lock_ref, brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as drift_ignore's are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per lane of [lanes] the project sends checks to, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the most memory one run there holds, in MiB, which fills {memory_mib} in the lane's words) and preflight (command lines run there before each run; each must exit 0)."
+doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s and memory_mib, the most memory one run holds, in MiB; pick: command and timeout_s for a scoped check's package-list command, plus folder, a relative template holding {name}; timeout_s defaults to 300 and folder to {name}; and the pre-check's precheck_run, the command line moxi rounds precheck runs for one part of a build's pre-check, {base} and {part} filled in with the merge-base and the part, settings, the command line whose last line, a JSON object, makes with this machine's name the settings fingerprint a part's result is recorded under, which come together, and precheck_from, the commit, written as its 40 hex digits, a build's merge-base must hold for the pre-check to apply to it), ci (and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included; timeout_s is a number of seconds above 0 and defaults to 300; with no reach a moved target ends a batch as before), finish, shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (globs of paths the drift gate leaves out, relative to the repo's root, with /; a carry does not read this list), drift_merge (in a queue project, when a re-check owed for drift merges the target: \"always\", the default, or \"on_conflict\", only when a trial merge of the tip and the target conflicts on a path generated_files.paths does not match; a clean trial, or one whose conflicts are all generated, leaves the merge to the lander; needs land = \"queue\"), keep_branch, lock_ref, brief, role_brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as drift_ignore's are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per lane of [lanes] the project sends checks to, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the most memory one run there holds, in MiB, which fills {memory_mib} in the lane's words) and preflight (command lines run there before each run; each must exit 0)."
 read = "use"
 label = "Each project's own settings"
 line = "[projects.<key>] tables: any key of defaults, and the project's own dir, into, land, check, finish, checklist, watched_paths, verifier_brief and more."

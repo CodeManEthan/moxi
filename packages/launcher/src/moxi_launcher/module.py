@@ -2,8 +2,8 @@
 
 Standard library only, and imports nothing of the launcher. The launcher is a library
 with a command: `moxi launcher <verb>` runs `cli.main` in its own process, with no
-service and no socket of its own. Its page is served by loopback's page server, which the
-browser UI shell starts and loopback stops when idle. Every other Moxi module it works with
+service and no socket of its own. Its components and their routes are served by
+loopback's page server, which the browser UI shell starts and loopback stops when idle. Every other Moxi module it works with
 is an optional link, asked through `moxi.modules.load` where the feature needs it.
 """
 
@@ -22,7 +22,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: launched for a caller with its invocation minted; `wait_report`, that child's
 #: checked report read through turns; and `alive`, whether a session still runs, read
 #: from the launch log and the process table (None for a session no launch holds).
-INTERFACES = frozenset({1, 2, 3, 4, 5})
+#: Interface 6 adds `fork_points`: each fork's parent session id and when its first
+#: launch was written, a resumed fork followed back to the launch that made it.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
@@ -44,9 +46,9 @@ OPTIONAL = {
                 "instead of a path, a launch records the key of the project its directory "
                 "is in, and presets --project lists a project's agents beside their seats. "
                 "Without it a launch's place is a path or scratch.",
-    "ui": "The launcher's page in the browser UI shell: launch from presets over the "
-          "catalog, resume past sessions and watch each launched session's state. Without "
-          "it the launcher is its command only.",
+    "ui": "Home in the browser UI shell: launch from presets over the catalog, follow "
+          "the launch log and resume past sessions there, and watch each launched "
+          "session's state. Without it the launcher is its command only.",
     "notes": "Handoffs in notes: a launch's handoff folder is the one notes keeps for its "
              "directory (or its notes_dir), where the handoff pointer looks and a "
              "relaunch's handoff must be; a launch with no notes directory has no "
@@ -109,22 +111,36 @@ SETTINGS = "settings.toml"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: Asks the two startup-screen questions when slots is installed.
-SETUP = "moxi_launcher.startup:setup"
+#: The install questions: the switch of each startup screen a slot launch may answer, each
+#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
+#: setting needs slots, so install asks them once slots is installed.
+QUESTIONS = {
+    "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
+                            "(mark the launch folder's git root trusted in Claude Code's "
+                            "~/.claude.json first, and answer the screen if it still "
+                            "shows; Claude Code keeps that trust for later sessions there)",
+    "startup.dev_channels_dialog": "answering Claude Code's development-channels screen in "
+                                   "a slot launch, when it shows",
+    "startup.bypass_warning": "answering Claude Code's bypass-permissions warning in a slot "
+                              "launch (press 'Yes, I accept' when the per-launch key didn't "
+                              "keep it away; Claude Code then writes "
+                              "skipDangerousModePermissionPrompt: true into "
+                              "~/.claude/settings.json, which turns the warning off for "
+                              "every later bypass session on this machine)",
+}
+SETUP = None
 SEGMENT = None
-#: The launcher's page, served by loopback's page server once the UI shell asks for it.
-#: Only that server and loopback's export import it.
+#: The launcher's page server: the routes its components read and the scripts they load,
+#: served by loopback once the UI shell asks for them. Only that server and loopback's
+#: export import it.
 PAGE = "moxi_launcher.page:PAGE"
-#: What the launcher offers the browser UI shell: its panel, the piece for Home's main spot
-#: that starts a session, Home's Sessions row with the launches running now, Home's
-#: Launches row, last of Home's rows, with the launch log, a block for
-#: the modules view with each launched session's state, one session's state that any host
-#: may place, and its facts for the Projects page.
-#: Each script is a file the page's web build writes beside the page's assets.
+#: What the launcher offers the browser UI shell, with no panel of its own: the piece for
+#: Home's main spot that starts a session, Home's Sessions row with the launches running
+#: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
+#: block for the modules view with each launched session's state, one session's state that
+#: any host may place, and its facts for the Projects page. Each script is a file the web
+#: build writes into the page server's assets.
 COMPONENTS = {
-    "page": {"script": "page.js", "title": "Launcher", "contract": 1, "place": "page",
-             "group": "daily", "order": 10,
-             "doc": "Launch, resume and watch sessions"},
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
@@ -145,7 +161,7 @@ COMPONENTS = {
                      "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
-                                             "when shown on the launcher panel"}}},
+                                             "on a host other than the modules view"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},

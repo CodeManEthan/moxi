@@ -108,6 +108,7 @@ from typing import Any
 
 from moxi import exit as exits
 from moxi import files, proc, terminal
+from moxi import times
 from moxi.config import ConfigError
 from moxi.paths import Layout
 
@@ -125,8 +126,8 @@ RUNS = "runs"
 LOG_CAP = 8 * 1024 * 1024
 #: The line a cut run log starts with.
 CUT_LINE = "[the launcher cut {size} bytes from the front of this log]\n"
-#: The suffix of a page launch's request file, after its request id: what the page asked
-#: for, which the launch job reads, and deletes when it ends.
+#: The suffix of a page server launch's request file, after its request id: what the page
+#: server was asked for, which the launch job reads, and deletes when it ends.
 REQUEST_FILE = ".request.json"
 #: The suffix of a headless adapter's latest harness-turn result.
 TURN_RESULT_FILE = ".turn.json"
@@ -1166,7 +1167,7 @@ def _hold_words(holder: Any, until: Any) -> str | None:
     """A hold (its `holder` word, `until` in epoch seconds) in a few words."""
     if not holder:
         return None
-    when = (f" until {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(until))}"
+    when = (f" until {times.moment(until, show_seconds=True)}"
             if isinstance(until, (int, float)) and not isinstance(until, bool) else "")
     return f"{holder}{when}"
 
