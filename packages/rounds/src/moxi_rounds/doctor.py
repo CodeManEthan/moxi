@@ -373,8 +373,11 @@ def _held_words(found) -> str:
     long it has held its place."""
     from . import check_line
 
+    picked = found.get("pick")
+    pick = (f", pick {', '.join(str(one) for one in picked) or 'no packages'}"
+            if isinstance(picked, list) else "")
     return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
-            f"{_origin(found)}) for {check_line.age(found.get('since'))}")
+            f"{pick}{_origin(found)}) for {check_line.age(found.get('since'))}")
 
 
 def _holder_words(found) -> str:

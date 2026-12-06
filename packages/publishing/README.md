@@ -492,10 +492,10 @@ included, which covers them.
 A build writes its CHANGELOG lines under `## Unreleased` and leaves `version` alone; the
 release sets the version. `moxi publishing bump PACKAGE... [--part patch|minor|major]`
 (default `patch`), run on a build branch, makes one commit's worth of edits and leaves them
-unstaged: each package's `[project] version` goes to the release's; its CHANGELOG's
-`## Unreleased` heading becomes `## <version> (<today>)` under a new empty `## Unreleased`;
-each README link into the repository moves from the old release tag to the new one; then
-`uv lock` runs.
+unstaged: each package's `[project] version` goes to the release's, and its floors on the
+other packages of the workspace rise (below); its CHANGELOG's `## Unreleased` heading
+becomes `## <version> (<today>)` under a new empty `## Unreleased`; each README link into
+the repository moves from the old release tag to the new one; then `uv lock` runs.
 
 The version comes from the CHANGELOG. When `project.version` is the version of the newest
 dated heading (`## V (YYYY-MM-DD)`), the release raises it by `--part`. When it is above
@@ -505,8 +505,38 @@ heading dates is never dated again. When the dated version has no release tag he
 run still releases the next one and says the dated one stays untagged; if that version's
 release commit is still waiting for its tag, discard the edits and tag it first.
 
+A release takes along what it depends on. A package the run's packages require in
+`dependencies`, directly or through others, has *unreleased changes* unless all three
+hold: the repo has its release tag at its `project.version`; its `## Unreleased` section
+has no line; and no file in its folder differs between that tag's commit and the work
+tree, untracked files included. Its folder is its path in the workspace (the whole repo
+less the workspace's `uv.lock` for a root package), less its top-level `tests` folder and
+any other package's folder inside it. A run that leaves out such a package is refused, with the command that names
+it too (`moxi publishing bump top mid core`). A version a CHANGELOG dates with no release
+tag here counts as unreleased: if it was released, fetch its tag (`git fetch --tags`); if
+its release commit waits for its tag, tag it first. An extra never adds a package to the
+run, and never refuses one.
+
+Each released package's floors on other packages are set to the versions the run leaves in
+the tree, the versions its tests ran against:
+
+- in `dependencies`, the floor (`>=`) is the other package's new version when it is in the
+  run, else its `project.version`, which is then released and unchanged;
+- in an extra, the floor rises the same way only when the other package is in the run or
+  released at its `project.version`; otherwise it stays and `bump` prints a line saying
+  so. The release test (`ci siblings`) still installs such an extra at the lowest version
+  its floor admits, so code that needs the newer package fails before upload; add that
+  package to the run to raise the floor;
+- a ceiling (`<0.2`) is kept, after the floor, and a requirement with no version gains a
+  floor; a requirement on the package itself (`proj-a[extra]`) or on a package outside
+  the workspace is left as written.
+
 It refuses, changing nothing:
 
+- a run that leaves out a package with unreleased changes that its packages require, or
+  that needs one the tag gate's check 4 would refuse;
+- a floor to set on a requirement written with a clause other than `>=` and `<` (such as
+  `>`, `==` or `~=`), or as a URL: write it with `>=` and `<`, or set the floor by hand;
 - a `project.version` below the newest dated heading;
 - a package the tag gate's check 4 would refuse (on `not-ready`, or, where the table keeps
   `ready`, on neither list or both), with check 4's text, since its tag could never be
@@ -514,8 +544,8 @@ It refuses, changing nothing:
 - a CHANGELOG with no `## Unreleased` heading or with more than one (a merge can leave
   two, when both sides opened the section; join them), or whose section is empty: write
   what the release changes;
-- a requirement another package places on a bumped one (a ceiling such as `<0.2`) that
-  admits the old version but not the new; change that requirement in the same commit;
+- a requirement a package places on a bumped one (a ceiling such as `<0.2`) that the new
+  version breaks; change that requirement in the same commit;
 - a cycle in the `dependencies` of the packages named, which no tag order can release.
 
 Last it prints the order to tag the packages in once the commit is on main, read over
