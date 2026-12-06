@@ -7,6 +7,18 @@
   a name the record lacks, or a record that can't be read, exits 2 before anything is
   written, with the `moxi machines add NAME --reach none` fix. With machines absent or
   the record empty nothing is checked, as before.
+- The contract check counts `memgate` among the core modules another module may import.
+- With `memory_cap.tests` on, the pytest plugin re-runs every top-level test run started
+  as pytest (`python -m pytest` or a pytest console script) under the core's memory cap at
+  its worker-count figures, with the same interpreter, and `moxi-dev timed` runs under
+  the one-worker cap; a `pytest.main` called in-process by another program runs in place
+  and says so in its header. `check --static` and `--only` use
+  `memory_cap.static_max_mib`. `memory_cap.dev_scopes` moves `check` and `cap` to the
+  same cross-platform core cap where their skip rules find a host, bound to their outer
+  process and grouped by actual check admission; `cap --workers N` chooses its figures.
+  All switches and figures still ship off. With `memory_cap.required`, the old `none`,
+  CI and host escapes cannot start work uncapped. A core config that can't be read counts
+  as every cap off, and says so.
 - Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
   the check's static, stamp, lint and touched-package test work as short memory-capped
   parts, with power-of-two test shards, bounded runs and detached completion for work
