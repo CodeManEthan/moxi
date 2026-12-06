@@ -860,6 +860,31 @@ have counted (a build path the target also changed, a shared path the target cha
 a build or shared path the merge changed), after the shared ones: `...; 0 paths meet, 1 ignored path changed`. The board's drift section
 names them on its `Ignored:` row, and `show --json` in the drift's `ignored`.
 
+**The trial merge.** In a queue project whose `drift_merge` is `"on_conflict"` (see
+Config), a re-check owed at a tip that holds no merge of the target since the verdict
+is read once more, by a trial merge of the tip and the target: `git
+--attr-source=<target> merge-tree --write-tree -z --name-only --no-messages <tip>
+<target>`, run in the repo's root, so the merge drivers are the target's own, as the
+lander's checkout of it has them. When that merge is clean, or every path it conflicts
+on is one `generated_files.paths` matches, no re-check is owed and the build joins the
+queue at its unmerged tip: the lander's candidate merges the target and its CI runs on
+the result, and a conflict there ejects the member as before. A conflict on any other
+path, one on the `drift_ignore` list included, and a trial git gave no answer for (a
+git older than 2.40, which lacks `--attr-source`, or a run that failed) owe the merge
+and the re-check as before. The line says what the trial read: `...; trial merge clean:
+left to the lander`, `trial merge: only generated files conflict`, `trial merge
+conflicts on 2 paths` or `trial merge not read`, with when git answered; `show --json`
+gives it in the drift's `trial` (`state`, `tree`, `paths`, `why`, `at`).
+
+`finish`, `next` of a round and `verdict`'s note of what finish waits for run the trial
+each time they read the gate, once for each tip and target, and keep git's answer in
+`trial.jsonl` in rounds' cache folder. `show`, the rounds listing, the page, the
+lander and `queue_work` read only what is kept, `trial not read yet` when nothing is,
+and never run it. A
+kept answer holds git's conflicted paths, and which of them are generated is read
+against the settings as they are then. The trial writes no ref: only objects nothing
+reaches, which git's gc prunes.
+
 ## Questions
 
 A question is one sentence on one line. It may offer two to four options, each a line
@@ -1999,6 +2024,11 @@ beside the common lockfiles: a change to one on the target owes a build a re-che
 A carry reads the same globs, and also the path of every workflow the project's `ci`
 names, which counts as shared for the carry without being listed in `shared_paths`.
 `drift_ignore` does not apply to a carry, so a lockfile on that list still blocks one.
+A queue project's `drift_merge` says when a re-check owed for drift merges the target:
+`"always"`, the default, or `"on_conflict"`, only when a trial merge of the tip and the
+target conflicts on a path that is not generated (see the trial merge, under the drift
+rule above). The config check refuses `"on_conflict"` in a project whose `land` is not
+`"queue"`, since only a queue's candidate runs CI on the merged tree.
 A project's `drift_ignore` lists globs of paths the drift rule leaves out, such as a
 ledger every build appends to: `drift_ignore = ["docs/ledger.tsv"]`. A path on the
 list wins over the lockfiles and `shared_paths` for the drift gate. Each entry is relative to the repo's
@@ -2870,7 +2900,7 @@ holds either way.
 
 | Row | Says |
 |---|---|
-| `git` | fails when git is missing, won't say its version, or is older than 2.17 |
+| `git` | fails when git is missing, won't say its version, or is older than 2.17; warns when it is older than 2.40 while a project sets `drift_merge = "on_conflict"`, naming each such project, since that git reads no trial merge |
 | `rounds folders` | warns for each project whose rounds folder can't be worked out or is another project's too, with the setting that fixes it |
 | `logs` | fails for each log that can't be read, with the file, the line and the way back |
 | `index` | warns when the index says something else than the logs do; `moxi rounds list` brings it up to them |
