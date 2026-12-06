@@ -295,13 +295,13 @@ def test_a_second_interrupt_during_the_grace_kills_at_once(tmp_path):
         kill(pid)
 
 
-def test_procs_public_names_are_these():
+def test_proc_public_names_are_these():
     assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S",
-                            "ProcId", "run", "spawn", "exec_env", "lifeline", "lifeline_kind",
-                            "identity", "alive", "end_tree", "process_env", "cmdline",
-                            "status", "parent", "Cap", "CapError", "CapPlan", "HeldCap",
-                            "Policy", "Reaped", "cap_plan", "cap_policy", "capped_argv",
-                            "capped_here", "reap"]
+                            "ProcId", "run", "spawn", "tie", "Handle", "exec_env", "lifeline",
+                            "lifeline_kind", "identity", "alive", "end_tree", "process_env",
+                            "cmdline", "status", "parent", "Cap", "CapError", "CapPlan",
+                            "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy",
+                            "capped_argv", "capped_here", "reap"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"
 
 
