@@ -1821,7 +1821,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `check_lock.growth_mib` | `0` | MiB kept for the rest of the machine to grow while a run grows; added to a run's estimate with `by_package` |
 | `check_lock.peak_runs` | `20` | how many of the newest peaks are kept and read for each repo and step, and for each part of a run; at least 1 |
 | `check_lock.peak_min_runs` | `5` | how many peaks a repo and step, or a part, need before their figure is read; at least 1, at most `peak_runs` |
-| `lanes` | `{}` | other machines a check can be sent to, `[lanes.<name>]` (see Lanes) |
+| `lanes` | `{}` | this machine's own settings for a lane's machine, `[lanes.<name>]`, `<name>` a machine of the machines record: `shared_lock` only (see Lanes) |
 
 ```toml
 [projects.alpha]
@@ -2309,38 +2309,83 @@ Since 0.1.6, with one place too:
 
 ### Lanes
 
-A lane is another machine a check can run on, reached over ssh. When this machine's
-check lock has no place free now, a plain check waits in the local line while the head
-of each eligible lane polls it. A lane that becomes free can therefore take the check
-later. The run uses that machine's own check lock and is recorded here like any run,
-naming the lane. rounds sets nothing up on the lane: it needs its own Moxi with rounds,
-git, and an ssh server this machine reaches with no prompt.
+A lane is another machine a check can run on, reached over ssh: a machine of the
+machines record (`moxi machines`, the `machines` extra), named by the machine's name.
+When this machine's check lock has no place free now, a plain check waits in the local
+line while the head of each eligible lane polls it. A lane that becomes free can
+therefore take the check later. The run uses that machine's own check lock and is
+recorded here like any run, naming the lane. rounds sets nothing up on the lane: it
+needs its own Moxi with rounds, git, and an ssh server this machine reaches with no
+prompt.
+
+```sh
+moxi machines add spare --host spare --moxi '~/moxi/.venv/bin/moxi'
+```
 
 ```toml
-[lanes.spare]
-host = "spare"            # a Host of your ssh config, or user@host
-connect_timeout_s = 10
-
 [projects.alpha.lanes.spare]
 scoped = "make check BASE={base} MAX_MIB={memory_mib}"
 memory_mib = 4096
 timeout_s = 7200
 preflight = ["node --version", "uv --version"]
+
+[lanes.spare]                    # optional
+shared_lock = "/home/you/.cache/timed.lock"
 ```
 
-`[lanes.<name>]` is the machine: `host` (required), `moxi` (the command line that runs
-Moxi there, as its login shell reads it; default `moxi`), `ssh` (the words that run the
-ssh client here, a list used as given and never split, so a Windows path keeps its
-backslashes; default `["ssh"]`), `connect_timeout_s` (how long reaching the host may
-take, in seconds; default 10) and `shared_lock` (below). `[projects.<key>.lanes.<name>]`
-is a project's use of it: a project sends checks only to the lanes its tables name, and
-asks them in the order its tables come. Each key is optional: `command` and `scoped`,
-the words that run there in place of the check's own, with the same placeholders;
-`timeout_s`, the time limit there; `memory_mib`, the most memory one run there holds;
-and `preflight`. `moxi config rounds check` refuses a lane with no `host`, a number out
-of range and a project lane naming a lane `[lanes]` lacks, and prints the project's
-words and the lane's under each other wherever a lane gives its own, since the two
-copies can drift; `set` and `unset` print them too, and the doctor doesn't.
+**The machine is the record's.** How to reach the lane's machine and how Moxi runs there
+is the machines record's: its `host` (a Host of your ssh config, or `user@host`), `moxi`
+(the command line that runs Moxi there, as its login shell reads it), `ssh` (the words
+that run the ssh client here) and `connect_timeout_s`; machines' README says each, and
+`moxi machines check` asks the machine whether it answers. machines builds every ssh
+session to the machine and says why one failed, so a fix about reaching it names the
+`moxi machines set` command that changes it. rounds keeps what is its own on that
+machine: `[lanes.<name>]`, optional, holds only `shared_lock` (below), and
+`[projects.<key>.lanes.<name>]` is a project's use of it, needing no `[lanes.<name>]`. A
+project sends checks only to the lanes its tables name, and asks them in the order its
+tables come. Each key is optional: `command` and `scoped`, the words that run there in
+place of the check's own, with the same placeholders; `timeout_s`, the time limit there;
+`memory_mib`, the most memory one run there holds; and `preflight`.
+
+rounds reads no role of a machine: a project lane runs on any machine of the record
+reached by ssh. A role such as `check-lane` is your own description, shown on the
+sessions' start line and by `moxi machines list --role check-lane`.
+
+**A lane whose machine isn't there.** machines not installed, the record lacking the
+machine, the machine recorded with `reach = "none"` or a record that can't be read: a
+plain check passes over that lane with one line, `lane <name>: <reason>; <fix>`, and asks
+the project's next lane, else runs here; `--lane NAME` is refused before anything is
+sent; the doctor's row for the lane warns with the same reason and fix. The fixes are
+`moxi install machines`, `moxi machines add <name>`, `moxi machines set <name> --reach ssh
+--host <host>` and `moxi config machines check`. The gate doesn't read the record, so a
+passed run on a lane still counts after its machine leaves the record.
+
+**What `moxi config rounds check` says.** It refuses a number out of range and a key a
+table doesn't take, and notes, never refuses, each project lane whose machine can't be
+used (or once, when machines isn't installed), since the record can change at any time
+and is no fault in rounds' file. It prints the project's words and the lane's under each
+other wherever a lane gives its own, since the two copies can drift; `set` and `unset`
+print these notes too, and the doctor doesn't.
+
+**Moving a lane's machine into the record.** A `[lanes.<name>]` that still holds `host`,
+`moxi`, `ssh` or `connect_timeout_s` (keys of an unreleased rounds) is refused, and every
+`moxi rounds` command stops on it until it is moved. The refusal gives the commands, built
+from the table's own values: `moxi install machines` when machines isn't installed, the
+`moxi machines add` command, then the keys to remove. The add command is quoted for this
+system's own shell, POSIX quoting on Linux and macOS and Windows' on Windows:
+
+```sh
+moxi machines add box-a --host box-a --moxi '~/moxi/.venv/bin/moxi' --connect-timeout-s 20
+then remove host, moxi and connect_timeout_s from [lanes.box-a]
+```
+
+```bat
+moxi machines add box-b --host "you@box b" --moxi C:\Users\you\moxi.exe
+then remove host and moxi from [lanes.box-b]
+```
+
+`add` asks the machine for its system, so the command needs no `--os`; if the machine
+doesn't answer, `add` says to give one.
 
 **Which checks go.** Only the repo's declared check, as this machine would run it: in a
 queue project the scoped check and `--full`; in a project with CI that isn't queued,
@@ -2360,8 +2405,9 @@ again before a lane placement is accepted, so a local place wins a tie.
   accepted place runs the check and every other session closes.
 - `--urgent`: here, waiting in this machine's line as before; no lane is asked.
 - `--lane NAME`: on that lane, waiting in its line, its waiting lines shown here led by
-  `lane NAME:`. Refused, with nothing run, when the lane can't be reached or isn't
-  ready. `--urgent` with `--lane` is refused.
+  `lane NAME:`. Refused, with nothing run, when its machine isn't in the record or isn't
+  reached by ssh, or when the lane can't be reached or isn't ready. `--urgent` with
+  `--lane` is refused.
 - `--no-wait`: checks here first, then asks each lane it heads in configured order,
   one at a time and once. It cannot take a shared eligible lane ahead of an earlier
   ticket, but may take another lane that ticket cannot use. A definite no-run answer
@@ -2397,10 +2443,12 @@ and one that reads other ignored state does less there.
 
 **What the lane's machine needs.** An ssh server this machine reaches with no prompt
 (the session runs with `BatchMode=yes`), git, and Moxi with rounds at a version that
-speaks this one's request; `moxi doctor rounds` checks each (see Doctor). Every session
-opens its own connection (`ControlMaster=no`, `ControlPath=none`), so a multiplexing ssh
-config doesn't carry it, and costs one handshake. `moxi` is the one far command line,
-never split or quoted by rounds. A `~` in it is expanded only where the far login shell
+speaks this one's request; `moxi doctor rounds` checks each (see Doctor). The session is
+machines' (`moxi machines check` opens the same kind), with `ServerAliveInterval=15` and
+`ServerAliveCountMax=4` added, so a session that stops answering mid-run ends within a
+minute. Every session opens its own connection (`ControlMaster=no`, `ControlPath=none`),
+so a multiplexing ssh config doesn't carry it, and costs one handshake. The record's
+`moxi` is the one far command line, never split or quoted by rounds. A `~` in it is expanded only where the far login shell
 is a POSIX shell, so for a Windows lane give a full path, such as
 `C:\Tools\moxi\.venv\Scripts\moxi.exe`. This machine needs OpenSSH's client (on
 Windows 10 and later, its optional feature) and git.
@@ -2463,7 +2511,8 @@ rules as here, and what keeps a project's tests off a home folder is the project
 test fence. On a lane whose home folder is synced elsewhere, a check that writes outside
 its tree writes into the sync.
 
-**The lane's own scheduled work.** `shared_lock` in `[lanes.<name>]` is the path, on
+**The lane's own scheduled work.** `shared_lock` in `[lanes.<name>]`, `<name>` the
+machine's, is the path, on
 that machine, of a lock file its own scheduled work holds. A run there takes it right
 after its check lock place and holds it to the run's end. Automatic polling takes both
 locks before it reports a place; a plain check gets a current busy answer and tries
@@ -2933,7 +2982,8 @@ holds either way.
 | `ci <repo>` | for each repo that declares `ci`: warns when the commands that read CI are not on PATH, or, with the default `gh` commands, when `gh auth status` does not exit 0, with `check --full` as the way through; says so when the repo meets the check gate on CI alone |
 | `finish locks` | warns for each finish lock older than an hour in a project's repo, with its holder and the one git command that clears it, for you to run after asking the holder |
 | `check lock` | the machine's check lock, read without taking a lock: each of its places (`check lock k of N` when there is more than one, a held place above `check_lock.at_once` included), who holds it, for how long, its output file's size and last write, or the orphaned run that keeps it taken; each run waiting in line, in order, a lander's first; and when the first in line waits beside running checks for memory, the reading and the need. Warns, for each place, when the holder's output has not been written for 30 minutes (it may be hung: end it, and the next in line takes the place), for a place held with no holder record, and for an orphan, a run whose rounds process is gone while it still runs, naming its pid; and for a waiter's ticket not touched for a minute (a waiter stopped or suspended, passed over until it runs again). A holder or waiter whose run another machine sent here, as a lane, names that machine |
-| `lane <name>` | for each lane in `[lanes]`, a real round trip: ssh with the lane's own words and options to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a scratch folder. It never fails: a lane that is down costs only its own checks |
+| `lane <name>` | for each lane a project names: a `warn` with the reason and fix when its machine can't be used (not in the machines record, reached by no ssh, or the record unreadable); else a real round trip: ssh with machines' words for a session to the lane's machine, to `<moxi> rounds serve --probe` there, a payload of every byte value, then the input's end. Says the lane's machine, its version, CPUs, free memory, git, and its check lock's holders, each with the machine it came from, and its line. Warns, naming the first that fails: no ssh client here, the host not reached, `serve` missing there, of another version or failing to start (with the last lines it wrote), a session that changes the bytes or doesn't pass on the input's end, no git there, and a preflight line of a project that names the lane, run there in a scratch folder. It never fails: a lane that is down costs only its own checks |
+| `lanes` | when machines isn't installed and a project names a lane: one `warn`, no lane is used, fix `moxi install machines` |
 | `leftovers` | the sweep's dry run: warns with each folder an ended build left on this machine, whether it would go or the check that keeps it, and the command that removes what would go |
 
 The doctor only reads.

@@ -9,7 +9,7 @@ from moxi_usage.limits import LimitMark, Rule, RuleError
 def test_windows_names_what_each_reader_can_give():
     assert windows.windows("claude") == ("5h", "7d")
     assert windows.windows("codex") == ("5h", "7d")
-    assert windows.windows("grok") == ()
+    assert windows.windows("grok") == ("7d",)
     assert windows.windows("muse") == ()
     assert windows.windows("") == ()
 
@@ -151,10 +151,9 @@ def test_check_rule_lists_every_problem_and_rule_raises_the_first():
         limits.rule(mapping)
 
 
-def test_marks_on_a_harness_with_no_reader_are_refused():
+def test_marks_on_a_reader_window_are_accepted_and_a_harness_without_one_is_refused():
     mapping = {"marks": [{"window": "7d", "percent": 80}, {"window": "7d", "pace": 2.8}]}
-    assert limits.check_rule("grok", mapping) == [
-        "grok has no reader, so a limit rule cannot be read"]
+    assert limits.check_rule("grok", mapping) == []
     assert limits.check_rule("muse", {"wrap_marks": [{"window": "5h", "percent": 90}]}) == [
         "muse has no reader, so a limit rule cannot be read"]
     limits.rule(mapping)                       # the shape is good; the harness is not
