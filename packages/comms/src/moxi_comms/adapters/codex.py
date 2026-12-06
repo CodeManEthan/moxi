@@ -273,11 +273,12 @@ class Hand:
         return f"Hand({self.ref!r}, {how}, {self.delivery!r})"
 
 
-class CodexAdapter(HarnessAdapter):
+class CodexAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
     """One identity: the daemon binding, the queue, the digests in flight and the stop
     handler, over the turns session of the thread this launch started or resumed."""
 
     KIND = ADAPTER_KIND
+    HEADLESS_KIND = "codex"
     STATE_NOUN = "thread-id file"
     QUIET_OFFLINE_ON_STOP = True   # a wrapper stopping closed it: nothing to say
     HOLDS_UNTIL_TURN_ENDS = True   # a digest's ids are held until its turn ends
@@ -295,9 +296,9 @@ class CodexAdapter(HarnessAdapter):
         #: The host process: turns' Codex host, the wrapper's pid kept across its exec.
         #: The claim's root. None in a test that hands in its own `find`.
         self.harness_pid = harness_pid
-        #: A headless launch's exit rule, and its brief; None for a launch with a person.
-        #: Set before the base builds the claim, which records them.
-        self.exit_rule = exit_rule
+        #: A headless launch's exit rule (`HeadlessEnding`), and its brief; None for a
+        #: launch with a person. Set before the base builds the claim, which records them.
+        self._init_headless(exit_rule, watch_clock=watch_clock, tick_s=headless_tick_s)
         self.brief = brief
         self._claim_socket = claim_socket
         self.WAIT_WHEN_HELD = wait_when_held
@@ -355,17 +356,6 @@ class CodexAdapter(HarnessAdapter):
         self._reloader: threading.Thread | None = None
         #: Each `mcp.reload` answer, in order (log and test visibility).
         self.reloads: list = []
-        #: A headless launch's watch, from the bind; the cause it ended on, once it has;
-        #: what ends the host (`serve` sets it: `headless.end` on the host's pidfd).
-        self.exit_watch: headless_mod.ExitWatch | None = None
-        self.ended_cause: str | None = None
-        #: A cause asked for before the bind built the watch (`exit-session` while the
-        #: name was still binding): the watch ends the session on it as it starts.
-        self._end_asked: str | None = None
-        self.on_headless_end = None
-        self._watch_clock = watch_clock
-        self._headless_tick_s = headless_tick_s
-        self._headless_wake = threading.Event()
 
     # ------------------------------------------------------------------ the clock's evidence
     def cache_source(self) -> str | None:
@@ -522,18 +512,6 @@ class CodexAdapter(HarnessAdapter):
         self._wake.set()
 
     # ------------------------------------------------------------------ headless
-    def _start_headless(self) -> None:
-        """The watch, from the bind, and the thread that asks it for a cause. A cause
-        asked for before the watch existed ends the session now."""
-        watch = headless_mod.ExitWatch(self.exit_rule, self._watch_clock)
-        with self._lock:
-            self.exit_watch = watch
-            asked, self._end_asked = self._end_asked, None
-        threading.Thread(target=self._headless_loop, daemon=True,
-                         name="comms-codex-headless").start()
-        if asked is not None:
-            self.end_headless(asked)
-
     def _deliver_brief(self, session) -> None:
         """Hand the brief to the session as its first turn, `ref="brief"`. Its hand is a
         boundary, so no mail goes while it is open; a refusal or loss fails the brief."""
@@ -554,43 +532,16 @@ class CodexAdapter(HarnessAdapter):
                          name="comms-codex-wait").start()
         self._headless_wake.set()
 
-    def _headless_loop(self) -> None:
-        while not self._stop.is_set() and self.ended_cause is None:
-            self._headless_wake.clear()
-            try:
-                self.headless_step()
-            except Exception:                                  # noqa: BLE001
-                self.log.exception("the exit watch of %s failed a step",
-                                   self.agent.qualified)
-            self._headless_wake.wait(self._headless_tick_s)
+    def _headless_who(self) -> str:
+        return self.agent.qualified
 
-    def headless_step(self) -> str | None:
-        """Make the reads the watch asks for, then end the session on the cause that
-        fires now, if one does. Returns that cause."""
-        watch = self.exit_watch
-        if watch is None or self.ended_cause is not None:
-            return None
+    def _headless_identity(self) -> str | None:
         with self._lock:
-            mail, cache, shells = (watch.wants_mail_read(), watch.wants_cache_read(),
-                                   watch.wants_shells())
-        if mail:
-            self._read_mail(look=True)
-        if cache:
-            kind = self._read_cache_kind()
-            if kind is not None:
-                with self._lock:
-                    line = watch.note_cache_kind(kind)
-                if line:
-                    self.log.info("%s: %s", self.agent.qualified, line)
-        if shells:
-            busy = self._read_busy()
-            with self._lock:
-                watch.note_shells(busy=busy)
-        with self._lock:
-            cause = watch.due()
-        if cause is not None:
-            self.end_headless(cause)
-        return cause
+            return self.identity
+
+    def _headless_look(self) -> bool:
+        identity = self._headless_identity()
+        return bool(identity) and bool(self.notify_activity(identity, "look"))
 
     def _record_turn_result(self, outcome: str, error: str | None = None, *,
                             phase: str, brief_completed: bool) -> None:
@@ -619,101 +570,11 @@ class CodexAdapter(HarnessAdapter):
             self.log.warning("the turn result for %s could not be written: %s",
                              self.agent.qualified, exc)
 
-    def _daemon_call(self, method: str, params: dict | None = None) -> dict | None:
-        """One read on the binding's own connection, or None when it is down or the read
-        failed."""
-        daemon = self._daemon
-        if daemon is None or not daemon.connected:
-            return None
-        try:
-            answer = daemon.call(method, params)
-        except Exception as exc:                              # noqa: BLE001
-            self.log.info("the %s read for the exit watch failed: %s", method, exc)
-            return None
-        return answer if isinstance(answer, dict) else None
+    def _headless_daemon(self):
+        return self._daemon
 
-    def _read_mail(self, *, look: bool) -> int | None:
-        """`done`'s read: a `look` on the binding's connection (a release point: a read
-        that passes hands every row, which starts a turn), then the daemon's `agents`
-        answer on the same connection, fed to the watch as the binding's `handed` and the
-        name's `waiting`. Returns `waiting`, or None when the daemon did not answer."""
-        with self._lock:
-            identity = self.identity
-        if not identity:
-            return None
-        if look and not self.notify_activity(identity, "look"):
-            return None
-        answer = self._daemon_call("agents")
-        if answer is None:
-            return None
-        handed = next((int(b.get("handed") or 0) for b in answer.get("bindings") or ()
-                       if b.get("qualified") == identity), 0)
-        waiting = int(((answer.get("waiting") or {}).get(identity) or {}).get("count") or 0)
-        if look:
-            with self._lock:
-                self.exit_watch.note_mail(handed=handed, waiting=waiting)
-        return waiting
-
-    def _read_cache_kind(self) -> str | None:
-        """The daemon's read of this name's cache (`session`), the one each send is
-        decided by; None when the daemon did not answer."""
-        with self._lock:
-            identity = self.identity
-        if not identity:
-            return None
-        answer = self._daemon_call("session", {"identity": identity})
-        if answer is None or not answer.get("bound"):
-            return None
-        return answer.get("cache_kind") or "unknown"
-
-    def _read_busy(self) -> int | None:
-        """The session's busy count (`Session.agents().busy()`); None, which counts as
-        busy, when the list can't be read whole or the read failed."""
-        session = self.session
-        try:
-            return session.agents().busy()
-        except Exception as exc:                              # noqa: BLE001
-            self.log.info("the busy work of %s could not be listed: %s",
-                          self.agent.qualified, exc)
-            return None
-
-    def end_headless(self, cause: str) -> bool:
-        """End this headless session on `cause`, once: the first cause wins. Logs the
-        end line with the rows left waiting for the name and ends the host
-        (`on_headless_end`). False when it had ended already, or is not headless.
-
-        Asked before the bind has built the watch (the claim socket answers `end` from
-        before the bind), the cause is kept and the session ends on it once the watch
-        starts: the name is held by then, and its holder must end."""
-        with self._lock:
-            if self.exit_rule is None or self.ended_cause is not None:
-                return False
-            if self.exit_watch is None:
-                self._end_asked = self._end_asked or cause
-                return True
-            self.ended_cause = cause
-            why = self.exit_watch.why(cause)
-        if cause == headless_mod.BRIEF_FAILED:
-            self._record_turn_result("error", why, phase="brief", brief_completed=False)
-        waiting = self._read_mail(look=False)
-        if waiting is None:
-            waiting = self.exit_watch.waiting
-        self._headless_wake.set()
-        if self.on_headless_end is not None:
-            self.on_headless_end(cause, waiting, why)
-        else:
-            self.log.info("%s", headless_mod.end_line(cause, waiting, why))
-        return True
-
-    def note_host_ended(self) -> None:
-        """The host ended on its own: a headless session's end line, cause
-        `host-ended`, unless a cause had ended it already."""
-        with self._lock:
-            if self.exit_watch is None or self.ended_cause is not None:
-                return
-            self.ended_cause = headless_mod.HOST_ENDED
-        waiting = self._read_mail(look=False)
-        self.log.info("%s", headless_mod.end_line(headless_mod.HOST_ENDED, waiting))
+    def _headless_session(self):
+        return self.session
 
     def stop_before_unbind(self) -> None:
         # The exit watch's thread waits on this between ticks: it sees the stop now.

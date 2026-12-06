@@ -57,6 +57,8 @@ CLAUDE_ROWS = [
     ({"disallowed_tools": ["WebFetch"]}, ["--disallowedTools", "WebFetch"]),
     ({"mcp_config": ["/m/a.json", "/m/b.json"]},
      ["--mcp-config", "/m/a.json", "--mcp-config", "/m/b.json"]),
+    ({"settings": "/s/role.json"}, ["--settings", "/s/role.json"]),
+    ({"strict_mcp_config": True}, ["--strict-mcp-config"]),
     ({"add_dir": ["/a", "/b"]}, ["--add-dir", "/a", "--add-dir", "/b"]),
     ({"native_name": "planner"}, ["-n", "planner"]),
 ]
@@ -100,7 +102,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
     values = claude_values(
         agent="reviewer", model="opus", effort="high", tools=["Bash"],
         allowed_tools=["Read"], disallowed_tools=["WebFetch"], mcp_config=["/m.json"],
-        add_dir=["/a"], native_name="lead", remote_control=True,
+        settings="/s/role.json", strict_mcp_config=True, add_dir=["/a"],
+        native_name="lead", remote_control=True,
         permission_mode="acceptEdits", extra_flags=["--verbose", "--debug", "api"])
     additions = Additions(argv=("--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate"),
                           env={"MOXI_TURNS_COMMANDS": "exit"})
@@ -111,7 +114,8 @@ def test_every_claude_row_composed_at_once_in_its_order():
         "--agent", "reviewer", "--model", "opus", "--effort", "high", "--tools", "Bash",
         "--allowedTools", "Read", "--disallowedTools", "WebFetch",
         "--plugin-dir", "/p/runner", "--plugin-dir", "/p/gate", "--mcp-config", "/m.json",
-        "--add-dir", "/a", "-n", "lead", "--remote-control",
+        "--settings", "/s/role.json", "--strict-mcp-config", "--add-dir", "/a",
+        "-n", "lead", "--remote-control",
         "--permission-mode", "acceptEdits", "--verbose", "--debug", "api"]
     # With turns the brief is the first turn, not the opening prompt.
     assert got.prompt is None and got.first == "Brief from launcher, launched by ann\n\nb"
@@ -208,6 +212,29 @@ def test_a_headless_claude_launch_with_an_identity_runs_the_wrapper_where_comms_
         "Brief from launcher, launched by ann\n\nb", "--",
         "--append-system-prompt-file", PF, "--permission-mode", "default", "--verbose"]
     assert "-p" not in got.argv and first_mod.on_argv(got.argv)
+
+
+FORKED = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+@pytest.mark.parametrize("fields, passthrough", [
+    ({"resume": True}, ["--resume", SID]),
+    ({"fork_of": FORKED}, ["--resume", FORKED, "--fork-session"]),
+], ids=["continued", "forked"])
+def test_a_continued_or_forked_headless_claude_launch_passes_its_resume_to_the_wrapper(
+        fields, passthrough):
+    values = claude_values(identity="planner", target="headless")
+    got = claude.compose(values, ctx(modules=frozenset({"comms"}), comms_headless=True,
+                                     brief="b", **fields))
+    assert got.mode == "print"
+    at = got.argv.index("--")
+    wrapper, tail = list(got.argv[:at]), list(got.argv[at + 1:])
+    assert wrapper[wrapper.index("--session-id") + 1] == SID, \
+        "the wrapper names the session; comms puts the id on turns' host"
+    assert tail[:len(passthrough)] == passthrough
+    assert "--session-id" not in tail
+    assert not {"-p", "--print", "--output-format", "--input-format"} & set(got.argv), \
+        "nothing turns' Claude host owns"
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot"])
@@ -419,6 +446,20 @@ def test_the_codex_orders_cover_every_row():
     assert set(codex.ORDER) == names
     assert set(codex.HOST_ORDER) == {row.name for row in catalog.load("codex")
                                      if "host" in row.modes}
+
+
+@pytest.mark.parametrize("mode", ["interactive", "exec", "host"])
+def test_a_codex_mcp_server_switch_composes_in_every_mode(mode):
+    links = frozenset({"turns"}) if mode == "host" else frozenset()
+    target = "headless" if mode == "exec" else "terminal"
+    got = codex.compose(
+        codex_values(target=target, config=["mcp_servers.memory.enabled=false"]),
+        ctx(session_id=None, modules=links, host=HOST, brief="b"))
+    flag = "--option" if mode == "host" else "-c"
+    at = got.argv.index(flag)
+    while got.argv[at + 1] != "mcp_servers.memory.enabled=false":
+        at = got.argv.index(flag, at + 1)
+    assert got.argv[at:at + 2] == (flag, "mcp_servers.memory.enabled=false")
 
 
 def test_every_codex_row_composed_at_once_in_each_mode():

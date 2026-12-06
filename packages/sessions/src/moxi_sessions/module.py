@@ -7,7 +7,8 @@ is 5 plus the archive folders, `corpus` and `find`'s `include_archives`; interfa
 plus `writer`, who wrote a message, `opening`, what it opens with, and `cut_local`,
 the local-path cut; interface 8 is 7 plus the ordered harness roots `roots()`,
 `HarnessRoot`, `cowork_dirs()`, `session_of()`, `held_in` on listings and rows,
-reading a root handed in by its kind, and `SkillLoad` and `SKILL_LOAD_VERSION`), the verb
+reading a root handed in by its kind, Grok Build's reader and test builder, and
+`SkillLoad` and `SKILL_LOAD_VERSION`), the verb
 `moxi sessions`, a setup that prints how long each harness keeps its transcripts, and,
 with the `ui` extra, a page in the browser UI shell that lists the sessions and shows one
 session's last turns, and a block other pages may place for that view. With the
@@ -84,7 +85,9 @@ COMPONENTS = {
                "doc": "One session's last turns, with a link that opens it in the sessions "
                       "page",
                "attributes": {
-                   "harness": {"type": "enum", "values": ["claude", "codex", "opencode"],
+                   "harness": {"type": "enum",
+                               "values": ["claude", "codex", "opencode", "muse", "grok",
+                                          "antigravity"],
                                "required": True, "doc": "the harness that wrote the session"},
                    "session": {"type": "string", "required": True,
                                "doc": "the harness's own session id (a Codex thread id)"},
