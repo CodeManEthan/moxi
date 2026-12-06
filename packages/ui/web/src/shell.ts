@@ -9,6 +9,15 @@
 // the phone it hides Settings, which only the desk reaches, and its signed-out notice
 // links to the gateway's sign-in page. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
+// At the desk, while some module's install choice is unanswered, one line before the page
+// says how many and links to the Settings page's first module holding one
+// (`review-model.ts`); it follows the band when the band is shown. It is read at the start,
+// when the modules change, when the browser signs in again, and on the Settings page's
+// `REVIEW_EVENT`. Every draw of the panel (at the start, at sign-in, because the modules
+// changed it, or on a move within the document: a link, `navigate`, Back or Forward) waits
+// while a read is out and is made in
+// the task that puts the line in its place, so the line's arrival or absence never moves
+// it: nothing of the page is there, to be seen, pressed or measured, before the line is.
 //
 // For `/w/<module>/<route>` it places the same page in the window form, which a pop-out
 // opens: the top line is Moxi, then one line naming the page and the item it reads (the
@@ -23,6 +32,8 @@ import { freshN } from "./passkey.ts";
 import type { UpstreamState } from "./push.ts";
 import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
+import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
+import type { Review } from "./review-model.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
 /** One installed module as the band sees it. */
@@ -49,6 +60,9 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
+  /** The unanswered install choices (`GET /m/ui/api/settings/review`); null when the read
+   * gave nothing the shell can use. */
+  review(): Promise<Review | null>;
 }
 
 /** The module and route the URL path names, and whether it is the window form
@@ -255,11 +269,17 @@ export function boot(deps: ShellDeps): void {
   const notice = root.querySelector("#moxi-notice") as HTMLElement;
   const reads = root.querySelector("#moxi-reads") as HTMLElement;
   const status = root.querySelector("#moxi-status") as HTMLElement;
+  const choices = root.querySelector("#moxi-review") as HTMLElement | null;
   const windowName = root.querySelector("#moxi-window-name") as HTMLElement;
   const back = root.querySelector("#moxi-back-into") as HTMLButtonElement;
   let shown = "";
+  let reviews = 0;
   let pageTitle: string | null = null;
   let seq = 0;
+  // Whether a review read is out whose answer will place the line, and whether a draw of
+  // the panel waits for it.
+  let reading = false;
+  let waiting = false;
 
   const { gate } = deps;
 
@@ -310,7 +330,52 @@ export function boot(deps: ShellDeps): void {
     }
   };
 
-  const renderPanel = async (): Promise<void> => {
+  /** The install choices' line, from a fresh review; an older read's answer is dropped, and
+   * a read that fails reads as none to review. On the phone, which has no Settings page, it
+   * never shows. A draw asked while the read is out (`renderPanel`) is made once the line
+   * is in its place. */
+  const showReview = async (): Promise<void> => {
+    if (choices === null || deps.gateway) return;
+    reviews += 1;
+    const mine = reviews;
+    reading = true;
+    const line = reviewLine(await deps.review().catch(() => null));
+    if (mine !== reviews) return;
+    reading = false;
+    if (line === null) {
+      choices.hidden = true;
+      choices.replaceChildren();
+    } else {
+      const link = el("a", line.text);
+      link.href = `/m/ui/${line.route}`;
+      link.dataset.module = "ui";
+      link.dataset.route = line.route;
+      choices.replaceChildren(link);
+      choices.hidden = false;
+    }
+    if (waiting) {
+      waiting = false;
+      void drawPanel();
+    }
+  };
+
+  /** Draws the panel for the address shown: at once with no review out, as on the phone,
+   * which reads none; while one is out, once its line is in its place. The panel waiting
+   * is emptied at once, so nothing of the page left, or of the one opened, is there to be
+   * seen, pressed or measured before the line is. Every draw comes through here. */
+  const renderPanel = (): void => {
+    if (!reading) {
+      void drawPanel();
+      return;
+    }
+    if (waiting) return;
+    waiting = true;
+    seq += 1;
+    panel.replaceChildren();
+    name(topName(deps.gateway, where(location.pathname), deps.modules()));
+  };
+
+  const drawPanel = async (): Promise<void> => {
     shown = signature();
     gate.markDrawn();
     showStatus();
@@ -397,7 +462,7 @@ export function boot(deps: ShellDeps): void {
   const go = (): void => {
     settle();
     renderBand();
-    void renderPanel();
+    renderPanel();
   };
 
   // A link marked with its module, the shell's own or one a page draws in its shadow
@@ -502,17 +567,21 @@ export function boot(deps: ShellDeps): void {
     event.preventDefault();
     ({ first: names[0], last: names[names.length - 1], button, settings })[move].focus();
   });
-  const redraw = (): void => { void renderPanel(); };
+  const redraw = (): void => { renderPanel(); };
   addEventListener("popstate", () => gate.onPopstate(go));
   // While a page holds, the browser's own prompt covers a load of another document.
   addEventListener("beforeunload", (event) => {
     if (gate.held) event.preventDefault();
   });
   deps.setNavigator(go);
+  // Each event that reads the review again starts the read before it asks for a draw, so
+  // the draw waits for its line.
   deps.onModules(() => {
     renderBand();
+    void showReview();
     gate.refresh(signature() !== shown, redraw);
   });
+  addEventListener(REVIEW_EVENT, () => { void showReview(); });
   deps.onState(showStatus);
   // On the phone the way back in is the gateway's sign-in page, with a new `n` each time
   // so no cached answer serves it.
@@ -526,12 +595,15 @@ export function boot(deps: ShellDeps): void {
     if (deps.gateway) signIn.href = `/signin?n=${freshN()}`;
     notice.hidden = signedIn;
     reads.hidden = !deps.gateway || !signedIn;
-    if (signedIn) gate.refresh(true, redraw);
+    if (!signedIn) return;
+    void showReview();
+    gate.refresh(true, redraw);
   });
   // The phone's every page says, first under the top line, that it only reads there.
   reads.hidden = !deps.gateway;
   name(topName(deps.gateway, where(location.pathname), deps.modules()));
   settle();
   renderBand();
-  void renderPanel();
+  void showReview();
+  renderPanel();
 }

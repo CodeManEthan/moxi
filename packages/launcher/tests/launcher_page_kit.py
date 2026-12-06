@@ -1,6 +1,6 @@
 """What the launcher's browser tests share: a fake harness on the test shell's `PATH`, the
 launch log the shell's page server reads, seeded as a launch would leave it, the shell's
-push channel, the panel's parts, slots for a shell (the fake, scripted, or slots' own
+push channel, a theme colour read, slots for a shell (the fake, scripted, or slots' own
 server on the shell's socket), and the launcher's piece on Home.
 
 A test shell keeps its files under a home of its own and hands its page servers only
@@ -34,7 +34,7 @@ from moxi_launcher import store
 
 #: The shell's push channel carrying the launcher's three topics.
 PUSH = "/m/ui/api/push?topics=launcher.launches,launcher.sessions,launcher.running"
-#: The panel's launch log read: the route alone, not a status path's read of it.
+#: The launch log read: the route alone, not a status path's read of it.
 LAUNCHES = "/m/launcher/api/launches"
 #: The harnesses the fake stands in for.
 HARNESSES = ("claude", "codex")
@@ -227,13 +227,7 @@ def holding_session(session_id: str, **want: Any) -> Callable[[dict], bool]:
         for row in data["sessions"])
 
 
-# --- the panel ----------------------------------------------------------------------------
-
-
-def open_panel(page: Any) -> Any:
-    """The launcher's panel, opened on the shell's document in `page`."""
-    page.goto("/m/launcher/")
-    return page.locator("#moxi-panel > moxi-launcher-page")
+# --- colours ------------------------------------------------------------------------------
 
 
 #: The colour a node shows, and the colour a theme token gives, read from a probe placed
@@ -264,16 +258,6 @@ def assert_colour(locator: Any, token: str, timeout: float | None = None) -> Non
         return seen[-1]["seen"] == seen[-1]["want"]
 
     wait_for(matches, timeout, interval=0.05, what=lambda: f"the {token} colour; last seen {seen[-1:]}")
-
-
-def control(form: Any, name: str) -> Any:
-    """The form's control for the field `name`, with the form's "More" opened when the
-    field is one of the rows it folds away."""
-    found = form.locator(f'[data-control="{name}"]')
-    found.wait_for(state="attached")
-    if not found.is_visible():
-        form.locator("details > summary", has_text=re.compile(r"^More$")).click()
-    return found
 
 
 # --- slots for a shell --------------------------------------------------------------------
@@ -431,10 +415,19 @@ def home_prompt(page: Any) -> Any:
     return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt")
 
 
+#: The shell's read of the install choices left to review, made at each boot.
+REVIEW = "/m/ui/api/settings/review"
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
-    pressed, so the places, the launch form and where a launch may run are all read."""
-    page.goto("/m/ui/")
+    pressed, so the places, the launch form and where a launch may run are all read, and
+    once the shell's install-choices line is in its place, so nothing moves under a test
+    after it starts: the line comes after the review's answer, which can come late."""
+    with page.expect_response(lambda answer: answer.url.endswith(REVIEW)) as reviewed:
+        page.goto("/m/ui/")
+    count = reviewed.value.json().get("count") or 0
+    page.locator("#moxi-review").wait_for(state="visible" if count else "hidden")
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece

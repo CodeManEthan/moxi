@@ -1,4 +1,4 @@
-"""A launch from the launcher's page: the form's values read as typed, the whole form
+"""A launch through the launcher's page server: the form's values read as typed, the whole form
 compared with what the layers give each row, `/api/preview` with its refusals, the PATH
 check and the ticket, `/api/launch` with its request file and its detached job (a fake
 spawn), and the job's `launch` act against a fake harness on PATH."""

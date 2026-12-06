@@ -48,6 +48,13 @@
   Codex keeps its tail in the rollout. The module declares that store, doctor reports its
   size, and the retention note names it. OpenCode answers with no entries. A Cowork
   session read from its `audit.jsonl` gives its shells and its inline subagents' shells.
+- A session's page draws its background shells: each start and end is a Background item
+  in the thread, a running shell is a chip in the dock beside the busy subagents, and a
+  shell opens in the pane with its command, folder, times, exit and the last of its output,
+  stripped of the terminal's escapes. An open shell reads running only while turns lists
+  the session (on Codex, only while turns' whole agent list names it); a running Codex
+  shell shows turns' live tail where it is newer, read every 2 seconds while its pane is
+  open.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
