@@ -102,7 +102,10 @@ A plain harness's mode tables also take `args` (the words after the command), `t
 (the launch targets that compose in the mode, each in one mode), `target_values` (row
 values the mode always sets for one target), `prompt` (where the first turn goes: `argv`,
 the first word after `args`; `file`, a run file whose path follows `prompt_flag`; absent,
-the mode takes none) and `prompt_flag`.
+the mode takes none), `prompt_flag` and `compaction_off`: what a launch in the mode adds
+while the launcher's `compaction.enabled` is off, `args` (words after the rows) and `env`
+(names set in the child's environment), when the harness has a per-run control for its
+automatic compaction. A mode without one launches with a warning instead.
 
 What this module gives the rest of the launcher:
 
@@ -906,12 +909,23 @@ class Help:
 
 
 @dataclass(frozen=True)
+class CompactionControl:
+    """A plain mode's per-run control for its harness's automatic compaction
+    (`compaction_off`): the words a launch adds after its rows (`args`) and the names it
+    sets in the child's environment (`env`) while `compaction.enabled` is off."""
+
+    args: tuple[str, ...] = ()
+    env: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+
+
+@dataclass(frozen=True)
 class Mode:
     """One `[catalog.modes.<mode>]` table: how a refusal names the mode's command
     (`words`), and for a plain harness the words after its command (`args`), the launch
     targets that compose in it (`targets`), row values fixed for one of those targets
     (`target_values`), where the first turn goes (`prompt`: `argv`, `file`, or None when
-    the mode takes none) and the flag a `file` prompt's path follows (`prompt_flag`)."""
+    the mode takes none), the flag a `file` prompt's path follows (`prompt_flag`) and its
+    harness's per-run compaction control (`compaction_off`, None when it has none)."""
 
     name: str
     words: str
@@ -921,6 +935,7 @@ class Mode:
         default_factory=lambda: MappingProxyType({}))
     prompt: str | None = None
     prompt_flag: str | None = None
+    compaction_off: CompactionControl | None = None
 
 
 @dataclass(frozen=True)
@@ -1151,7 +1166,17 @@ SYSTEMS = ("linux", "macos", "windows")
 SIGNIN_FIELDS = ("status", "login", "env", "keychain")
 #: The fields of one `[catalog.modes.<mode>]` table; a harness with its own composer
 #: takes `words` alone.
-MODE_FIELDS = ("words", "args", "targets", "target_values", "prompt", "prompt_flag")
+MODE_FIELDS = (
+    "args",
+    "compaction_off",
+    "prompt",
+    "prompt_flag",
+    "target_values",
+    "targets",
+    "words",
+)
+#: The fields of a plain mode's `compaction_off` table.
+COMPACTION_FIELDS = ("args", "env")
 #: The composer a plain harness names: the general one, `compose/plain.py`.
 PLAIN = "plain"
 #: Who may start a harness's launches (`launched_by`): anyone, or only the person.
@@ -1234,8 +1259,32 @@ def _mode_tables(raw, composer: str | None, bad) -> dict[str, Mode]:
             raise bad(f"{where} prompt_flag {prompt_flag!r} is not a flag")
         out[name] = Mode(name=name, words=words, args=tuple(args), targets=tuple(targets),
                          target_values=MappingProxyType(fixed), prompt=prompt,
-                         prompt_flag=prompt_flag)
+                         prompt_flag=prompt_flag,
+                         compaction_off=_compaction_control(spec, where, bad))
     return out
+
+
+def _compaction_control(spec: Mapping, where: str, bad) -> CompactionControl | None:
+    """A plain mode table's `compaction_off`, checked: a nonempty table of `args`, a list
+    of words, and `env`, a table of environment names to string values; None when the
+    table has none."""
+    raw = spec.get("compaction_off")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not raw or set(raw) - set(COMPACTION_FIELDS):
+        raise bad(f"{where} compaction_off is not a table of "
+                  f"{' and '.join(COMPACTION_FIELDS)}")
+    args, env = raw.get("args", []), raw.get("env", {})
+    if not _str_list(args) or not all(arg.strip() for arg in args):
+        raise bad(f"{where} compaction_off.args is not a list of words")
+    if not isinstance(env, dict) or not all(
+            isinstance(name, str) and _ENV_NAME.fullmatch(name) and isinstance(value, str)
+            for name, value in env.items()):
+        raise bad(f"{where} compaction_off.env is not a table of environment names to "
+                  "strings")
+    if not args and not env:
+        raise bad(f"{where} compaction_off sets neither args nor env")
+    return CompactionControl(args=tuple(args), env=MappingProxyType(dict(env)))
 
 
 def _check_target_values(tables: Mapping[str, Mode], rows: Mapping[str, Row],
