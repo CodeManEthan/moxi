@@ -212,6 +212,53 @@ def test_a_translated_git_fsck_line_keeps_its_cause():
         f"Fehler: Objekt {sha}: hasDotdot: enthält '..'")
 
 
+@pytest.mark.parametrize("error, fatal", [
+    ("error", "fatal: index-pack failed"),
+    ("Fehler", "Schwerwiegend: index-pack fehlgeschlagen")])
+def test_any_fsck_id_keeps_its_cause_in_any_locale(error, fatal):
+    sha = "2" * 64
+    cause = f"{error}: object {sha}: duplicateEntries: contains duplicate file entries"
+    done = subprocess.CompletedProcess(["git", "fetch"], 1, stderr=f"{cause}\n{fatal}\n")
+    assert land._remote_line(done) == cause
+
+
+def duplicate_push(s: Session) -> None:
+    """Push on the session's branch a commit whose top tree holds one entry twice."""
+    d = s.dir
+    entries = sh(d, "ls-tree", "HEAD").stdout.splitlines()
+    top = sh(d, "mktree", stdin_data="\n".join([*entries, entries[0]]) + "\n").stdout.strip()
+    commit = sh(d, "commit-tree", top, "-p", "HEAD", "-m", "a doubled entry").stdout.strip()
+    sh(d, "update-ref", f"refs/heads/{s.branch}", commit)
+    sh(d, "push", "-q", "origin", s.branch)
+
+
+def git_translates(locale: str) -> bool:
+    done = subprocess.run(["git", "show-ref", "--verify", "refs/heads/none"],
+                          capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "LC_ALL": locale})
+    return not done.stderr.startswith("fatal:")
+
+
+@pytest.mark.parametrize("locale", ["C", "de_AT.UTF-8"])
+def test_a_branch_refused_for_a_non_dot_fsck_id_names_it_in_any_locale(
+        tmp_path, monkeypatch, locale):
+    if locale != "C" and not git_translates(locale):
+        pytest.skip(f"git here prints no {locale} messages")
+    root, origin = exported_world(tmp_path)
+    bad = Session(tmp_path, origin, "d1")
+    duplicate_push(bad)
+    good = Session(tmp_path, origin, "d2")
+    good.write("notes/plan.md", "from the good session\n")
+    good.push()
+    monkeypatch.setenv("LC_ALL", locale)
+    result = landed()
+    assert result.state == "failed"
+    failed = [b for b in result.branches if b.state == "failed"]
+    assert [b.branch for b in failed] == [bad.branch]
+    assert ": duplicateEntries: " in failed[0].line
+    assert (root / "work/api/plan.md").read_text() == "from the good session\n"
+
+
 def test_a_target_outside_the_rows_notes_fails_the_branch_and_writes_nothing(
         tmp_path, monkeypatch):
     root, origin = exported_world(tmp_path)
