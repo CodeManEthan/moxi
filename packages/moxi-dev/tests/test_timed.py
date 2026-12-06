@@ -126,7 +126,7 @@ def test_every_test_passing_or_skipping_exits_0_and_keeps_the_record(repo):
 
 def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
     calls = []
-    monkeypatch.setattr(timed.proc, "cap_policy", lambda: proc.Policy(tests=True))
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
     monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
 
     class Child:
@@ -140,6 +140,20 @@ def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
     assert command == [sys.executable, "-m", "moxi_dev", "timed", "--no-record"]
     assert (kwargs["cap"].high_mib, kwargs["cap"].max_mib,
             kwargs["cap"].group, kwargs["cap"].name) == (5312, 6848, "tests", "run")
+
+
+def test_an_unreadable_core_config_measures_in_place_with_the_caps_off(
+        monkeypatch, capsys):
+    from moxi.paths import _layout
+
+    path = _layout("moxi").config_file(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[memory_cap]\nstatic_max_mib = -1\ntests = true\n")
+    monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
+    monkeypatch.setattr(timed.proc, "spawn", lambda *args, **kwargs: pytest.fail("no cap"))
+    assert timed._timed_outer(["--no-record"]) is None
+    assert "memory_cap settings can't be read, so every one counts as off" in \
+        capsys.readouterr().err
 
 
 def test_a_failure_exits_1_and_a_not_measured_test_exits_3(repo):

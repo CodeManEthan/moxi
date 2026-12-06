@@ -16,9 +16,10 @@ with the memory controller) the steps run in place, and the summary's memory fie
 why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
 caller started sweeps what test runs left (`moxi_dev.temp.sweep`): quietly when the
 check printed its own summary, else with its line before the outer's summary or its
-signal. With `memory_cap.dev_scopes` true the cap comes from the core, is bound to that
-outer and goes in `checks` only under an admitted check; otherwise it goes in `tests`.
-With the setting off the existing scope and skips stay unchanged. `--static` and
+signal. Which cap the outer starts follows `moxi_dev.scope.choose`: the skip rules hold
+unless `memory_cap.required` is true, and where they find a host, `memory_cap.dev_scopes`
+true takes the cap from the core, bound to that outer and in `checks` only under an
+admitted check, else in `tests`. `--static` and
 `--only` run under a bound core run cap at `memory_cap.static_max_mib` outside an
 admitted check when the figure is above 0. Inside a run cap they run in place. `--pick`
 runs no test and makes no scope.
@@ -1669,7 +1670,8 @@ def main(argv: list[str]) -> int:
 
 def _static_outer(argv: Sequence[str]) -> int | None:
     """Start a static or `--only` run in its configured run cap; None means in place."""
-    policy = proc.cap_policy()
+    policy = scope.read_policy(say=lambda text: print(f"moxi-dev check: {text}",
+                                                      file=sys.stderr, flush=True))
     held = proc.capped_here()
     if held is not None and held.kind == "run":
         return None
@@ -1707,7 +1709,7 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     started = time.monotonic()
     try:
         found = scope.figures(env, int(worker_args(env)[1]))
-        policy = proc.cap_policy(env)
+        policy = scope.read_policy(env, say=lambda text: _say(f"moxi-dev check: {text}"))
         if found is None and policy.required:
             raise scope.ScopeError("this machine requires a memory cap "
                                    f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
@@ -1718,11 +1720,7 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
         print(result.line(), flush=True)
         return result.code
     system = scope.System(env=env)
-    use_core = found is not None and (policy.dev_scopes or policy.required)
-    plan = proc.cap_plan(scope.core_cap(found, name="check"), env) if use_core else None
-    host = (getattr(plan, "host", None) or
-            scope.Host(client=999, manager=999, line_figures=False)) if plan \
-        else (scope.find_host(system) if found is not None else None)
+    plan, host = scope.choose(found, system, policy, name="check")
     why = scope.skip_reason(found, host)
     if why is not None:
         result = check(root, full=args.full, base=args.base, finding=args.finding,

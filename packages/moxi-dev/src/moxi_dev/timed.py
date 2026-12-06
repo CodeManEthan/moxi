@@ -17,6 +17,7 @@ restarts as one bound core run cap in `tests`, at one worker's figures. On Windo
 session's existing Job Object carries the same memory limit and its completion-port
 watch. A cap that cannot start exits 2 and measures nothing. The setting ships false;
 with `memory_cap.required`, an off test cap or `MOXI_TEST_MEMORY_MAX_MIB=none` is refused.
+A core config that can't be read counts as every setting off, and says so.
 In order:
 
 1. Take the run lock, before anything else touches the tree: `.run-lock` in
@@ -404,7 +405,7 @@ def run_timed(start: Path, opts: Options, *, env: Mapping[str, str] | None = Non
                              "pass it")
         factor = slack_of(env)
         fd = lock_run(tree.lock_path, env)
-        policy = proc.cap_policy(env)
+        policy = scope.read_policy(env, say=_warn)
         memory_mib = scope.default_max_mib(1) if WINDOWS and policy.tests else None
         _Run(tree, opts, env, run, probe, result, record_dir, factor, memory_mib).steps()
     except (TimedError, check.CheckError, config.ConfigError) as exc:
@@ -640,9 +641,13 @@ def main(argv: list[str]) -> int:
     return result.code
 
 
+def _warn(text: str) -> None:
+    print(f"moxi-dev timed: {text}", file=sys.stderr, flush=True)
+
+
 def _timed_outer(argv: Sequence[str]) -> int | None:
     """Start the whole timed run in one configured run cap; None means in place."""
-    policy = proc.cap_policy()
+    policy = scope.read_policy(say=_warn)
     held = proc.capped_here()
     if held is not None and held.kind == "run":
         return None

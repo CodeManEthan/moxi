@@ -1918,7 +1918,7 @@ def test_main_static_prints_the_line_last_and_returns_its_code(repo, monkeypatch
 def test_a_static_entry_starts_in_its_configured_run_scope(monkeypatch, argv):
     calls = []
     held = proc.HeldCap("scope", "job", "/job", 4608, group="jobs")
-    monkeypatch.setattr(check.proc, "cap_policy", lambda:
+    monkeypatch.setattr(check.proc, "cap_policy", lambda env=None:
                         proc.Policy(static_max_mib=3584))
     monkeypatch.setattr(check.proc, "capped_here", lambda: held)
 
@@ -1936,7 +1936,7 @@ def test_a_static_entry_starts_in_its_configured_run_scope(monkeypatch, argv):
 
 
 def test_a_failed_static_scope_returns_2_and_runs_nothing(monkeypatch, capsys):
-    monkeypatch.setattr(check.proc, "cap_policy", lambda:
+    monkeypatch.setattr(check.proc, "cap_policy", lambda env=None:
                         proc.Policy(static_max_mib=3584))
     monkeypatch.setattr(check.proc, "capped_here", lambda: None)
 

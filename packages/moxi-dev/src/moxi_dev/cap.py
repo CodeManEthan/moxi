@@ -20,9 +20,11 @@ lines as the check's, with `moxi-dev cap:` in front, and exits 1; a bad figure o
 any process left in the scope and prints `moxi-dev cap: ended 2 processes the command left
 running`, and then, last, one line: `moxi-dev cap: memory peak 0.8G, held 0.6G, line
 7.4G, high 7.8G, max 9.3G, stalled 0.0s`, or `moxi-dev cap: memory not capped (CI)` where
-it ran with no scope. With `memory_cap.dev_scopes` true it uses the core's scope, job or
-watch backend, grouped by the actual check admission and bound to this outer process.
-With `memory_cap.required`, `none` and an uncapped host escape are refused.
+it ran with no scope. Which cap it starts follows `moxi_dev.scope.choose`: with
+`memory_cap.dev_scopes` true, where the skip rules find a host, it uses the core's cap,
+grouped by the actual check admission and bound to this outer process; with
+`memory_cap.required` true, `none` is refused and a host skip starts the core's cap
+(a scope, a Job Object or a watch) in place of running uncapped.
 """
 
 from __future__ import annotations
@@ -94,7 +96,7 @@ def run(command: Sequence[str], env: Mapping[str, str], *, kind: str,
     """Run `command` through cap's scope, temp and sweep sequence."""
     workers = int(worker_args(env)[1]) if workers is None else workers
     found = scope.figures(env, workers)
-    policy = proc.cap_policy(env)
+    policy = scope.read_policy(env, say=lambda text: say(f"moxi-dev {kind}: {text}"))
     if found is None and policy.required:
         raise scope.ScopeError("this machine requires a memory cap "
                                f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
@@ -105,12 +107,7 @@ def run(command: Sequence[str], env: Mapping[str, str], *, kind: str,
                if checked_env != dict(env) else f"left {temp.TEMP_ENV} as it was")
         say(f"moxi-dev {kind}: {did}: {why_temp}")
     system = scope.System(env=checked_env)
-    use_core = found is not None and (policy.dev_scopes or policy.required)
-    plan = proc.cap_plan(scope.core_cap(found, name="dev"), checked_env) \
-        if use_core else None
-    host = (getattr(plan, "host", None) or
-            scope.Host(client=999, manager=999, line_figures=False)) if plan \
-        else (scope.find_host(system) if found is not None else None)
+    plan, host = scope.choose(found, system, policy, name="dev")
     why = scope.skip_reason(found, host)
     if why is not None:
         code = _plain(command, checked_env)
