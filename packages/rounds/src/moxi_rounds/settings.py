@@ -20,19 +20,28 @@ its checklist, its watched paths and its verifier's brief lines.
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
 no project, so they are read as they stand (`settings["sweep.armed"]`).
 
-**Lanes.** `[lanes.<name>]`, also this machine's, names another machine a check can be
-sent to: its ssh destination (`host`), the command line that runs Moxi there (`moxi`),
-the words that run the ssh client here (`ssh`, used as given, never split), how long
-reaching it may take (`connect_timeout_s`) and the lock file that machine's own
-scheduled work holds (`shared_lock`), which the far side takes for each run; `lane`
-gives one with its defaults filled in. A project sends checks only to the lanes its own
-`[projects.<key>.lanes.<name>]` tables name, in the order it names them
-(`project_lanes`): each may give the words the check runs there (`command`, `scoped`),
-its time limit and `memory_mib` there, and the `preflight` lines run there before each
-run. `check_text` prints, after its check, a note for each lane table that gives its own
-words, with the project's words beside them (`lane_notes`): the two copies can drift. It
-prints them for `moxi config` (check, set and unset), not for the doctor, which runs the
-same check for its settings row and gives rows, not notes (`_under_doctor`).
+**Lanes.** A lane is a machine of the machines record (`moxi machines`), named by the
+machine's name: the record says how to reach it, how Moxi runs there and how long reaching
+it may take, and rounds keeps none of that. `[lanes.<name>]`, this machine's and
+optional, holds only the lock file that machine's own scheduled work holds
+(`shared_lock`), which the far side takes for each run. A `[lanes.<name>]` that still
+holds a machine's detail (`MOVED_LANE_KEYS`, which never shipped in a release) is refused
+with the commands that move it into the record (`move_fix`). `lane` gives a lane as rounds
+uses it, its machine read from the record at each call, or None when the lane can't be
+used, and `lane_absent` says why and what fixes it: machines isn't installed, the record
+lacks the machine, its `reach` is `none`, or the record can't be read. rounds reads no
+role of a machine: a project lane runs on any machine reached by ssh.
+
+A project sends checks only to the lanes its own `[projects.<key>.lanes.<name>]` tables
+name, in the order it names them (`project_lanes`), each needing no `[lanes.<name>]`: each
+may give the words the check runs there (`command`, `scoped`), its time limit and
+`memory_mib` there, and the `preflight` lines run there before each run. `check_text`
+prints, after its check, a note for each lane table that gives its own words, with the
+project's words beside them (`lane_notes`): the two copies can drift; and a note for each
+project lane whose machine can't be used, or one when machines isn't installed
+(`machine_notes`): the record is another module's, so what it lacks is never a refusal
+here. It prints them for `moxi config` (check, set and unset), not for the doctor, which
+runs the same check for its settings row and gives rows, not notes (`_under_doctor`).
 
 A project's table is `[projects.<key>]`, and its name finds the project the way the
 projects list finds one: ignoring case. So `project_table` gives the same table for
@@ -88,7 +97,7 @@ def check_text(text: str) -> None:
     checked = check(config.check_text(MODULE, schema(), text))
     if _under_doctor():
         return
-    for line in lane_notes(checked):
+    for line in (*lane_notes(checked), *machine_notes(checked)):
         print(line, file=sys.stderr)
 
 
@@ -142,7 +151,7 @@ def check(settings):
         _check_project(settings.file, name, table)
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
-                                 table[LANES_KEY], settings["lanes"])
+                                 table[LANES_KEY])
     _check_rounds_dirs_apart(settings)
     return settings
 
@@ -172,10 +181,16 @@ BRIEF_ROLES = ("build", "fix", "merge", "check")
 #: A project's own table of the lanes it sends checks to, `[projects.<key>.lanes.<name>]`.
 LANES_KEY = "lanes"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
-LANE_KEYS = ("host", "moxi", "ssh", "connect_timeout_s", "shared_lock")
+LANE_KEYS = ("shared_lock",)
 PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "preflight")
-#: What a lane reads where its table leaves a key out.
-LANE_DEFAULTS = {"moxi": "moxi", "ssh": ("ssh",), "connect_timeout_s": 10}
+#: A machine's details, which the machines record keeps: a `[lanes.<name>]` holding one
+#: is refused with the commands that move it there (`move_fix`). Each is
+#: `moxi machines add`'s flag for it.
+MOVED_LANE_KEYS = {"host": "--host", "moxi": "--moxi", "ssh": "--ssh",
+                   "connect_timeout_s": "--connect-timeout-s"}
+#: The module that keeps the machines record, and the interface rounds reads it at.
+MACHINES = "machines"
+MACHINES_INTERFACE = 1
 #: The switch of the watched-paths guard, a key of this machine's.
 GUARD_SWITCH = "watched_paths_guard.enabled"
 
@@ -308,15 +323,58 @@ def fill_memory(words, table) -> list[str]:
     return [str(word).replace(MEMORY_FIELD, str(found)) for word in words]
 
 
+def machines_api():
+    """machines' API (`moxi_machines.api`) at the interface rounds reads, or None when
+    machines isn't installed or can't be loaded."""
+    from moxi import modules
+
+    found = modules.load(MACHINES, interface=MACHINES_INTERFACE)
+    return found.api if found.ok else None
+
+
 def lane(settings, name: str) -> dict | None:
-    """The lane `name` as `[lanes.<name>]` gives it, each key left out at its default
-    (`LANE_DEFAULTS`; `shared_lock` None); None when the settings name no such lane."""
-    found = settings["lanes"].get(name)
-    if not isinstance(found, Mapping):
+    """The lane `name` as rounds uses it: `machine`, the record's machine of that name
+    (ignoring case); its `host`, `moxi` and `connect_timeout_s`, read from it; and
+    `shared_lock`, from `[lanes.<name>]`, None when that table gives none. None when the
+    lane can't be used, which `lane_absent` says why."""
+    machine, _absent = _lane_machine(name)
+    if machine is None:
         return None
-    filled = {"shared_lock": None, **LANE_DEFAULTS, **found}
-    filled["ssh"] = [str(word) for word in filled["ssh"]]
-    return filled
+    table = settings["lanes"].get(name)
+    shared = table.get("shared_lock") if isinstance(table, Mapping) else None
+    return {"machine": machine, "host": machine.host, "moxi": machine.moxi,
+            "connect_timeout_s": machine.connect_timeout_s, "shared_lock": shared}
+
+
+def lane_absent(settings, name: str) -> tuple[str, str] | None:
+    """Why the lane `name` can't be used, and the command that fixes it, as `(reason,
+    fix)`; None when it can (`lane` gives it). `settings` is taken for `lane`'s sake:
+    the reason reads only the record."""
+    return _lane_machine(name)[1]
+
+
+def _lane_machine(name: str) -> tuple[object, tuple[str, str] | None]:
+    """The record's machine named `name`, reached over ssh, with None; or None with why
+    the lane can't be used and its fix."""
+    from moxi import config
+
+    api = machines_api()
+    if api is None:
+        return None, ("machines isn't installed, so no lane is used",
+                      "moxi install machines")
+    try:
+        machine = api.machine(name)
+    except config.ConfigError as exc:
+        return None, (f"the machines record can't be read: {exc.problem}",
+                      "moxi config machines check")
+    if machine is None:
+        return None, (f"the machines record has no machine {name}",
+                      f"moxi machines add {name}")
+    if not machine.by_ssh:
+        return None, (f"the machine {machine.name} has reach none, so Moxi doesn't reach "
+                      "it from here",
+                      f"moxi machines set {machine.name} --reach ssh --host <host>")
+    return machine, None
 
 
 def project_lanes(settings, repo: str) -> dict[str, dict]:
@@ -349,6 +407,30 @@ def lane_notes(settings) -> list[str]:
                 width = len(key) + 9
                 lines.append(f"  {'project ' + key:<{width}} {own_check.get(key, '(none)')}")
                 lines.append(f"  {'lane ' + key:<{width}} {used[key]}")
+    return lines
+
+
+def machine_notes(settings) -> list[str]:
+    """A note for each project lane whose machine can't be used (`lane_absent`), or one
+    note, when machines isn't installed and a project names a lane: the record is
+    another module's, so what it lacks is never a refusal here."""
+    named: dict[str, list[str]] = {}
+    for project, table in settings["projects"].items():
+        if not isinstance(table, Mapping) or not isinstance(table.get(LANES_KEY), Mapping):
+            continue
+        for name in table[LANES_KEY]:
+            named.setdefault(name, []).append(project)
+    if not named:
+        return []
+    if machines_api() is None:
+        return [f"note: projects name lanes ({', '.join(named)}), and machines isn't "
+                "installed, so no lane is used; fix: moxi install machines"]
+    lines = []
+    for name, projects in named.items():
+        absent = lane_absent(settings, name)
+        if absent is not None:
+            where = ", ".join(f"[projects.{one}.{LANES_KEY}.{name}]" for one in projects)
+            lines.append(f"note: lane {name} ({where}): {absent[0]}; fix: {absent[1]}")
     return lines
 
 
@@ -565,36 +647,19 @@ def _check_memory_mib(file, where, value) -> None:
 
 
 def _check_lanes(file, value) -> None:
-    """Each `[lanes.<name>]`: a table of `LANE_KEYS` with a `host`; `moxi` a command
-    line; `ssh` a non-empty list of non-empty strings; `connect_timeout_s` a number of
-    seconds above 0; `shared_lock` a path."""
+    """Each `[lanes.<name>]`: a table of `LANE_KEYS`, `shared_lock` a path. One that
+    still holds a machine's detail (`MOVED_LANE_KEYS`) is refused with `move_fix`."""
     for name, table in value.items():
         where = f"lanes.{name}"
+        moved = [key for key in MOVED_LANE_KEYS
+                 if isinstance(table, Mapping) and key in table]
+        if moved:
+            raise ConfigError(file, f"{where}.{moved[0]}",
+                              f"holds {_and(moved)}, "
+                              + ("a machine's detail" if len(moved) == 1
+                                 else "a machine's details")
+                              + ", which the machines record keeps", move_fix(name, table))
         _check_table_keys(file, where, table, LANE_KEYS, "lane")
-        if not isinstance(table.get("host"), str) or not table["host"].strip():
-            raise ConfigError(file, f"{where}.host",
-                              "is missing" if "host" not in table else "is not a host",
-                              "give the ssh destination as the ssh client takes it: a "
-                              "Host of your ssh config, or user@host")
-        if "moxi" in table and (not isinstance(table["moxi"], str)
-                                or not table["moxi"].strip()):
-            raise ConfigError(file, f"{where}.moxi", "is not a command line",
-                              "give the command line that runs Moxi on that machine, as "
-                              'its login shell reads it, or leave it out for "moxi"')
-        ssh = table.get("ssh", ["ssh"])
-        if (not isinstance(ssh, list) or not ssh
-                or not all(isinstance(word, str) and word for word in ssh)):
-            raise ConfigError(file, f"{where}.ssh",
-                              "is not a non-empty list of non-empty strings",
-                              'give the words that run the ssh client here, such as '
-                              '["ssh"], or leave it out')
-        timeout_s = table.get("connect_timeout_s", 10)
-        if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
-                or timeout_s <= 0):
-            raise ConfigError(file, f"{where}.connect_timeout_s",
-                              f"is {timeout_s!r}, not a number of seconds above 0",
-                              "give how long reaching the host may take, in seconds, or "
-                              "leave it out for 10")
         if "shared_lock" in table and (not isinstance(table["shared_lock"], str)
                                        or not table["shared_lock"].strip()):
             raise ConfigError(file, f"{where}.shared_lock", "is not a path",
@@ -602,20 +667,56 @@ def _check_lanes(file, value) -> None:
                               "scheduled work holds, or leave it out")
 
 
-def _check_project_lanes(file, where, value, lanes) -> None:
-    """A project's `lanes`: a table of tables, each naming a lane `[lanes]` has, with
-    `PROJECT_LANE_KEYS`."""
+def move_fix(name: str, table: Mapping, *, windows: bool | None = None,
+             installed: bool | None = None) -> str:
+    """The commands that move the machine's details a `[lanes.<name>]` `table` holds into
+    the machines record, one line each: `moxi install machines` when machines isn't
+    installed (`installed`, read now when None); `moxi machines add` with each value as
+    its own flag, written for this system's shell (`windows`, this system's when None:
+    Windows' quoting there, POSIX quoting elsewhere); then the keys to remove."""
+    import shlex
+    import subprocess
+    import sys
+
+    windows = sys.platform == "win32" if windows is None else windows
+    installed = machines_api() is not None if installed is None else installed
+    words = ["moxi", "machines", "add", str(name)]
+    for key, flag in MOVED_LANE_KEYS.items():
+        if key not in table:
+            continue
+        values = table[key] if key == "ssh" and isinstance(table[key], list) else [table[key]]
+        for value in values:
+            given = _flag_value(value)
+            # A word that starts with a dash would read as a flag of its own.
+            words += [f"{flag}={given}"] if given.startswith("-") else [flag, given]
+    line = subprocess.list2cmdline(words) if windows else shlex.join(words)
+    moved = [key for key in MOVED_LANE_KEYS if key in table]
+    lines = ([] if installed else ["moxi install machines"]) + [
+        line, f"then remove {_and(moved)} from [lanes.{name}]"]
+    return "\n".join(lines)
+
+
+def _flag_value(value) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _and(words) -> str:
+    words = list(words)
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _check_project_lanes(file, where, value) -> None:
+    """A project's `lanes`: a table of tables, each named by a machine's name, with
+    `PROJECT_LANE_KEYS`. Whether the record holds the machine is read at use, and noted
+    by `machine_notes`, never refused here."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           f"write each lane the project uses as a [{where}.<name>] table")
     for name, table in value.items():
         at = f"{where}.{name}"
         _check_table_keys(file, at, table, PROJECT_LANE_KEYS, "project's lane")
-        if name not in lanes:
-            known = ", ".join(lanes) or "none"
-            raise ConfigError(file, at, f"names the lane {name}, which [lanes] does not "
-                              f"have (its lanes: {known})",
-                              f"add [lanes.{name}] with its host, or remove [{at}]")  # noqa: MX7 -- at is a config path
         for key in ("command", "scoped"):
             if key in table:
                 _check_command_line(file, f"{at}.{key}", table[key])  # noqa: MX7 -- at is a config path
@@ -1415,12 +1516,14 @@ __all__ = [
     "LAND_FINISH",
     "LAND_QUEUE",
     "LANES_KEY",
-    "LANE_DEFAULTS",
     "LANE_KEYS",
+    "MACHINES",
+    "MACHINES_INTERFACE",
     "MEMORY_FIELD",
     "MEMORY_MIB_MIN",
     "MERGE",
     "MODULE",
+    "MOVED_LANE_KEYS",
     "PRECHECK_KEYS",
     "PROJECT_CHECK_KEYS",
     "PROJECT_KEYS",
@@ -1438,9 +1541,13 @@ __all__ = [
     "generated_files",
     "has_notes_dir",
     "lane",
+    "lane_absent",
     "lane_notes",
     "load",
+    "machine_notes",
+    "machines_api",
     "memory_mib",
+    "move_fix",
     "project_lanes",
     "project_setting",
     "project_table",
