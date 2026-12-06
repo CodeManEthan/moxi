@@ -308,7 +308,7 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     found = check_line.holder(path)
     if found is not None:
         warned, fixes = [], []
-        if _quiet(found, now_s):
+        if check_line.quiet(found, now_s):
             warned.append("it may be hung")
             output = found.get("output") or "no output file named"
             fixes.append(f"look at pid {found.get('pid')} (its output: {output}); if it "
@@ -404,21 +404,6 @@ def _output_words(found, now_s: float) -> str:
     name = os.path.basename(str(found["output"]))
     return (f"its output {name}, {_size(seen.st_size)}, last written "
             f"{_ago(now_s - seen.st_mtime)} ago")
-
-
-def _quiet(found, now_s: float) -> bool:
-    """Whether the holder's output has gone unwritten for `check_line.QUIET_S`: an
-    empty or missing output counts from when the lock was taken."""
-    from . import check_line
-
-    seen = _output_stat(found)
-    if seen is not None and seen.st_size > 0:
-        last_s = seen.st_mtime
-    else:
-        last_s = check_line.seconds(found.get("since"))
-        if last_s is None:
-            return False
-    return now_s - last_s >= check_line.QUIET_S
 
 
 def _size(size: int) -> str:

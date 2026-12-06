@@ -21,9 +21,11 @@ OPTIONAL = {
     "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
              "and the watched-paths guard, when watched_paths_guard.enabled is on.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
-             "what became of their builds and of main, under the send-only name rounds. "
-             "Without it, moxi rounds next and moxi rounds queue are the only places "
-             "that news shows.",
+             "what became of their builds and of main, and a check that waits too long "
+             "in the machine's check line tells its round's lead, under the send-only "
+             "name rounds. Without it, moxi rounds next and moxi rounds queue are the "
+             "only places that news shows, and a long wait is said in the check's own "
+             "output.",
     "repo": "A merge rounds rebuilds the generated files of carries the Commit-Check "
             "line moxi repo rules gives for its staged tree, in a repo where repo's "
             "commit-proof piece is registered.",
