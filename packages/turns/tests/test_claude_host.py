@@ -263,7 +263,10 @@ class Hosted:
         return bool(_until(done, timeout))
 
 
-def _registry(events: list, *, after_tool: bool = False):
+def _registry(events: list, *, after_tool: bool = False, stop: bool = False):
+    left_out = {name for name, on in ((listeners.AFTER_TOOL, after_tool), ("stop", stop))
+                if not on}
+
     def answer(event):
         events.append(event)
         if event.event in listeners.CONTEXT_EVENTS:
@@ -273,14 +276,14 @@ def _registry(events: list, *, after_tool: bool = False):
         return None
 
     rows = [listeners.Listener("rec", frozenset(e for e in listeners.EVENTS
-                                                if after_tool or e != listeners.AFTER_TOOL),
+                                                if e not in left_out),
                                "rec.module:answer", _fn=answer)]
     return listeners.Registry(tuple(rows), order=("rec",))
 
 
 @pytest.fixture
 def host(short_runtime, tmp_path, monkeypatch):
-    """`host(*passthrough, after_tool=False, hold_s=…)` starts a hosted session."""
+    """`host(*passthrough, after_tool=False, stop=False, hold_s=…)` starts a hosted session."""
     from moxi.paths import script
 
     records = tmp_path / "records"
@@ -294,7 +297,7 @@ def host(short_runtime, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_VERSION", "2.1.332")
     made = []
 
-    def start(*rest, after_tool=False, hold_s=claude_host.HOLD_S, session_id=SID,
+    def start(*rest, after_tool=False, stop=False, hold_s=claude_host.HOLD_S, session_id=SID,
               env=None, **kwargs):
         for name, value in (env or {}).items():
             monkeypatch.setenv(name, value)
@@ -304,7 +307,8 @@ def host(short_runtime, tmp_path, monkeypatch):
         harness = ClaudeHostHarness(plan, ping=script("moxi-turns-ping"), hold_s=hold_s,
                                     tick_s=0.1, out=open(os.devnull, "wb"),
                                     on_fatal=fatal.append, **kwargs)
-        endpoint = Endpoint(harness, registry=_registry(events, after_tool=after_tool),
+        endpoint = Endpoint(harness, registry=_registry(events, after_tool=after_tool,
+                                                             stop=stop),
                             session_id=session_id, env=harness.env).open()
         harness.start()
         hosted = Hosted(records, work, harness, endpoint, events, fatal)
@@ -480,6 +484,20 @@ def test_a_stop_block_keeps_the_same_run_and_turn(host):
     stops = hosted.hooks("Stop")
     assert [s["input"]["stop_hook_active"] for s in stops] == [False, True]
     assert json.loads(stops[0]["stdout"])["decision"] == "block"
+    assert len(hosted.runs()) == 1 and len(hosted.named("turn")) == 1
+
+
+@needs_endpoint
+def test_a_stop_listener_holds_the_first_stop_once_in_the_same_run(host):
+    hosted = host(stop=True)
+    ended = hosted.ended(hosted.deliver("one"))
+    assert ended.outcome == "answer"
+    stops = hosted.hooks("Stop")
+    assert [s["input"]["stop_hook_active"] for s in stops] == [False, True]
+    held = json.loads(stops[0]["stdout"])
+    assert held["decision"] == "block" and held["reason"] == "context at stop"
+    assert stops[1]["stdout"] == ""
+    assert len(hosted.named("stop")) == 2
     assert len(hosted.runs()) == 1 and len(hosted.named("turn")) == 1
 
 
