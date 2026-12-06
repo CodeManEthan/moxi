@@ -137,6 +137,14 @@ read = "use"
 label = "The stop's words"
 group = "Marks"
 
+[stop.allow_commands]
+type = "list"
+default = []
+doc = "More commands a session past its stop may run, each the list of a whole command's words; the word <work-paths> stands for one or more paths under the folder the command runs in, <handoff> for a Markdown file's path under a hand-in root, and any other word written <...> for one name word. A command with a word more or fewer is refused, so a test command's timeout words bound it."
+read = "use"
+label = "Commands it may still run"
+group = "Marks"
+
 [ceiling.enabled]
 type = "bool"
 default = false

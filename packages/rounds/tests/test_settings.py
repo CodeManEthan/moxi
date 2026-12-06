@@ -32,11 +32,13 @@ DEFAULTS = {
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
     "defaults.brief": [],
+    "defaults.role_brief": {},
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
+    "check_lock.stall_notice_minutes": 120,
     "check_lock.reserve_growth": False,
     "check_lock.by_package": False,
     "check_lock.reserve_mib": 0,
@@ -59,9 +61,11 @@ TYPES = {
     "defaults.stage_packages": "int",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.brief": "list",
+    "defaults.role_brief": "table",
     "sweep.armed": "bool",
     "sweep.at_start": "bool", "sweep.grace_hours": "int",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
+    "check_lock.stall_notice_minutes": "int",
     "check_lock.reserve_growth": "bool",
     "check_lock.by_package": "bool", "check_lock.reserve_mib": "int",
     "check_lock.growth_mib": "int", "check_lock.peak_runs": "int",
@@ -182,7 +186,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "defaults.stage_files": "files",
         "defaults.stage_packages": "packages",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB",
-        "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB"}
+        "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB",
+        "check_lock.stall_notice_minutes": "minutes"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]

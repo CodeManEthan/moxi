@@ -254,6 +254,7 @@ QUESTION = {"id": 'id = "Q1"', "text": 'text = "Which?"'}
 STAGE = {"id": 'id = "B1"', "repo": 'repo = "proj-a"', "branch": 'branch = "search"'}
 TRACE = {"id": 'id = "S1"', "as": 'as = "carried"'}
 COMMITMENT = {"id": 'id = "R1"', "text": 'text = "It writes nothing."'}
+EXPECT = {"metric": 'metric = "red-rate"', "way": 'way = "down"'}
 SLICE = {"id": 'id = "1a"', "what": 'what = "the index"', "minutes": "minutes = 40"}
 PREPARED = {
     "recommend": 'recommend = "a"', "by": 'by = "scout"', "model": 'model = "a-model"',
@@ -318,6 +319,10 @@ WRONG_VALUES = [
     ("[[commitment]]", COMMITMENT, 'id = "C1"', '`id` is "C1", which is not R<n>'),
     ("[[commitment]]", COMMITMENT, 'text = "  "', "`text` says nothing"),
     ("[[commitment]]", COMMITMENT, "where = []", "`where` is [], not text"),
+    ("[[expect]]", EXPECT, 'metric = "speed"', '`metric` is "speed", which is none of '
+     "landed | check-to-land | red-rate | runner-wait | run-length"),
+    ("[[expect]]", EXPECT, 'way = "sideways"', '`way` is "sideways", which is none of up | '
+     "down"),
 ]
 
 
@@ -375,6 +380,7 @@ MISSING = [
     ("[[stage]]", STAGE, "id"),
     ("[[trace]]", TRACE, "id"), ("[[trace]]", TRACE, "as"),
     ("[[commitment]]", COMMITMENT, "id"), ("[[commitment]]", COMMITMENT, "text"),
+    ("[[expect]]", EXPECT, "metric"), ("[[expect]]", EXPECT, "way"),
     ("[[stage.slice]]", SLICE, "id"), ("[[stage.slice]]", SLICE, "what"),
     ("[[stage.slice]]", SLICE, "minutes"),
     *[("[question.prepared]", PREPARED, key) for key in PREPARED],
@@ -422,6 +428,23 @@ def test_an_id_used_twice_among_entries_of_one_kind_is_refused_at_the_second(
     assert problem.line == line_with(path, rows["id"], 2)
     assert problem.what == (f"the id {value} is used twice: a {kind} on line "
                             f"{line_with(path, header)} has it too")
+
+
+def test_a_designs_expected_effects_are_read_and_none_is_needed(block):
+    read = design_block.read(block(
+        entry("[[expect]]", EXPECT, None) + entry("[[expect]]", EXPECT, 'metric = "landed"')
+        .replace('way = "down"', 'way = "up"')))
+    assert [(one.metric, one.way, one.line) for one in read.expects] == [
+        ("red-rate", "down", 4), ("landed", "up", 8)]
+    assert design_block.read(block("")).expects == ()
+
+
+def test_an_expected_effect_names_a_metric_once(block):
+    path = block(entry("[[expect]]", EXPECT, None) + entry("[[expect]]", EXPECT, 'way = "up"'))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, EXPECT["metric"], 2)
+    assert problem.what == ("the metric red-rate is used twice: a `[[expect]]` on line "
+                            f"{line_with(path, '[[expect]]')} has it too")
 
 
 def test_a_trace_row_and_a_commitment_may_share_an_id(block):

@@ -1511,6 +1511,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          limits: Callable[[], Limits] | None = None, wait: bool = True,
          first: bool = False, stall_s: float = STALL_S,
          say: Callable[[str], None] | None = None,
+         on_poll: Callable[[Path], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
     """Hold a place of the check lock whose first place's lock file is `lock_path` for
     the block, taken in the line's order (`first` for a lander), by the rules above.
@@ -1519,9 +1520,10 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     step and repo); `memory_mib` is what the run holds at most, None when it declares
     none. With `wait` false it takes a place only when no live ticket waits and one can
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
-    and again only when its reason or the figures in it change. `available` reads the
-    free memory, in MiB. `limits`, when given, is called at every poll of the wait (once
-    without `wait`) and its figures stand for `at_once`, `need_mib`, `reserve_growth`,
+    and again only when its reason or the figures in it change. `on_poll` gets the run's
+    ticket at each poll of a wait, with no lock held. `available` reads the free memory,
+    in MiB. `limits`, when given, is called at every poll of the wait (once without
+    `wait`) and its figures stand for `at_once`, `need_mib`, `reserve_growth`,
     `by_package`, `reserve_mib`, `growth_mib`, `peak_runs` and `peak_min_runs` at that
     poll; while its `problem` is set the waiter says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
@@ -1549,7 +1551,7 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
                           stall_s=stall_s, own_mib=memory_mib, limits=limits,
-                          available=available)
+                          available=available, on_poll=on_poll)
         try:
             yield taken
         finally:
@@ -1572,7 +1574,8 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
           stall_s: float, own_mib: int | None, limits: Callable[[], Limits],
-          available: Callable[[], int]) -> Taken:
+          available: Callable[[], int],
+          on_poll: Callable[[Path], None] | None = None) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
     or added), any lock place's holder (its pid or its since), or any run's start or end
@@ -1631,6 +1634,8 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
                                              stall_s), timed_out=True)
+            if on_poll is not None:
+                on_poll(ticket)
             time.sleep(LINE_POLL_S)
     finally:
         if taken is None:
@@ -1638,6 +1643,22 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     if said is not None:
         say(_got_words(taken, time.monotonic() - started))
     return taken
+
+
+def quiet(record: Mapping, now_s: float) -> bool:
+    """Whether a holder record's run has written no output for `QUIET_S` at `now_s`: an
+    output that is empty or not there counts from when its place was taken (`since`)."""
+    try:
+        seen = os.stat(record["output"])
+    except (KeyError, TypeError, OSError):
+        seen = None
+    if seen is not None and seen.st_size > 0:
+        last_s = seen.st_mtime
+    else:
+        last_s = seconds(record.get("since"))
+        if last_s is None:
+            return False
+    return now_s - last_s >= QUIET_S
 
 
 def seconds(since: object) -> int | None:
@@ -1678,7 +1699,7 @@ __all__ = ["LINE_DIR", "LINE_LOCK", "HOLDER_FILE", "LANE_OWNERS_FILE", "SLOT_FIL
            "lane_owners", "write_lane_owners", "lane_heads", "own_lanes", "release_lanes",
            "place_away", "restore", "take", "prioritize", "remove", "leave", "remove_dead",
            "write_holder", "update_holder", "name_first", "remove_holder", "holder", "lock_pid",
-           "tree_mib", "tree_parts", "peaks_file", "remember_peak", "expected_mib",
+           "quiet", "tree_mib", "tree_parts", "peaks_file", "remember_peak", "expected_mib",
            "package_peaks_file", "remember_parts", "picked", "estimate_mib", "Sampled",
            "sampling",
            "seconds", "age", "held_by"]

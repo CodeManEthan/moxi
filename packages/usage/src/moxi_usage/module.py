@@ -12,8 +12,11 @@
 #: `session_restart_point`, so a caller can read a launch under its recorded transcript
 #: root. Interface 9 adds the queue stop's stamps and public fired-purpose reading.
 #: Interface 10 adds the `skills` report kind and `skills_answer`: each skill's loads in
-#: the last 30 days and whether every transcript was read. A caller that needs a name asks
-#: for the interface that adds it or a later one; one written against 1 still loads.
+#: the last 30 days and whether every transcript was read. Interface 11 is 10 plus the
+#: stop's hand-in: `STOP_ROOT_ENV`, the round folder a
+#: stopped session may still write in, `hand_in`, the hand-in steps a run's record shows,
+#: and `stop_state`, whether a run has passed its stop mark. A caller that needs a name
+#: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
     2,
@@ -25,6 +28,7 @@ INTERFACES = frozenset({
     8,
     9,
     10,
+    11,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -55,6 +59,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
     "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
     "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
@@ -67,6 +73,8 @@ SESSION_ENV = {
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
     "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
     "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
