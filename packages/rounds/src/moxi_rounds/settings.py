@@ -12,7 +12,9 @@ A setting is read for a round or for a build. `round_setting` reads one of `ROUN
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
 repo. Each takes the project's own table first, then `defaults`, except `brief`, whose
 `defaults` lines come first and the project's own after them: a project's brief adds
-to the lines every build carries, it doesn't replace them.
+to the lines every build carries, it doesn't replace them. `role_brief` adds the same
+way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
+`moxi rounds brief` writes for that role.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
@@ -122,7 +124,10 @@ def check(settings):
     _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
                                 settings["defaults.ci_server_error_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
+    _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
+                        settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    _check_role_brief(settings.file, "defaults.role_brief", settings["defaults.role_brief"])
     _check_lanes(settings.file, settings["lanes"])
     named: dict[str, str] = {}
     for name, table in settings["projects"].items():
@@ -158,10 +163,12 @@ STAGE_CAPS = (
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
               "private_files", "generated_files", "batches_at_once",
-              "ci_server_error_minutes")
+              "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
+#: The roles a worker's brief is written for, the keys `role_brief` takes.
+BRIEF_ROLES = ("build", "fix", "merge", "check")
 #: A project's own table of the lanes it sends checks to, `[projects.<key>.lanes.<name>]`.
 LANES_KEY = "lanes"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
@@ -184,6 +191,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The least and the most minutes `check_lock.stall_notice_minutes` takes.
+STALL_NOTICE_MINUTES = (10, 1440)
 
 #: What a finish action does.
 MERGE = "merge"
@@ -219,11 +228,16 @@ def build_setting(settings, repo: str, key: str):
     """The value of `key`, one of `BUILD_KEYS`, for a build in the project `repo`: the
     project's own, else the `defaults` value, else what the key reads when unset.
     `finish` is the list of actions with each one's `id` filled in. `brief` is the
-    `defaults` lines, then the project's own."""
+    `defaults` lines, then the project's own; `role_brief` is, for each of
+    `BRIEF_ROLES`, the same."""
     if key not in BUILD_KEYS:
         raise KeyError(f"{key!r} is not a setting read for a build")
     if key == "brief":
         return [*settings["defaults.brief"], *project_table(settings, repo).get(key, ())]
+    if key == "role_brief":
+        own_lines = project_table(settings, repo).get(key, {})
+        return {role: [*settings["defaults.role_brief"].get(role, ()),
+                       *own_lines.get(role, ())] for role in BRIEF_ROLES}
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
 
@@ -385,6 +399,8 @@ def _check_project(file, name, table) -> None:
     if "ci_server_error_minutes" in table:
         _check_server_error_minutes(file, f"{key}.ci_server_error_minutes",
                                     table["ci_server_error_minutes"])
+    if "role_brief" in table:
+        _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
         _check_dir(file, f"{key}.dir", name, table["dir"])
 
@@ -394,6 +410,9 @@ def _check_as_default(file, where, name, value) -> None:
     that key."""
     declared = schema().keys[f"defaults.{name}"]
     kind = declared.type
+    if kind == "table":
+        # A table's own check reads it, after this.
+        return
     if kind == "list":
         _check_strings(file, where, value)
         return
@@ -471,6 +490,16 @@ def _check_need(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the free memory a second run needs, in MiB, or 0 for the "
                           "sum of the runs' memory_mib")
+
+
+def _check_stall_notice(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not STALL_NOTICE_MINUTES[0] <= value <= STALL_NOTICE_MINUTES[1]):
+        low, high = STALL_NOTICE_MINUTES
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from {low} to {high}",
+                          "give the minutes a check may wait in the check line before "
+                          f"its round's lead is told, {low} to {high}")
 
 
 def _check_memory_mib(file, where, value) -> None:
@@ -670,6 +699,19 @@ def _check_bool(file, where, value) -> None:
     if not isinstance(value, bool):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a boolean",
                           "give true or false")
+
+
+def _check_role_brief(file, where, value) -> None:
+    """A `role_brief` table: a list of strings for each of the roles it names, one of
+    `BRIEF_ROLES`."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          "give a table of roles, as role_brief = { build = [\"...\"] }")
+    for role, lines in value.items():
+        if role not in BRIEF_ROLES:
+            raise ConfigError(file, f"{where}.{role}", "is not a role a brief is written for",
+                              "use one of " + ", ".join(BRIEF_ROLES))
+        _check_strings(file, f"{where}.{role}", lines)
 
 
 def _check_strings(file, where, value) -> None:
@@ -1309,6 +1351,7 @@ _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 __all__ = [
     "BASE_FIELD",
+    "BRIEF_ROLES",
     "BUILD_KEYS",
     "COMMAND",
     "DEFAULT_FINISH",
@@ -1332,6 +1375,7 @@ __all__ = [
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
+    "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
     "check_text",

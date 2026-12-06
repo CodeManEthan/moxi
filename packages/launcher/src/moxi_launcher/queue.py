@@ -98,7 +98,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
-from moxi import proc
+from moxi import proc, times
 
 from . import catalog, queue_store, rotation, run_limit, store
 
@@ -120,6 +120,8 @@ COMMAND_TAKES_NO = {
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from",
               "no_entry_since", "waits_since",
               "base")
+#: Stored wait clocks that `queue show` and the queue page show as settings.
+SHOWN_TIME_SETTINGS = frozenset({"no_entry_since", "waits_since"})
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The names Windows keeps for devices: no file or folder may be one of them, with or
 #: without an extension, in any case.
@@ -853,7 +855,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     lines = [f"{job.job_id}  {job.state}" + (f"  ({reason})" if reason else ""),
              f"  work {job.work}, {kind}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
-             f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
+             f"  folder {job.cwd}, added {times.moment(job.created_at, show_seconds=True)} by {job.actor}"]
     position = walked.get(job.seq)
     if job.state in queue_store.PICKABLE:
         order = f"  order: position {position} of {len(walked)}"
@@ -874,9 +876,9 @@ def show(job_id: str | None = None, *, seq: int | None = None,
                                                       queue_store.URGENT,
                                                       "command", "argv",
                                                       "target", "cwd")}
-    if shown:
-        lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
-                                                for k, v in sorted(shown.items())))
+    shown_settings = [(k, _shown_setting(k, v)) for k, v in sorted(shown.items())]
+    if shown_settings:
+        lines.append("  settings: " + ", ".join(f"{k} {v}" for k, v in shown_settings))
     own = job.settings.get("wall_clock_s")
     wall_clock_note = (f"{own} s, the job's own" if own is not None else
                        "queue.command_wall_clock_s" if job.is_command else
@@ -953,8 +955,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
             "walked": len(walked), "moved_first": job.first_rank is not None,
             "urgent": job.urgent,
             "reason": reason, "wall_clock_note": wall_clock_note,
-            "shown_settings": [{"name": k, "value": _word(v)}
-                               for k, v in sorted(shown.items())],
+            "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
             "events": [{**event.as_json(), "line": line}
                        for event, line in zip(events, event_lines)],
@@ -993,7 +994,8 @@ def bound_words(run: Mapping[str, Any]) -> str:
     """A run's wall-clock bound as `queue show` prints it."""
     end = run.get("end") or {}
     words = (f"wall clock {run['bound_s']} s from its {run.get('bound_from') or 'entry'}"
-             + (f", ends by {str(run['ends_by'])[:19]}Z" if run.get("ends_by") else ""))
+             + (f", ends by {times.moment(run['ends_by'], show_seconds=True)}"
+                if run.get("ends_by") else ""))
     if end.get("reason") == "wall-clock":
         words += "; cut-off (wall-clock)"
     return words
@@ -1006,6 +1008,12 @@ def _word(value: object) -> str:
         return "{" + ", ".join(f"{k} {_word(v)}" for k, v in value.items()
                                if v is not None) + "}"
     return str(value)
+
+
+def _shown_setting(name: str, value: object) -> str:
+    if name in SHOWN_TIME_SETTINGS:
+        return times.moment(value, show_seconds=True)
+    return _word(value)
 
 
 def hold(job_id: str, *, reason: str | None = None,

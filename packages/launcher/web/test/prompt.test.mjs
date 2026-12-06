@@ -9,6 +9,8 @@ import {
   formUnread, NO_PLACE, notLaunched, placeTime, samePick, SCRATCH_PICK, takesInbox, takesScratch, tilde, typedFolder, valueOf, whereFace,
   withProjects,
 } from "../src/prompt-model.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 import { setHarnessNames } from "../src/harness-names.ts";
 
 const place = (project_key, cwd, at = "2026-11-10T18:45:00Z") => ({ project_key, cwd, at });
@@ -262,15 +264,13 @@ test("two picks are the same place by key, or by folder however home is written"
 });
 
 test("a place's time is the time of day today and the day before that", () => {
-  const now = new Date(2026, 10, 10, 19, 0);
-  const hour = (at) => `h${at.getHours()}`;
-  const day = (at) => `d${at.getDate()}`;
-  assert.equal(placeTime(new Date(2026, 10, 10, 8, 20).toISOString(), now, hour, day), "h8");
-  assert.equal(placeTime(new Date(2026, 10, 9, 23, 59).toISOString(), now, hour, day), "d9");
-  assert.equal(placeTime(new Date(2025, 10, 10, 8, 20).toISOString(), now, hour, day), "d10");
-  assert.equal(placeTime("", now), "");
-  assert.equal(placeTime("not a time", now), "");
-  assert.match(placeTime(new Date(2026, 10, 10, 8, 20).toISOString(), now), /20/);
+  const now = Date.parse("2026-11-10T19:00:00Z") / 1000;
+  assert.equal(placeTime("2026-11-10T08:20:00Z", TIMES, now), "08:20");
+  assert.equal(placeTime("2026-11-09T23:59:00Z", TIMES, now), "Nov 9");
+  assert.equal(placeTime("2025-11-10T08:20:00Z", TIMES, now), "2025-11-10");
+  assert.equal(placeTime("", TIMES, now), "");
+  assert.equal(placeTime("not a time", TIMES, now), "");
+  assert.match(placeTime("2026-11-10T08:20:00Z", TIMES, now), /20/);
 });
 
 // --- the form's values ---------------------------------------------------------------------
@@ -390,7 +390,7 @@ const NONE_FREE = { ...TARGETS, default: { target: "slot", slot: null }, slots: 
 const NO_SLOTS = { state: "up", detail: null, slots: [], new_slot: false, default: { target: "terminal", slot: null } };
 const SLOT_2 = { target: "slot", slot: 2, named: false };
 const NEW_SLOT = { target: "slot", slot: null, named: false };
-const clock = () => "20:42";
+const clock = TIMES;
 
 test("the listing's default is the lowest free slot, a new slot with none free, the terminal without slots", () => {
   assert.deepEqual(parseTargets(TARGETS).default, SLOT_2);
@@ -445,7 +445,7 @@ test("the menu's rows say each slot's state, and only a free one can be picked",
   assert.deepEqual(menu.slots.map((row) => [row.lead, row.words, row.run !== null, row.current]), [
     ["Slot 1", "taken · planner", false, false],
     ["Slot 2", "free", true, true],
-    ["Slot 3", "held for reviewer until 20:42", false, false],
+    ["Slot 3", "held for reviewer until 17:46", false, false],
     ["Slot 4", "not running", false, false],
     ["Slot 5", "taken", false, false],
     ["Slot 6", "free", true, false],
@@ -857,12 +857,12 @@ test("a row that started ends the launch, says where and when, and empties the b
   const { flight } = launched(STARTED, SLOT_2, []);
   for (const state of LAUNCHED) {
     const done = followed(flight, status(launch(state, { slot: "3" })), clock);
-    assert.deepEqual([back(done), following(done), done.started, texts(done)], [true, false, true, ["Started in slot 3 · 20:42"]]);
+    assert.deepEqual([back(done), following(done), done.started, texts(done)], [true, false, true, ["Started in slot 3 · 19:06"]]);
   }
   const made = followed(flight, ok({ state: "up", detail: null, launches: [launch("started", { slot: "3" })],
                                      refused: null, slot_made: true }), clock);
-  assert.deepEqual(texts(made), ["Started in slot 3 · 20:42 · made slot 3: no slot was free"]);
-  assert.equal(startedWords(launch("started", { target: "headless", slot: null }), clock), "Started headless · 20:42");
+  assert.deepEqual(texts(made), ["Started in slot 3 · 19:06 · made slot 3: no slot was free"]);
+  assert.equal(startedWords(launch("started", { target: "headless", slot: null }), clock), "Started headless · 19:06");
   assert.equal(startedWords(launch("started", { created_at: "" }), clock), "Started in slot 2");
 });
 
@@ -915,7 +915,7 @@ test("a row that should have started gives the button back and is followed on to
   assert.deepEqual([late.phase, back(late), following(late), late.started, texts(late)],
                    ["late", true, true, false, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
   assert.equal(followed(late, status(launch("spawning", { stale: true }))), late);
-  assert.deepEqual(texts(followed(late, status(launch("started")), clock)), ["Started in slot 2 · 20:42"]);
+  assert.deepEqual(texts(followed(late, status(launch("started")), clock)), ["Started in slot 2 · 19:06"]);
   assert.deepEqual(texts(followed(late, status(launch("failed", { reason: "tmux is gone" })))), ["The launch failed: tmux is gone"]);
 });
 
@@ -946,7 +946,7 @@ test("a resume's 202 says Resuming and is followed to Resumed in its slot, the b
   assert.equal(copy, null);
   assert.deepEqual([flight.phase, inFlight(flight), following(flight), texts(flight)], ["starting", true, true, [RESUMING]]);
   const done = followed(flight, status(launch("ready", { slot: "4" })), clock);
-  assert.deepEqual([back(done), following(done), texts(done)], [true, false, ["Resumed in slot 4 · 20:42"]]);
+  assert.deepEqual([back(done), following(done), texts(done)], [true, false, ["Resumed in slot 4 · 19:06"]]);
 });
 
 test("a resume that fails, or meets a refusal on its path, says the resume failed", () => {
@@ -961,7 +961,7 @@ test("a resume that goes stale, or is watched to the end, has the launch's two l
   const late = followed(flight, status(launch("spawning", { stale: true })));
   assert.deepEqual([late.phase, back(late), texts(late)],
                    ["late", true, ["Not started yet, and it should have been by now. Launches, below, lists it."]]);
-  assert.deepEqual(texts(followed(late, status(launch("started", { slot: "3" })), clock)), ["Resumed in slot 3 · 20:42"]);
+  assert.deepEqual(texts(followed(late, status(launch("started", { slot: "3" })), clock)), ["Resumed in slot 3 · 19:06"]);
   assert.deepEqual(texts(stopped(flight)), ["Stopped watching this launch. Launches, below, lists it."]);
 });
 
