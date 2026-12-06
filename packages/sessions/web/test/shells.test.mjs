@@ -22,7 +22,7 @@ let line = 0;
 const row = (kind, fields = {}) => ({ kind, raw_kind: kind, at: { line: ++line, offset: line * 100 }, unknown: [], ...fields });
 const say = (writer, role, text, time) => row("message", { role, text, writer, time });
 const facts = (rows, shells) => ({
-  rows, items: rows.map(itemOf), atStart: false, startHooks: null, mail: null, operators: new Set(), named: null,
+  rows, items: rows.map(itemOf), atStart: false, startHooks: null, kept: null, mail: null, operators: new Set(), named: null,
   subagents: null, shells,
 });
 
