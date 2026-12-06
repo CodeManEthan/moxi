@@ -120,6 +120,8 @@ def check(settings):
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
+    _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
+                        settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
     _check_lanes(settings.file, settings["lanes"])
     named: dict[str, str] = {}
@@ -181,6 +183,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The least and the most minutes `check_lock.stall_notice_minutes` takes.
+STALL_NOTICE_MINUTES = (10, 1440)
 
 #: What a finish action does.
 MERGE = "merge"
@@ -458,6 +462,16 @@ def _check_need(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the free memory a second run needs, in MiB, or 0 for the "
                           "sum of the runs' memory_mib")
+
+
+def _check_stall_notice(file, where, value) -> None:
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or not STALL_NOTICE_MINUTES[0] <= value <= STALL_NOTICE_MINUTES[1]):
+        low, high = STALL_NOTICE_MINUTES
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from {low} to {high}",
+                          "give the minutes a check may wait in the check line before "
+                          f"its round's lead is told, {low} to {high}")
 
 
 def _check_memory_mib(file, where, value) -> None:
@@ -1332,6 +1346,7 @@ __all__ = [
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
+    "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
     "check_text",
