@@ -96,6 +96,10 @@ rounds = "moxi_rounds.guards"
 [project.entry-points."moxi.connector.providers"]
 rounds = "moxi_rounds.connector:PROVIDER"
 
+# One pass of the rounds notice timer: no watcher and no lander start.
+[project.scripts]
+moxi-rounds-notices = "moxi_rounds.notice_timer:main"
+
 [dependency-groups]
 # moxi-ui's pytest plugin runs rounds' page in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.

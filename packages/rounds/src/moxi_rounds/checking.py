@@ -51,8 +51,9 @@ and to append:
    proof must also prove every commit from the target's head through `T`.
 2. With the round's lock released, the machine's check lock is taken (below), and the
    argv runs in the worktree, stdin closed, with the caller's environment less every
-   `GIT_` variable, its stdout and stderr written straight to `check-<n>.log` in the
-   scratch folder (`n` one above the highest there). At the time limit, `timeout_s`
+   `GIT_` variable and `gitreads.PASSED_ENV` (`gitreads.git_env`), its stdout and
+   stderr written straight to `check-<n>.log` in the scratch folder (`n` one above the
+   highest there). At the time limit, `timeout_s`
    when given, else the check's or the step's own `timeout_s`, else
    `DEFAULT_TIMEOUT_S`, the run's whole process group gets SIGINT, the signal test
    runners stop cleanly on, and `GRACE_S` later SIGKILL (on Windows the tree is ended
@@ -69,6 +70,33 @@ and to append:
 
 A run the caller interrupts records nothing: the interrupt ends the run's tree and the
 verb before its append.
+
+**The pre-check's gate.** Where the repo's check table names `precheck` (with
+`precheck_run` and `settings`, the pre-check's commands `prechecking` runs), a run of
+the repo's check, scoped, `--full`, by CI, local or sent to a lane, `--urgent` and
+`--no-wait` alike, runs the gate first, with the round's lock released and before any
+place in the check lock, any lane and any push. Step 1 reads, under the lock, the
+`precheck.ran` events of the stage's current build at `T` under the merge-base, and
+whether the gate applies: with `precheck_from` it applies only to a build whose
+merge-base holds that commit (`prechecking.applies`); one whose merge-base is before it
+runs no gate and its record's `precheck` reads `{"applies": false, "from": ...}`. A
+skip of the pre-check that stands for the stage (`skips.precheck_skipped`, the
+operator's `skip-precheck:<stage>`) runs no gate either, and the record reads
+`{"skipped": true, "record": ...}`. Else the `settings` command runs in the worktree
+(`prechecking.read_settings`), its fingerprint picks the parts recorded under it, and
+the `precheck` words run in the worktree, their placeholders filled as the check's,
+`{base}` with the merge-base, with the caller's environment less every `GIT_` variable
+and `gitreads.PASSED_ENV`, those parts on stdin one JSON object a line
+(`prechecking.handed`), under `precheck_timeout_s` (else `PRECHECK_TIMEOUT_S`) for each
+of the two commands. Their last line of stdout is one JSON object, read for `passed`,
+`tip`, `why` and `fix` alone (`_gate_answer`): exit 0 with `passed` true and `tip` the
+build's tip lets the run go on, and its record's `precheck` holds the gate's argv, the
+tip, the fingerprint and how many parts were handed; exit 1 with `passed` false refuses
+with the object's `why` and the run of `moxi rounds precheck` as the fix; exit 2 with
+`why` and `fix` refuses as the pre-check that could not be read, with that `fix`;
+anything else, and a `tip` that is not the build's, refuses as unread; a command past
+its limit refuses as that. A refusal records nothing. A command step of the user's own
+(`--step`) runs no gate.
 
 **The check lock.** At most `check_lock.at_once` runs at a time on this machine (one by
 default), across every repo and round, so builds of parallel rounds don't run whole test
@@ -144,7 +172,7 @@ from pathlib import Path
 from moxi import proc
 
 from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
-               open_builds, paths, places, proof_gate, report_block, write)
+               open_builds, paths, places, proof_gate, report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -170,9 +198,18 @@ DEFAULT_TIMEOUT_S = 3600.0
 GRACE_S = 30.0
 #: The machine's check lock, in rounds' folder of lock files.
 LOCK_FILE = "check.lock"
+#: The limit on the pre-check's gate and its settings command, in seconds, where the
+#: check table gives no `precheck_timeout_s`.
+PRECHECK_TIMEOUT_S = 120.0
+#: The field of a run's record that says how the pre-check's gate let it run.
+PRECHECK = "precheck"
 
 _OUTPUT_NAME = re.compile(r"check-([0-9]+)\.log")
 _PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
+#: The clock and the sleep the waits in the check line use. A test that fakes them
+#: patches these, never the `time` module every thread in the process shares.
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
 # -- what a gate compares ----------------------------------------------------------------
@@ -687,6 +724,22 @@ class _Look:
     lanes: tuple[str, ...] = ()
     pick: list[str] | None = None
     pick_dir: str | None = None
+    gate: _Gate | None = None
+
+
+@dataclass(frozen=True)
+class _Gate:
+    """What the pre-check's gate of a run reads under the round's lock: the gate's
+    `words`, filled for the build; the settings command's (`settings_words`); the
+    limit on each (`timeout_s`); and the `precheck.ran` events of the build at the tip
+    under its merge-base (`parts`). `field` is set, and the rest left empty, where no
+    gate runs: the record's `precheck` field then."""
+
+    words: tuple[str, ...] = ()
+    settings_words: tuple[str, ...] = ()
+    timeout_s: float = PRECHECK_TIMEOUT_S
+    parts: tuple[dict, ...] = ()
+    field: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -893,10 +946,15 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     first: list[_Look] = []
     ran_argv: list = []
 
+    gated: list[dict] = []
+
     def act(view):
         nonlocal pick_read, picked
         found = look(view)
         if step is None:
+            field = _gate(found, name=name, stage=stage)
+            if field is not None:
+                gated.append(field)
             if not pick_read:
                 picked = _read_pick(found, settings=settings, say=say)
                 pick_read = True
@@ -918,8 +976,9 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         moved = _moved(before, name=name, stage=stage, again=again)
         if moved:
             raise Refused(moved)
+        gate = {} if not gated else {PRECHECK: gated[-1]}
         if before.ci is not None:
-            return _ci_entries(before, result, stage=stage, name=name)
+            return _ci_entries(before, result, stage=stage, name=name, gate=gate)
         code, duration_s, output, taken = result
         on_lane = isinstance(taken, _OnLane)
         argv = taken.argv if on_lane else before.argv
@@ -931,7 +990,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "output": places.contract_home(output),
             **_pick_fields(before),
             **(taken.fields() if on_lane else lock_fields(taken)),
-            **_first_at(before)})
+            **_first_at(before), **gate})
 
     def gate_and_keep(view):
         found = look(view)
@@ -1103,18 +1162,18 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
 def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
     """Retry a refused restore for one stale-ticket interval."""
-    deadline = time.monotonic() + check_line.TICKET_STALE_S
+    deadline = _monotonic() + check_line.TICKET_STALE_S
     while True:
         restored = check_line.restore(lock_path, away, lane)
         if restored is not None:
             return restored
-        if time.monotonic() >= deadline:
+        if _monotonic() >= deadline:
             check_line.leave(lock_path, away)
             raise Refused([Unmet(
                 f"the check ticket {away} could not be restored after "
                 f"{check_line.TICKET_STALE_S:g} s, so nothing ran",
                 again)])
-        time.sleep(check_line.LINE_POLL_S)
+        _sleep(check_line.LINE_POLL_S)
 
 
 def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
@@ -1128,7 +1187,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     ticket = check_line.take(lock_path, _coordinated_fields(found, held))
     output: Path | None = None
     why = list(initial_why)
-    wait_started = time.monotonic()
+    wait_started = _monotonic()
     local_reason: list[tuple | None] = [None]
     figures = check_line.FiguresSaid()
 
@@ -1141,7 +1200,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     def on_local_taken(taken: check_line.Taken) -> None:
         if not one_cycle and local_reason[0] is not None:
-            say(check_line._got_words(taken, time.monotonic() - wait_started))
+            say(check_line._got_words(taken, _monotonic() - wait_started))
 
     if one_cycle:
         try:
@@ -1159,7 +1218,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     reconnect = {lane: 0.0 for lane in found.lanes}
     last_reason: dict[str, str] = {}
     unreached: dict[str, str] = {}
-    last_progress = time.monotonic()
+    last_progress = _monotonic()
     previous_state: tuple | None = None
 
     def lane_failed(lane: str, exc: Exception) -> None:
@@ -1190,7 +1249,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             for lane in tuple(polls):
                 if lane not in owned:
                     polls.pop(lane).close()
-            now = time.monotonic()
+            now = _monotonic()
             for lane in found.lanes:
                 if lane not in owned:
                     continue
@@ -1213,7 +1272,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
                         lane_failed(lane, exc)
-            tick = time.monotonic() + check_line.LINE_POLL_S
+            tick = _monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
             for lane, poll in tuple(polls.items()):
                 try:
@@ -1221,7 +1280,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 except sending.LaneError as exc:
                     polls.pop(lane, None)
                     poll.close()
-                    reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
+                    reconnect[lane] = _monotonic() + LANE_RECONNECT_S
                     lane_failed(lane, exc)
                     continue
                 if answer is None:
@@ -1244,7 +1303,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
                          tuple(sorted(last_reason.items())))
-                now = time.monotonic()
+                now = _monotonic()
                 if previous_state is not None and state != previous_state:
                     last_progress = now
                 previous_state = state
@@ -1256,9 +1315,9 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if held.on_poll is not None:
                     held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
                                           if lane in unreached})
-                remaining = tick - time.monotonic()
+                remaining = tick - _monotonic()
                 if remaining > 0:
-                    time.sleep(remaining)
+                    _sleep(remaining)
                 continue
             lane, poll = placed
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
@@ -1326,7 +1385,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             continue
         try:
             while True:
-                tick = time.monotonic() + check_line.LINE_POLL_S
+                tick = _monotonic() + check_line.LINE_POLL_S
                 try:
                     answer = poll.read(tick)
                 except sending.LaneError as exc:
@@ -1449,7 +1508,7 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     command's first process once it starts, and holds its memory as sampled
     (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
-    tag, with the caller's environment less every `GIT_` variable, and everything it
+    tag, with the caller's environment as `gitreads.git_env` gives it, and everything it
     started is ended before this returns, however it ends: SIGINT first, then SIGKILL
     `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
     check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
@@ -1624,9 +1683,11 @@ def _read_failed(name: str, stage: str, error) -> Unmet:
                  f"{stage} --full")
 
 
-def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
+def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
+                gate: Mapping | None = None) -> list:
     from . import ci
 
+    gate = dict(gate or {})
     entries = []
     # Each record of the check names CI's own ref it pushed, so the build's end knows
     # what to remove whatever the setting says by then.
@@ -1639,7 +1700,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output), **lock_fields(taken),
-            **pushed, **_first_at(before)}))
+            **pushed, **_first_at(before), **gate}))
     if result.reading is not None:
         found = result.reading
         jobs = {} if not found.jobs_argvs else {
@@ -1649,7 +1710,7 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str) -> list:
             "status_argv": recorded_argv(found.status_argv),
             "ids_argv": recorded_argv(found.ids_argv),
             **jobs, "workflows": [dict(one) for one in found.workflows],
-            "reading": found.whole, **pushed}))
+            "reading": found.whole, **pushed, **gate}))
     if not entries and result.failed is not None:
         raise Refused([_read_failed(name, stage, result.failed)])
     return entries
@@ -1814,6 +1875,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     found.brought = commissioned.get("brought")
     if step is None:
         found.memory_mib = own.memory_mib(own.build_setting(settings, build.repo, "check"))
+        _gate_look(found, state, settings, root=root, name=name, stage=stage)
     if step is None and queued(settings, build.repo):
         _queue_look(found, full=full, name=name, stage=stage)
         return found
@@ -1954,6 +2016,128 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
     return unmet
 
 
+# -- the pre-check's gate ------------------------------------------------------------------
+
+def _gate_look(found: _Look, state: states.State, settings, *, root, name: str,
+               stage: str) -> None:
+    """Read, under the round's lock, what the pre-check's gate of a run of the repo's
+    check needs (`found.gate`), where the repo's check table names `precheck`: a skip
+    of the pre-check that stands for the stage, or whether the gate applies to the
+    build, and where it does its words and the parts recorded at the tip."""
+    from . import prechecking
+
+    build = found.build
+    table = own.build_setting(settings, build.repo, "check")
+    if (not isinstance(table, Mapping) or not isinstance(table.get("precheck"), str)
+            or found.tip is None or found.values is None):
+        return
+    skipped = skips.precheck_skipped(state, stage)
+    if skipped is not None:
+        found.gate = _Gate(field={"skipped": True, "record": skipped.record})
+        return
+    if found.merge_base is None:
+        found.unmet.append(Unmet(
+            f"the merge-base of {stage}'s tip and {build.target} is not one commit, and "
+            "the pre-check's gate runs against it",
+            f"merge {build.target} into the branch, then moxi rounds check {name} "
+            f"{stage}"))
+        return
+    precheck_from = table.get("precheck_from")
+    try:
+        applies = prechecking.applies(Git(root), precheck_from, found.merge_base)
+    except RoundsError as exc:
+        found.unmet.append(Unmet(exc.reason, exc.fix or f"moxi rounds show {name}"))
+        return
+    if not applies:
+        found.gate = _Gate(field={"applies": False, "from": precheck_from})
+        return
+    words = fill_base(fill(shlex.split(table["precheck"]), found.values), found.merge_base)
+    found.gate = _Gate(
+        words=tuple(words), settings_words=tuple(shlex.split(table["settings"])),
+        timeout_s=float(table.get("precheck_timeout_s") or PRECHECK_TIMEOUT_S),
+        parts=tuple(prechecking.kept(state, build, tip=found.tip,
+                                     merge_base=found.merge_base)))
+
+
+def _gate(found: _Look, *, name: str, stage: str) -> dict | None:
+    """Run the pre-check's gate of a run of the repo's check (`found.gate`): read the
+    settings, hand the gate's command the parts recorded under their fingerprint, and
+    read its answer. The record's `precheck` field, None where the repo names no gate.
+    Raises `Refused` when the settings can't be read or the gate does not say the tip
+    passed."""
+    from . import prechecking
+
+    gate = found.gate
+    if gate is None:
+        return None
+    if gate.field is not None:
+        return dict(gate.field)
+    read = prechecking.read_settings(gate.settings_words, cwd=found.worktree,
+                                     timeout_s=gate.timeout_s)
+    handing = [one for one in gate.parts if one.get("fingerprint") == read.fingerprint]
+    repo = found.build.repo
+    try:
+        done = proc.run(list(gate.words), timeout_s=gate.timeout_s,
+                        env=gitreads.git_env(), cwd=found.worktree,
+                        stdin_data=prechecking.stdin_of(
+                            prechecking.handed(handing)).encode("utf-8"))
+    except subprocess.TimeoutExpired:
+        raise Refused([Unmet(
+            f"the pre-check ran past its limit of {gate.timeout_s:g} s",
+            "run it in the worktree to see why, or raise check.precheck_timeout_s in "
+            f"[projects.{repo}]")]) from None
+    except OSError as exc:
+        raise Refused([Unmet(
+            f"the pre-check could not be read: {shlex.join(gate.words)} could not be "
+            f"started: {exc}", _unread_fix(repo))]) from None
+    refused = _gate_answer(done.returncode, _said(done.stdout), _said(done.stderr),
+                           tip=found.tip, repo=repo, name=name, stage=stage)
+    if refused is not None:
+        raise Refused([refused])
+    return {"argv": recorded_argv(gate.words), "tip": found.tip,
+            "fingerprint": read.fingerprint, "parts": len(handing)}
+
+
+def _gate_answer(code: int, stdout: str, stderr: str, *, tip: str, repo: str, name: str,
+                 stage: str) -> Unmet | None:
+    """What the gate's command said, by its exit `code` and the JSON object on its last
+    line of `stdout`: None when it says the tip `tip` passed, else the refusal."""
+    from . import prechecking
+
+    answer = prechecking.last_object(stdout)
+    passed = None if answer is None else answer.get("passed")
+    why = None if answer is None else answer.get("why")
+    fix = None if answer is None else answer.get("fix")
+    said_tip = tip if answer is None else answer.get("tip", tip)
+    if answer is not None and said_tip == tip:
+        if code == 0 and passed is True and answer.get("tip") == tip:
+            return None
+        if code == 1 and passed is False and isinstance(why, str) and why.strip():
+            return Unmet(f"{stage} of {name} has no recorded pre-check pass at its tip: "
+                         f"{why.strip()}",
+                         f"moxi rounds precheck {name} {stage} again until it says "
+                         f"nothing is owed, then moxi rounds check {name} {stage}")
+        if (code == 2 and passed is not True and isinstance(why, str) and why.strip()
+                and isinstance(fix, str) and fix.strip()):
+            return Unmet(f"the pre-check could not be read: {why.strip()}", fix.strip())
+    last = prechecking.last_line(stderr)
+    return Unmet("the pre-check could not be read" + (f": {last}" if last else ""),
+                 _unread_fix(repo))
+
+
+def _unread_fix(repo: str) -> str:
+    return (f"fix check.precheck in [projects.{repo}], or run it in the worktree to see "
+            "why")
+
+
+def _said(said: bytes | str | None) -> str:
+    """What a command wrote, as text: bytes are read as UTF-8, a byte that isn't
+    becoming U+FFFD."""
+    if isinstance(said, bytes):
+        return said.decode("utf-8", "replace")
+    return said or ""
+
+
 def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
                 again: str, say=None, said: set[str] | None = None) -> None:
     """The lanes a run of the repo's check asks (`found.lanes`), in the order the
@@ -2003,7 +2187,8 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_limits", "LockLimits",
+           "GRACE_S", "LOCK_FILE", "PRECHECK_TIMEOUT_S", "PRECHECK", "lock_file",
+           "lock_setting", "lock_limits", "LockLimits",
            "lock_fields", "fill",
            "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",

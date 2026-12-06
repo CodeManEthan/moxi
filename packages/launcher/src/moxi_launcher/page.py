@@ -53,7 +53,8 @@
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
-                        order, last ended), from `queue list`'s data
+                        order, last ended), from `queue list`'s data, with each job's
+                        terminal and hold notices' owner, copies and resolution state
     GET  /api/queue-job one queued job's settings, brief, runs, hand-offs and events
     POST /api/queue-hold
                         hold a waiting or continuing queued job by hand
@@ -431,7 +432,8 @@ QUEUE_ENTRY = _table(
 )
 #: One run-queue job. `summary` is a command job's first three argv words, quoted for
 #: this system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
-#: kept in `queue list`'s order.
+#: kept in `queue list`'s order. `notices` holds each terminal and hold notice's owner,
+#: copies and resolution state.
 QUEUE_JOB = _table(
     seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
     reason=_text(nullable=True), work=_text(), harness=_text(),
@@ -445,6 +447,11 @@ QUEUE_JOB = _table(
     request_id=_text(nullable=True), session_id=_text(nullable=True),
     ended_by_hand=Out("bool"),
     created_at=_text(), updated_at=_text(), ended_at=_text(nullable=True),
+    notices=Out("list", items=_table(kind=_text(), state=_text(), resolved=Out("bool"),
+                                     owner=_table(name=_text(nullable=True),
+                                                  state=_text(nullable=True)),
+                                     copies=Out("list", items=_table(name=_text(),
+                                                                     state=_text())))),
 )
 QUEUE = {**STANDING, "entries": Out("list", items=QUEUE_ENTRY),
          "presets_error": _text(nullable=True), "walked": Out("int"),
