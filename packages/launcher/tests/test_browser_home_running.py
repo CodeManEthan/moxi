@@ -12,8 +12,14 @@ fake turns lists as waiting on a subagent waits; one it does not list is ordinar
 shell also holds `peer`, a module of the tests' own whose one Home row needs nothing and is
 ordered above the Sessions row. Each test ends its launches and waits until none runs.
 
-The last test starts a small install: the shell lists neither sessions, cache, turns nor
-comms, and its page servers can't import them.
+At the desk's width and at 390 px, the full install has no Launcher page and no band entry
+for it, and each thing that page did is on Home or the modules view: the box with its
+Options, the launch log with a past session's Resume, the Sessions row and the sessions
+block. The last tests start a small install, whose shell lists neither sessions, cache,
+turns nor comms, and whose page servers can't import them, and an install without sessions
+that keeps turns: without sessions `Open` opens the launch's row in Home's Launches list,
+read by its id when it is older than the list's first page, and `All sessions` goes to
+turns' Live sessions, or without turns to Home's Launches list.
 """
 
 from __future__ import annotations
@@ -43,12 +49,16 @@ LAUNCHES = "launcher.launches"
 #: The rows in sight, top first, once every row has reported and none needs the user.
 SETTLED = (PEER, ROW, HEALTH, LAUNCHES)
 RUNNING = "/m/launcher/api/running"
+#: The rows one page of the launch log holds.
+LIST_PAGE = 50
 #: What the seeded transcript's agent said last.
 ANSWER = "The login form is fixed."
 #: A time of day as a browser's locale writes it.
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: Seconds within which a joiner pass reads a change in a session (`JOIN_EVERY` and a pass).
 PASS_MS = 30_000
+#: The desk and a phone's width.
+SIZES = {"1280": {"width": 1280, "height": 800}, "390": {"width": 390, "height": 844}}
 
 
 @pytest.fixture(scope="module")
@@ -130,6 +140,11 @@ def _component(page):
 
 def _session(page, request_id: str):
     return _component(page).locator(f"moxi-ui-row[data-request='{request_id}']")
+
+
+def _launch(page, request_id: str):
+    """A launch's row in Home's Launches list."""
+    return _home(page).locator(f"moxi-launcher-launches li[data-request='{request_id}']")
 
 
 def _shown(page) -> list[str]:
@@ -303,6 +318,49 @@ def test_home_sorts_by_need_before_order_a_waiting_session_rises_above_a_row_ord
     _expect_order(ui_page, [ROW, PEER, HEALTH, LAUNCHES])
 
 
+# --- nothing of the Launcher page missing ----------------------------------------------------
+
+@pytest.mark.parametrize("size", SIZES.values(), ids=SIZES.keys())
+def test_the_launcher_has_no_page_and_each_of_its_parts_is_on_home_or_the_modules_view(
+        ui_shell, ui_contexts, ui_width_check, launches, size):
+    request_id, sid = launches.seed("planner")
+    _joined(ui_shell, request_id)
+    past_sid = str(uuid.uuid4())
+    past = f"past-{uuid.uuid4().hex[:8]}"
+    kit.seed(ui_shell, past, session_id=past_sid)
+    page = ui_contexts(ui_shell, viewport=size).pages[0]
+    # No page: the launcher's own address says so, and the band has no entry for it.
+    page.goto("/m/launcher/")
+    expect(page.locator("body")).to_contain_text("launcher has no panel")
+    page.locator("#moxi-pages-button").click()
+    band = page.locator("#moxi-pages")
+    expect(band.locator("a[data-module=sessions]")).to_have_count(1)
+    expect(band.locator("a[data-module=launcher]")).to_have_count(0)
+    # Launch: Home's box, with its Options.
+    piece = kit.open_home(page)
+    expect(piece.locator("textarea")).to_be_visible()
+    expect(piece.get_by_role("button", name="Options")).to_be_visible()
+    # The launch log, with a past session's Resume into Home's box.
+    launch = _launch(page, past)
+    expect(launch).to_be_visible()
+    launch.locator("button.line").click()
+    expect(launch.get_by_role("link", name="Resume")).to_have_attribute(
+        "href", f"/m/ui/box/resume/{past_sid}")
+    if size["width"] < 400:
+        ui_width_check(page, width=size["width"], height=size["height"])
+    # Running sessions: Home's Sessions row, whose Open goes to the Sessions page.
+    _opened(page)
+    _session(page, request_id).get_by_role("link", name="Open").click()
+    expect(page).to_have_url(re.compile(f"/m/sessions/claude/{sid}$"))
+    # ... and the sessions block on the modules view, with each one's state.
+    page.goto("/m/ui/")
+    page.locator("#moxi-pages-button").click()
+    band.locator("a[data-module=ui][data-route=modules]").click()
+    block = page.locator("moxi-launcher-sessions")
+    expect(block.locator(f'li[data-session="{sid}"]')).to_be_visible()
+    expect(block.locator("h2 a")).to_have_count(0)
+
+
 # --- a small install -----------------------------------------------------------------------
 
 SMALL = ("sessions", "cache", "turns", "comms")
@@ -316,8 +374,9 @@ def small_shell(ui_shells, tmp_path_factory):
     return ui_shells(site=[str(hidden)], leave_out=list(SMALL))
 
 
+@pytest.mark.parametrize("size", SIZES.values(), ids=SIZES.keys())
 def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launched(
-        small_shell, ui_contexts, tmp_path):
+        small_shell, ui_contexts, tmp_path, size):
     # A process the shell starts finds none of them.
     found = subprocess.run([sys.executable, "-c", _AVAILABLE, *SMALL], env=small_shell.env,
                            capture_output=True, text=True, timeout=30)
@@ -335,7 +394,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         assert (entry["cache"], entry["waits"], entry["covered"], entry["activity"]) == (
             None, None, False, None)
 
-        page = ui_contexts(small_shell).pages[0]
+        page = ui_contexts(small_shell, viewport=size).pages[0]
         # This shell has no peer.
         shown = (ROW, HEALTH, LAUNCHES)
         component = _opened(page, shown)
@@ -347,9 +406,60 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(row.locator(".rest")).to_have_text("launched")
         expect(row.locator(".fact")).to_have_count(0)
         expect(row.locator(".lead")).to_have_count(0)
+        # Without sessions `Open` opens the launch's row in Home's Launches list, and
+        # without turns either `All sessions` goes to that list.
         component.get_by_role("link", name="Open").click()
-        expect(page).to_have_url(re.compile(r"/m/launcher/$"))
-        _opened(page, shown).get_by_role("link", name="All sessions (1)").click()
-        expect(page).to_have_url(re.compile(r"/m/launcher/$"))
+        expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
+        launch = _launch(page, request_id)
+        expect(launch).to_have_attribute("data-open", "true")
+        expect(launch.locator("moxi-launcher-state span.state")).to_have_attribute("data-state", "up")
+        expect(launch).to_be_in_viewport()
+        all_sessions = _opened(page, shown).get_by_role("link", name="All sessions (1)")
+        expect(all_sessions).to_have_attribute("href", "/m/ui/#launches")
+        all_sessions.click()
+        expect(page).to_have_url(re.compile(r"/m/ui/#launches$"))
+        expect(page.locator("moxi-launcher-launches .head")).to_be_in_viewport()
+        expect(page.locator("#moxi-pages-button")).to_contain_text("Home")
     finally:
         small.close()
+
+
+# --- an install without sessions, with turns -------------------------------------------------
+
+@pytest.fixture(scope="module")
+def no_sessions_shell(ui_shells, turns, tmp_path_factory):
+    """A shell that lists no sessions, whose page servers can't import it, with turns."""
+    hidden = kit.left_out(tmp_path_factory.mktemp("no-sessions"), "sessions")
+    options = turns.options()
+    return ui_shells(**{**options, "site": [*options["site"], str(hidden)]},
+                     leave_out=["sessions"])
+
+
+@pytest.mark.parametrize("size", SIZES.values(), ids=SIZES.keys())
+def test_without_sessions_open_reads_a_launch_off_the_lists_first_page_and_all_goes_to_turns(
+        no_sessions_shell, ui_contexts, turns, tmp_path, size):
+    seeded = Launches(no_sessions_shell, turns, tmp_path)
+    try:
+        request_id, _ = seeded.seed("planner")
+        # A full page of newer launches, so the running one is not on the list's first.
+        for n in range(LIST_PAGE):
+            kit.seed(no_sessions_shell, f"newer-{n}-{uuid.uuid4().hex[:8]}")
+        page = ui_contexts(no_sessions_shell, viewport=size).pages[0]
+        # This shell has no peer.
+        shown = (ROW, HEALTH, LAUNCHES)
+        component = _opened(page, shown)
+        expect(_home(page).locator("moxi-launcher-launches li")).to_have_count(5)
+        expect(_launch(page, request_id)).to_have_count(0)
+        component.get_by_role("link", name="Open").click()
+        expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
+        # The list reads it by its id and shows it opened, under the newest.
+        launch = _launch(page, request_id)
+        expect(launch).to_have_attribute("data-open", "true")
+        expect(launch.locator("[data-field='request']")).to_have_text(f"launch {request_id}")
+        expect(launch).to_be_in_viewport()
+        all_sessions = _opened(page, shown).get_by_role("link", name="All sessions (1)")
+        expect(all_sessions).to_have_attribute("href", "/m/turns/")
+        all_sessions.click()
+        expect(page).to_have_url(re.compile(r"/m/turns/$"))
+    finally:
+        seeded.close()
