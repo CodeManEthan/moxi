@@ -142,6 +142,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 6 adds `fork_points(session_ids)`: each fork's parent session id and when the
+  launcher wrote its first launch row (`ForkPoint`), read in one opening of the launch
+  log. A resumed fork is followed back to the launch that made it, so it keeps its first
+  time; an id that is no fork, no launch holds, or whose first launch the log no longer
+  holds answers None.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with
