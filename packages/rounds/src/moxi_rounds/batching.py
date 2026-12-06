@@ -2828,7 +2828,7 @@ class _Pass:
                 continue
             batches = ", ".join(str(one) for one in listed["batches"] if one is not None)
             self.tell_director(
-                "flake", f"flake:{key}:{flaky.get('at')}",
+                "flake", f"flake:{key}:{flaky.get('at')}",  # noqa: MX7 -- a notice key
                 f"For the director of {self.repo}: {key} was excused as flaky at main "
                 f"twice within seven days (batches {batches}) and is on the flake list "
                 "for the next flake-fix round; `moxi rounds queue --repo "
