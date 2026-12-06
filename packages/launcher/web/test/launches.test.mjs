@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressOf, endedFromRunning, hasMore, homeLaunch, keptOlder, launchTime, olderSessionsPath, onePath, oneSessionPath,
-  PAGE, pastByRequest, requestOf, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords, todayWords,
+  endedFromRunning, hasMore, homeLaunch, keptOlder, launchTime, olderSessionsPath, onePath, oneSessionPath,
+  PAGE, pastByRequest, resumeSession, rowReport, SHOWN, shownLaunches, stateWord, stateWords, todayWords,
   unseenLaunches, withoutRequests,
 } from "../src/launches-model.ts";
+import { addressOf, requestOf } from "../src/launch-address.ts";
 import { launchesView, olderLaunchesPath } from "../src/panel.ts";
 
 // Every time here is made from this machine's own calendar, so each test holds at any local

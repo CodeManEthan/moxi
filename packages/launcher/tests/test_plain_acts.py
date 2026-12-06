@@ -294,9 +294,9 @@ def everything(module: str) -> bool:
 
 
 @pytest.mark.parametrize("harness", ["toy", "grok"])
-def test_both_launch_forms_leave_out_the_rows_a_plain_launch_cant_carry(harness):
-    # Each form reads `/api/catalog`'s fields: Home's options panel drops a row marked
-    # needs_absent, and the Launcher page draws it off with the note.
+def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
+    # Home's options panel reads `/api/catalog`'s fields and drops a row marked
+    # needs_absent.
     got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
     for name in NOT_CARRIED:
         assert got[name]["needs_absent"] is True, name

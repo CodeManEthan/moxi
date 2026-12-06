@@ -1,7 +1,7 @@
 """Real slots in a browser, through a real shell whose page server launches on them: a
-past slot session resumed from the launcher's page (the resume button, the job it starts,
-and the new launch's row arriving by push), and a launch from the box on Home, which
-starts the fake harness in a slot and names that slot under the box.
+past slot session resumed from Home (`Resume` on its row of the Launches list, the box's
+button, the job it starts, and the new launch's row arriving by push), and a launch from
+the box on Home, which starts the fake harness in a slot and names that slot under the box.
 
 The fake harness stays running in its slot, as a session must past the launcher's startup
 watch (one that exits there fails its launch), and the shell runs the fake turns in turns'
@@ -55,24 +55,26 @@ def own_slots(ui_shell):
         yield socket
 
 
-def test_a_past_slot_session_resumes_in_its_slot_and_the_new_row_arrives_by_push(
+def test_a_past_slot_session_resumes_in_its_slot_from_home_and_the_new_row_arrives_by_push(
         ui_shell, own_slots, ui_page, harness, tmp_path):
     work = tmp_path / "work"
     work.mkdir()
     sid = kit.seed(ui_shell, "past-slot", target="slot", cwd=str(work))
-    panel = kit.open_panel(ui_page)
-    past = panel.locator('section.past li[data-request="past-slot"]')
-    expect(past).to_have_attribute("data-resume", "slot")
-    resume = past.locator('button[data-action="resume"]')
-    expect(resume).to_have_text("Resume")
-    resume.click()
-    said = past.locator('[data-field="resumed"]')
-    expect(said).to_contain_text("Resuming as launch")
-    expect(said.locator('[data-follow="row"]')).to_be_visible(timeout=30_000)
+    ui_page.goto("/m/ui/#launch-past-slot")
+    launches = ui_page.locator("moxi-launcher-launches")
+    past = launches.locator('li[data-request="past-slot"]')
+    expect(past).to_have_attribute("data-open", "true")
+    past.get_by_role("link", name="Resume").click()
+    expect(ui_page).to_have_url(re.compile(rf"/m/ui/box/resume/{re.escape(sid)}$"))
+    piece = kit.home_prompt(ui_page)
+    go = piece.locator(".go")
+    expect(go).to_have_text("Resume in slot 3")
+    go.click()
+    expect(piece.locator('.said [data-line="started"]')).to_have_text(
+        re.compile(r"^Resumed in slot 3 · "), timeout=30_000)
     with kit.launch_log(ui_shell) as conn:
         [new] = [row for row in store.log(conn) if row.resume_of == "past-slot"]
-    row = panel.locator(f'section.launches li[data-request="{new.request_id}"]')
-    expect(row).to_have_count(1)
+    expect(launches.locator(f'li[data-request="{new.request_id}"]')).to_have_count(1)
     assert (new.target, new.slot, new.session_id) == ("slot", "3", sid)
     [run] = wait_for(lambda: [run for run in harness.runs() if run["cwd"] == str(work)], 20,
                      what="the fake harness's run in the slot")
