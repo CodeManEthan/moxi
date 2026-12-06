@@ -81,8 +81,9 @@
 - Muse launches now take the compaction setting. Muse has no true off, so with
   compaction off each launch sets `context_compaction.soft_threshold=0.99` and
   `context_compaction.hard_threshold=1.0` with `-c`, in both modes, and Muse compacts
-  only at the window's edge. A `config` item or a passed-on `-c` that sets either key is
-  refused while compaction is off (`compaction-off`). A plain catalog's mode table takes
+  only at the window's edge. A `config` item, a passed-on `-c` or a passed-on
+  `--context-compaction-soft-threshold` or `--context-compaction-hard-threshold` flag
+  that sets either key is refused while compaction is off (`compaction-off`). A plain catalog's mode table takes
   `compaction_off` (`args` and `env`) for a harness's per-run control. Grok and
   Antigravity still launch with the "compaction stays on" warning.
 - Muse, Grok and Antigravity take more per-launch rows, in presets as in flags. Muse's

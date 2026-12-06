@@ -91,8 +91,9 @@ The launcher never writes either harness's configuration. If it cannot read a Co
 model's window, it keeps the model's default window, moves compaction beyond any listed
 window and warns. Muse has no true off switch either: each launch passes
 `-c context_compaction.soft_threshold=0.99 -c context_compaction.hard_threshold=1.0`,
-which moves both of its thresholds to the window's edge, and refuses a `config` item or a
-passed-on `-c` that sets either key. A harness with no per-run control Moxi knows (Grok
+which moves both of its thresholds to the window's edge, and refuses a `config` item, a
+passed-on `-c` or a passed-on `--context-compaction-soft-threshold` or
+`--context-compaction-hard-threshold` flag that sets either key. A harness with no per-run control Moxi knows (Grok
 and Antigravity today) still launches and warns.
 
 A plain harness's catalog names its control per mode, as `compaction_off` in the mode's
