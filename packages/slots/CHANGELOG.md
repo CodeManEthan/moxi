@@ -20,7 +20,7 @@
   nothing. `moxi doctor slots` checks the option with the others. `create` returns once
   each new slot's home pane is past this start (at most 2 s).
 - The server's unit runs in `moxi-sessions.slice` (announcement schema 4), where tmux also
-  puts each pane it makes. slots requires `moxi>=0.1.14`.
+  puts each pane it makes.
 
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
   --json`; it says whether the slot's one home pane runs its starting shell or has died.
