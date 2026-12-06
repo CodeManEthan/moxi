@@ -4934,6 +4934,7 @@ rounds	packages/rounds/tests/test_drift.py	test_show_s_data_and_the_round_note_c
 rounds	packages/rounds/tests/test_drift.py	test_the_target_merged_into_the_branch_apart_from_the_build_counts_as_verified	name	folder	round_dir
 rounds	packages/rounds/tests/test_drift.py	test_the_target_moved_again_after_its_merge_into_the_branch_is_still_read	name	folder	round_dir
 rounds	packages/rounds/tests/test_drift.py	verify	name	folder	round_dir
+rounds	packages/rounds/tests/test_drift_trial.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set
 rounds	packages/rounds/tests/test_drop.py	@pytest.mark.parametrize("which", ["round", "project"])	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	path = (write.round_lock("proj-a", "a-round") if which == "round" else	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	rounds	name	folder	rounds_dir
