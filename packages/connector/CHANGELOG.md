@@ -19,6 +19,10 @@
   handoff and existing informational context. A missing identifier returns no startup
   content; a missing specific file is an explicit partial result. Store and enablement
   changes take effect without a restart.
+- A missing global instructions file is no global layer, not a refusal: `startup` leaves
+  it out with a one-line warning and the identifier's own file still returns; with both
+  files missing the Instructions block is one line saying none are configured, then the
+  handoff and context as before. An empty or otherwise invalid global file still refuses.
 - Status prints one app-neutral setup line and instruction versions and counts without
   bodies or absolute paths. The README gives the separate `Moxi identifier: IDENTIFIER`
   declaration and treats Handoff and Start-up context as information.

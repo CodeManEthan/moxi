@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- New public module `moxi.archives`: archive folders a module reads after its live
+  folders, each tested before anything touches it. `archive_answers(paths, fresh=False,
+  wait_s=5.0)` tests every folder it holds no kept answer for at once, one child process
+  each, and waits once; a folder that is absent, isn't a directory, fails or doesn't
+  answer in time is offline with its reason, and an answer is kept 60 seconds per
+  process. `first_holding(live_dirs, archive_dirs, probe, ...)` asks the live folders in
+  order, then tests the archive folders together and asks each that answered, stopping at
+  the first that holds the item; its `Holding` names every folder reached, the offline
+  ones, and whether the item may be in one of them (`unknown`). `absolute(path)` is the
+  one text rule for an absolute path, the same on Python 3.12 and 3.13: `/...` on Linux
+  and macOS; on Windows a drive path (`E:\old`) or a UNC path (`\\nas\old`), never a
+  rooted path with no drive, a drive-relative path or a device path. `archive_below` and
+  `archive_related` compare a path with an archive by text alone, folding case on Windows
+  and macOS; on Linux and macOS a leading `//` reads as `/`. `held_tests()` holds the test
+  for a test's block. sessions' archive folders use it.
+
+
+- The catalogue lists directories (`moxi-directories`), named directory kinds such as
+  media, marked `unreleased`. Its version is 10.
+- The `moxi` command prints a character its stdout can't encode as a backslash escape
+  instead of raising. A Windows stdout that is piped or redirected is cp1252, and a line
+  naming a folder such as 写真 raised there and lost every line after it, in every
+  command (`moxi doctor` included). A stdout that writes surrogates back as bytes (a
+  Windows pipe, a C locale) still does, a handler set through `PYTHONIOENCODING` is kept,
+  and a caller passing `argv` in process keeps its streams.
 - The catalogue lists remote, which runs commands on recorded machines in work
   directories that clean up even when the sender stops. The module is marked
   `unreleased`, and the catalogue's version is 10.
@@ -88,6 +113,23 @@
   start environment holds; one `ok` row lists the harnesses it knows.
 
 
+- An install question whose setting `needs` a module that isn't present is left alone
+  until that module is: install doesn't ask, record or write it, and the line an install
+  with no one at the keyboard prints doesn't count it. The Settings page leaves such a
+  key out already, so the two agree. `show --json` still marks it, unanswered.
+- `moxi config <module> show --json` marks each key that is one of the module's install
+  questions with `install`: `{question, answered, suggested}`, the question's text,
+  whether it counts as answered, and whether it suggests yes (`QUESTIONS_YES`); every
+  other key, and a table's row, has `install: null`. A switch table's entry that is an
+  install question carries its own. A key counts as answered by the test an install
+  uses to not ask it: `questions.json` records it or the config file sets it. The read
+  records nothing.
+- `moxi config answer <module> <key> on|off [--by WHO] [--json]` answers one install
+  question from outside an install: it sets the key as `moxi config set` does (the timer
+  fence included) and records it in `questions.json`, both in one held span, the key
+  first. A key that isn't one of the module's install questions is refused with exit 3.
+  `--json` prints `set --json`'s object. `answer` is now a reserved name, so no module
+  can take it.
 - The core refuses a write into a real place while a pytest run is active: an audit
   hook, installed only in a process that can be under pytest, raises
   `moxi.paths.UnfencedTest` (a `RuntimeError`; exit 1 in a CLI) before anything is

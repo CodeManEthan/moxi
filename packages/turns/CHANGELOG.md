@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `start.order`'s default gains `directories`, after `notes`: `["launcher", "comms",
+  "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
+  (such as the session's media folder) follows notes'. A user without directories
+  installed sees no change, since a module not installed is skipped.
+- The page's route table and its docstring route list are in path order, and the
+  `__all__` of `page` and `pagehandlers` and the test's route-path list are kept one per
+  line in sorted order, between `keep-sorted` marks; `tests/test_keep_sorted.py` checks
+  them. The routes answer as before.
+- turns offers interface 3, which exports `FORK_OF_ENV` (`MOXI_TURNS_FORK_OF`): the
+  session id a fork launch copies, stamped by the launcher for that one launch and never
+  passed on to a launch made from inside the fork. Interface 2 is unchanged.
+- Listener rows may name the new `stop` event. After a reporting child's check and
+  before the session's stop handler, a text answer holds a main-loop Stop with that text
+  as its reason. A second Stop with `stop_hook_active` still raises the event but ignores
+  its answer, so a listener cannot loop a Stop; the report check and the handler act on
+  it as before.
 - A run-limit call count advances only after every guard admits the call, so a tool-list
   refusal leaves the child's call budget unchanged. A listed report command accepts a
   safe double-quoted argument, so a report may contain an apostrophe; the single-quoted

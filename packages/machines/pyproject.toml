@@ -27,6 +27,10 @@ classifiers = [
 dependencies = ["moxi>=0.1.12,<0.2"]
 
 [project.optional-dependencies]
+# The watch's tells to the queue owner, through comms' teller (interface 5, the queue
+# owner route). machines loads it only at a pass, so without this extra the watch keeps
+# its record and prints what it would tell.
+comms = ["moxi-comms>=0.3.2,<0.4"]
 # The start line every session reads, and the doctor's start line row, which reads
 # turns' start plan (the release whose default start order names machines). machines
 # reaches turns only through moxi.modules and the moxi.turns.listeners group.
@@ -36,6 +40,9 @@ turns = ["moxi-turns>=0.2.10,<0.3"]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
+
+[project.scripts]
+moxi-machines-watch = "moxi_machines.watch:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

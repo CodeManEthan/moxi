@@ -19,7 +19,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing (see below). It runs no `timed` test, in any
+  the change picks and runs nothing, and `--package NAME` runs one picked package's
+  steps alone (see both below). It runs no `timed` test, in any
   form: it holds each one back and its last line counts them as `timed held <n>`;
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
@@ -28,6 +29,12 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
+- `moxi-dev precheck show`, `run` and `settings` expose a check as short, stateless
+  parts. `show --parts -` judges only the JSON parts handed on standard input; `run`
+  runs one owed part in the check's memory scope and prints its result; `settings`
+  prints the exact workers, memory figures, lock, the suites' interpreter, tiers, sync
+  and pytest settings that identify a compatible run. The command keeps no pass record. Its logs,
+  run lock and detached-part result are under `.moxi-dev/run/precheck/` in the worktree.
 - `moxi_dev.testing` is the test kit pytest loads automatically when moxi-dev is
   installed: the fence around each test, the run-level clear (see "A test run inside an
   agent's session" below), the tier markers, the durations each run writes, where a run
@@ -56,6 +63,34 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
 uv sync
 uv run moxi-dev check
 ```
+
+## Pre-check parts
+
+`moxi-dev precheck show [--base REV] [--parts -] [--json]` divides the touched check
+into one part for each whole-tree static step, stamps and web comparison, lint, and one
+or more test shards for each touched package. With no parts on standard input every
+part is owed. A handed part counts only at the current commit under the current merge
+base. A later object for the same part supersedes an earlier one.
+
+`moxi-dev precheck run [--base REV] [--parts -] [--bound-s S] [--json] PART` runs
+`next`, a part id such as `static:ruff` or `tests:rounds:2/4`, or `wait` for a detached
+part. Test shards partition pytest node ids by a stable SHA-256 residue. A cut shard
+that held two or more tests splits in two. A cut static, stamp or lint part, a cut shard
+of one test, and a shard cut before its tests were counted run detached on their next
+try, under the check's suite bound; a test that outlasts that bound fails there and is
+never split again. A shard a split leaves with no test counts as covered. Only one part
+runs in a worktree. A failed or cut part prints the last 40 log lines and the full log
+path. `wait` prints the detached part's result once it has ended, and refuses it when
+the tip or the tree moved while it ran.
+
+When `MOXI_ROUNDS_PRECHECK_RUN` is set, `run` echoes its value in the JSON result and
+keeps it through a detached run; otherwise `run` is null. The value is information from
+the caller, not a pass credential. The caller decides whether to record the result.
+
+The check itself clears every test-selection variable inherited from its caller and
+runs each suite whole. Pre-check test parts set `MOXI_TEST_SHARD=k/n` themselves, beside
+the same tiers, changed paths, browser plan, worker count, timed-test hold and suite
+bound the check uses.
 
 ## The code checks
 
@@ -183,6 +218,18 @@ workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr 
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages.
+
+`moxi-dev check --package NAME`, which may be given more than once, picks as the check
+does and then keeps only the named packages, by their folders under `packages/` as
+`--pick` prints them. It runs only the package steps: the environment sync, the named
+packages' import rules, their tests (chosen as the check chooses them) and the
+durations. The lock, the static steps, the build stamps and the web compare are left
+out and read `not run` in the summary line. A name the change doesn't pick stops the
+check with exit 2 and `moxi-dev check: --package NAME: the change does not pick it`.
+It goes with `--base`, `--with-dependents`, `--full` and `--finding`, and is a usage
+error with `--static`, `--only` or `--pick`. `queue.yml` runs each picked package in a
+job of its own this way, with `--with-dependents --base`, beside one job that runs the
+lock check and `--static` over the tree.
 
 Run one step without the lock, release, package, lint or test steps with
 `moxi-dev check --only refs [PATH...]`, `moxi-dev check --only names [PATH...]`,

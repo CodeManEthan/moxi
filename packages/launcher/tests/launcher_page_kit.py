@@ -431,10 +431,19 @@ def home_prompt(page: Any) -> Any:
     return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt")
 
 
+#: The shell's read of the install choices left to review, made at each boot.
+REVIEW = "/m/ui/api/settings/review"
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
-    pressed, so the places, the launch form and where a launch may run are all read."""
-    page.goto("/m/ui/")
+    pressed, so the places, the launch form and where a launch may run are all read, and
+    once the shell's install-choices line is in its place, so nothing moves under a test
+    after it starts: the line comes after the review's answer, which can come late."""
+    with page.expect_response(lambda answer: answer.url.endswith(REVIEW)) as reviewed:
+        page.goto("/m/ui/")
+    count = reviewed.value.json().get("count") or 0
+    page.locator("#moxi-review").wait_for(state="visible" if count else "hidden")
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece

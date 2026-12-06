@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
+  the check's static, stamp, lint and touched-package test work as short memory-capped
+  parts, with power-of-two test shards, bounded runs and detached completion for work
+  that cannot split, a single test that outlasts its bound included. The commands write
+  only worktree-local logs and run state; callers hand parts back on standard input, and
+  no pass record or cache is kept by moxi-dev.
+- The pytest kit accepts `MOXI_TEST_SHARD=k/n`, partitions collected node ids by a
+  stable SHA-256 residue, and records the shard and the count of tests it runs with
+  durations, as soon as collection ends, so a run ended early still has it.
+  `moxi-dev check` clears it and every other selection variable inherited from its
+  caller, so its package suites remain whole.
+
 - The release step reads a CHANGELOG's one `## Unreleased` section: it sits above
   every version heading, the first version heading after it is dated, and the version
   is the newest dated one or an undated one above it. Each other shape fails with its
@@ -11,6 +23,19 @@
   or an extra, fails, unless it is that member's release (`release.raise_problems`,
   and `release.audit(root, fork=...)`); `check.fork_point` names the commit
   compared. `moxi-dev new` writes a CHANGELOG that opens `## Unreleased`.
+- `moxi-dev check --package NAME` (repeatable) keeps only the named packages of the
+  pick and runs only their package steps: the sync, their import rules, their tests and
+  the durations. The lock, the static steps, the stamps and the web compare read `not
+  run`. A name the change doesn't pick exits 2. It is refused with `--static`, `--only`
+  and `--pick`.
+- `queue.yml`'s scoped job is split into `scoped-tree` (the lock check and
+  `moxi-dev check --static`) and a matrix job, `scoped (<package>)`, per picked package.
+  The matrix lists the slowest suites first and no scoped job waits for another;
+  GitHub may still start them in another order. repo and statusline join the browser
+  matrices of `ci.yml` and `queue.yml`. The browser jobs set short apt timeouts, retry an
+  apt failure over a 12-minute window, and skip the fallback fonts' apt step when DejaVu
+  Sans is there.
+- The contract check counts `archives` among the core modules another module may import.
 - A test run keeps the Playwright driver and browser's temp in its owned directory only
   while `ui_browser` starts them, without moving the pytest process, another fixture or
   a test. A RAM run uses an owned directory on disk, killed runs leave it for the next

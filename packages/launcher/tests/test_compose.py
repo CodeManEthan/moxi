@@ -4,11 +4,13 @@ and system prompt file, and what a launch records."""
 
 from __future__ import annotations
 
+import json
 import sys
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi.paths import Layout
 
 from moxi_launcher import catalog, compose
 from moxi_launcher import first as first_mod
@@ -157,6 +159,35 @@ def test_an_identity_without_comms_is_ignored_with_a_warning():
     assert "identity:" not in got.prompt_file.text
 
 
+@pytest.mark.parametrize("target", ["terminal", "headless"])
+def test_compaction_off_applies_claudes_env_and_run_settings(target):
+    values = claude_values(target=target)
+    got = claude.compose(values, ctx(brief="b", compaction_enabled=False))
+    assert got.env[claude.DISABLE_AUTO_COMPACT_ENV] == "1"
+    assert got.settings_file is not None
+    assert json.loads(got.settings_file.text) == {
+        "autoCompactEnabled": False,
+        "idleCompaction": False,
+    }
+    assert list(got.argv).count("--settings") == 1
+    assert got.compaction_controlled
+
+
+def test_compaction_settings_override_the_launches_settings_and_merge_the_skip_key():
+    values = claude_values(target="slot", permission_mode="bypassPermissions",
+                           extra_flags=["--settings", '{"autoCompactEnabled":true,"x":1}'])
+    got = claude.compose(values, ctx(compaction_enabled=False,
+                                     user_settings={"autoCompactEnabled": True, "x": 1}))
+    assert got.settings_file is not None
+    assert json.loads(got.settings_file.text) == {
+        "autoCompactEnabled": False,
+        "idleCompaction": False,
+        "skipDangerousModePermissionPrompt": True,
+        "x": 1,
+    }
+    assert list(got.argv).count("--settings") == 1
+
+
 def test_a_headless_claude_launch_with_an_identity_waits_on_comms():
     with pytest.raises(common.NotYet, match="headless wrapper flags"):
         claude.compose(claude_values(identity="planner", target="headless"),
@@ -199,6 +230,102 @@ def test_a_claude_launch_needs_its_session_id_and_an_absolute_dir():
 
 
 # -- Codex ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode_name", ["interactive", "exec", "host"])
+def test_compaction_off_raises_codex_to_its_cached_full_window(mode_name):
+    fields = {"mode": mode_name, "compaction_enabled": False,
+              "codex_context_window": 872_000, "brief": "b"}
+    if mode_name == "host":
+        fields["host"] = HOST
+    got = codex.compose(codex_values(target="headless" if mode_name == "exec" else "terminal"),
+                        ctx(**fields))
+    flag = "--option" if mode_name == "host" else "-c"
+    assert _pairs(got.argv, flag) >= {
+        "model_context_window=872000",
+        "model_auto_compact_token_limit=872000",
+    }
+    assert got.compaction_controlled and got.warnings == ()
+
+
+def test_compaction_off_without_a_cached_window_sets_only_the_far_limit():
+    got = codex.compose(codex_values(model="future"),
+                        ctx(compaction_enabled=False, codex_context_window=None))
+    assert "model_context_window=872000" not in got.argv
+    assert f"model_auto_compact_token_limit={codex.COMPACTION_LIMIT}" in got.argv
+    assert got.warnings == (
+        "Codex window not raised: model future is not in Codex's models cache",)
+
+
+def test_the_codex_window_reader_prefers_the_maximum_and_falls_back(tmp_path):
+    home = tmp_path / "codex"
+    home.mkdir()
+    cache = home / codex.MODELS_CACHE
+    cache.write_text(json.dumps({"models": [
+        {"slug": "maximum", "context_window": 272_000, "max_context_window": 872_000},
+        {"slug": "ordinary", "context_window": 300_000},
+        {"slug": "bad", "context_window": True},
+    ]}), encoding="utf-8")
+    env = {"CODEX_HOME": str(home)}
+    assert codex.context_window("maximum", env) == 872_000
+    assert codex.context_window("ordinary", env) == 300_000
+    assert codex.context_window("bad", env) is None
+    assert codex.context_window("missing", env) is None
+    cache.write_text("not json", encoding="utf-8")
+    assert codex.context_window("maximum", env) is None
+    cache.unlink()
+    assert codex.context_window("maximum", env) is None
+    assert codex.context_window(None, env) is None
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+def test_compaction_off_warns_when_a_harness_has_no_known_per_run_control(harness):
+    got = compose.compose({"harness": harness, "cwd": "/work"},
+                          ctx(session_id=None, compaction_enabled=False))
+    assert got.warnings[-1] == (
+        f"compaction stays on: {harness} has no per-run control Moxi knows")
+    assert not got.compaction_controlled
+
+
+def test_context_reads_the_models_cache_from_the_launch_env(
+        tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    seen = {}
+
+    def window(model, env):
+        seen.update(model=model, env=dict(env))
+        return 872_000
+
+    monkeypatch.setattr(codex, "context_window", window)
+    got = compose.context(
+        codex_values(cwd=str(tmp_path), model="m", profile_dir=str(profile)),
+        request_id="r1", env={"CODEX_HOME": "/outer"},
+        modules=frozenset())
+    assert not got.compaction_enabled and got.codex_context_window == 872_000
+    assert seen["model"] == "m" and seen["env"]["CODEX_HOME"] == str(profile)
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "muse"])
+def test_compaction_on_keeps_each_harness_existing_composition(harness, tmp_path):
+    config = Layout("launcher").config_file()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
+    values = {"harness": harness, "cwd": str(tmp_path)}
+    context = compose.context(values, request_id="r1",
+                              session_id=SID if harness == "claude" else None,
+                              modules=frozenset())
+    got = compose.compose(values, context)
+    assert context.compaction_enabled and not got.compaction_controlled
+    assert got.settings_file is None
+    assert claude.DISABLE_AUTO_COMPACT_ENV not in got.env
+    assert not [word for word in got.argv if "compact_token_limit" in word
+                or "model_context_window" in word]
+    assert not [warning for warning in got.warnings if "compaction" in warning]
+
+
+def _pairs(argv, flag):
+    return {argv[i + 1] for i, word in enumerate(argv[:-1]) if word == flag}
 
 
 CODEX_ROWS = {
@@ -787,7 +914,8 @@ def test_the_recorded_values_carry_the_mode_and_what_was_not_applied():
     assert got.values["mode"] == "exec" and got.values["not_applied"] == ["approval"]
     assert got.values["off_posture"] is True and got.values["sandbox"] == "workspace-write"
     # Rows the launcher owns are not values a user set.
-    assert "update_check" not in got.values and "skip_git_check" not in got.values
+    assert not {"model_auto_compact_token_limit", "model_context_window", "skip_git_check",
+                "update_check"} & set(got.values)
     host = codex.compose(codex_values(),
                          ctx(session_id=None, modules=frozenset({"turns"}), host=HOST))
     assert host.values["mode"] == "host"

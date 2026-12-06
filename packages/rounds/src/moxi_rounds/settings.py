@@ -49,6 +49,8 @@ from . import flows, paths
 from .paths import MODULE
 
 SCHEMA_RESOURCE = "settings.toml"
+#: The public key of a pick's relative package path template.
+PICK_DIR_KEY = "folder"
 
 _schema: Schema | None = None
 
@@ -109,6 +111,8 @@ def check(settings):
     flows.check(settings)
     _check_sitting_at(settings.file, "defaults.sitting_at",
                       settings["defaults.sitting_at"])
+    for cap in STAGE_CAPS:
+        _check_stage_cap(settings.file, f"defaults.{cap}", settings[f"defaults.{cap}"])
     _check_disposable(settings.file, "defaults.disposable",
                       settings["defaults.disposable"])
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
@@ -139,7 +143,15 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at")
+              "slice_minutes", "sitting_at",
+              "stage_files",
+              "stage_packages")
+#: The round keys that cap one stage of a design: the files it declares, and its
+#: packages. 0 is no cap.
+STAGE_CAPS = (
+    "stage_files",
+    "stage_packages",
+)
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
@@ -357,6 +369,9 @@ def _check_project(file, name, table) -> None:
             f'scoped = "... --base {BASE_FIELD}", timeout_s = N }} in [{key}]')
     if "sitting_at" in table:
         _check_sitting_at(file, f"{key}.sitting_at", table["sitting_at"])
+    for cap in STAGE_CAPS:
+        if cap in table:
+            _check_stage_cap(file, f"{key}.{cap}", table[cap])
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
     if "disposable" in table:
@@ -393,6 +408,12 @@ def _check_sitting_at(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value}, below 0",
                           "give the count of open questions at which a sitting is "
                           "suggested, or 0 to suggest none")
+
+
+def _check_stage_cap(file, where, value) -> None:
+    if value < 0:
+        raise ConfigError(file, where, f"is {value}, below 0",
+                          "give the most a stage may declare, or 0 for no cap")
 
 
 def _check_director(file, where, value) -> None:
@@ -769,6 +790,7 @@ def _check_check(file, where, value, *,
 PROJECT_CHECK_KEYS = (
     "command",
     "memory_mib",
+    "pick",
     "precheck_from",
     "precheck_run",
     "scoped",
@@ -780,11 +802,17 @@ PRECHECK_KEYS = ("precheck_run", "settings")
 
 
 def _check_project_check(file, where, value) -> None:
-    """The project's own check: a check (`_check_check`) that may also name `scoped` and
-    the pre-check's command lines, `precheck_run` and `settings`, which come together,
-    with `precheck_from`, the commit of the repo the pre-check applies from, which needs
-    them."""
+    """The project's own check: a check (`_check_check`) that may also name `scoped`, a
+    scoped check's `pick`, and the pre-check's command lines, `precheck_run` and
+    `settings`, which come together, with `precheck_from`, the commit of the repo the
+    pre-check applies from, which needs them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
+    if "pick" in value:
+        _check_reach(file, f"{where}.pick", value["pick"], name="pick",
+                     extra=(PICK_DIR_KEY,))
+        pick = value["pick"]
+        if isinstance(pick, dict) and PICK_DIR_KEY in pick:
+            _check_pick_dir(file, f"{where}.pick.{PICK_DIR_KEY}", pick[PICK_DIR_KEY])
     for key in PRECHECK_KEYS:
         if key in value:
             _check_command_line(file, f"{where}.{key}", value[key])
@@ -1037,19 +1065,40 @@ def _check_ci(file, where, value) -> None:
         _check_reach(file, f"{where}.reach", value["reach"])
 
 
-def _check_reach(file, where, value) -> None:
-    """`ci.reach`: the command that names the packages a change reaches, and how long it
-    may run. Absent, a moved target ends a batch as before."""
+def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
+    """A package-list command: the command that names packages, how long it may run,
+    and the keys its caller adds. `name` is the table's key, as a refusal names it."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           'write it as { command = "tool {base}", timeout_s = 300 }')
+    keys = tuple(sorted((*_REACH_KEYS, *extra)))
     for other in value:
-        if other not in _REACH_KEYS:
-            raise ConfigError(file, f"{where}.{other}", "is not a key of reach",
-                              "remove it; reach takes `command` and `timeout_s`")
+        if other not in keys:
+            shown = [f"`{key}`" for key in keys]
+            raise ConfigError(file, f"{where}.{other}", f"is not a key of {name}",
+                              f"remove it; {name} takes "
+                              + ", ".join(shown[:-1]) + " and " + shown[-1])
     _check_reach_command(file, f"{where}.command", value.get("command"))
     if "timeout_s" in value:
         _check_reach_timeout(file, f"{where}.timeout_s", value["timeout_s"])
+
+
+def _check_pick_dir(file, where, pick_dir) -> None:
+    """A folder template for one picked package, relative to the run's root, with
+    `{name}` standing for the package name."""
+    if not isinstance(pick_dir, str):
+        raise ConfigError(file, where, "is not a string",
+                          'give a relative folder with `{name}`, as "packages/{name}"')
+    if "{name}" not in pick_dir:
+        raise ConfigError(file, where, "does not hold `{name}`",
+                          'give a relative folder with `{name}`, as "packages/{name}"')
+    example = pick_dir.replace("{name}", "package")
+    parts = example.split("/")
+    if (pick_dir.startswith(("/", "~")) or "\\" in pick_dir
+            or (len(pick_dir) > 1 and pick_dir[1] == ":")
+            or any(part in ("", ".", "..") for part in parts)):
+        raise ConfigError(file, where, "is not a relative folder",
+                          'give a folder relative to the run\'s root, as "packages/{name}"')
 
 
 def _check_reach_command(file, where, command) -> None:
@@ -1095,7 +1144,8 @@ def _check_workflow(file, where, entry) -> None:
     `jobs` read of its run by name, the `matrix` patterns of the jobs read by pattern
     (one of the two at least), the `pick` job among `jobs`, `reads_candidates`, true
     for the workflow a queue's candidate is read by, and `stands_for`, a table of job
-    names: each job of its run to the job of the target's full run it stands for."""
+    names: each job of its run, by its name or by a matrix pattern (`*` for any text),
+    to the job of the target's full run it stands for."""
     from pathlib import PurePosixPath
 
     path = entry
@@ -1139,8 +1189,10 @@ def _check_workflow(file, where, entry) -> None:
                            for pair in stands_for.items() for one in pair)):
             raise ConfigError(file, f"{where}.stands_for",
                               f"is {stands_for!r}, not a table of job names",
-                              "map each job of this run to the job of the target's full "
-                              'run it stands for: stands_for = { scoped = "linux" }')
+                              "map each job of this run, by its name or a matrix pattern, "
+                              "to the job of the target's full run it stands for: "
+                              'stands_for = { "scoped-tree" = "linux", '
+                              '"scoped (*)" = "linux" }')
     parts = PurePosixPath(path).parts if isinstance(path, str) else ()
     if (not isinstance(path, str) or not path.strip() or path.startswith(("/", "\\"))
             or ".." in parts or ":" in path.split("/")[0]):
@@ -1242,12 +1294,45 @@ _PROJECT_CHECKS = {
 _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 
-__all__ = ["MODULE", "SCHEMA_RESOURCE", "schema", "load", "check_text", "check",
-           "ROUND_KEYS", "BUILD_KEYS", "PROJECT_KEYS", "GUARD_SWITCH", "LAND_FINISH", "LAND_QUEUE", "BASE_FIELD", "MEMORY_FIELD", "MEMORY_MIB_MIN", "MERGE", "PUSH", "COMMAND", "DEFAULT_FINISH",
-           "GENERATED_KEYS", "GENERATED_TIMEOUT_S", "generated_files",
-           "round_setting", "build_setting", "project_setting", "project_table",
-           "finish_actions", "has_notes_dir", "memory_mib", "fill_memory",
-           "LANES_KEY", "LANE_KEYS", "PROJECT_LANE_KEYS", "LANE_DEFAULTS", "lane",
-           "project_lanes", "lane_notes",
-           "PRECHECK_KEYS",
-           "PROJECT_CHECK_KEYS"]
+__all__ = [
+    "BASE_FIELD",
+    "BUILD_KEYS",
+    "COMMAND",
+    "DEFAULT_FINISH",
+    "GENERATED_KEYS",
+    "GENERATED_TIMEOUT_S",
+    "GUARD_SWITCH",
+    "LAND_FINISH",
+    "LAND_QUEUE",
+    "LANES_KEY",
+    "LANE_DEFAULTS",
+    "LANE_KEYS",
+    "MEMORY_FIELD",
+    "MEMORY_MIB_MIN",
+    "MERGE",
+    "MODULE",
+    "PRECHECK_KEYS",
+    "PROJECT_CHECK_KEYS",
+    "PROJECT_KEYS",
+    "PROJECT_LANE_KEYS",
+    "PUSH",
+    "ROUND_KEYS",
+    "SCHEMA_RESOURCE",
+    "STAGE_CAPS",
+    "build_setting",
+    "check",
+    "check_text",
+    "fill_memory",
+    "finish_actions",
+    "generated_files",
+    "has_notes_dir",
+    "lane",
+    "lane_notes",
+    "load",
+    "memory_mib",
+    "project_lanes",
+    "project_setting",
+    "project_table",
+    "round_setting",
+    "schema",
+]
