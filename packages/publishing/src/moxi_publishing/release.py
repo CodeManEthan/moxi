@@ -422,10 +422,29 @@ def _with_floor(req, text: str, floor: str) -> str:
 
 def _set_requirements(text: str, rewrites: dict[str, str]) -> str | None:
     """`text` (a pyproject.toml) with each requirement string `rewrites` names, in the
-    `[project]` and `[project.optional-dependencies]` tables, replaced by its new text;
-    None when the result doesn't read back as those requirements."""
+    `[project]` and `[project.optional-dependencies]` tables, replaced by its new text in
+    the same quote style; None when the result doesn't read back as those requirements."""
+    import json
     import re
     import tomllib
+
+    strings = re.compile(
+        r'''"(?:\\(?:["\\btnfr]|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8})|[^"\\\r\n])*"'''
+        r"|'[^'\r\n]*'"
+    )
+
+    def replace(match: re.Match) -> str:
+        written = match.group(0)
+        try:
+            old = tomllib.loads(f"value = {written}")["value"]
+        except tomllib.TOMLDecodeError:
+            return written
+        new = rewrites.get(old)
+        if new is None:
+            return written
+        if written.startswith("'"):
+            return f"'{new}'" if "'" not in new else written
+        return json.dumps(new, ensure_ascii=False)
 
     lines = text.split("\n")
     table = None
@@ -436,10 +455,7 @@ def _set_requirements(text: str, rewrites: dict[str, str]) -> str | None:
             continue
         if table not in ("project", "project.optional-dependencies"):
             continue
-        for old, new in rewrites.items():
-            for quote in ('"', "'"):
-                line = line.replace(f"{quote}{old}{quote}", f"{quote}{new}{quote}")
-        lines[i] = line
+        lines[i] = strings.sub(replace, line)
     out = "\n".join(lines)
     try:
         project = tomllib.loads(out).get("project", {})

@@ -716,6 +716,30 @@ def test_a_floor_keeps_its_marker_as_written(run_ws, uv, written):
         f'[project]\nname = "top"\nversion = "0.2.0"\ndependencies = [{floored}]\n')
 
 
+@pytest.mark.parametrize(
+    "written, floored",
+    [
+        (r'"core>=0.1,<0.3; sys_platform == \"win32\""',
+         r'"core>=0.2.0,<0.3; sys_platform == \"win32\""'),
+        (r'"core>=0.1,<0.3; sys_platform == \u0027win32\u0027"',
+         '"core>=0.2.0,<0.3; sys_platform == \'win32\'"'),
+    ],
+)
+def test_a_floor_rewrites_an_escaped_basic_string(run_ws, uv, written, floored):
+    member(run_ws, "core")
+    write(run_ws, "packages/top/pyproject.toml",
+          f'[project]\nname = "top"\nversion = "0.2.0"\ndependencies = [{written}]\n')
+    write(run_ws, "packages/top/CHANGELOG.md", "## Unreleased\n\n- Work.\n")
+    commit(run_ws)
+    released(run_ws, "core")
+
+    result = release.bump(str(run_ws), ["top"], today="2026-02-03")
+
+    assert result.code == 0, result.lines
+    assert (run_ws / "packages/top/pyproject.toml").read_text() == (
+        f'[project]\nname = "top"\nversion = "0.2.0"\ndependencies = [{floored}]\n')
+
+
 def test_floors_keep_the_pyprojects_other_lines(run_ws, uv):
     member(run_ws, "core")
     write(run_ws, "packages/top/pyproject.toml",
