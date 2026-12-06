@@ -2,6 +2,26 @@
 
 ## 0.1.2 (unreleased)
 
+- Every pane slots makes can run in a memory-capped job scope of its own, off as shipped.
+  Two new settings, `memory.pane_swap_mib` and `memory.pane_max_mib` (MiB, both 0): with
+  the swap figure above 0, `start`, `respawn` and `run_job` write the launch under
+  `systemd-run --user --scope` in `moxi-sessions.slice` (unit `moxi-pane-*.scope`,
+  MemorySwapMax the swap figure, MemoryMax the max figure where it is above 0,
+  `OOMPolicy=continue`), so past its MemoryMax the kernel ends the pane's largest process.
+  The pane's pid is still the command's own. A cap that is on and can't be made (macOS,
+  Linux without a systemd user manager) refuses the launch with the new `PaneCapError`, a
+  `SlotsError`, before any pane is made; so does the core's `memory_cap.required` with the
+  pane figures at 0 and no cap above the server's panes, or with no max figure.
+- A new console script, `moxi-slots-shell`, is the server's `default-command`, so a pane
+  tmux makes with no command (a slot's shell window, `moxi-jobs`' shell, a window made by a
+  key binding) runs under the same cap. It runs the `default-command` your own tmux config
+  set (kept as `@moxi_user_command`), else your shell as a login shell, and plainly while
+  the figures are 0. Where its cap can't be made it prints why in the pane and starts
+  nothing. `moxi doctor slots` checks the option with the others. `create` returns once
+  each new slot's home pane is past this start (at most 2 s).
+- The server's unit runs in `moxi-sessions.slice` (announcement schema 4), where tmux also
+  puts each pane it makes. slots requires `moxi>=0.1.14`.
+
 - `Slot.home_runs_shell` is public and appears in `moxi slots list --json` and `show
   --json`; it says whether the slot's one home pane runs its starting shell or has died.
   An unnamed start now skips a free or ended slot whose home pane runs another program.
