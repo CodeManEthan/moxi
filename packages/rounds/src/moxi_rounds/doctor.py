@@ -41,7 +41,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   size and last write, and each waiter in order, a lander's first; a holder or waiter
   that came from another machine (a lane's run, served here) names it. When the first in
   line waits beside held places for memory, the reading, the room kept for the running
-  checks to grow when `check_lock.reserve_growth` is on, and the need. `warn`, per
+  checks to grow when `check_lock.reserve_growth` is on, and the need, with its
+  estimate and both headroom figures when `check_lock.by_package` gives the first in
+  line its own (`check_line.own_need`). `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
@@ -284,7 +286,7 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    short = _memory_words(line, held, limits)
+    short = _memory_words(path, line, held, limits)
     if short:
         detail = f"{detail}; {short}"
     if warned:
@@ -343,10 +345,11 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     return _Place("free", [], [])
 
 
-def _memory_words(line, held, limits) -> str:
-    """When the first in line waits for memory beside the held places: the reading, the
-    room kept for the running checks to grow when `limits` reserve it, and the need, as
-    it reads them; else nothing."""
+def _memory_words(path, line, held, limits) -> str:
+    """When the first in line waits for memory beside the held places of the check lock
+    `path`: the reading, the room kept for the running checks to grow when `limits`
+    reserve it, and the need, its own by its pick when `limits` give it one, as it reads
+    them; else nothing."""
     from . import check_line
 
     at_once = limits.at_once
@@ -360,7 +363,8 @@ def _memory_words(line, held, limits) -> str:
     decision = check_line.decide(own_mib, held, free, at_once=at_once,
                                  need_mib=limits.need_mib,
                                  available=check_line.available_mib,
-                                 reserve_growth=limits.reserve_growth)
+                                 reserve_growth=limits.reserve_growth,
+                                 own_need=check_line.own_need(path, line[0].fields, limits))
     if decision.reason != "memory":
         return ""
     return f"the first in line waits for memory: {check_line.memory_words(decision)}"

@@ -82,8 +82,10 @@ them: each takes a ticket in the lock's line and tries only once no live ticket 
 of it. A run starts beside others only when its command's table (the check, or
 `ci.local`) and every holder declare `memory_mib` and the free memory covers the need
 (with `check_lock.reserve_growth`, less the room each running check may still grow
-into, from the peaks its repo and step reached before); a command step of the user's
-own declares none, so it runs only alone. The run that holds
+into, from the peaks its repo and step reached before); with `check_lock.by_package`
+the need is the run's own estimate, from the peaks the packages it picked reached, plus
+`reserve_mib` and `growth_mib`. A command step of the user's own declares no
+`memory_mib`, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
 place, its `memory_mib`, a scoped run's pick when present, and its command's tag and
 first process, which the doctor's check lock row reads. The command runs with that tag
@@ -96,11 +98,12 @@ only when no ticket waits and one can be taken now, and is refused at once other
 naming the holders, the number waiting and, when memory is short, the reading and the
 need, with nothing run or recorded. A run that waits past
 `check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
-of a run names its place (`check_lock`)
-and, for one started beside others, the reading and the need it met, and the room it
-kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
-moved during is caught by step 3. A waiting run reads `check_lock.at_once`, `need_mib`
-and `reserve_growth` again at every poll (`LockLimits`, which loads rounds' settings
+of a run names its place (`check_lock`), its estimate (`estimate_mib`) when its need was
+its own by its pick, and, for one started beside others, the reading and the need it met,
+and the room it kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
+moved during is caught by step 3. A waiting run reads the `check_lock` figures
+(`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
+`peak_runs` and `peak_min_runs`) again at every poll (`LockLimits`, which loads rounds' settings
 only when the file has changed), so an edit reaches runs already waiting; while the
 file can't be read, it keeps the figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
@@ -708,26 +711,32 @@ def lock_file(env=None) -> Path:
     return paths.locks_dir(env) / LOCK_FILE
 
 
+#: The check lock's figures `lock_setting` reads, each with its default where the
+#: settings hold no such key: a bool for a switch, else a whole number.
+_LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(check_line.Limits)
+                  if field.name != "problem"} | {"at_once": 1, "need_mib": 0}
+
+
 def lock_setting(settings, key: str) -> int | bool:
-    """The machine's `check_lock.<key>` as the settings give it: `at_once` or
-    `need_mib`, a whole number, or `reserve_growth`, a bool; each its default where the
-    settings hold no such key."""
-    if key == "reserve_growth":
+    """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
+    `reserve_mib`, `growth_mib`, `peak_runs` or `peak_min_runs`, a whole number, or
+    `reserve_growth` or `by_package`, a bool; each its default where the settings hold
+    no such key."""
+    default = _LOCK_DEFAULTS[key]
+    if isinstance(default, bool):
         try:
             return settings[f"check_lock.{key}"] is True
         except KeyError:
-            return False
+            return default
     try:
         return int(settings[f"check_lock.{key}"])
     except (KeyError, TypeError):
-        return 1 if key == "at_once" else 0
+        return default
 
 
 def lock_limits(settings) -> check_line.Limits:
-    """The check lock's three figures as `settings` give them (`lock_setting`)."""
-    return check_line.Limits(at_once=lock_setting(settings, "at_once"),
-                             need_mib=lock_setting(settings, "need_mib"),
-                             reserve_growth=lock_setting(settings, "reserve_growth"))
+    """The check lock's figures as `settings` give them (`lock_setting`)."""
+    return check_line.Limits(**{key: lock_setting(settings, key) for key in _LOCK_DEFAULTS})
 
 
 def _file_stamp(path) -> tuple | None:
@@ -785,11 +794,14 @@ class LockLimits:
 
 
 def lock_fields(taken: check_line.Taken) -> dict:
-    """What a run's record says of the check lock's place it held: `check_lock`, and for
-    a run started beside others the `available_mib` and `need_mib` read when it took
-    it, with the room it kept for the running checks to grow (`reserved_mib`) when it
-    reserved it."""
+    """What a run's record says of the check lock's place it held: `check_lock`, its
+    estimate (`estimate_mib`) when its need was its own by its pick, and for a run
+    started beside others the `available_mib` and `need_mib` read when it took it, with
+    the room it kept for the running checks to grow (`reserved_mib`) when it reserved
+    it."""
     found: dict = {"check_lock": taken.k}
+    if taken.decision.own_need is not None:
+        found["estimate_mib"] = taken.decision.own_need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
                      need_mib=taken.decision.need_mib)
@@ -1433,16 +1445,17 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
              timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
-    only. The place's holder record names the output file, and the command's first
-    process once it starts, and holds its memory as sampled (`check_line.sampling`),
+    only. The place's holder record names the output file, working directory and the
+    command's first process once it starts, and holds its memory as sampled
+    (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
     tag, with the caller's environment less every `GIT_` variable, and everything it
     started is ended before this returns, however it ends: SIGINT first, then SIGKILL
     `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
-    check_line.update_holder(taken.path, output=str(output))
+    check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
-        with check_line.sampling(taken.path):
+        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
             done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
                             cwd=cwd, output=output, first_signal="SIGINT",
                             grace_s=GRACE_S, tag=taken.tag,
