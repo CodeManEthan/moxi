@@ -19,6 +19,7 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 
 from moxi import store as core_store
+from moxi import times
 
 from . import live, store, tick
 
@@ -89,7 +90,8 @@ def line(item: Mapping) -> str:
     run = str(item.get("run") or NONE)
     if run == ENDED and item.get("run_status") is not None:
         run += f", status {item['run_status']}"
-    return (f"{item.get('machine') or 'here'}  {str(item.get('created_at') or '')[:19]}Z  "
+    at = times.moment(item["created_at"], show_seconds=True) if item.get("created_at") else ""
+    return (f"{item.get('machine') or 'here'}  {at}  "
             f"{item.get('request_id')}  {item.get('harness')}/{item.get('target')}  "
             f"{state}  {run}  {item.get('cwd')}")
 
