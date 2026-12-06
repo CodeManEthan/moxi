@@ -2,6 +2,12 @@
 
 ## 0.2.2 (unreleased)
 
+- A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
+  owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
+  needs. It goes through comms' interface 5, so the `comms` extra now asks for
+  moxi-comms 0.3.2 or newer; against an older comms such a row's firing is recorded and
+  sent to no one.
+
 - Every time usage shows follows the core's time zone and clock settings: the limits
   reset and fill words, the marks and doctor moments, the requests clock, the day
   reports are cut in, and every time on the page, through the shared formatter. Days

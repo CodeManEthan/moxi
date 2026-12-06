@@ -1206,6 +1206,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+comms = [
+    { name = "moxi-comms" },
+]
 turns = [
     { name = "moxi-turns" },
 ]
@@ -1220,9 +1223,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
 ]
-provides-extras = ["turns"]
+provides-extras = ["comms", "turns"]
 
 [package.metadata.requires-dev]
 dev = [
