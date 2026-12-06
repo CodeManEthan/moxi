@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -651,21 +652,34 @@ def path(env: Mapping[str, str] | None = None) -> Path:
     return Layout(MODULE).state_dir(env) / FILE
 
 
+class NoLaunchLog(store.StoreError):
+    """`connect(create=False)` found no launch log: the file is missing, or holds no
+    launch log yet. Nothing was launched."""
+
+
 def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = None,
             create: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
     """Open the launch log and bring its schema up to date.
 
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
-    raises `moxi.store.StoreError`, and so does a file that holds no schema yet (an empty
-    file, or one another process has only just created), which is left as it is. A store
-    at an older schema version is still moved forward. A store written by a newer
-    launcher raises `moxi.store.StoreTooNew`.
+    raises `NoLaunchLog`, and so does a file that holds no schema yet (an empty file, or
+    one another process has only just created), which is left as it is; both say nothing
+    was launched. A store at an older schema version is still moved forward. A store
+    written by a newer launcher raises `moxi.store.StoreTooNew`, and any other failure to
+    open one (a lock held past `timeout`, a corrupt file, a permission error) its own
+    error.
     """
     where = path(env) if db is None else db
-    conn = store.connect(where, create=create, timeout_s=timeout)
+    try:
+        conn = store.connect(where, create=create, timeout_s=timeout)
+    except store.StoreError as exc:
+        if not create and not isinstance(exc, store.StoreTooNew) \
+                and not os.path.exists(where):
+            raise NoLaunchLog(f"{where} does not exist") from exc
+        raise
     try:
         if not create and conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-            raise store.StoreError(f"{where} holds no launch log yet")
+            raise NoLaunchLog(f"{where} holds no launch log yet")
         store.migrate(conn, STEPS)
     except BaseException:
         conn.close()
@@ -2405,7 +2419,7 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "Inserted", "Hold", "LaunchRow", "Place", "Run", "RunEvent", "RunOpen", "SessionLive",
            "SessionTaken", "TooLarge", "add_event", "add_exit", "add_pick", "add_run_event",
            "advance_run", "chain",
-           "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
+           "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
            "holds", "insert",
            "holds_log", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",

@@ -9,6 +9,29 @@
   call's text, the scripts it hands a shell and the script files it runs, three levels
   deep; what it can't read runs. It ships off: the new setting `scope_guard.enabled`
   turns it on.
+- The three cache-timer subscriptions (`launcher.recycle-on-expiry`,
+  `launcher.compact-before-expiry`, `launcher.keep-warm`) no longer set `requires_env`:
+  cache's timer asks about every session it times, and `moxi-launcher-job` decides from
+  the launch log whether the session is a launch's and whether that launch wants the
+  act. No session's environment is read, so the asks run the same on Linux, macOS and
+  Windows, and the `cache-timer` catalog condition no longer needs cache to read session
+  environments: keep-warm and recycle on expiry are offered on Windows too. The launcher
+  still stamps `MOXI_LAUNCHER_REQUEST`, `MOXI_LAUNCHER_KEEP_WARM` and
+  `MOXI_LAUNCHER_RECYCLE_ON_EXPIRY`. The `keep-warm.timer` doctor row loses its `off`
+  case; a null from cache's `asking` now means a cache older than this one.
+- Each expiry and keep-warm ask falls in one class: an act, a block, a fault or a quiet
+  end (`job.ask_class`). It writes its verdict line for an act and a fault at every ask
+  and for a block once when it starts (a lasting block folds into one run and writes
+  nothing more); a quiet end writes nothing. The new setting `asks.quiet_lines` (default
+  off) writes every verdict, for a proof or a diagnosis. An ask logs only warnings and
+  errors.
+- Asks no longer read a failed read as nothing to do: a launch log that exists and will
+  not open ends `unreadable` (only a missing log, or one holding no launch log yet, is
+  `not-launched`); cache installed and not loading, or not installed, at a launch that
+  wants its act ends `cache-unloadable`; an installed turns that cannot answer for a
+  session the log does not hold ends `turns-failed`. An ask exits 1 for a fault, where
+  before a fault with no outcome exited 0.
+
 - `moxi launcher queue add --urgent` marks a job urgent: the pick takes it ahead of
   every job in its group that is not urgent, while `queue first` ranks still order the
   jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
