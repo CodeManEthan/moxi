@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import threading
 import time
 import types
 from pathlib import Path
@@ -42,6 +43,10 @@ sys.exit(int(os.environ.get("CHECK_EXIT", "0")))
 
 UNREACHABLE = [PY, "-c", "import sys; sys.stderr.write('no route to host\\n'); "
                "sys.exit(255)"]
+#: The same, ending only after a check's line poll has passed, as an ssh on a loaded
+#: machine may.
+SLOW_UNREACHABLE = [PY, "-c", "import sys, time; sys.stderr.write('no route to host\\n'); "
+                    "sys.stderr.flush(); time.sleep(1.0); sys.exit(255)"]
 
 
 class Lanes:
@@ -115,6 +120,33 @@ def lane_step_s(request, monkeypatch):
             return real(*args, **kwargs)
         monkeypatch.setattr(sending, "send", slow)
     return request.param
+
+
+def free_later(held, after_s: float = 2.0) -> None:
+    threading.Timer(after_s, held.stdin.close).start()
+
+
+def free_once_tried(held, said: list[str], lane: str = "far",
+                    after_s: float = PROC_WAIT_S):
+    """A `say` for `checking.check` that keeps each line in `said` and lets `held`'s
+    lock go once the lane `lane` has been tried (its first `lane <lane>:` line, whatever
+    its words), or after `after_s` at the latest: a lane slow to answer is still tried
+    before the place here frees, and a line in other words fails the row rather than
+    hanging it."""
+    def free() -> None:
+        if not held.stdin.closed:
+            held.stdin.close()
+
+    timer = threading.Timer(after_s, free)
+    timer.daemon = True
+    timer.start()
+
+    def say(line: str) -> None:
+        said.append(line)
+        if line.startswith(f"lane {lane}:"):
+            timer.cancel()
+            free()
+    return say
 
 
 def release_after_line(held, said: list[str], marker: str):
@@ -196,12 +228,14 @@ def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holde
     assert any(line.startswith("waiting for the machine's check lock") for line in said)
 
 
-def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, holder):
+@pytest.mark.parametrize("ssh", [UNREACHABLE, SLOW_UNREACHABLE], ids=["quick", "slow"])
+def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, holder,
+                                                                 ssh):
     path, _tree, _made = build
-    lanes.configure(ssh=UNREACHABLE)
+    lanes.configure(ssh=ssh)
     held = holder(checking.lock_file())
     said: list[str] = []
-    say = free_when(held, WAITING_HERE, said)
+    say = free_once_tried(held, said)
 
     done = checking.check(ROUND, "B1", by="coder", say=say)
 

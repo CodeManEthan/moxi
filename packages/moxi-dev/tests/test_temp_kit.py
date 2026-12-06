@@ -569,9 +569,11 @@ def test_a_real_browsers_killed_driver_leaves_temp_only_in_the_owned_place(
     else:
         browser_root = machine.disk
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", BROWSERS)
-    monkeypatch.setenv(primary, str(browser_root if marked else machine.system))
+    given = browser_root if marked else machine.system
+    monkeypatch.setenv(primary, str(given))
     if os.name == "nt":
-        monkeypatch.setenv("TMP", str(browser_root if marked else machine.system))
+        monkeypatch.setenv("TMP", str(given))
+        monkeypatch.setenv("TMPDIR", str(given))
     monkeypatch.setenv("BROWSER_ROOT", str(browser_root))
     pytester.makeconftest(machine.conftest() + BROWSER_PATH_HOOK)
     pytester.makepyfile(test_browser=REAL_BROWSER_TEST)

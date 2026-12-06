@@ -313,23 +313,28 @@ def matrix_values(block: str, key: str) -> list[str]:
 
 
 def matrix_include(block: str) -> list[dict[str, object]]:
-    """A matrix's plain `include` rows, independent of the keys' order."""
+    """A matrix's plain `include` rows, independent of the keys' order. Blank and
+    comment lines are passed over; the rows end at the next line indented no further
+    than `include:`; any other line there that isn't a plain `key: value` fails, so no
+    row goes unread."""
     found: list[dict[str, object]] = []
     inside = False
     for line in block.splitlines():
         if line == "        include:":
             inside = True
             continue
-        if not inside:
+        if not inside or not line.strip() or line.strip().startswith("#"):
             continue
+        if len(line) - len(line.lstrip(" ")) <= 8:
+            break
         first = re.fullmatch(r"          - ([a-z]+): (.+)", line)
         more = re.fullmatch(r"            ([a-z]+): (.+)", line)
         if first:
             found.append({first.group(1): first.group(2)})
         elif more and found:
             found[-1][more.group(1)] = more.group(2)
-        elif line and not line.startswith("            "):
-            break
+        else:
+            raise AssertionError(f"an include line this test can't read: {line!r}")
     for row in found:
         for key, value in list(row.items()):
             listed = re.fullmatch(r"\[([^]]*)\]", str(value))
@@ -389,6 +394,36 @@ def test_include_rows_read_an_os_first_bound_without_losing_the_group_packages()
     assert group_packages()  # the repository's rows remain readable too
     assert group_rows(block)["group-2"]["packages"] == ["turns"]
     assert group_bounds(block) == {("windows-latest", "group-2"): 1800}
+
+
+INCLUDE_HEAD = """      matrix:
+        os: [windows-latest, macos-latest]
+        group: [group-1, group-2]
+        include:
+          - group: group-1
+            packages: [moxi, cache]
+          - group: group-2
+            packages: [turns]
+"""
+
+
+def test_include_rows_read_a_bound_after_a_comment_line():
+    block = INCLUDE_HEAD + """          # raised for Windows
+          - os: windows-latest
+            group: group-2
+            bound: 3500
+    steps:
+"""
+    assert group_bounds(block) == {("windows-latest", "group-2"): 3500}
+
+
+@pytest.mark.parametrize("row", [
+    "          - {os: windows-latest, group: group-2, bound: 3500}",
+    "          - os: windows-latest\n              group: group-2",
+], ids=["flow-mapping", "deeper-key"])
+def test_include_rows_refuse_a_line_they_can_t_read(row):
+    with pytest.raises(AssertionError, match="an include line this test can't read"):
+        matrix_include(INCLUDE_HEAD + row + "\n")
 
 
 def rounds_args(job: str) -> dict[str, list[str]]:
