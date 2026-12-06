@@ -34,10 +34,13 @@ push sends, with replacement refs, renames, text conversions and external diff d
 off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
 only when they are added against every parent. Headers and messages keep their stored bytes
 as UTF-8 with surrogate escapes. Each batch says whether Git converts the whole commit
-from its declared encoding, which the reader asks Git itself; `identity()` uses that value
-and the commit's encoding to map an author or committer header to Git's `name <email>`
-form. An encoding Git doesn't know or any byte that cannot be converted leaves every
-field stored as-is instead of breaking a scan. `FileChange`, `parse_patch`,
+from its declared encoding, which the reader asks Git itself. With headers, the reader
+also asks Git for the author and committer as `git log --format=%an <%ae>` and
+`%cn <%ce>` print them in the caller's output encoding (`to`, UTF-8 by default);
+`identity(batch, "author")` returns that text. Git's own encoding names, conversions and
+fallbacks therefore hold: an encoding Git doesn't know, or a byte that cannot be
+converted, leaves the commit stored as-is instead of breaking a scan, and text that
+cannot reach `to` stays UTF-8. `FileChange`, `parse_patch`,
 `ReadError` and its compatibility name `ScanError` are part of the same interface.
 
 ```sh

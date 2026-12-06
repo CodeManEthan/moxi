@@ -8,9 +8,10 @@
   blobs; intersects merge additions across parents; and ignores replacement refs,
   renames, text conversions and external diff drivers. Headers and messages keep their
   stored bytes with surrogate escapes, and each batch says whether Git converts the whole
-  commit from its declared encoding, as Git itself answers. `identity()` uses that value to give Git's author
-  or committer form; an unknown or invalid encoding leaves every field stored as-is instead
-  of breaking a scan. The shared `FileChange`, `parse_patch`, `ReadError` and `ScanError`
+  commit from its declared encoding, as Git itself answers. `identity(batch, header)` gives
+  the author or committer exactly as `git log --format=%an <%ae>` (or `%cn <%ce>`) prints
+  it in the reader's `to` encoding, so Git's encoding names and fallbacks hold; an unknown
+  or invalid encoding leaves every field stored as-is instead of breaking a scan. The shared `FileChange`, `parse_patch`, `ReadError` and `ScanError`
   names belong to the same interface.
 - Every time repo shows follows the core time zone and clock settings: the `refused
   since` line of `moxi repo specs` (an epoch number before), the doctor's `last commit

@@ -34,7 +34,8 @@ DIFF_FLAGS = (
 PARTS = frozenset({"files", "headers", "lines", "message", "paths"})
 
 _HUNK = re.compile(rb"@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
-_IDENT = re.compile(r"^(.*) <(.*)> [0-9]+ [+-][0-9]{4}$", re.DOTALL)
+#: The identity formats ``identity()`` gives, as ``git log --format`` prints them.
+_IDENTITY_FORMATS = (("author", "%an <%ae>"), ("committer", "%cn <%ce>"))
 _ESCAPES = {
     ord("a"): 7,
     ord("b"): 8,
@@ -71,18 +72,21 @@ class FileChange:
 class Added:
     """One commit's additions, or the index's when ``commit`` is ``None``.
 
-    Parts outside the reader's ``want`` are empty.  ``converts`` is set when ``headers``
-    are wanted.  It is false when Git shows the commit as stored because Git can't convert
-    the whole commit from its declared encoding; Git converts nothing in a commit with no
-    ``encoding`` header.  ``paths`` pairs a new path's place in the first diff with its
-    name; a merge can therefore leave gaps.  ``files`` pairs a changed path with its new blob id, once
-    for each parent against which it changed.
+    Parts outside the reader's ``want`` are empty.  ``converts`` and ``identities`` are set
+    when ``headers`` are wanted.  ``converts`` is false when Git shows the commit as stored
+    because Git can't convert the whole commit from its declared encoding; Git converts
+    nothing in a commit with no ``encoding`` header.  ``identities`` pairs ``author`` and
+    ``committer`` with Git's own ``name <email>`` output for them.  ``paths`` pairs a new
+    path's place in the first diff with its name; a merge can therefore leave gaps.
+    ``files`` pairs a changed path with its new blob id, once for each parent against
+    which it changed.
     """
 
     commit: str | None
     headers: tuple[tuple[str, str], ...] = ()
     message: str = ""
     converts: bool | None = None
+    identities: tuple[tuple[str, str], ...] = ()
     lines: tuple[tuple[str, int, str], ...] = ()
     paths: tuple[tuple[int, str], ...] = ()
     files: tuple[tuple[str, str], ...] = ()
@@ -560,26 +564,71 @@ def _commit_text(git, commits: list[str]) -> dict[str, tuple[tuple, str, bool]]:
     return out
 
 
-def identity(
-    value: str, encoding: str = "UTF-8", to: str = "UTF-8", *, converts: bool
-) -> str:
-    """An author or committer header as Git's ``name <email>`` output.
+def _log_lines(git, commits: list[str], form: str, to: str) -> list[bytes]:
+    flags = (
+        "--encoding=" + to,
+        "--format=" + form,
+        "--no-abbrev-commit",
+        "--no-decorate",
+        "--no-notes",
+        "--no-show-signature",
+        "--no-color",
+    )
+    data = _checked(
+        git,
+        "log",
+        "--no-walk=unsorted",
+        "--stdin",
+        "-z",
+        *flags,
+        stdin_data="\n".join(commits) + "\n",
+    )
+    records = data[:-1].split(b"\0") if data.endswith(b"\0") else []
+    if len(records) == len(commits):
+        return records
+    # An output encoding such as UTF-16 puts NUL bytes inside a record, so each commit
+    # is asked alone.  Git ends the converted text with one unconverted newline.
+    lines = []
+    for oid in commits:
+        shown = _checked(git, "log", "-1", "--no-walk", *flags, oid)
+        if not shown.endswith(b"\n"):
+            raise ReadError(f"git log did not end the identity of {oid[:12]}")
+        lines.append(shown[:-1])
+    return lines
 
-    ``value`` is a header returned by ``read_added``.  ``encoding`` is the commit's
-    declared encoding, ``to`` is Git's log output encoding, and ``converts`` comes from
-    the same ``Added`` batch.  When the whole commit cannot be converted, every field
-    stays as stored, as it does in Git.
+
+def _identities(
+    git, commits: list[str], to: str
+) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Each commit's author and committer exactly as ``git log --format`` prints them.
+
+    Git converts the whole commit to UTF-8 first, keeping it as stored when that fails,
+    and then converts the formatted text to ``to``, keeping UTF-8 when that fails.
     """
-    match = _IDENT.match(value)
-    text = f"{match.group(1)} <{match.group(2)}>" if match else value
-    raw = text.encode("utf-8", "surrogateescape")
-    if encoding.casefold() == to.casefold() or not converts:
-        return raw.decode("utf-8", "surrogateescape")
-    try:
-        converted = raw.decode(encoding).encode(to)
-    except (LookupError, UnicodeError):
-        return raw.decode("utf-8", "surrogateescape")
-    return converted.decode("utf-8", "surrogateescape")
+    unique = list(dict.fromkeys(commits))
+    if not unique:
+        return {}
+    shown: dict[str, list[tuple[str, str]]] = {oid: [] for oid in unique}
+    for header, form in _IDENTITY_FORMATS:
+        for oid, line in zip(unique, _log_lines(git, unique, form, to)):
+            shown[oid].append((header, line.decode("utf-8", "surrogateescape")))
+    return {oid: tuple(pairs) for oid, pairs in shown.items()}
+
+
+def identity(batch: Added, header: str) -> str:
+    """An author or committer as Git's ``name <email>`` output, from a batch with headers.
+
+    ``header`` is ``author`` or ``committer``.  The text is Git's own ``%an <%ae>`` or
+    ``%cn <%ce>`` output in the reader's ``to`` encoding, decoded as UTF-8 with surrogate
+    escapes, so Git's encoding names, conversions and fallbacks hold as they do in
+    ``git log``.
+    """
+    known = dict(batch.identities)
+    if header not in dict(_IDENTITY_FORMATS):
+        raise ValueError(f"identity does not know header {header!r}")
+    if header not in known:
+        raise ValueError("identity needs a batch read with headers")
+    return known[header]
 
 
 def _empty_tree(git) -> str:
@@ -686,6 +735,7 @@ def read_added(
     bases: Iterable[str] = (),
     paths: Iterable[str] = (),
     want: Iterable[str] = PARTS,
+    to: str = "UTF-8",
 ) -> list[Added]:
     """Read additions from exactly one source.
 
@@ -695,7 +745,8 @@ def read_added(
     an unborn branch, and every further ``base``; ``paths`` are literal path filters.
 
     ``want`` selects ``headers``, ``message``, ``lines``, ``paths`` and ``files``.  A
-    part outside it is not read.  Paths use raw diff metadata when lines are not wanted,
+    part outside it is not read.  With ``headers``, each batch's ``identities`` are Git's
+    log output in encoding ``to``.  Paths use raw diff metadata when lines are not wanted,
     so reading names alone never reads file content.  Files carry full blob ids from the
     same read whatever else is wanted.  Every git failure raises
     ``ReadError``.
@@ -723,6 +774,7 @@ def read_added(
     )
     patches = _patches(git, ordered) if "lines" in wanted else {}
     text = _commit_text(git, ordered) if wanted & {"headers", "message"} else {}
+    identities = _identities(git, ordered, to) if "headers" in wanted else {}
     raw_paths: dict[str, tuple[tuple[int, str], ...]] = {}
     if "paths" in wanted and "lines" not in wanted:
         raw_paths = _commit_raw_paths(git, ordered)
@@ -743,6 +795,7 @@ def read_added(
                 headers=headers if "headers" in wanted else (),
                 message=message if "message" in wanted else "",
                 converts=converts if "headers" in wanted else None,
+                identities=identities.get(oid, ()),
                 lines=lines if "lines" in wanted else (),
                 paths=new_paths if "paths" in wanted else (),
                 files=files.get(oid, ()),

@@ -80,6 +80,17 @@ def object_commit(repo: Path, headers: list[bytes], message: bytes) -> str:
     )
 
 
+def git_identity(
+    repo: Path, commit_id: str, form: str = "%an <%ae>", to: str = "UTF-8"
+) -> str:
+    """One identity as ``git log`` prints it, less the newline Git adds unconverted."""
+    shown = raw_git(
+        repo, "log", "-1", f"--encoding={to}", f"--format={form}", commit_id, check=True
+    ).stdout
+    assert shown.endswith(b"\n")
+    return shown[:-1].decode("utf-8", "surrogateescape")
+
+
 def publishing_headers(raw: bytes) -> tuple[list[tuple[str, str]], str]:
     """Publishing's existing commit-object split, kept here as an equivalence proof."""
     text = raw.decode("utf-8", "surrogateescape")
@@ -173,7 +184,8 @@ def test_want_headers_runs_no_patch_and_want_files_runs_no_patch(repo):
     assert headers.message == "" and headers.lines == () and headers.files == ()
     assert any("cat-file" in command for command in header_commands)
     assert not any(
-        command[1] in ("log", "diff", "diff-tree") for command in header_commands
+        command[1] in ("diff", "diff-tree") or "-p" in command
+        for command in header_commands
     )
 
     file_commands: list[tuple[str, ...]] = []
@@ -516,23 +528,9 @@ def test_headers_match_commit_object_order_and_message_round_trips(repo):
     ]
     assert batch.message == "caf\udce9\r\ntrailing\r\n"
     assert batch.converts is True
-    author = dict(batch.headers)["author"]
-    expected = (
-        raw_git(
-            repo,
-            "log",
-            "-1",
-            "--encoding=UTF-8",
-            "--format=%an <%ae>",
-            commit_id,
-            check=True,
-        )
-        .stdout.decode("utf-8", "surrogateescape")
-        .strip()
-    )
-    assert (
-        added.identity(author, "ISO-8859-1", "UTF-8", converts=batch.converts)
-        == expected
+    assert added.identity(batch, "author") == git_identity(repo, commit_id)
+    assert added.identity(batch, "committer") == git_identity(
+        repo, commit_id, form="%cn <%ce>"
     )
 
 
@@ -560,22 +558,9 @@ def test_git_encoding_fallback_keeps_the_whole_commit_stored(
         reader(repo), commits=(commit_id,), want=("headers", "message")
     )
     assert batch.converts is False
-    author = dict(batch.headers)["author"]
-    expected = (
-        raw_git(
-            repo,
-            "log",
-            "-1",
-            "--encoding=UTF-8",
-            "--format=%an <%ae>",
-            commit_id,
-            check=True,
-        )
-        .stdout.rstrip(b"\n")
-        .decode("utf-8", "surrogateescape")
-    )
-    assert (
-        added.identity(author, encoding, "UTF-8", converts=batch.converts) == expected
+    assert added.identity(batch, "author") == git_identity(repo, commit_id)
+    assert added.identity(batch, "author").encode("utf-8", "surrogateescape") == (
+        name + b" <raw@example.test>"
     )
 
 
@@ -611,10 +596,75 @@ def test_git_decides_whether_a_declared_encoding_converts(repo, encoding, name):
         check=True,
     ).stdout.rstrip(b"\n")
     assert batch.converts is (shown != name + b" <raw@example.test>")
-    author = dict(batch.headers)["author"]
-    assert added.identity(
-        author, encoding, "UTF-8", converts=batch.converts
-    ) == shown.decode("utf-8", "surrogateescape")
+    assert added.identity(batch, "author") == shown.decode("utf-8", "surrogateescape")
+
+
+def encoded_commit(repo: Path, encoding: str, name: bytes) -> str:
+    tree = oid(repo, "HEAD^{tree}")
+    return object_commit(
+        repo,
+        [
+            f"tree {tree}".encode(),
+            b"author " + name + b" <raw@example.test> 1700000000 +0000",
+            b"committer " + name + b" <raw@example.test> 1700000000 +0000",
+            f"encoding {encoding}".encode(),
+        ],
+        b"message\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("encoding", "name"),
+    [
+        ("VISCII", b"Andr\xe0"),
+        ("ARMSCII-8", b"\xb2"),
+        ("KOI8-RU", b"\xc1\xae"),
+        ("EUC-TW", b"\xc4\xa1"),
+        ("TCVN5712-1", b"\xe0"),
+        ("ISO-8859-1//TRANSLIT", b"Andr\xe9"),
+        ("latin1//IGNORE", b"Andr\xe9"),
+        ("SHIFT_JIS", b"a\\b~c"),
+    ],
+)
+def test_identity_is_gits_own_conversion_whatever_python_knows(repo, encoding, name):
+    commit_id = encoded_commit(repo, encoding, name)
+    [batch] = added.read_added(reader(repo), commits=(commit_id,), want=("headers",))
+    assert added.identity(batch, "author") == git_identity(repo, commit_id)
+    assert added.identity(batch, "committer") == git_identity(
+        repo, commit_id, form="%cn <%ce>"
+    )
+
+
+@pytest.mark.parametrize("to", ["ISO-8859-1", "EUC-JP", "UTF-16", "not-an-encoding"])
+def test_identity_in_another_output_encoding_goes_through_utf8_as_git_does(repo, to):
+    commits = (
+        encoded_commit(repo, "EUC-JP", "\u3042".encode("euc-jp")),
+        encoded_commit(repo, "ISO-8859-1", b"Andr\xe9"),
+        encoded_commit(repo, "not-an-encoding", "Andr\u00e9".encode("utf-8")),
+        commit(repo, "plain", {"plain.md": b"plain\n"}),
+    )
+    batches = added.read_added(
+        reader(repo), commits=commits + commits[:1], want=("headers",), to=to
+    )
+    assert [batch.commit for batch in batches] == list(commits + commits[:1])
+    for batch in batches:
+        for header, form in (("author", "%an <%ae>"), ("committer", "%cn <%ce>")):
+            assert added.identity(batch, header) == git_identity(
+                repo, batch.commit, form=form, to=to
+            )
+
+
+def test_identity_needs_headers_and_a_known_header(repo):
+    commit_id = oid(repo)
+    [batch] = added.read_added(reader(repo), commits=(commit_id,), want=("message",))
+    assert batch.identities == ()
+    with pytest.raises(ValueError, match="read with headers"):
+        added.identity(batch, "author")
+    [batch] = added.read_added(reader(repo), commits=(commit_id,), want=("headers",))
+    with pytest.raises(ValueError, match="does not know header"):
+        added.identity(batch, "tagger")
+    [index] = added.read_added(reader(repo), index=True, want=("lines",))
+    assert index.identities == ()
 
 
 def test_empty_commits_and_no_change_merges_have_empty_patches(repo):
