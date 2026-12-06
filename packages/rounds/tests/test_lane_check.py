@@ -86,6 +86,16 @@ def free_later(held, after_s: float = 2.0) -> None:
     threading.Timer(after_s, held.stdin.close).start()
 
 
+def release_after_line(held, said: list[str], marker: str):
+    """Keep `held` until `marker` has been reported, then release it."""
+    def say(line: str) -> None:
+        said.append(line)
+        if marker in line:
+            held.stdin.close()
+
+    return say
+
+
 # -- where a run goes --------------------------------------------------------------------
 
 def test_with_a_place_free_here_the_check_runs_here_and_asks_no_lane(build, lanes):
@@ -143,9 +153,9 @@ def test_a_busy_lane_is_passed_over_and_the_check_waits_here(build, lanes, holde
     held = holder(checking.lock_file())
     holder(lanes.lane.lock)
     said: list[str] = []
-    free_later(held)
+    say = release_after_line(held, said, "lane far (far-test) is busy")
 
-    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+    done = checking.check(ROUND, "B1", by="coder", say=say)
 
     [event] = ran(path)
     assert done.passed and done.lane is None and event["check_lock"] == 1
@@ -158,9 +168,9 @@ def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, h
     lanes.configure(ssh=UNREACHABLE)
     held = holder(checking.lock_file())
     said: list[str] = []
-    free_later(held)
+    say = release_after_line(held, said, "ssh could not reach far-test")
 
-    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+    done = checking.check(ROUND, "B1", by="coder", say=say)
 
     assert done.passed and done.lane is None
     assert any("ssh could not reach far-test" in line and "no route to host" in line
@@ -220,9 +230,9 @@ def test_lane_sends_the_check_there_waiting_in_its_line(build, lanes, holder):
     lanes.configure()
     far = holder(lanes.lane.lock)
     said: list[str] = []
-    free_later(far)
+    say = release_after_line(far, said, "lane far: waiting for the machine's check lock")
 
-    done = checking.check(ROUND, "B1", by="coder", lane="far", say=said.append)
+    done = checking.check(ROUND, "B1", by="coder", lane="far", say=say)
 
     assert done.passed and ran(path)[0]["lane"] == "far"
     assert any(line.startswith("lane far: waiting for the machine's check lock")
@@ -405,6 +415,33 @@ def test_a_queue_project_s_scoped_check_goes_with_its_base_filled(build, lanes, 
     assert done.passed and event["lane"] == "far"
     assert event["argv"] == [*lanes.words, "scoped", repo.rev("main")]
     assert lanes.out(event)["words"] == ["scoped", repo.rev("main")]
+
+
+def test_a_scoped_check_that_goes_to_a_lane_carries_its_pick(
+        build, lanes, holder, monkeypatch):
+    path, _tree, _made = build
+    pick = shlex.join([PY, "-c", "print('{\"packages\": [\"a\"]}')"])
+    lanes.configure(project='land = "queue"', scoped=True,
+                    check=f", pick = {{ command = {json.dumps(pick)} }}")
+    tickets: list[dict] = []
+    original_take = check_line.take
+
+    def take(lock_path, fields):
+        tickets.append(dict(fields))
+        return original_take(lock_path, fields)
+
+    monkeypatch.setattr(check_line, "take", take)
+    held = holder(checking.lock_file())
+
+    done = checking.check(ROUND, "B1", by="coder")
+    held.stdin.close()
+
+    [ticket] = tickets
+    assert ticket["lanes"] == ["far"]
+    assert (ticket["pick"], ticket["pick_folder"]) == (["a"], "{name}")
+    [event] = ran(path)
+    assert done.passed and event["lane"] == "far"
+    assert (event["pick"], event["pick_folder"]) == (["a"], "{name}")
 
 
 # -- the lane's words --------------------------------------------------------------------

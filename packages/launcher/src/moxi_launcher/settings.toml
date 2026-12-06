@@ -85,6 +85,15 @@ label = "Park waits for each session to be quiet"
 group = "Waits"
 unit = "seconds"
 
+[child.end_grace_s]
+type = "int"
+default = 15
+doc = "How long a child session still in its turn gets to end after it is asked to, before its process tree is ended, in seconds."
+read = "use"
+label = "A child still in its turn gets"
+group = "Waits"
+unit = "seconds"
+
 [runs.keep_days]
 type = "int"
 default = 30
@@ -94,6 +103,15 @@ label = "Keep run files for"
 line = "A launch's prompt file, settings file and headless log."
 common = true
 unit = "days"
+
+[compaction.enabled]
+type = "bool"
+default = false
+doc = "Let launched harnesses compact context by their own defaults. Off, the default, disables Claude's automatic and idle compaction; Claude refuses a request at the window instead. Codex has no true off, so the launcher raises it to the model's full cached window and lets it compact only when the next request would cross that edge."
+read = "use"
+label = "Automatic context compaction"
+line = "Off, each launch disables compaction where its harness has a per-run control; a launch without one goes ahead with a warning."
+group = "Context"
 
 [relaunch.wait_s]
 type = "int"
@@ -301,7 +319,7 @@ hurts = { when = "on", says = "turns this guard on", confirm = "From each sessio
 [queue.enabled]
 type = "bool"
 default = false
-doc = "The run queue's switch: while on, the queue's timer runs a tick every minute that launches the next queued jobs whose rotation entry has room. Off, a tick launches nothing; running jobs go on and their waiters settle them. Only the person at the keyboard turns it on."
+doc = "The run queue's switch: while on, the queue's timer runs a tick every minute that launches the next queued jobs whose rotation entry has room. Off, a tick launches nothing; running jobs go on and their waiters settle them. Only the person at the keyboard turns it on. Turn on watch.enabled too to have the queue owner told when the queue stops."
 read = "use"
 label = "Run queue"
 line = "Launches queued jobs on their rotation entries while they have room."
@@ -312,10 +330,10 @@ hurts = { when = "on", says = "starts the run queue", confirm = "Every minute th
 type = "enum"
 values = ["wrap", "finish"]
 default = "wrap"
-doc = "What a running queued job does when the queue's switch is turned off. For now running jobs finish either way: wrap, the wrap-up a later version asks once of each running job, is not asked yet; finish lets it run to its end."
+doc = "What a running queued job does when the queue's switch is turned off: wrap asks it once, through turns, to stop at a consistent point, commit and write its hand-off, and it continues once the switch is on again; finish lets it run to its end. A run turns can't reach finishes either way."
 read = "use"
 label = "When the queue is turned off"
-choices = { wrap = "ask running jobs to wrap up (not yet: they finish)", finish = "let running jobs finish" }
+choices = { wrap = "ask running jobs to wrap up and hand off", finish = "let running jobs finish" }
 group = "Queue"
 
 [queue.stall_notice_minutes]
@@ -372,9 +390,56 @@ group = "Queue"
 [queue.notify_default]
 type = "string"
 default = ""
-doc = "The comms name told about a queued job added with no --notify: its failure, a cut-off, a missing dependency, its chain's end and a long stall."
+doc = "The comms name told about a queued job added with no --notify: its end, a cut-off, a missing dependency and a long stall."
 read = "use"
 needs = "comms"
 label = "Tell this agent about queued jobs"
 line = "A comms name, for a job added with no --notify."
+group = "Queue"
+
+[watch.enabled]
+type = "bool"
+default = false
+doc = "The launcher's watch: while on, its timer, every 5 minutes and behind no switch of the core's, tells the queue owner and each name in watch.queue_stop_to when the queue stops (no tick finishes, ticks fail or can't read this file, ticks never take the queue's lock, or the queue is switched off after running), and once more when it runs again; and tells a round's lead when its launched session has gone cold with work out. Off, the watch reads this file and does nothing else."
+read = "use"
+needs = "comms"
+label = "Watch the queue and the leads"
+line = "Tells the queue owner when the queue stops, and a lead when its session goes cold with work out."
+group = "Queue"
+
+[watch.queue_stop_minutes]
+type = "int"
+default = 10
+doc = "How long, in minutes, no queue tick may finish, or no tick take the queue's lock, before the watch tells the queue has stopped, 3 to 1440; a value outside is read as the nearer end."
+read = "use"
+label = "Tell the queue stopped after"
+group = "Queue"
+unit = "minutes"
+
+[watch.queue_failed_runs]
+type = "int"
+default = 3
+doc = "How many queue ticks in a row must fail (or fail to read this file) before the watch tells the queue has stopped, 1 to 60; a value outside is read as the nearer end."
+read = "use"
+label = "Tell the queue stopped after failed ticks"
+group = "Queue"
+
+[watch.cold_notice_minutes]
+type = "int"
+default = 10
+doc = "How long, in minutes past its prompt cache's expiry, a round lead's launched session may stay cold with work out before the watch tells it, 0 to 1440; a value outside is read as the nearer end."
+read = "use"
+label = "Tell a cold lead after"
+group = "Queue"
+unit = "minutes"
+
+[watch.queue_stop_to]
+type = "list"
+items = "str"
+default = []
+doc = "The comms names the watch tells, beside the queue owner, when the queue stops and when it runs again; a name that is also the queue owner is told once."
+read = "use"
+needs = "comms"
+label = "Also tell of a queue stop"
+line = "Comms names told beside the queue owner when the queue stops."
 group = "Queue"

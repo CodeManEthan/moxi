@@ -173,7 +173,8 @@ def test_a_child_with_no_report_need_not_set_its_delivery():
     ({"report": {"tries": 11}}, "must be 1 to 10"),
     ({"brief": "a", "brief_from": "memory.recall"}, "set two ways"),
     ({"brief_from": "recall"}, "must be <module>.<name>"),
-    ({"context": "none"}, "a fork takes no context"),
+    ({"context": "none"}, "a fork takes no context:"),
+    ({"context_turns": 3}, "a fork takes no context_turns:"),
     ({**RUNS, "report": {"to": "none"}}, "a hold until the report needs a report"),
     ({**RUNS, "name": "Sub-1"}, "can't be a comms sender's word"),
 ])
@@ -181,6 +182,28 @@ def test_a_bad_key_is_refused(values, problem):
     got = refused({**RUNS, **values})
     assert got.code == "child-key" and problem in got.problem, got.problem
     assert got.row == "child.probe"
+
+
+def test_a_fork_refuses_each_context_key_it_sets_and_not_one_it_leaves_unset():
+    problems = children.check_child_problems(
+        "probe", {**RUNS, "context": "prompt", "context_turns": 4}, "claude",
+        available=every, conditions=every)
+    assert [(p.code, p.hint) for p in problems] == [
+        ("child-key", 'drop context, or set start = "fresh"'),
+        ("child-key", 'drop context_turns, or set start = "fresh"')]
+    assert all("carries the session's own conversation" in p.problem for p in problems)
+    assert check(RUNS).settings["context_turns"] == 3
+    fresh = check({**RUNS, "start": "fresh", "context_turns": 4})
+    assert fresh.settings["context_turns"] == 4
+
+
+def test_show_lists_the_keys_a_fork_leaves_unused_and_none_for_a_fresh_child(shipping):
+    shipping.group()
+    write('[child.fork]\nbrief = "look"\n\n[child.fresh]\nstart = "fresh"\n')
+    cat = children.Catalogue.of(presets.read().children)
+    assert children.show(cat, "fork")["unused"] == sorted(children.FORK_UNUSED) \
+        == ["context", "context_turns"]
+    assert children.show(cat, "fresh")["unused"] == []
 
 
 def test_a_catalog_row_a_fork_owns_is_taken():
@@ -205,13 +228,17 @@ def test_a_bad_catalog_row_value_is_refused_naming_the_row():
     assert got.code == "child-key" and got.problem.startswith("model")
 
 
-@pytest.mark.parametrize("values, words", [
-    ({"lifetime": "with-parent"}, "lifetime"),
-    ({"target": ["headless", "slot"]}, "headless"),
-])
-def test_a_value_not_built_yet_is_refused_not_yet(values, words):
-    got = refused({**RUNS, **values})
-    assert got.code == "not-yet" and words in got.problem, got.problem
+def test_a_child_that_lives_with_its_parent_is_taken():
+    child = check({**RUNS, "lifetime": "with-parent"})
+    assert child.settings["lifetime"] == "with-parent"
+    assert check({k: v for k, v in RUNS.items() if k != "lifetime"}).settings["lifetime"] \
+        == "with-parent"
+
+
+def test_a_value_not_built_yet_is_refused_not_yet(monkeypatch):
+    monkeypatch.setattr(children, "NOT_YET", {"lifetime": frozenset({"with-parent"})})
+    got = refused({**RUNS, "lifetime": "with-parent"})
+    assert got.code == "not-yet" and "lifetime" in got.problem, got.problem
     assert "--leave-out child.probe" in got.hint
 
 
@@ -259,6 +286,33 @@ def test_a_slot_target_where_slots_dont_run_is_refused():
     assert got.code == "child-needs" and "slots don't run here" in got.problem
 
 
+@pytest.mark.parametrize("target", [["headless"], ["headless", "slot"], ["slot", "headless"]])
+def test_a_headless_target_runs_where_slots_dont(target):
+    child = check({**RUNS, "target": target}, conditions=lambda name: name != "slots-here",
+                  available=lambda module: module != "slots")
+    assert child.settings["target"] == target
+    assert "slots" not in [module for module, _ in children.needs(child.settings)]
+
+
+@pytest.mark.parametrize("target, slots_run, place", [
+    (["slot", "headless"], True, "slot"),
+    (["slot", "headless"], False, "headless"),
+    (["headless", "slot"], True, "headless"),
+    (["slot"], False, None),
+])
+def test_the_first_place_of_the_target_list_that_runs_here_is_taken(target, slots_run,
+                                                                      place):
+    got = children.target_here({"target": target}, available=every,
+                               conditions=lambda name: slots_run)
+    assert got == place
+
+
+def test_a_slot_needs_slots_installed_to_be_taken():
+    assert children.target_here({"target": ["slot", "headless"]},
+                                available=lambda module: module != "slots",
+                                conditions=every) == "headless"
+
+
 def test_a_child_the_launch_has_off_is_never_checked(shipping):
     shipping.group()
     write('[child.broken]\ncolour = "red"\n\n[seat.planner]\nharness = "claude"\n')
@@ -288,7 +342,7 @@ lifetime = "until-report"
 
 [defaults.child.probe]
 hold_cap_s = 60
-context_turns = 4
+late_report = "log"
 
 [seat.planner]
 harness = "claude"
@@ -322,7 +376,7 @@ def test_layers_resolve_saved_then_defaults_then_the_preset(slots_run):
     got = launch(seat="planner")
     (probe,) = got.children
     assert probe.settings["hold_cap_s"] == 90
-    assert probe.settings["context_turns"] == 4 and probe.settings["hold_s"] == 7
+    assert probe.settings["late_report"] == "log" and probe.settings["hold_s"] == 7
     assert probe.origin == children.USER
 
 
@@ -330,6 +384,48 @@ def test_defaults_turn_a_child_on_for_every_launch(slots_run):
     got = launch(seat="plain")
     assert [c.preset for c in got.children] == ["probe"]
     assert got.children[0].settings["hold_cap_s"] == 60
+
+
+#: A child only a caller launches, changed in `[defaults]`.
+CALLERS = """
+[child.recall]
+start = "fresh"
+context = "prompt"
+target = ["headless"]
+brief = "Find it."
+lifetime = "until-report"
+
+[child.recall.report]
+to = "caller"
+
+[defaults.child.recall]
+model = "haiku"
+
+[seat.plain]
+harness = "claude"
+identity = "plain"
+"""
+
+
+def test_defaults_turn_on_no_child_that_reports_to_its_caller(slots_run):
+    assert launch(CALLERS, seat="plain").children == ()
+    assert launch(CALLERS).children == ()
+
+
+@pytest.mark.parametrize("text, typed", [
+    (CALLERS, ("recall",)), (CALLERS + "\n[seat.plain.child.recall]\n", ())])
+def test_a_callers_child_a_preset_or_the_command_line_names_is_refused(slots_run, text,
+                                                                         typed):
+    with pytest.raises(children.ChildRefused) as caught:
+        launch(text, seat="plain", children=typed)
+    assert caught.value.code == "child-no-caller"
+
+
+def test_check_reads_a_callers_child_in_defaults_as_its_callers_layer(slots_run):
+    write(CALLERS)
+    assert [p for p in presets.check(available=every) if p.code] == []
+    write(CALLERS.replace('model = "haiku"', 'hold_s = 0'))
+    assert [p.code for p in presets.check(available=every) if p.code] == ["child-key"]
 
 
 def test_the_command_line_turns_one_on_by_name_with_its_saved_settings(slots_run):
@@ -548,6 +644,16 @@ def test_the_built_child_values_are_accepted():
     assert delivered.settings["report"]["deliver_nothing_found"] is True
     subagent = check({**RUNS, "route": "subagent"})
     assert subagent.settings["route"] == "subagent"
+
+
+def test_a_subagent_that_would_live_with_its_parent_is_refused_not_yet():
+    no_lifetime = {k: v for k, v in RUNS.items() if k != "lifetime"}
+    for values in ({**RUNS, "route": "subagent", "lifetime": "with-parent"},
+                   {**no_lifetime, "route": "subagent"}):
+        got = refused(values)
+        assert got.code == "not-yet" and "subagent route" in got.problem, got.problem
+        assert "until-report" in got.hint
+    assert check({**no_lifetime, "route": "session"}).settings["lifetime"] == "with-parent"
 
 
 def test_a_subagent_on_a_harness_with_no_fork_request_is_refused():

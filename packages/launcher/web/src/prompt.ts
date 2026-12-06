@@ -278,12 +278,13 @@ import {
 } from "./fill-model.ts";
 import type { Last, LastKey } from "./fill-model.ts";
 import {
-  choiceKey, fieldsFor, filledFields, FOLLOW_FOR_MS, FOLLOW_MS, formPath, launchBodyForPreview, NO_PRESET, parseCatalog,
-  parseForm, parsePasts, parsePresets, parsePreview, personOnly, same,
+  choiceKey, fieldsFor, filledFields, fixedConflict, fixedField, fixedFormValue, fixedOf, FOLLOW_FOR_MS, FOLLOW_MS,
+  formPath, launchBodyForPreview, NO_PRESET, parseCatalog, parseForm, parsePasts, parsePresets, parsePreview, personOnly,
+  same,
 } from "./panel.ts";
 import type {
-  Catalog, ChildAttachment, ChildFields, ChildSummary, Choice, Form, LaunchBody, Past, Preset, PresetProblem, Preview,
-  PreviewChild,
+  Catalog, ChildAttachment, ChildFields, ChildSummary, Choice, Form, LaunchBody, Past, Preset, PresetProblem, PresetValue,
+  Preview, PreviewChild,
 } from "./panel.ts";
 import {
   afterPick, CLOSE, fileProblems, found, HELD_OUTSIDE, lastQuery, moved, NAMES, namesShown, nameWords, namesLine, NEEDS_FIX,
@@ -302,7 +303,8 @@ import {
   placeTime, RESUMING, resumeSent, runOf, SLOTS_UNREAD, STARTING, stopped, takesInbox, takesScratch,
   TARGETS_FRESH_MS, tilde, typedFolder, valueOf, whereFace,
 } from "./prompt-model.ts";
-import { addressOf as launchAddress } from "./launches-model.ts";
+import { go } from "./go.ts";
+import { addressOf as launchAddress } from "./launch-address.ts";
 import {
   countWords, emptyLine, FIND_WORDS, inboxSlug, MENU_TITLE, menuRows, missLine, nextTab, placeLine, slugDate, TAB_WORDS,
   tabCounts, tabOfPick, tabRows, tabsShown,
@@ -609,6 +611,8 @@ const STYLES = css`
   .panel[data-sheet] .sfoot button:disabled, .panel[data-sheet] .sfoot button.wait {
     cursor: default; opacity: 0.5; }
   .startfrom { display: flex; flex-direction: column; gap: 4px; }
+  .startfrom.off { opacity: 0.6; }
+  .startfrom .off-line { color: var(--moxi-warn); font-size: 13px; line-height: 18px; }
   .startfrom select { width: 100%; padding: 6px 8px; border: 1px solid var(--moxi-border); border-radius: 6px;
                       background: var(--moxi-bg); color: var(--moxi-text); font: inherit; }
   .src { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; color: var(--moxi-text-dim);
@@ -1130,10 +1134,12 @@ export class LauncherPrompt extends LitElement {
     if (!["fields", "targets", "picked", "options"].some((name) => changed.has(name))) return;
     const mode = this.#mode;
     if (mode === undefined || this.fields.length === 0) return;
-    const kept = keptOptions(this.options, this.fields as PanelField[], mode);
+    const fixedNames = new Set(this.#lockedFixed.map((item) => item.name));
+    const kept = keptOptions(this.options, this.fields as PanelField[], mode, fixedNames);
     if (Object.keys(kept).length !== Object.keys(this.options).length) this.options = kept;
     const held = this.pending?.name;
-    if (held !== undefined && !panelFields(this.fields as PanelField[], mode).some((field) => field.name === held)) {
+    if (held !== undefined && (!panelFields(this.fields as PanelField[], mode).some((field) => field.name === held)
+                               || fixedNames.has(held))) {
       this.pending = null;
     }
   }
@@ -1173,11 +1179,32 @@ export class LauncherPrompt extends LitElement {
     return valueOf(this.fields, this.set, "identity");
   }
 
+  /** The launch target of the place the button launches in now; "" until targets are read. */
+  get #target(): string {
+    return this.targets === null ? "" : runOf(this.targets, this.picked).target;
+  }
+
   /** The command mode of the place the button launches in now, by the form's last read;
    * undefined until the places a launch may run in are read. */
   get #mode(): Mode {
     if (this.targets === null || this.#form === null) return undefined;
-    return modeOf(this.#form.modes, runOf(this.targets, this.picked).target);
+    return modeOf(this.#form.modes, this.#target);
+  }
+
+  /** The row values the harness's mode fixes for the launch target now. */
+  get #fixed(): PresetValue[] {
+    if (this.#form === null || this.#target === "") return [];
+    return fixedOf(this.#form.modes, this.#target);
+  }
+
+  /** The fixed values active for the launch target now, excluding any row where an applied
+   * preset sets another value. */
+  get #lockedFixed(): PresetValue[] {
+    const fields = this.fields as PanelField[];
+    return this.#fixed.filter((item) => {
+      const field = fields.find((row) => row.name === item.name);
+      return field !== undefined && !fixedConflict(field, this.#form, item);
+    });
   }
 
   /** Tells Home how wide the panel beside its column is now; 0 is no panel. */
@@ -1256,13 +1283,25 @@ export class LauncherPrompt extends LitElement {
 
   /** The filled values a launch in the button's place takes now. */
   get #fill(): Record<string, FormValue> {
-    return fillIn(this.filled, this.fields as PanelField[], this.#mode);
+    const fixedNames = new Set(this.#lockedFixed.map((item) => item.name));
+    return fillIn(this.filled, this.fields as PanelField[], this.#mode, fixedNames);
   }
 
   /** Each panel row's value now: the one set in the panel, else the one filled, else the
    * form's fill. */
   get #values(): Record<string, FormValue> {
     return { ...this.#fill, ...this.options };
+  }
+
+  /** Each panel row's displayed value now, including values fixed by the launch target. */
+  get #panelValues(): Record<string, FormValue> {
+    const out: Record<string, FormValue> = { ...this.#values };
+    const fields = this.fields as PanelField[];
+    for (const item of this.#lockedFixed) {
+      const field = fields.find((row) => row.name === item.name);
+      if (field !== undefined) out[item.name] = fixedFormValue(field, item);
+    }
+    return out;
   }
 
   async #readCatalog(): Promise<void> {
@@ -2070,7 +2109,7 @@ export class LauncherPrompt extends LitElement {
     if (event !== null && (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event?.preventDefault();
     this.menu = "";
-    navigate(where.module, where.route);
+    go(where, { navigate, setAddress });
   }
 
   #closePalette = (): void => {
@@ -2522,12 +2561,12 @@ export class LauncherPrompt extends LitElement {
       <input class="pfind" type="text" aria-label="Find an option" placeholder="Find an option" autocomplete="off"
         spellcheck="false" .value=${this.query}
         @input=${(event: Event) => { this.query = (event.target as HTMLInputElement).value; }}>
-      ${finding ? this.#found(fields) : panelGroups(fields, this.#values, this.#mode).map((group) => this.#group(group))}
+      ${finding ? this.#found(fields) : panelGroups(fields, this.#panelValues, this.#mode).map((group) => this.#group(group))}
     </aside>`;
   }
 
   #found(fields: PanelField[]) {
-    const rows = findRows(fields, this.query, this.#values, this.#mode);
+    const rows = findRows(fields, this.query, this.#panelValues, this.#mode);
     if (rows.length === 0) return html`<p class="none" role="status">${NO_MATCH}</p>`;
     return html`<div class="found">${rows.map((row) => this.#optionRow(row, row.where))}</div>`;
   }
@@ -2607,11 +2646,13 @@ export class LauncherPrompt extends LitElement {
   #optionRow(row: PanelRow, where = "") {
     if (row.name === NAME_ROW) return this.#nameRow(row, where);
     const field = row.field;
+    const fixed = this.#fixed.find((item) => item.name === row.name);
+    const shown = fixed !== undefined ? fixedField(field, this.#form, fixed, this.#target) : field;
     const held = this.pending?.name === row.name ? this.pending.value : null;
     return html`<div class=${row.danger ? "prow dg" : "prow"} data-row=${row.name}>
       ${where === "" && !row.hidden ? nothing : html`<div class="at"><span>${where}</span>${
         row.hidden ? html`<span data-mark="hidden">${HIDDEN_FLAG}</span>` : nothing}</div>`}
-      <moxi-ui-form mode="each" .fields=${[drawnField(field, held ?? valueNow(field, this.#values))]}
+      <moxi-ui-form mode="each" .fields=${[drawnField(shown, held ?? valueNow(field, this.#panelValues))]}
         @moxi-change=${(event: CustomEvent<FormChange>) => this.#optionChanged(field, event)}></moxi-ui-form>
       ${held === null ? this.#fromLast(row) : nothing}
       ${this.#ask(row, held)}
@@ -3074,14 +3115,18 @@ export class LauncherPrompt extends LitElement {
 
   /** An enum row of a child form as a pick of its values, unset first: the shell's form can't
    * draw a value it can't take, so a value this launcher can't run yet is shown and can't be
-   * picked. `fallback` is what unset takes. */
+   * picked. `fallback` is what unset takes. A row shown off (a key a fork leaves unused) is
+   * drawn as the shell's form draws an off field: dimmed, its pick disabled, its note under it. */
   #childSelect(field: PanelField, value: FormValue, fallback: string | null, pick: (value: string) => void) {
     const shown = typeof value === "string" ? value : "";
     const choices = childChoices(field, fallback ?? (typeof field.default === "string" ? field.default : null));
     const label = rowLabel(field);
-    return html`<label class="startfrom" data-pick=${field.name}><span>${label}</span><select aria-label=${label}
+    const off = field.needs_absent === true;
+    return html`<label class=${off ? "startfrom off" : "startfrom"} data-pick=${field.name}><span>${label}</span><select
+      aria-label=${label} ?disabled=${off}
       @change=${(event: Event) => pick((event.target as HTMLSelectElement).value)}>${choices.map((choice) => html`<option
-      value=${choice.value} ?disabled=${choice.disabled} ?selected=${choice.value === shown}>${choice.label}</option>`)}</select></label>`;
+      value=${choice.value} ?disabled=${choice.disabled} ?selected=${choice.value === shown}>${choice.label}</option>`)}</select>${
+      off && field.note ? html`<span class="off-line" data-off-note=${field.name}>${field.note}</span>` : nothing}</label>`;
   }
 
   /** `Child presets` at the line's right end, while `/api/presets` lists a child and the
@@ -4048,9 +4093,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** A line's text, with Home's Launches list a link to the launch's row where the line
-   * names it. A click writes the row's address in place of Home's own, which the shell
-   * takes as the same page, and tells the list with a `hashchange`, which a written
-   * address does not send. */
+   * names it, followed in place (`go`). */
   #words(line: Line) {
     const around = aroundLaunches(line);
     if (around === null || !line.request) return line.text;
@@ -4058,8 +4101,7 @@ export class LauncherPrompt extends LitElement {
     return html`${around[0]}<a href=${address} @click=${(event: MouseEvent) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
-      setAddress("ui", address);
-      dispatchEvent(new HashChangeEvent("hashchange"));
+      go({ module: "ui", route: address }, { navigate, setAddress });
     }}>${LAUNCHES_LIST}</a>${around[1]}`;
   }
 

@@ -61,6 +61,10 @@ secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
 # own records, and `cut_local` cuts each local path in a question's text before it
 # reaches a chat; without it the startup section is off.
 sessions = ["moxi-sessions>=0.2.10,<0.3"]
+# launcher: with it, claims read the launcher's request-id stamp constant from launcher
+# interface 1 so a claim records which launch started the session; rounds never calls
+# the launcher.
+launcher = ["moxi-launcher>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

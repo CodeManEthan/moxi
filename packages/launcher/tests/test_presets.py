@@ -5,6 +5,7 @@ refusals of `presets check`."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ import pytest
 from moxi import exit as codes
 from moxi import modules
 from moxi.config import ConfigError
+from moxi.paths import Layout
 
 from moxi_launcher import catalog, presets
 from moxi_launcher.catalog import NeedsModule
@@ -282,6 +284,47 @@ def test_a_profile_root_is_refused_for_a_harness_without_a_profile_variable(tmp_
 def test_defaults_for_another_harness_are_left_out():
     got = resolve('[defaults]\nsandbox = "read-only"\nmodel = "opus"\n')
     assert "sandbox" not in got.values and got.values["model"] == "opus"
+
+
+def test_a_muse_clashing_defaults_config_is_left_out_only_for_muse():
+    text = ('[defaults]\nconfig = '
+            '["sandbox_workspace_write.network_access=true"]\n')
+
+    codex = resolve(text, typed={"harness": "codex"})
+    assert codex.values["config"] == ["sandbox_workspace_write.network_access=true"]
+    assert codex.sources["config"] == presets.DEFAULTS
+    assert codex.warnings == ()
+
+    claude = resolve(text, typed={"harness": "claude"})
+    assert "config" not in claude.values
+    assert claude.warnings == ()
+
+    muse = resolve(text, typed={"harness": "muse"})
+    assert muse.values["config"] == []
+    assert muse.sources["config"] == presets.LEFT_OUT
+    assert muse.warnings == (
+        "config is left out: the config key sandbox_workspace_write.network_access "
+        "sets what the posture row disable_sandbox sets, where the posture check can't "
+        "see it; leave sandbox_workspace_write.network_access out, and set "
+        "disable_sandbox with --disable-sandbox instead, so the posture check sees it",
+    )
+
+    [warning] = problems(text)
+    assert (warning.where, warning.key, warning.code, warning.level) == (
+        "defaults", "config", "owned", presets.WARNING)
+    assert "a Muse Code launch with no preset leaves config out" in warning.problem
+
+
+@pytest.mark.parametrize("item", ["approval_x=1", "contributor.enabled=false"])
+def test_each_muse_only_defaults_config_fence_leaves_the_row_out(item):
+    text = f'[defaults]\nconfig = ["{item}"]\n'
+    assert errors(text) == []
+    [warning] = problems(text)
+    assert (warning.key, warning.code, warning.level) == (
+        "config", "owned", presets.WARNING)
+    assert item.partition("=")[0] in warning.problem
+    got = resolve(text, typed={"harness": "muse"})
+    assert got.sources["config"] == presets.LEFT_OUT
 
 
 def test_the_harness_comes_from_typed_then_preset_then_defaults():
@@ -701,7 +744,8 @@ def test_a_go_posture_from_a_seat_needs_the_brief_too():
     ("claude", "headless", (), "print", False),
     ("claude", "headless", ("turns",), "print", True),
     ("codex", "terminal", (), "interactive", False),
-    ("codex", "headless", ("turns",), "exec", False),
+    ("codex", "headless", (), "exec", False),
+    ("codex", "headless", ("turns",), "host", True),
     ("codex", "terminal", ("turns",), "host", True),
 ])
 def test_the_mode(monkeypatch, harness, target, links, mode, turns):
@@ -805,10 +849,31 @@ def test_the_headless_refusal_lifts_only_for_a_harness_comms_names(monkeypatch):
                 available=only("comms", "turns"))
 
 
-def test_a_headless_launch_without_an_identity_keeps_its_mode(monkeypatch):
+def test_a_headless_codex_launch_without_an_identity_runs_under_the_host_where_it_can(
+        monkeypatch):
     monkeypatch.setattr(presets, "comms_api", lambda: headless_comms("codex"))
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
     assert resolve(typed={"harness": "codex", "target": "headless"},
-                   available=only("comms", "turns")).mode == "exec"
+                   available=only("comms", "turns")).mode == "host"
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
+    assert (mode, turns) == ("exec", False)
+    assert "no steer reaches its turn" in warned[0]
+
+
+def test_a_headless_codex_launch_where_python_has_no_unix_sockets_is_exec(monkeypatch):
+    """On Windows Python has no Unix sockets, which turns' Codex host reaches Codex's
+    app-server by, so a headless launch stays codex exec; a terminal one is left as it
+    was."""
+    import socket
+
+    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
+    mode, turns, warned = presets.mode_of("codex", "headless", available=only("turns"))
+    assert (mode, turns) == ("exec", False)
+    assert "Unix sockets" in warned[0] and "no steer reaches its turn" in warned[0]
+    assert presets.mode_of("codex", "terminal", available=only("turns"))[:2] == (
+        "host", True)
 
 
 def test_the_defaults_refuse_the_policy_opt_out_by_name_with_comms_installed():
@@ -920,6 +985,10 @@ def test_the_exit_rule_needs_comms(monkeypatch):
                                         ("recycle_on_expiry", "compact")])
 def test_the_cache_timer_rows_are_left_out_of_a_headless_launch_with_an_identity(
         monkeypatch, row, value):
+    if value == "compact":
+        path = Layout("launcher").config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
     monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
                           brief="b", **{row: value})
@@ -1032,7 +1101,8 @@ def test_needed_reads_the_extra_from_the_launchers_own_requirement():
         (declared,) = extras[extra]
         name, _, specs = declared.partition(">")
         assert presets.needed(extra) == f"{name}>{specs}"
-    assert presets.needed("comms").startswith("moxi-comms>=0.3,")
+    # Lower bound first. A release raises the floor, so only the name and ceiling are pinned.
+    assert re.fullmatch(r"moxi-comms>=[0-9.]+,<0\.4", presets.needed("comms"))
     assert presets.needed("no-such-extra") == "moxi-no-such-extra"
 
 
@@ -1150,6 +1220,11 @@ def test_a_good_file_checks_clean(tmp_path):
     ('[seat.s]\nextra_flags = ["--dangerously-skip-permissions"]\n', "seat.s",
      "extra_flags", "owned"),
     ('[defaults]\nconfig = ["sandbox_mode=read-only"]\n', "defaults", "config", "owned"),
+    # Muse's config row is fenced as its passed-on -c is: posture keys and held keys.
+    ('[seat.m]\nharness = "muse"\nconfig = ["permissions.x=1"]\n', "seat.m", "config",
+     "owned"),
+    ('[seat.m]\nharness = "muse"\nconfig = ["contributor_mode=false"]\n', "seat.m",
+     "config", "owned"),
     ('[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n', "defaults",
      "extra_flags", "owned"),
     ('[defaults]\nextra_flags = ["--approve-for-me"]\n', "defaults", "extra_flags",
@@ -2149,9 +2224,10 @@ def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
     found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\ntarget = "slot"\n',
                   only("turns", "usage", "slots"))
     assert found == [("defaults", "recycle_at_limit", presets.WARNING,
-                      "recycle_at_limit relaunch does nothing on a Codex launch with no "
-                      "preset: it is a codex launch, and only a Claude session can be "
-                      "exited and relaunched", "launch the seat on Claude")]
+                      f"recycle_at_limit relaunch does nothing on {who} launch with no "
+                      f"preset: it is a {harness} launch, and only a Claude session can be "
+                      "exited and relaunched", "launch the seat on Claude")
+                     for who, harness in (("a Codex", "codex"), ("an OpenCode", "opencode"))]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):

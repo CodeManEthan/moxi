@@ -38,6 +38,8 @@ SETTLE_S = 60
 TURNS_INTERFACE = 2
 #: The sessions interface the settler reads: `find`, `subagents` and `records_since`.
 SESSIONS_INTERFACE = 6
+#: The launcher interface whose `REQUEST_ENV` constant names the launch stamp.
+LAUNCHER_INTERFACE = 1
 
 #: An agents entry of this kind is a background shell, which runs no rounds command
 #: of its own.
@@ -76,6 +78,32 @@ def sessions_api():
 
     found = modules.load("sessions", interface=SESSIONS_INTERFACE)
     return found.api if found.ok else None
+
+
+def _launcher():
+    from moxi import modules
+
+    if not modules.available("launcher"):
+        return None
+    found = modules.load("launcher", interface=LAUNCHER_INTERFACE)
+    return found.api if found.ok else None
+
+
+def launch_id(env=None, *, launcher=None) -> str | None:
+    """The launcher's request id stamped on this session, read from the environment
+    variable named by the launcher API's `REQUEST_ENV` constant; None when launcher is
+    absent, can't be loaded, or the stamp is unset."""
+    launcher = _launcher() if launcher is None else launcher
+    if launcher is None:
+        return None
+    var = getattr(launcher, "REQUEST_ENV", None)
+    if not isinstance(var, str) or not var:
+        return None
+    source = os.environ if env is None else env
+    value = source.get(var)
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
 
 
 def caller(pid: int | None = None, *, turns=None) -> Caller:
@@ -136,22 +164,23 @@ def ends_with_act(output: str, act: str) -> bool:
     return False
 
 
-def no_session_line(what: str) -> str:
+def no_session_line(what: str, *, of: str = "build") -> str:
     """What a verb says when its act found no session."""
-    return (f"no session turns serves was found above this command, so the build will "
+    return (f"no session turns serves was found above this command, so the {of} will "
             f"show no session for this {what}")
 
 
-def start_settler(*, name: str, stage: str, build: str, act: str, verb: str,
-                  caller_: Caller, at_s: float | None = None, spawn=None) -> bool:
+def start_settler(*, name: str, stage: str | None, build: str | None, act: str,
+                  verb: str, caller_: Caller, step: str | None = None,
+                  at_s: float | None = None, spawn=None) -> bool:
     """Start the act's settler, detached, and return at once: True when one started.
     None starts for an act with no session, or where sessions is not installed; then
     the act's agent is not known. `spawn` stands in for `moxi.proc.spawn`."""
     if not caller_.has_session or sessions_api() is None:
         return False
     at_s = time.time() if at_s is None else at_s
-    given = {"name": name, "stage": stage, "build": build, "act": act, "verb": verb,
-             "harness": caller_.harness, "session": caller_.session,
+    given = {"name": name, "stage": stage, "build": build, "step": step, "act": act,
+             "verb": verb, "harness": caller_.harness, "session": caller_.session,
              "sole": caller_.sole, "deadline_s": at_s + SETTLE_S}
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     if spawn is None:
@@ -166,6 +195,7 @@ def start_settler(*, name: str, stage: str, build: str, act: str, verb: str,
     return True
 
 
-__all__ = ["SETTLE_S", "TURNS_INTERFACE", "SESSIONS_INTERFACE", "SHELL", "Caller",
-           "NO_SESSION", "sessions_api", "caller", "is_sole", "new_act", "act_line",
-           "ends_with_act", "no_session_line", "start_settler"]
+__all__ = ["SETTLE_S", "TURNS_INTERFACE", "SESSIONS_INTERFACE", "LAUNCHER_INTERFACE",
+           "SHELL", "Caller", "NO_SESSION", "sessions_api", "launch_id", "caller",
+           "is_sole", "new_act", "act_line", "ends_with_act", "no_session_line",
+           "start_settler"]

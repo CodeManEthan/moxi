@@ -12,13 +12,11 @@ every name sessions offers, and swaps nothing inside sessions itself.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-#: The program a folder that never answers runs: it sleeps past any wait.
-NEVER_ANSWERS = "import time; time.sleep(60)"
+from moxi.archives import NEVER_ANSWERS, held_tests
 
 
 def forget_archive_answers() -> None:
@@ -42,57 +40,26 @@ def archive_tests(*, never_answer: bool = False, keep_s: float | None = None,
       answer for, with the call's `fresh`; an `ArchiveAnswer` it returns is that folder's
       answer, untested and not kept, and None lets the folder be tested. It may change
       the folder before returning None, as an unmount would. It reaches the API's
-      `archive_answers` and every listing and find sessions makes; sessions' own setup,
-      doctor and CLI keep the answer test as it is.
+      `archive_answers` and every answer sessions asks for: its listings and finds, and
+      its setup, doctor and CLI too.
 
-    Kept answers are forgotten when the block starts and when it ends.
+    The answer test is the core's, so this holds the core's test (`moxi.archives.held_tests`)
+    and points the API's `archive_answers` at sessions' own for the block. Kept answers
+    are forgotten when the block starts and when it ends.
     """
     from .. import api, archives
 
-    saved = {name: getattr(archives, name)
-             for name in ("_argv", "_spawn", "KEEP_S", "archive_answers")}
     api_had = vars(api).get("archive_answers")
     try:
-        if never_answer:
-            archives._argv = lambda archive_dir: [
-                sys.executable, "-I", "-S", "-c", NEVER_ANSWERS, archive_dir]
-        if keep_s is not None:
-            archives.KEEP_S = float(keep_s)
-        if on_test is not None:
-            spawn = saved["_spawn"]
-
-            def spawn_told(archive_dir: str):
-                on_test(archive_dir)
-                return spawn(archive_dir)
-
-            archives._spawn = spawn_told
-        if stand_in is not None:
-            tested = saved["archive_answers"]
-
-            def answers(paths, *, fresh: bool = False, wait_s: float | None = None):
-                wanted = list(dict.fromkeys(str(p) for p in paths))
-                given = {}
-                for archive_dir in wanted:
-                    answer = stand_in(archive_dir, fresh=fresh)
-                    if answer is not None:
-                        given[archive_dir] = answer
-                rest = [archive_dir for archive_dir in wanted if archive_dir not in given]
-                got = tested(rest, fresh=fresh, wait_s=wait_s) if rest else {}
-                return {archive_dir: given.get(archive_dir) or got[archive_dir]
-                        for archive_dir in wanted}
-
-            archives.archive_answers = answers
-            api.archive_answers = answers
-        archives.forget()
-        yield
+        with held_tests(never_answer=never_answer, keep_s=keep_s, on_test=on_test,
+                        stand_in=stand_in):
+            api.archive_answers = archives.archive_answers
+            yield
     finally:
-        for name, value in saved.items():
-            setattr(archives, name, value)
         if api_had is None:
             vars(api).pop("archive_answers", None)
         else:
             api.archive_answers = api_had
-        archives.forget()
 
 
 __all__ = ["NEVER_ANSWERS", "archive_tests", "forget_archive_answers"]

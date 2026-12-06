@@ -91,8 +91,8 @@ and `moxi loadout status` says what has drifted.
     pieces out.
 11. `status`, `add`, `remove`, `enable`, `disable` and `list` show or change the manifest,
     each with `--json`, and `moxi doctor` shows loadout's rows: the manifest, entries
-    not ok, the global file, hook programs, the projects link, the git hook pieces and
-    Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
+    not ok, the global file, hook programs, the projects link, the git hook pieces, the
+    push and Codex's switches. `add --harness H` (it may repeat) lists the item for those harnesses
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
@@ -110,7 +110,18 @@ and `moxi loadout status` says what has drifted.
     agents folder is refused, since only Codex reads one; move it aside instead. `moxi loadout move-aside PATH`
     moves one under `displaced/` and prints the command that puts it back; a move across
     volumes that copies it whole but removes it only partly says so, naming the copy.
-13. `status --json` also gives the skills Codex brings itself, as `codex_skills`: each
+13. Where an item is copied rather than linked (a machine that can't link, or the core's
+    `skills.form` set to `copy`), an edit made where the harness reads it lands in the
+    harness's copy, not in your folder, and `status` reads it `blocked`; so does a file
+    an editor saved over loadout's link. `moxi loadout copy-back <kind>:<name>@<harness>`
+    (`--user` or `--project P` to name the section) copies that copy into the item's
+    source in your folder and writes nowhere else, keeping each of the folder's files it
+    writes over first (see "What a write keeps"). It refuses, writing nothing, for a row
+    in any other state, an item whose source isn't in the folder, a copy that can't be
+    read, and a link in the copy that the folder doesn't hold alike. After it the row
+    reads `stale`, and the next install moves the harness's copy aside and places the
+    item again, as a link or a copy as usual.
+14. `status --json` also gives the skills Codex brings itself, as `codex_skills`: each
     folder holding a `SKILL.md` under `skills/.system` in Codex's home (`$CODEX_HOME`,
     else `.codex` in your home folder), with its `name`, its `path` and the
     `description` its `SKILL.md` gives (null when it gives none that reads). That folder
@@ -120,6 +131,114 @@ and `moxi loadout status` says what has drifted.
     text and the exit code leave them out, and a status scoped to a project section or
     to one item gives none. `/api/status` and the page's `/api/view` give them the same
     way.
+15. With repo and secrets installed, `moxi loadout push` commits the folder and pushes
+    its branch, after secrets scans every line it would send (see "The push" below).
+
+## The push
+
+`moxi loadout push [--json]` sends the loadout folder to its remote, so another machine
+or a cloud session can clone it. It runs only when you run it; nothing pushes on a timer.
+It needs repo (the committer) and secrets (the scan): `moxi install loadout --with
+repo,secrets`. Without either it refuses, naming the line that adds what is missing.
+
+With the folder in a git work tree and a branch checked out, it:
+
+1. reads that branch's tip on the remote `push.remote` (default `origin`) and fetches
+   it. A remote it can't read fails the push (`failed: not pushed: can't read origin's
+   tip: ...`), since it can't tell what would go out;
+2. scans every commit the remote lacks (on a first push, every commit), your own
+   commits included, with the secrets sets `push.sets` (default `credentials` and
+   `private-names`, the sets notes' gates judge): the lines it adds, its author and
+   committer lines (`name <email>`, scanned at the path `@author`, as notes' push gate
+   scans them), its message (at `@message`) and the path of each file it adds (at
+   `@path`, line N the Nth new file in git's path order);
+3. commits the folder's changes through repo's committer, whose prepare step scans what
+   it staged, and the paths of the files it adds, with the same sets, then, in a second
+   pass, pushes the branch;
+4. prints one line: `pushed N commits to origin main`, `clean: origin main has every
+   commit`, `refused: not pushed: ...` with each hit, or `failed: not pushed: ...` with
+   the reason. It exits 0 for pushed or clean, 3 refused and 1 failed. `--json` gives the
+   whole result, and the last one is kept in `STATE/loadout/push.json`.
+
+A hit refuses the push; nothing is sent, and nothing is rewritten, since the folder is
+your own text and a redacted copy would differ from the file on disk. One case sends
+something: the branch is scanned before the first committer pass, and a change you stage
+after that pass is scanned by the second, whose push still sends the branch already
+scanned; the line then reads `refused: pushed N commits to origin main; not committed:
+...`. The refusal names each hit's commit (its first 12 characters, or `staged` for a
+change not yet committed), path, line and rule (`author`, `committer` or `message line
+N` for a commit's own lines, `path N` for the name of the Nth file it adds), never the
+matched text; a line with several matches is named once, with their count (`(2
+matches)`). It then says what to do:
+
+- **A staged hit**: fix the file (or, for `path N`, rename the Nth new file) and run the
+  push again.
+- **A hit in a commit**: the commit still holds the secret after you fix the file, and
+  the push would send it. Rewrite that commit (`git rebase -i --rebase-merges
+  <commit>~1` and edit it, reword its message or rename its file, or `git commit
+  --amend` when it is the newest), and revoke the secret if it was real. For `path N`, `git show
+  --diff-merges=first-parent --no-renames --diff-filter=A --name-only --format=
+  <commit>` lists the commit's new files in that order.
+- **A hit in an author or committer line**: set `user.name` and `user.email` to what may
+  go out, then rewrite those commits with it (`git rebase --rebase-merges --exec 'git
+  commit --amend --no-edit --reset-author --allow-empty' <commit>~1`).
+- In a commit with no parent, the first of its history, `<commit>~1` doesn't exist: the
+  rewrite starts from `--root` instead (`git rebase -i --rebase-merges --root`), and
+  the refusal's advice says so.
+- Each rewrite keeps the history's merges (`--rebase-merges`); a plain `git rebase -i`
+  would flatten them, and a conflict a merge resolved would come back.
+- **A hit that is no secret**: keep it in the repo's private allowlist,
+  `<common git dir>/secrets-allow-private`, which git never tracks. The refusal prints
+  the line to add for each hit: path, rule and fingerprint (`sha256:` and 16 hex digits
+  of the match), then a date and why, tab-separated.
+
+The push reads secrets' allowlist files as notes' judges do: the public `.secrets-allow`
+at the work tree's top (credentials lines only, about values already public) and the
+private file above. One that can't be read is read as empty, which only takes
+allowances away, and the push says why. A set that can't run, such as a private-names
+list that can't be read, fails the push, so nothing unscanned goes out.
+
+The committer runs the spec `loadout/push`, built at each push and not saved in the
+repo's git config, so `moxi repo commit` never pushes the folder without the scan; `moxi
+repo specs` still lists it with its last result. Its commits are by `loadout`, with an
+email of this machine's own at `moxi.invalid`. A push you make with git itself is not
+scanned, and neither is a commit made by hand in the moment between the scan and the
+push.
+
+A failed push leaves a `fail` record in `moxi doctor repo` for `loadout/push`, whose fix
+names `moxi repo commit`. That command doesn't run the push, since the spec isn't saved:
+the retry is `moxi loadout push`, and a push that goes, or finds nothing to send, clears
+the record. When the remote's branch has commits this clone lacks (another machine
+pushed), the remote rejects the push, and the push says to take them first: `git -C
+<folder> pull origin main` (a merge or a rebase), then `moxi loadout push`.
+
+`moxi doctor loadout`'s `push` row reads the push without reaching the remote: `off`
+without repo or secrets or with the folder in no git work tree, `ok` saying never
+pushed, how many commits ahead of the remote, or that the remote has every commit, and
+`warn` when the last push was refused or failed, or when the remote's branch, as last
+fetched, has commits this clone lacks, with the pull as its fix. After a refusal the row
+counts the hits rather than naming each (`refused: not pushed: 132 hits in 10 commits
+(129 in file lines, 3 in messages)`), and its fix says what clears them: fix the staged
+files, rewrite the commits (`git rebase -i --rebase-merges <upstream>`), or keep a hit
+that is no secret in the private allowlist; `moxi loadout push` then names each hit and
+its allowlist line.
+
+The push runs where repo's committer runs. repo calls Windows and macOS untested, and
+so the push is untested there too.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `push.remote` | `origin` | the git remote the push sends the folder's branch to |
+| `push.sets` | `["credentials", "private-names"]` | the secrets sets that scan what it sends |
+
+## The API
+
+Other modules reach loadout through `moxi.modules.load("loadout", interface=1)`.
+Interface 1 is `push()`, which runs the push and returns its result; `push_state()`, the
+doctor's reading of it (on, or off with what is missing; never pushed; commits ahead of
+the remote; the last result); and `reads(harness)`, the global text files that harness
+reads through loadout (the shared file, then its part), empty while the global mode is
+`off`. `moxi_loadout.api` has the details.
 
 ## Install
 
@@ -137,7 +256,8 @@ moxi install loadout
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds loadout beside it, runs its setup and offers its optional extras: `projects`
-(project sections by key), `repo` (reinstall on commit) and `ui` (the page). The
+(project sections by key), `repo` (reinstall on commit; with secrets, the push),
+`secrets` (with repo, the push's scan) and `ui` (the page). The
 repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
 the `moxi` command and lists the other modules.
 
@@ -155,7 +275,8 @@ No write of loadout's destroys bytes it can't show it wrote. Before an install, 
 `--replace`, a removal, `enable`, `disable`, `add` or a global verb goes over a file, or an
 entry in a file it shares with you, whose bytes aren't what loadout last wrote there, it
 keeps those bytes in the core's `displaced/` folder, in Moxi's data folder, as
-`<stamp>/<harness>/<file name>` (mode 0600). Nothing in loadout or Moxi deletes there: a
+`<stamp>/<harness>/<file name>` (mode 0600). `copy-back` keeps each file of your folder it
+writes over or takes out the same way, as `<stamp>/folder/<file name>`. Nothing in loadout or Moxi deletes there: a
 copy stays until you delete it.
 
 - **A generated agent file** (the Codex and OpenCode forms of an agent) that was edited by
@@ -194,13 +315,19 @@ A run names every copy it kept, `kept a copy of <target> at <copy>` (with `--jso
 
 - a copy loadout wrote before writing the target: `cp <copy> <target>` puts the file back
   as it was. An agent file then reads `modified` again and loadout leaves it; a harness
-  file comes back whole, so later changes to it go too.
+  file comes back whole, so later changes to it go too, and so does a file of your folder
+  `copy-back` wrote over. A file `copy-back` took out together with its folder makes the
+  folder first: `mkdir -p <folder> && cp <copy> <target>`.
 - moved aside with loadout's placed there: turn the item off there first (`moxi loadout
   disable <id> --user` or `--project=<section>`), then `mv <copy> <target>`.
 - moved aside on a removal: `mv <copy> <target>`.
 
-On Windows the commands are `copy` and `move`. `moxi loadout install --help` says the
-same.
+On Windows each way back is one PowerShell line (the shell Windows Terminal opens), and
+it ends `# PowerShell` to say so: `Copy-Item -Force -LiteralPath <copy> -Destination
+<target>`, `Move-Item` likewise, the folder made first with `New-Item -ItemType Directory
+-Force -Path <folder> | Out-Null;`, and the move after a disable inside `; if ($?) { ... }`,
+which Windows PowerShell 5.1 runs too. Paths are single-quoted, a `'` in one doubled.
+`moxi loadout install --help` says the same.
 
 ## The page
 
@@ -215,7 +342,13 @@ set heavier.
 - **Placed** says what needs you, one line per problem: the item and one word for its
   state (`changed`, `in the way`, `not placed`, `out of date`, `would be committed`,
   `can't be read`), its section, harnesses and why, then the fix with its act, Install
-  or Replace. A section that can't be placed (named by a project key without projects) is
+  or Replace. An edit in a harness's copy (`changed`, `Copy your edit into the folder to
+  keep it, or put the folder's version back`) also offers `Copy your edit into the
+  folder`, which runs `copy-back` for that harness at once; under it, the page names
+  where each of the folder's files it wrote over is kept, and the problem then reads `out
+  of date` until Install places the item again. A problem gathering edited copies on two
+  harnesses, which could differ, offers no copy-back: run it in a terminal for the one
+  you keep. A section that can't be placed (named by a project key without projects) is
   one problem, with the path to name it by when loadout recorded one. Install all runs a
   whole install. The counts say how many items each harness gets and how many are
   placed.

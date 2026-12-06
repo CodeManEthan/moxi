@@ -1,12 +1,12 @@
 """The announcement of Moxi's rounds module, which moxi.modules reads.
 
-It offers interface 1, the read API in `moxi_rounds.api`, the verb `moxi rounds`, with
-ui its page in the browser UI shell, and with the connector the questions section of the
-connector's startup tool.
+It offers interfaces 1 and 2, the read API in `moxi_rounds.api` (interface 2 adds
+`queue_work` and `step_launch`), the verb `moxi rounds`, with ui its page in the browser
+UI shell, and with the connector the questions section of the connector's startup tool.
 """
 
 ANNOUNCES = 1
-INTERFACES = frozenset({1})
+INTERFACES = frozenset({1, 2})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
@@ -16,7 +16,8 @@ OPTIONAL = {
     "ui": "The rounds page in the browser UI shell: every open round as a line of its "
           "steps.",
     "notes": "Gives the default notes folder of a project that names none, for a "
-             "relative rounds folder.",
+             "relative rounds folder, and the notes root the chat's open_questions "
+             "gives a question's file references from, so read_note opens them.",
     "turns": "Runs the leftover sweep at a session's start, when sweep.at_start is on, "
              "and the watched-paths guard, when watched_paths_guard.enabled is on.",
     "comms": "The merge queue's lander tells builders, leads and the project's director "
@@ -39,6 +40,9 @@ OPTIONAL = {
                 "session's own records, and cuts local paths before the startup section "
                 "shows them. Without it a build records the session only and the "
                 "startup section is off.",
+    "launcher": "Gives claims the name of the launcher's request-id stamp so each claim "
+                "records the launch that started its session. Without it claims record "
+                "no launch id.",
 }
 GATED = {}
 #: The install's question: whether to turn on the watched-paths guard.

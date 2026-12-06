@@ -2,6 +2,59 @@
 
 ## 0.2.11 (unreleased)
 
+- `start.order`'s default gains `directories`, after `notes`: `["launcher", "comms",
+  "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
+  (such as the session's media folder) follows notes'. A user without directories
+  installed sees no change, since a module not installed is skipped.
+- The page's route table and its docstring route list are in path order, and the
+  `__all__` of `page` and `pagehandlers` and the test's route-path list are kept one per
+  line in sorted order, between `keep-sorted` marks; `tests/test_keep_sorted.py` checks
+  them. The routes answer as before.
+- turns offers interface 3, which exports `FORK_OF_ENV` (`MOXI_TURNS_FORK_OF`): the
+  session id a fork launch copies, stamped by the launcher for that one launch and never
+  passed on to a launch made from inside the fork. Interface 2 is unchanged.
+- Listener rows may name the new `stop` event. After a reporting child's check and
+  before the session's stop handler, a text answer holds a main-loop Stop with that text
+  as its reason. A second Stop with `stop_hook_active` still raises the event but ignores
+  its answer, so a listener cannot loop a Stop; the report check and the handler act on
+  it as before.
+- A run-limit call count advances only after every guard admits the call, so a tool-list
+  refusal leaves the child's call budget unchanged. A listed report command accepts a
+  safe double-quoted argument, so a report may contain an apostrophe; the single-quoted
+  form still works. Claude's runner is 0.3.13.
+- turns' OpenCode host runs as a process of its own, `moxi-turns-opencode-host`, as
+  Codex's does: `--resume SESSION` loads a session and `--fork SESSION` forks one on
+  its server's fork route, `opencode attach` shows the session in the host's terminal
+  and the host ends when it closes, and with `--no-window` the host answers every
+  permission ask of its session and its child sessions at once, `reject`, or `once` with
+  `--auto-approve`, and rejects their questions, so no ask is left waiting. Each answer
+  is logged. `turns.opencode.launch` takes `resume`, `fork`, `window` and `asks`;
+  `turns.opencode.launch_args` reads the entry's flags, and
+  `turns.opencode_host_available()` says whether the host can start (an `opencode`
+  binary, and Unix sockets). On Windows the server's stop ends its process tree.
+- Claude's runner labels a fork in the agent list with the name its request gives, and
+  with its subagent type (`fork`, or `general-purpose` for a fresh one) when the request
+  names none, where it said `subconscious`. The runner is 0.3.12.
+- A reporting child that lives with its parent takes each later brief as a turn of its
+  own: `deliver` takes `invocation`, the endpoint puts the duty line ahead of the text,
+  and the child's report duty moves to that invocation when its turn starts, with a
+  fresh check and tries. An earlier invocation still open then ends `failed`.
+
+- A reporting child is told that its report is checked when it stops: the duty line says
+  so, and `moxi turns report` answers `report held: the check runs when you stop. Stop
+  now.` in place of `held for check`, which children read as a failure and resent.
+- A Claude Code run nobody attends runs the full endpoint (`moxi-turns-endpoint
+  --headless`) in place of the guards-only one: its listeners, its Stop, a reporting
+  child's check and callers all reach it, and only question mode stays out. The runner
+  is 0.3.11. `--guards-only` is still taken and runs the same way. In a `claude -p` run a
+  reporting child's duty line goes with its first prompt, since its start context comes
+  too late.
+- A child's report may go to its caller (`MOXI_TURNS_REPORT`'s target `caller`, no parent
+  needed): the child's endpoint keeps the invocation's end in turns' state folder before
+  its stop passes, and `turns.kept_report(invocation, session_id=...)` reads it.
+- A child's report placed into a held prompt just as the hold's wait ran out no longer
+  goes missing: the invocation's end and the placement are one step, so the hold sees
+  both or neither.
 - Claude's runner is 0.3.10 so installing this release replaces the 0.3.9 cache with
   the runner that enforces launch run limits.
 - Every time turns shows follows the core time zone and clock settings: the panel's

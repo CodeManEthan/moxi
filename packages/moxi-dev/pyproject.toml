@@ -27,7 +27,7 @@ classifiers = [
 # moxi-secrets reads the contributor's private-names list for the machine-text step.
 # moxi-machines is an extra, not a dependency: timed schedule checks a --take host's name
 # against its record when it is there, and the timed runs work without it.
-dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9", "pytest", "pytest-xdist", "pytest-timeout", "import-linter", "deptry",
+dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9", "pytest", "pytest-xdist>=3.2", "pytest-timeout", "import-linter", "deptry",
                 "packaging", "ruff>=0.17,<0.18", "moxi-publishing>=0.1,<0.2",
                 "moxi-secrets>=0.1,<0.2"]
 
