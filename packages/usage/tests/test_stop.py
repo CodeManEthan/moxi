@@ -198,6 +198,33 @@ def test_a_compaction_under_the_warn_mark_latches_nothing(where):
     assert stop.latched("claude", SESSION) is None
 
 
+def test_the_guard_reads_a_codex_compacted_line_at_the_newest_request(where):
+    model = "codex-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 200000
+''')
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")),
+                                            thread_id=SESSION)
+    rollout.turn(model, context_window=200_000)
+    compacted_at = 120_000
+    for tokens in (*((40_000,) * 4), *((compacted_at,) * 10)):
+        rollout.user("go")
+        rollout.request(sessions.testing.token_usage(
+            input_tokens=tokens, cached=20_000), context_window=200_000)
+    rollout.compaction("compacted")
+    rollout.flush()
+    env = {**stamps(where, "2x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(codex_call(where, "Bash", {"command": "pytest -q"}, env=env,
+                                    record_path=str(rollout.path)))
+    assert reason is not None and reason.startswith("This session is past its stop mark")
+    held = stop.latched("codex", SESSION)
+    assert (held["mark"], held["tokens"]) == ("1x", compacted_at)
+
+
 def test_a_queue_stop_the_guard_reads_is_latched_for_the_queue(where):
     transcript = marked_record(request_at=90_000)
     env = {**queue_stamps(where), "MOXI_USAGE_WARN_AT": "1x"}
@@ -595,9 +622,10 @@ def test_the_sweep_removes_latches_past_their_age():
 
 # --- Codex ------------------------------------------------------------------------------
 
-def codex_call(where, tool, tool_input, *, env=None):
+def codex_call(where, tool, tool_input, *, env=None, record_path=None):
     fields = dict(harness="codex", session_id=SESSION, agent_id=None, tool=tool,
-                  tool_use_id="call_1", input=tool_input, cwd=where.work, record_path=None,
+                  tool_use_id="call_1", input=tool_input, cwd=where.work,
+                  record_path=record_path,
                   env=stamps(where) if env is None else env)
     return SimpleNamespace(**fields, prompts=())
 
@@ -777,7 +805,7 @@ def test_a_queue_stop_keeps_its_round_dir_and_listed_commands_but_no_self_relaun
     assert write(where, f"{where.handoffs}/handoff.md", env).endswith(
         "(the hand-off file is outside every hand-off root)")
     assert stop.decide(bash(where, "moxi rounds check", env=env)) is None
-    relaunch = f"moxi launcher relaunch --self --handoff {handoff}"
+    relaunch = f"moxi launcher relaunch --self --handoff '{handoff}'"
     assert stop.decide(bash(where, relaunch, env=env)).endswith(
         "(moxi is not a wrap-up command)")
     run = Claude(tmp_path / "projects")
