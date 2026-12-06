@@ -614,6 +614,7 @@ class HookServer:
         if event == "Interrupt":
             return {"ok": True}
         facts = self.harness.stop_facts(frame)
+        # The endpoint orders the report check, stop listeners and stop handler.
         reason = endpoint.on_stop(facts)
         if reason:
             conn.send({"ok": True, "block": reason})
