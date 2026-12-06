@@ -15,9 +15,9 @@ import pytest
 from moxi import proc
 from moxi.config import Settings
 from moxi.paths import Layout
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, time_settings
 
-from moxi_launcher import job, notices, settings, store
+from moxi_launcher import job, notices, quiet, settings, store
 from moxi_launcher import job as job_module
 
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -335,6 +335,7 @@ def test_a_self_wait_that_never_quiets_expires_and_is_noted(conn):
 
 
 def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn):
+    time_settings("Asia/Kolkata", "12-hour")
     wrote = time.time() - 2 * 3600
     stale = SimpleNamespace(id="a1", kind="subagent", state="idle", final=False,
                             description="probe", last_write_at=wrote)
@@ -343,7 +344,7 @@ def test_a_self_wait_goes_past_a_subagent_turns_judged_stale_and_records_it(conn
     [detail] = [e.detail for e in store.run_events(conn, got.run.run_id)
                 if e.kind == "passed-stale"]
     assert detail == {"id": "a1", "description": "probe",
-                      "last_write_at": time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(wrote)),
+                      "last_write_at": quiet._utc(wrote),
                       "why": "judged stale by turns"}
 
 

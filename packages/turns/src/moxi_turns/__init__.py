@@ -82,6 +82,8 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # `codex` extra is installed); imports nothing
     lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
                                          # absolute bare-moxi application path, or None
+    turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
+                                         # refuse these flags (exit 2), or None
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
                               # | None: a live Codex host's `usage.codex_limits` (via
                               # "host"), else an app-server of its own ("app-server")
@@ -169,6 +171,7 @@ _WHERE = {
                      "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
     "codex_command_lookup": "codex_shell",
+    "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
@@ -198,7 +201,8 @@ _WHERE = {
 }
 
 __all__ = [
-    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex", "codex_host_available",
+    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
+    "codex_host_available", "claude_host_refusal",
     "codex_command_lookup",
     "opencode",
     "opencode_host_available",

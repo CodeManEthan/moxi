@@ -5,6 +5,84 @@
 - Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
   shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
   selector and uses the OS default dialect when that pinned choice cannot be read.
+- A Claude Code fork (a start whose source is `fork`) runs no `start.order` entry: no
+  module, file or run entry adds to the context it inherited. Its `ready` listeners, the
+  floors and the report grant run as before. Its start context is one turns note: the
+  parent its launch stamped, the fork's own session id to use, `moxi` by its bare name,
+  the shell forms its tool list admits, and the report duty when one is owed. A
+  report the fork sends is answered `... End with one word.` in place of `Stop now.`.
+  A refused shell call now names a command entry by its bare words, without the
+  `command:` prefix. Codex sessions are unchanged.
+- What a session hook raises on the endpoint and answers is one function,
+  `codex_hooks.answer_hook` (`answer_tool` for a tool hook), which the Codex host's
+  `HookServer` and the new `IpcHookServer` both call. The Codex server keeps its raw
+  socket, its line frames and its socket paths, so no hook command or trust hash
+  changes.
+- `IpcHookServer` serves a host's hooks over `moxi.ipc`'s whole protocol (JSON-RPC 2.0,
+  the `rpc.hello` first) at `moxi.ipc.address("turns", "<endpoint name>-hooks")`, a Unix
+  socket on Linux and macOS and a named pipe on Windows. Its method `hook` answers the
+  line to print in Claude Code's hook form and whether it is a Stop block; the ping
+  calls `hook.printed` once it has printed a block.
+- `moxi-turns-ping --hooks NAME` takes that path in place of `--socket PATH` and makes
+  the address itself. `hook_command` writes such a hook command in one form that `sh`,
+  Git Bash and `cmd.exe` read alike: each word double-quoted, the ping's path with
+  forward slashes, and no word holding `"`, `$`, a backquote, `%`, `!`, `\` or a
+  control character (`CommandFormError` otherwise).
+- The ping forwards a hook's `prompt_id`, and a Stop's background list as `tasks`
+  (each entry's `id` and `type`) beside `task_types`.
+- The hooks kit's `run` arms no wall on a platform without `SIGALRM` (Windows) and
+  reports nothing there: the caller bounds its own blocking calls, as the ping's
+  `moxi.ipc` read does. A bound of zero or less is still a caller error.
+- A new internal entry, `moxi-turns-claude-host --cwd DIR --session-id U -- <claude
+  flags>`, hosts a headless Claude Code session as a process of its own, as
+  `moxi-turns-codex-host` hosts a Codex one: comms' Claude wrapper execs it for a named
+  headless launch. Its endpoint's harness is `claude` and its pid the host's, so
+  `find(pid=)` finds it. It offers `deliver`, `only-if-idle`, `steer`, `stop-handler`,
+  `exit`, `agents`, `after-tool` and `usage`.
+  - Each run is `claude -p --input-format stream-json --output-format stream-json` on
+    the session, started under the core's watch lifeline, with each turn's text written
+    on its stdin (a named pipe) and never on a command line. The first run starts the
+    session (`--session-id U`), continues it (`--resume U`) or forks another into it
+    (`--resume R --fork-session`); every later run resumes it.
+  - At most one run lives. Mail delivered while it lives goes onto its stdin as the
+    session's next turn, and a steer joins the running turn; turns are told apart by
+    Claude Code's `command_lifecycle` lines and the uuids each `result` names. Background
+    shells are stopped at each turn's end; a background subagent or monitor holds the
+    run, which ends once nothing holds it or after an hour with no turn. An
+    only-if-idle delivery a turn of Claude Code's own overtakes is withdrawn
+    (`cancel_async_message`) and reads refused `busy-turn`.
+  - The host owns the run's one `--settings`: its SessionStart, UserPromptSubmit and
+    Stop hooks (and PostToolUse when a listener asks `after-tool`) on the `moxi.ipc`
+    path, merged after a passthrough `--settings`' own hooks. The first run's
+    SessionStart raises `load` and `ready`; a compaction raises `ready("compact")`;
+    `usage` carries the stream's rate-limit windows as `rateLimits` once per run.
+  - Refused before anything starts (exit 2): the flags the host owns, a resume it can't
+    name, `--no-session-persistence`, `-w`/`--worktree`, `--tmux`, `--bare`,
+    `--safe-mode`, a `--settings` that turns hooks or turns' plugin off, and
+    `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` set in its environment. It exits 1
+    for a Claude Code older than 2.1.332, a turns whose endpoint can't serve a host's run
+    the guards alone, another `moxi-turns` runner in a passthrough `--plugin-dir`, and a
+    run whose hooks don't call (hooks turned off by settings it could not read). Windows
+    isn't served yet: the host exits 1 there with its reason.
+  - Each run's environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The
+    `--headless` endpoint turns' runner spawns in a run whose Claude Code is that host's
+    child serves the guards alone (`claude_endpoint.GuardsOnly`): no caller finds it, and
+    it raises no listener event, holds no Stop and keeps no report duty, so the host's
+    endpoint is the session's one endpoint. A Claude Code a run starts in turn gets the
+    full endpoint.
+  - `turns.claude_host_refusal(argv, env=None)` says why the host would refuse a line
+    (exit 2), or None, so a launch about to exec it refuses before anything starts.
+  - At its end the host leaves no endpoint folder, run FIFO, settings file or
+    hook-server lock behind, after a signal, a closed lifeline and a failed start alike.
+    It waits up to `END_WAIT_S` (12 s) for an ending run to exit first; a run that
+    outlives that leaves its folder to the next find, and the host logs it.
+- An endpoint holds `protocol.life_lock`, `RUNTIME/turns/v2/<name>.lock`, from before
+  it makes its folder until it has removed it (not on Windows). A finder clears a folder
+  with no `hello.json` whose lock is free (`protocol.sweep_unopened`): its endpoint
+  ended before it opened. One whose lock is held, or that has no lock file, is still an
+  endpoint starting and stays.
+- A hook's input forwarded once reads the same through `hook_fields` again, so the
+  `moxi.ipc` hook server keeps a Stop's `tasks` and `crons`.
 - `start.order`'s default gains `directories`, after `notes`: `["launcher", "comms",
   "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
   (such as the session's media folder) follows notes'. A user without directories

@@ -25,6 +25,7 @@ DEFAULTS = {
     "defaults.idle_days": 14,
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
+    "defaults.stall_notice_minutes": 60,
     "defaults.sitting_at": 10,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
@@ -32,12 +33,20 @@ DEFAULTS = {
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
     "defaults.brief": [],
+    "defaults.role_brief": {},
     "sweep.armed": False,
     "sweep.at_start": False,
     "sweep.grace_hours": 2,
+    "notices.timer": True,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
+    "check_lock.stall_notice_minutes": 120,
     "check_lock.reserve_growth": False,
+    "check_lock.by_package": False,
+    "check_lock.reserve_mib": 0,
+    "check_lock.growth_mib": 0,
+    "check_lock.peak_runs": 20,
+    "check_lock.peak_min_runs": 5,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
@@ -49,15 +58,21 @@ TYPES = {
     "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
+    "defaults.stall_notice_minutes": "int",
     "defaults.sitting_at": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.brief": "list",
+    "defaults.role_brief": "table",
     "sweep.armed": "bool",
-    "sweep.at_start": "bool", "sweep.grace_hours": "int",
+    "sweep.at_start": "bool", "sweep.grace_hours": "int", "notices.timer": "bool",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
+    "check_lock.stall_notice_minutes": "int",
     "check_lock.reserve_growth": "bool",
+    "check_lock.by_package": "bool", "check_lock.reserve_mib": "int",
+    "check_lock.growth_mib": "int", "check_lock.peak_runs": "int",
+    "check_lock.peak_min_runs": "int",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 
@@ -142,6 +157,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.idle_days = 14    [default]",
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
+                 "defaults.stall_notice_minutes = 60    [default]",
                  "defaults.sitting_at = 10    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
@@ -170,10 +186,13 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert all(row["label"] for row in rows.values())
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
-        "defaults.slice_minutes": "minutes", "defaults.sitting_at": "open questions",
+        "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
+        "defaults.sitting_at": "open questions",
         "defaults.stage_files": "files",
         "defaults.stage_packages": "packages",
-        "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB"}
+        "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB",
+        "check_lock.reserve_mib": "MiB", "check_lock.growth_mib": "MiB",
+        "check_lock.stall_notice_minutes": "minutes"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [
         ("majors", "the major ones"), ("majors+minors", "major and minor"), ("off", "none")]
