@@ -2047,8 +2047,11 @@ def test_the_static_steps_run_whatever_the_selection(repo, monkeypatch, given):
                          (check.release, "audit"), (check.pronouns, "scan"),
                          (check.machine_text, "scan")):
         real = getattr(module, step)
-        monkeypatch.setattr(module, step, lambda root, real=real, name=module.__name__:
-                            scanned.append(name) or real(root))
+        monkeypatch.setattr(
+            module, step,
+            lambda root, real=real, name=module.__name__, **kwargs:
+            scanned.append(name) or real(root, **kwargs),
+        )
     runs = Runs()
     result = run_check(repo, runs, full=True, **given)
     assert result.code == 0 and runs.calls[0][0] == ["uv", "lock", "--check"]
@@ -2123,7 +2126,8 @@ def test_main_reads_each_selection_with_full_base_and_finding(repo, monkeypatch)
 def suite_args(runs):
     """The arguments after the worker count of the one suite `runs` ran."""
     [(_, cmd)] = runs.suites()
-    return cmd[cmd.index("-n") + 2:]
+    args = cmd[cmd.index("-n") + 2:]
+    return args[2:] if args[:2] == ["--dist", "worksteal"] else args
 
 
 def more_test_files(repo, package: str, *names: str) -> None:
