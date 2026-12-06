@@ -1,6 +1,7 @@
 """The lander's local run (`queue_ci.QueueCi.local`) through the machine's check lock: its
 ticket goes ahead of checks that asked first, it waits for a place like any run, it is
-admitted beside a running check by `ci.local`'s own `memory_mib`, and it runs tagged,
+admitted beside a running check by `ci.local`'s own `memory_mib`, it carries the test
+workers `ci.local` declares into its ticket, holder record and place, and it runs tagged,
 named in its holder record and ended whole. Every lock is in the test's own state
 folder; the memory reading is injected."""
 
@@ -15,20 +16,21 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_run_ends import POSIX, command, ident, leftover, signalled
 from test_check_slots import hold
 
-from moxi_rounds import check_line, checking, ci, queue_ci
+from moxi_rounds import batching, check_line, checking, ci, queue_ci
 
 PY = sys.executable
 VALUES = {"round": "queue/proj-a", "stage": "b7", "repo": "proj-a"}
 
 
 def local_ci(tmp_path: Path, code: str, *, memory_mib: int | None = None,
-             at_once: int = 1, said: list | None = None) -> queue_ci.QueueCi:
+             workers: int | None = None, at_once: int = 1,
+             said: list | None = None) -> queue_ci.QueueCi:
     """A `QueueCi` whose `ci.local` runs a script holding `code`."""
     script = tmp_path / "local.py"
     script.write_text(code, encoding="utf-8")
     found = ci.Declared(workflows=(), local=(PY, str(script)), local_timeout_s=60,
                         remote=None, status=(), ids=(), status_timeout_s=1,
-                        local_memory_mib=memory_mib)
+                        local_memory_mib=memory_mib, local_workers=workers)
     return queue_ci.QueueCi(found, local_log=tmp_path / "local.log", at_once=at_once,
                             say=None if said is None else said.append)
 
@@ -82,6 +84,32 @@ def test_the_local_run_is_admitted_beside_a_check_by_its_own_memory_mib(
 
     assert done.exit_code == 0
     assert done.held == {"check_lock": 2, "available_mib": 300, "need_mib": 250}
+
+
+def test_the_local_run_carries_its_workers_into_its_ticket_holder_and_place(
+        fenced, tmp_path, monkeypatch):
+    tickets: list[dict] = []
+    holders: list[dict] = []
+    original_take, original_write = check_line.take, check_line.write_holder
+
+    def take(lock_path, fields):
+        tickets.append(dict(fields))
+        return original_take(lock_path, fields)
+
+    def write_holder(lock_path, fields):
+        holders.append(dict(fields))
+        return original_write(lock_path, fields)
+
+    monkeypatch.setattr(check_line, "take", take)
+    monkeypatch.setattr(check_line, "write_holder", write_holder)
+
+    done = local_ci(tmp_path, "pass", workers=4).local(tmp_path, VALUES)
+
+    assert done.exit_code == 0 and done.held == {"check_lock": 1, "workers": 4}
+    assert tickets[0]["workers"] == 4 and holders[0]["workers"] == 4
+    # The lander copies every field the place names into the check.ran it writes.
+    assert {key: done.held[key] for key in batching.LOCK_FIELDS if key in done.held} == (
+        done.held)
 
 
 def lock_config(write_config, need_mib: int) -> None:

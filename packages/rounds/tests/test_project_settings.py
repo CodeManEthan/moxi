@@ -385,6 +385,35 @@ def test_a_malformed_check_is_refused(value, key, words):
     assert error.key == f"projects.proj-a.{key}" and words in error.problem
 
 
+#: A check's `workers` in each table that takes it: the check, `ci.local` and a lane's.
+WORKERS_TABLES = {
+    "check.workers": 'check = {{ command = "make", workers = {value} }}',
+    "ci.local.workers": ('check = {{ command = "make" }}\nci = {{ workflows = ["a.yml"], '
+                         'local = {{ command = "run-local", workers = {value} }} }}'),
+    "lanes.far.workers": ('check = {{ command = "make" }}\n\n'
+                          "[projects.proj-a.lanes.far]\nworkers = {value}"),
+}
+
+
+def workers_text(key: str, value: str) -> str:
+    """A config whose project `proj-a` declares `workers = value` at `key`."""
+    return '[lanes.far]\nhost = "far"\n\n' + project(WORKERS_TABLES[key].format(value=value))
+
+
+@pytest.mark.parametrize("key", list(WORKERS_TABLES))
+@pytest.mark.parametrize("value", ["0", "-2", "2.5", '"8"', "true"])
+def test_workers_that_is_not_a_whole_number_of_at_least_1_is_refused(key, value):
+    error = refusal(workers_text(key, value))
+    assert error.key == f"projects.proj-a.{key}"
+    assert error.problem.endswith(", not a whole number of at least 1")
+    assert "{workers}" in error.fix
+
+
+@pytest.mark.parametrize("key", list(WORKERS_TABLES))
+def test_workers_of_1_is_taken_in_each_table(key):
+    assert settings.check_text(workers_text(key, "1")) is None
+
+
 @pytest.mark.parametrize("pick, key, words", [
     ('{ timeout_s = 30 }', "pick.command", "is missing"),
     ('{ command = "pick", timeout_s = 0 }', "pick.timeout_s", "above 0"),

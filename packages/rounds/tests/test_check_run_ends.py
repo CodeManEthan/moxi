@@ -474,3 +474,70 @@ def test_no_wait_short_of_memory_is_refused_with_the_reading_and_the_need(
     assert unmet.reason.endswith("held by proj-a/one B1 for 0 min; 0 waiting; "
                                  "0.1G available, 0.2G needed")
     assert ran(path) == []
+
+
+# -- the test workers a check declares ---------------------------------------------------
+
+#: A check that runs nothing, its words holding `{workers}` and `{memory_mib}`.
+WORKERS_WORDS = [PY, "-c", "pass", "-n", "{workers}", "{memory_mib}"]
+
+
+def workers_config(write_config, *, workers: str, lock_lines: str = "") -> None:
+    """Make `proj-a` a queue project whose check and scoped check run `WORKERS_WORDS`,
+    with `workers` in its check table, and `[check_lock]` holding `lock_lines`."""
+    command = shlex.join(WORKERS_WORDS)
+    write_config(f"[check_lock]\n{lock_lines}\n\n[projects.proj-a]\nland = \"queue\"\n"
+                 f"check = {{ command = {json.dumps(command)}, "
+                 f"scoped = {json.dumps(command + ' {base}')}{workers} }}\n")
+
+
+@pytest.fixture
+def seen(monkeypatch):
+    """The fields of every ticket and holder record written: `(tickets, holders)`."""
+    tickets: list[dict] = []
+    holders: list[dict] = []
+    original_take, original_write = check_line.take, check_line.write_holder
+
+    def take(lock_path, fields):
+        tickets.append(dict(fields))
+        return original_take(lock_path, fields)
+
+    def write_holder(lock_path, fields):
+        holders.append(dict(fields))
+        return original_write(lock_path, fields)
+
+    monkeypatch.setattr(check_line, "take", take)
+    monkeypatch.setattr(check_line, "write_holder", write_holder)
+    return tickets, holders
+
+
+@pytest.mark.parametrize("lock_lines", [
+    "",
+    "at_once = 2\nneed_mib = 4096\nreserve_growth = true\nby_package = true",
+], ids=["the check lock at its defaults", "the check lock admitting by memory"])
+@pytest.mark.parametrize("full", [False, True], ids=["scoped", "full"])
+def test_workers_fills_its_command_and_is_carried_in_ticket_holder_and_record(
+        full, lock_lines, build, write_config, seen):
+    path, _tree, _made = build
+    workers_config(write_config, workers=", workers = 3", lock_lines=lock_lines)
+    tickets, holders = seen
+
+    assert checking.check(ROUND, "B1", by="coder", full=full).passed
+
+    [event] = ran(path)
+    assert event["argv"][3:6] == ["-n", "3", "{memory_mib}"]
+    assert len(event["argv"]) == (6 if full else 7)
+    assert (tickets[0]["workers"], holders[0]["workers"], event["workers"]) == (3, 3, 3)
+
+
+def test_an_undeclared_run_leaves_workers_as_written_and_records_none(
+        build, write_config, seen):
+    path, _tree, _made = build
+    workers_config(write_config, workers="")
+    tickets, holders = seen
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["argv"][3:6] == ["-n", "{workers}", "{memory_mib}"]
+    assert all("workers" not in one for one in [*tickets, *holders, event])

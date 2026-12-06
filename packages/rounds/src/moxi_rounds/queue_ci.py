@@ -16,7 +16,7 @@ takes any object with the same methods, so a test gives it a stand-in.
   (`check_wait.Alert`) at each poll. The command runs with the place's tag, its first
   process named in the holder record, its memory sampled into it (`check_line.sampling`),
   and everything it started is ended before the place is let go. The `Local` it gives
-  names the place it held (`Local.held`).
+  names the place it held, and the test workers `ci.local` declares (`Local.held`).
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -161,7 +161,8 @@ class QueueCi:
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": ci.LOCAL, "repo": values.get("repo")}
         with check_line.slot(checking.lock_file(self.env), fields,
-                             memory_mib=self.found.local_memory_mib, limits=self.limits,
+                             memory_mib=self.found.local_memory_mib,
+                             workers=self.found.local_workers, limits=self.limits,
                              first=True, say=self.say,
                              on_poll=None if self.new_alert is None else self.new_alert(),
                              available=check_line.available_mib) as taken:

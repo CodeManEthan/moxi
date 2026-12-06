@@ -203,7 +203,9 @@ TYPES = _types(
     # reach. A run whose scoped check read a package pick names its packages (`pick`)
     # and the folder template that places each one in the run's root (`pick_folder`).
     # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
-    # place of that machine's check lock it held (`lane_check_lock`) in their place.
+    # place of that machine's check lock it held (`lane_check_lock`) in their place. A run
+    # whose table (the check, `ci.local`, or the lane's) declares how many test workers it
+    # uses names them (`workers`).
     # `first_commit_at` is when the build's first commit past its base was committed,
     # written where git gave it.
     EventType("check.ran",
@@ -211,7 +213,7 @@ TYPES = _types(
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
                "check_lock", "available_mib",
                "need_mib", "estimate_mib", "reserved_mib", "lane", "lane_host",
-               "lane_check_lock",
+               "lane_check_lock", "workers",
                "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
