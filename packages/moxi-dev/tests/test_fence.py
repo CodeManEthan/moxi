@@ -872,6 +872,133 @@ def test_a_module_first_imported_in_a_test_writes_no_byte_code(outside, monkeypa
     assert not (where / "src" / "__pycache__").exists()
 
 
+LEFT_THREAD_CONFTEST = '''
+import os
+import sys
+import threading
+
+import pytest
+
+pytest_plugins = ["moxi_dev.testing"]
+sys.path.insert(0, {src!r})
+
+#: The first test's fence is down: the importer may go.
+GAP = threading.Event()
+#: The importer is at its first write toward the byte code, or has ended without one.
+SETTLED = threading.Event()
+#: The second test's fence is up.
+ARMED = threading.Event()
+
+
+def hold(event, args):
+    """Hold the importer's first write until the second test's fence is up."""
+    if threading.current_thread().name != "importer":
+        return
+    if event == "os.mkdir" or (event == "open" and isinstance(args[2], int)
+                               and args[2] & os.O_CREAT):
+        SETTLED.set()
+        ARMED.wait(30)
+
+
+sys.addaudithook(hold)
+
+
+@pytest.fixture
+def importer():
+    return {{"gap": GAP, "settled": SETTLED, "armed": ARMED}}
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    if nodeid.endswith("test_leaves_an_importer"):
+        GAP.set()
+        SETTLED.wait(30)
+'''
+
+LEFT_THREAD_TESTS = '''
+import importlib
+import threading
+
+
+def test_leaves_an_importer(importer):
+    def run():
+        importer["gap"].wait(30)
+        try:
+            importlib.import_module("fresh_import")
+        finally:
+            importer["settled"].set()
+
+    threading.Thread(target=run, name="importer", daemon=True).start()
+
+
+def test_runs_while_the_importer_finishes(importer):
+    importer["armed"].set()
+    for thread in threading.enumerate():
+        if thread.name == "importer":
+            thread.join(30)
+'''
+
+
+def test_a_thread_a_test_left_importing_writes_no_byte_code_into_a_later_test(pytester):
+    src = pytester.path / "src"
+    src.mkdir()
+    (src / "fresh_import.py").write_text("VALUE = 7\n")
+    pytester.makeconftest(LEFT_THREAD_CONFTEST.format(src=str(src)))
+    pytester.makepyfile(test_left=LEFT_THREAD_TESTS)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2)
+    assert not (src / "__pycache__").exists()
+
+
+def test_the_run_gets_its_byte_code_switch_back_at_its_end(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_switch='''
+import sys
+
+def test_off():
+    assert sys.dont_write_bytecode
+''')
+    pytester.makepyfile(run_it=f'''
+import sys
+import pytest
+
+before = sys.dont_write_bytecode
+code = pytest.main(["-p", "no:cacheprovider", "--basetemp", {str(pytester.path / "bt")!r},
+                    "test_switch.py"])
+print("switch", before == sys.dont_write_bytecode, int(code))
+''')
+    result = pytester.run(sys.executable, "run_it.py")
+    assert "switch True 0" in result.outlines, result.outlines + result.errlines
+
+
+def test_a_run_inside_a_test_leaves_byte_code_off_for_the_outer_run(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing", "pytester"]\n')
+    pytester.makepyfile(test_outer='''
+import sys
+
+
+def test_runs_a_run_inside(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\\n')
+    pytester.makepyfile(test_inner="def test_inner():\\n    pass\\n")
+    pytester.runpytest_inprocess("-p", "no:cacheprovider").assert_outcomes(passed=1)
+    assert sys.dont_write_bytecode
+
+
+def test_after_the_inner_run():
+    assert sys.dont_write_bytecode
+''')
+    pytester.makepyfile(run_it=f'''
+import sys
+import pytest
+
+sys.dont_write_bytecode = False
+code = pytest.main(["-p", "no:cacheprovider", "--basetemp", {str(pytester.path / "bt")!r},
+                    "test_outer.py"])
+print("switch", sys.dont_write_bytecode, int(code))
+''')
+    result = pytester.run(sys.executable, "run_it.py")
+    assert "switch False 0" in result.outlines, result.outlines + result.errlines
+
+
 @POSIX
 def test_a_write_into_a_pycache_outside_the_tmp_fails(outside):
     where, _ = outside

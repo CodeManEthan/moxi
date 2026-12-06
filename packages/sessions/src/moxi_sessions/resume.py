@@ -23,7 +23,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-from .shape import CLAUDE, CODEX, OPENCODE
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
 
 
 @dataclass(frozen=True)
@@ -36,10 +36,13 @@ class Line:
 
 
 #: The resume command of each harness that has one.
-LINES: dict[str, Line] = {
+LINES: dict[str, Line | None] = {
     CLAUDE: Line(("claude", "--resume"), in_work_dir=True),
     CODEX: Line(("codex", "resume"), in_work_dir=False),
     OPENCODE: Line(("opencode", "--session"), in_work_dir=True),
+    MUSE: None,
+    GROK: Line(("grok", "--resume"), in_work_dir=True),
+    ANTIGRAVITY: None,
 }
 
 
@@ -52,7 +55,9 @@ def resume(harness: str, session: Any, work_dir: str | None = None) -> dict[str,
     would read. `folder` is where to run it: the session's folder for a harness whose
     command is run there, and None for a harness whose command runs anywhere, so a None
     `folder` beside a command means the command needs no folder."""
-    line = LINES.get(harness)
+    if harness not in LINES:
+        raise ValueError(f"{harness!r} is not a harness sessions reads")
+    line = LINES[harness]
     if line is None or not isinstance(session, str) or not session:
         return None
     if line.in_work_dir and not work_dir:

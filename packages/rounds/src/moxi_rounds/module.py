@@ -76,11 +76,11 @@ SETUP = None
 SEGMENT = None
 #: The stores: the CI run timings of each queue project, a cache of what GitHub says of
 #: its runs' jobs, read again when missing; the index, a cache of what the rounds' logs
-#: say, made by the first write and built again from the logs whenever it is missing; and
-#: the sweep's log, its account of each folder it removed, which nothing else holds, kept
-#: to a size. The logs themselves
-#: are the user's files, in the folders the user chose, and the lock files hold nothing,
-#: so neither is a store.
+#: say, made by the first write and built again from the logs whenever it is missing; the
+#: sweep's log, its account of each folder it removed, which nothing else holds, kept to a
+#: size; and the trial merges' kept answers, which a finish runs again whenever it reads
+#: one, kept to a size. The logs themselves are the user's files, in the folders the user
+#: chose, and the lock files hold nothing, so neither is a store.
 STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
                        "retention": "keep", "rebuildable": True, "lazy": True},
           "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
@@ -90,7 +90,10 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
                      "lazy": True},
           "notices": {"root": "state", "path": "notices.jsonl", "kind": "jsonl",
                       "private": True, "retention": "keep", "rebuildable": False,
-                      "lazy": True}}
+                      "lazy": True},
+          "trials": {"root": "cache", "path": "trial.jsonl", "kind": "jsonl",
+                     "private": True, "retention": "2M", "rebuildable": True,
+                     "lazy": True}}
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the

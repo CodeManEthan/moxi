@@ -525,7 +525,7 @@ test("a machine with no session reads No sessions yet, with the link only where 
   assert.equal(draw(state, { launcher: true }).empty.start, "Start one from Home");
   assert.equal(NO_SESSIONS, "No sessions yet.");
   assert.equal(START_ONE, "Start one from Home");
-  assert.equal(NO_SESSIONS_SENTENCE, "Moxi lists every Claude Code, Codex and OpenCode session on this machine, "
+  assert.equal(NO_SESSIONS_SENTENCE, "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, "
     + "whether it was started here or in a terminal. It looked and found none.");
 });
 

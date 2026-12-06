@@ -2,6 +2,12 @@
 
 ## 0.1.5 (unreleased)
 
+- Rotation entries may select a usage account. Queued launches apply only that harness's
+  account home, stamp the account id, use it for room checks, and bracket each run with
+  usage's passive job observation. Launcher config refuses the usage state-home locator
+  in either relaunch environment list, and the doctor reports usage-store agreement.
+  A fork base compares its entry's usage account with its rows, so a base built under one
+  account is not forked under another.
 - Shown times follow the core time settings: the log, the exit log, the past-sessions
   list, a session's state, holds, the run queue (its page and the fork base's budget
   notice included), `log --machine` and `log --all-machines`, and a launch's name are in
