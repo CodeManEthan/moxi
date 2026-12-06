@@ -1796,6 +1796,7 @@ def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
 
 def test_a_manual_hold_tells_immediately_and_reminds_once_until_release(
         usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
     add(brief, tmp_path, "--id", "j", "--notify", "lead")
     teller = Teller()
     teller.owner = "owner"
