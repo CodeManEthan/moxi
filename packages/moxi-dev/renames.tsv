@@ -8146,6 +8146,7 @@ rounds	packages/rounds/tests/test_serve.py	fields = {**check_line.me(), "round":
 rounds	packages/rounds/src/moxi_rounds/sending.py	return {"version": frames.VERSION, "round": name, "stage": stage, "step": step,	keep	round	round
 rounds	packages/rounds/tests/test_lane_send.py	if held.stdin and not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/tests/test_lane_check.py	if line.startswith(waiting) and not held.stdin.closed:	keep	closed	closed
+rounds	packages/rounds/tests/test_lane_check.py	if not held.stdin.closed:	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/sweeping.py	return [part for value in process.environ().values() for part in _parts(value)]	keep	environ	environ
 rounds	packages/rounds/src/moxi_rounds/cli.py	where.add_argument("--lane", metavar="NAME",	keep	NAME	NAME
 rounds	packages/rounds/src/moxi_rounds/doctor.py	return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"	keep	round	round

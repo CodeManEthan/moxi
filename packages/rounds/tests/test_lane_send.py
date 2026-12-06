@@ -314,7 +314,7 @@ def test_a_held_shared_lock_makes_a_no_wait_run_busy(lane, work, tmp_path, holde
 
 # -- a lane that can't be reached --------------------------------------------------------
 
-def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes():
+def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes(lane):
     class Popen:
         def __init__(self):
             self.waited = []
@@ -335,9 +335,8 @@ def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes():
             return "no route to host"
 
     session = Session()
-    lane = {"host": "far-test", "moxi": "moxi"}
 
-    found = sending._unreachable(session, "far", lane, "no answer", wait_s=0)
+    found = sending._unreachable(session, "far", lane.table, "no answer", wait_s=0)
 
     assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
     assert "ssh could not reach far-test" in found.reason
