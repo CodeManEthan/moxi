@@ -9,7 +9,7 @@ import pytest
 from moxi import cli, modules
 
 import moxi_rounds.api
-from moxi_rounds import module, notices, paths, sweeping
+from moxi_rounds import ci_times, module, notices, paths, sweeping
 
 
 def test_the_module_loads_at_interface_one_with_its_read_api():
@@ -53,9 +53,13 @@ def test_the_announcement_declares_no_variable_of_its_own():
     assert dict(found.internal_env) == {} and dict(found.session_env) == {}
 
 
-def test_the_stores_include_the_rebuildable_index_and_non_rebuildable_notice_logs():
+def test_the_stores_are_ci_times_the_rebuildable_index_the_sweeps_log_and_the_notice_log():
     found = modules.load("rounds")
-    assert set(found.stores) == {"index", "sweeps", "notices"}
+    assert set(found.stores) == {"ci_times", "index", "sweeps", "notices"}
+    times = found.stores["ci_times"]
+    assert (times["root"], times["path"], times["kind"]) == ("cache", ci_times.CACHE_DIR,
+                                                             "dir")
+    assert times["rebuildable"] is True and times["lazy"] is True
     index = found.stores["index"]
     assert (index["root"], index["path"], index["kind"]) == ("data", "index.db", "sqlite")
     assert index["rebuildable"] is True and index["lazy"] is True
