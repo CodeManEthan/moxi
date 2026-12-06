@@ -6,6 +6,16 @@
   list, a session's state, holds, the run queue (its page and the fork base's budget
   notice included), `log --machine` and `log --all-machines`, and a launch's name are in
   the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
+  and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
+  asked by `moxi install` under the core's rules, suggesting no, in place of the
+  launcher's own setup, which is gone. Each needs slots, so install asks them only with
+  slots installed. With no one at the keyboard, an agent's terminal included, install
+  now records nothing for them and they wait as install choices on the Settings page,
+  counted by the shell's review line; `moxi config answer launcher <key> on|off` answers
+  one. A key an earlier install wrote into the config file counts as answered and is not
+  asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
+  setting needs an absent module alone.
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
   work on another harness; a job only entries out of rotation take is added with a
