@@ -15,8 +15,9 @@ takes any object with the same methods, so a test gives it a stand-in.
   waiting lines go to `say`, and a wait calls the alert `new_alert` makes for it
   (`check_wait.Alert`) at each poll. The command runs with the place's tag, its first
   process named in the holder record, its memory sampled into it (`check_line.sampling`),
-  and everything it started is ended before the place is let go. The `Local` it gives
-  names the place it held (`Local.held`).
+  and everything it started is ended before the place is let go. With
+  `memory_cap.checks`, it runs in a check cap at `memory_mib`, planned before the place
+  is taken. The `Local` it gives names the place and cap it held (`Local.held`).
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -53,7 +54,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from moxi import proc
+from moxi import config, files, proc
 
 from . import check_line, checking, ci, gitreads
 from . import failures as failing
@@ -158,6 +159,12 @@ class QueueCi:
         if "base" in values:
             filled = str(values["base"])
             argv = tuple(word.replace("{base}", filled) for word in argv)
+        try:
+            cap = checking.check_cap(self.found.local_memory_mib, env=self.env)
+        except (OSError, config.ConfigError) as exc:
+            files.atomic_write(self.local_log, f"local CI could not be started: {exc}\n",
+                               mode=0o600)
+            return Local(argv, 127, 0.0, str(self.local_log))
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": ci.LOCAL, "repo": values.get("repo")}
         with check_line.slot(checking.lock_file(self.env), fields,
@@ -175,7 +182,7 @@ class QueueCi:
                                     env=gitreads.git_env(), cwd=place,
                                     output=self.local_log, tag=taken.tag,
                                     on_start=partial(check_line.name_first, taken.path),
-                                    end_leftovers=True)
+                                    end_leftovers=True, cap=cap)
                 code: int | None = done.returncode
             except subprocess.TimeoutExpired:
                 code = None
@@ -183,7 +190,8 @@ class QueueCi:
                 code = 127
             duration_s = round(time.monotonic() - began, 1)
         return Local(argv, code, duration_s, str(self.local_log),
-                     checking.lock_fields(taken))
+                     {**checking.lock_fields(taken),
+                      **checking.cap_fields(cap, code, self.local_log)})
 
     def read(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=True)

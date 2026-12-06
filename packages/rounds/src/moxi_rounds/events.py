@@ -208,6 +208,8 @@ TYPES = _types(
     # and the folder template that places each one in the run's root (`pick_folder`).
     # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
+    # A capped run names its MemoryMax (`cap_mib`) and, when that cap ended it, why
+    # (`cap_end`: `memory` or `waiter-gone`).
     # `first_commit_at` is when the build's first commit past its base was committed,
     # written where git gave it. Where the repo names the pre-check's gate, a run of
     # its check says how the gate let it run (`precheck`): the gate's argv, the tip, the
@@ -216,9 +218,8 @@ TYPES = _types(
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
-               "check_lock", "available_mib",
-               "need_mib", "estimate_mib", "reserved_mib", "lane", "lane_host",
-               "lane_check_lock",
+               "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
+               "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock",
                "first_commit_at", "precheck")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its

@@ -136,6 +136,8 @@ class LaneRan:
     host: str
     check_lock: int | None
     output: Path
+    cap_mib: int | None = None
+    cap_end: str | None = None
 
 
 #: The ssh options a lane's session adds to machines' own: a session that stops
@@ -409,7 +411,8 @@ def send(lane_name: str, lane: Mapping, request: Mapping, *, worktree: Path,
         return LaneRan(exit_code=found.get("exit_code"),
                        duration_s=float(found.get("duration_s") or 0.0),
                        host=str(found.get("host") or host),
-                       check_lock=found.get("check_lock"), output=output)
+                       check_lock=found.get("check_lock"), output=output,
+                       cap_mib=found.get("cap_mib"), cap_end=found.get("cap_end"))
     finally:
         try:
             if not ended:
@@ -725,7 +728,8 @@ class PollSession:
             return LaneRan(exit_code=result.get("exit_code"),
                            duration_s=float(result.get("duration_s") or 0.0),
                            host=str(result.get("host") or self.lane["host"]),
-                           check_lock=result.get("check_lock"), output=output)
+                           check_lock=result.get("check_lock"), output=output,
+                           cap_mib=result.get("cap_mib"), cap_end=result.get("cap_end"))
         finally:
             if not ended:
                 self.session.end(checking.GRACE_S + END_WAIT_S)
