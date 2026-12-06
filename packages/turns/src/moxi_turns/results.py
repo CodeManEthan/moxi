@@ -584,11 +584,11 @@ class StopFacts(_Value):
 class SessionEvent:
     """What a listener is called with: the event and the session's facts.
 
-    `event` is `ready` (observe only), `start` (adds start context), `prompt`, `turn`,
-    `gone`, `after-tool`, `usage`, `codex_limits`, `load` (observe only: a Claude Code
-    endpoint learned its session's id for the first time) or `invocation`; `source` is a
-    `ready`'s or a `start`'s source; `turn_id` and `outcome` are a `turn`'s; `reason` is
-    a `gone`'s or an `invocation`'s.
+    `event` is `ready` (observe only), `start` (adds start context), `prompt`, `stop`,
+    `turn`, `gone`, `after-tool`, `usage`, `codex_limits`, `load` (observe only: a
+    Claude Code endpoint learned its session's id for the first time) or `invocation`;
+    `source` is a `ready`'s or a `start`'s source; `turn_id` is a `stop`'s or `turn`'s,
+    and `outcome` is a `turn`'s; `reason` is a `gone`'s or an `invocation`'s.
     `env` is the session's environment, which the endpoint inherited from the session.
 
     The fields after `reason` are optional and None where they don't apply, so a

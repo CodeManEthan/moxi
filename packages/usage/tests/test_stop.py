@@ -7,13 +7,14 @@ import importlib
 import json
 import logging
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from moxi import modules
 from moxi_sessions import api as sessions
-from moxi_usage import stop
+from moxi_usage import stop, thresholds
 
 from conftest import write_config
 
@@ -66,10 +67,10 @@ def stamps(where, mark="2.5x"):
 
 
 def call(where, tool="Grep", tool_input=None, *, agent_id=None, env=None,
-         turns_call=False):
+         record_path=None, turns_call=False):
     fields = dict(harness="claude", session_id=SESSION, agent_id=agent_id, tool=tool,
                   tool_use_id="toolu_1", input=tool_input or {}, cwd=where.work,
-                  record_path=None, env=stamps(where) if env is None else env)
+                  record_path=record_path, env=stamps(where) if env is None else env)
     if turns_call:
         return turns.ToolCall(**fields)
     return SimpleNamespace(**fields, prompts=())
@@ -141,6 +142,113 @@ def test_it_runs_only_in_a_session_whose_launch_stamped_a_stop_mark(where):
 def test_with_no_latch_every_call_runs(where, tool, tool_input):
     assert stop.decide(call(where, tool, tool_input)) is None
     assert stop.judge(call(where, tool, tool_input, turns_call=True)) is None
+
+
+def marked_record(*, compact_at=None, request_at=None):
+    """A Claude record with a 100k table window and a settled restart point."""
+    model = "claude-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+    for _ in range(4):
+        transcript.user("go")
+        transcript.assistant("ok", usage=sessions.testing.usage(
+            input_tokens=20_000, cache_read=20_000, cache_write=0), model=model)
+    if compact_at is not None:
+        transcript.compaction(pre_tokens=compact_at)
+    if request_at is not None:
+        transcript.user("go")
+        transcript.assistant("ok", usage=sessions.testing.usage(
+            input_tokens=request_at - 1_000, cache_read=1_000, cache_write=0), model=model)
+    transcript.flush()
+    return transcript
+
+
+def warn_at():
+    return __import__("math").ceil(thresholds.mark_exact(
+        40_000, 20_000, thresholds.STARTING_GROWTH_TOKENS, 1.0, 0.05, "1x"))
+
+
+def test_the_guard_reads_a_hard_request_before_it_judges_the_next_call(where):
+    transcript = marked_record(request_at=90_000)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert reason is not None and reason.startswith("This session is past its stop mark")
+    assert stop.latched("claude", SESSION)["threshold"] == 90_000
+
+
+def test_the_guard_reads_a_compaction_past_the_warn_mark_without_a_listener(where):
+    transcript = marked_record(compact_at=warn_at())
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert reason is not None
+    assert stop.latched("claude", SESSION)["mark"] == "1x"
+
+
+def test_a_compaction_under_the_warn_mark_latches_nothing(where):
+    transcript = marked_record(compact_at=1)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    assert stop.decide(call(where, env=env, record_path=str(transcript.path))) is None
+    assert stop.latched("claude", SESSION) is None
+
+
+def test_a_queue_stop_the_guard_reads_is_latched_for_the_queue(where):
+    transcript = marked_record(request_at=90_000)
+    env = {**queue_stamps(where), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert reason is not None and reason.startswith("This queue run is past its stop mark")
+    held = stop.latched("claude", SESSION)
+    assert (held["purpose"], held["threshold"]) == (stop.QUEUE, 90_000)
+
+
+def forked_record(*, parent_peak, carried):
+    """A Claude fork's record: the parent's four settled requests and its `parent_peak`
+    request, marked `forkedFrom` when `carried`, then four of the child's own requests."""
+    model = "claude-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 100000
+''')
+    transcript = sessions.testing.ClaudeTranscript(Path(sessions.root("claude")),
+                                                   session_id=SESSION)
+    fork = {"forkedFrom": {"sessionId": "parent", "messageUuid": "message"}}
+
+    def request(tokens, *, from_parent):
+        transcript.user("go")
+        made = transcript.request(usage_block=sessions.testing.usage(
+            input_tokens=tokens - 1_000, cache_read=1_000, cache_write=0), model=model)
+        made.text("ok", **(fork if from_parent and carried else {}))
+
+    for tokens in (40_000, 40_000, 40_000, 40_000, parent_peak):
+        request(tokens, from_parent=True)
+    for _ in range(4):
+        request(40_000, from_parent=False)
+    transcript.flush()
+    return transcript
+
+
+@pytest.mark.parametrize("carried,latches", [(True, False), (False, True)])
+def test_a_forks_carried_parent_requests_do_not_latch_the_stop(where, carried, latches):
+    transcript = forked_record(parent_peak=95_000, carried=carried)
+    env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
+    reason = stop.decide(call(where, env=env, record_path=str(transcript.path)))
+    assert (reason is not None) is latches
+    assert (stop.latched("claude", SESSION) is not None) is latches
+
+
+def test_a_session_with_no_stop_mark_never_reads_its_record(where, monkeypatch):
+    monkeypatch.setattr(sessions, "records_since",
+                        lambda *args, **kwargs: pytest.fail("record read"))
+    assert stop.decide(call(where, env={}, record_path="/not/read")) is None
 
 
 # --- latched ----------------------------------------------------------------------------

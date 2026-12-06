@@ -14,12 +14,12 @@ def test_the_repo_keeps_the_module_contract():
     assert [str(finding) for finding in check(ROOT)] == []
 
 
-def test_interface_10_exports_the_stops_hand_in_names():
+def test_interface_11_exports_the_stops_hand_in_names():
     from moxi import modules
     from moxi_usage import module, stop
 
-    assert 10 in module.INTERFACES
-    found = modules.load("usage", interface=10)
+    assert 11 in module.INTERFACES
+    found = modules.load("usage", interface=11)
     assert found.ok, found.state
     assert found.api.STOP_ROOT_ENV == stop.STOP_ROOT_ENV == "MOXI_USAGE_STOP_ROOT"
     assert found.api.hand_in is stop.hand_in and found.api.stop_state is stop.stop_state

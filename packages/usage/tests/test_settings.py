@@ -29,6 +29,7 @@ DEFAULTS = {
     "ceiling.enabled": False,
     "ceiling.warn_tokens": 0,
     "ceiling.hard_tokens": 0,
+    "ceiling.scopes": [],
     "ceiling.return_tools": ["StructuredOutput"],
     "ceiling.handoff_roots": [],
     "ceiling.work_roots": [],
@@ -193,7 +194,8 @@ GROUPS = {
                "limits.projection_minutes", "notices.enabled", "notice"],
     "Marks": ["marks.max_age_days", "marks.handler_wait_ms", "stop.deny_text",
               "stop.allow_commands"],
-    "Worker ceiling": ["ceiling.return_tools", "ceiling.warning_text", "ceiling.deny_text",
+    "Worker ceiling": ["ceiling.scopes", "ceiling.return_tools", "ceiling.warning_text",
+                       "ceiling.deny_text",
                        "ceiling.handoff_roots", "ceiling.work_roots",
                        "ceiling.allow_commands", "ceiling.max_age_days"],
 }

@@ -17,8 +17,11 @@ session stays stopped, and only the doctor's `marks` sweep removes it, after
 
 **The guard** `usage.stop` covers every tool call of the main loop on Claude and Codex,
 and runs only in a session whose launch stamped a stop mark (`on_for`), so it costs
-nothing on any other. Its judge reads the latch: one `stat` per call until the file is
-there, then held in memory. With no latch it allows. Latched, it allows only:
+nothing on any other. Before judging each call it reads what the session's record gained
+since the last
+call. A request at the hard mark, or a compaction after the warn mark, writes the latch;
+the after-tool listener remains a second writer. With no latch it allows. Latched, it
+allows only:
 
 * what the allowlist (`moxi_usage.allowlist`) allows with the run's hand-in roots
   (`hand_in_roots`: the mode's hand-off root, `handoff_roots`, and the stamped round
@@ -69,7 +72,7 @@ import _thread
 import os
 
 from .mark import (QUEUE_STOP_WAY_OUT, STOP_AT_ENV, STOP_HANDOFF_ENV, STOP_HANDOFFS_ENV,
-                   STOP_WAY_OUT_ENV, safe_id)
+                   STOP_WAY_OUT_ENV, safe_id, stop_selected)
 
 #: The launcher's stamp of the one round folder a stopped run may also write notes in.
 STOP_ROOT_ENV = "MOXI_USAGE_STOP_ROOT"
@@ -144,6 +147,27 @@ def read_latch(path) -> dict | None:
 
 _latched: dict[tuple[str, str], dict] = {}
 _lock = _thread.allocate_lock()
+
+
+class _RecordReader:
+    """The forward read of one marked run's record."""
+
+    __slots__ = ("source", "cursor", "fold", "open_ids", "context_window", "provider",
+                 "lock")
+
+    def __init__(self):
+        from .thresholds import Fold
+
+        self.source = None
+        self.cursor: str | None = None
+        self.fold = Fold()
+        self.open_ids: set[str] = set()
+        self.context_window: int | None = None
+        self.provider: str | None = None
+        self.lock = _thread.allocate_lock()
+
+
+_record_readers: dict[tuple[str, str], _RecordReader] = {}
 
 
 def latched(harness: str, session_id: str, env=None) -> dict | None:
@@ -236,6 +260,7 @@ def reset() -> None:
     """Forget the latches held in memory and the cached text (tests)."""
     with _lock:
         _latched.clear()
+        _record_readers.clear()
     _text_cache[:] = [None, None]
     _said.clear()
 
@@ -366,7 +391,22 @@ def decide(call, *, env=None) -> str | None:
     harness, session_id = getattr(call, "harness", None), getattr(call, "session_id", None)
     if not isinstance(harness, str) or not isinstance(session_id, str):
         return None
-    if latched(harness, session_id, env) is None:
+    held = latched(harness, session_id, env)
+    if held is None:
+        session_env = getattr(call, "env", None)
+        from collections.abc import Mapping
+
+        session_env = session_env if isinstance(session_env, Mapping) else {}
+        hard_mark = stop_selected(session_env)
+        if hard_mark is not None:
+            cause = _read_cause(call, hard_mark, session_env, env)
+            if cause is not None:
+                mark_name, tokens, threshold, model, at = cause
+                latch(harness, session_id, mark=mark_name, tokens=tokens,
+                      threshold=threshold, model=model, at=at,
+                      purpose=way_out(session_env), env=env)
+                held = latched(harness, session_id, env)
+    if held is None:
         return None
     tool = getattr(call, "tool", None)
     from collections.abc import Mapping
@@ -394,6 +434,122 @@ def decide(call, *, env=None) -> str | None:
         return None
     text = stop_text(session_env, env)
     return f"{text} ({why})" if why else text
+
+
+def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
+    """The first hard request or post-warn compaction in the record gained by `call`."""
+    harness = call.harness
+    session_id = call.session_id
+    key = (harness, session_id)
+    with _lock:
+        reader = _record_readers.get(key)
+        if reader is None:
+            reader = _record_readers[key] = _RecordReader()
+    with reader.lock:
+        return _read_cause_locked(reader, call, hard_mark, session_env, env)
+
+
+def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
+                       env) -> tuple | None:
+    """`_read_cause` with the run's reader held."""
+    source = _record_source(reader, call)
+    if source is None:
+        return None
+    from moxi_sessions import api as sessions
+
+    from . import thresholds
+    from .mark import bound_thresholds, carried_request, selected
+
+    batch = sessions.records_since(source, reader.cursor, kinds=("marker", "request"))
+    if batch.reset:
+        reader.cursor = None
+        reader.fold = thresholds.Fold()
+        reader.open_ids.clear()
+        reader.context_window = reader.provider = None
+    warn_mark = selected(session_env)[0]
+    cause = None
+    for record in batch.records:
+        if record.kind == "request":
+            if record.sidechain is True or record.synthetic is True:
+                continue
+            if carried_request(record):
+                continue
+            request_id = record.request_id
+            final = record.final is not False
+            if request_id in reader.open_ids:
+                if final:
+                    reader.open_ids.discard(request_id)
+                continue
+            folded = thresholds.call_of(record)
+            if folded is None or (folded.cache_read is None and not final):
+                continue
+            reader.fold.add(folded)
+            if not final:
+                reader.open_ids.add(request_id)
+            _record_facts(reader, record)
+            point = thresholds.point(reader.fold, marks=(hard_mark,), env=env)
+            bound_thresholds(point, hard_mark=hard_mark,
+                             reported_window=reader.context_window,
+                             provider=reader.provider, env=env)
+            limit = point.marks[hard_mark].tokens
+            if cause is None and limit is not None and folded.context >= limit:
+                cause = (hard_mark, folded.context, limit, point.model,
+                         _record_time(record))
+            continue
+        if record.kind == "marker" and record.marker == "compaction" and warn_mark:
+            point = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
+            bound_thresholds(point, hard_mark=None, reported_window=reader.context_window,
+                             provider=reader.provider, env=env)
+            limit = point.marks[warn_mark].tokens
+            before = getattr(record, "pre_tokens", None)
+            if not _positive_int(before):
+                before = reader.fold.last_context or None
+            if cause is None and limit is not None and before is not None and before >= limit:
+                cause = (warn_mark, before, limit, point.model, _record_time(record))
+    for request_id in batch.closed:
+        reader.open_ids.discard(request_id)
+    reader.cursor = batch.cursor
+    return cause
+
+
+def _record_source(reader: _RecordReader, call):
+    if reader.source is not None:
+        return reader.source
+    path = getattr(call, "record_path", None)
+    if isinstance(path, str) and path:
+        from moxi_sessions.api import Source
+
+        reader.source = Source(call.harness, path, call.session_id)
+        return reader.source
+    from moxi_sessions import api as sessions
+
+    from .context import _source
+
+    found, _held_by, _why = _source(sessions, call.session_id, call.harness)
+    reader.source = found
+    return found
+
+
+def _record_facts(reader: _RecordReader, record) -> None:
+    window = getattr(record, "context_window", None)
+    if _positive_int(window):
+        reader.context_window = window
+    provider = getattr(record, "provider", None)
+    if isinstance(provider, str) and provider:
+        reader.provider = provider
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _record_time(record) -> float:
+    value = getattr(record, "time", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    import time
+
+    return time.time()
 
 
 def comms_verb(command: object, home: str | None = None) -> bool:
@@ -634,7 +790,7 @@ class StopState:
         return {name: getattr(self, name) for name in self.__slots__}
 
 
-def _record_source(session_id: str, harness: str, record_path, session_roots):
+def _hand_in_source(session_id: str, harness: str, record_path, session_roots):
     """(source, path, reason): the run's record, from `record_path` when given, else
     found by id under `session_roots`."""
     from moxi_sessions import api as sessions
@@ -822,7 +978,7 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
     if harness not in SEEN_HARNESSES:
         return HandIn(session_id, harness, seen=False,
                       reason=f"usage can't tell {harness}'s tool calls apart")
-    source, path, why = _record_source(session_id, harness, record_path, session_roots)
+    source, path, why = _hand_in_source(session_id, harness, record_path, session_roots)
     if source is None:
         return HandIn(session_id, harness, seen=False, reason=why or "no record found")
     from moxi_sessions import api as sessions
@@ -894,7 +1050,7 @@ def stop_state(session_id: str, *, harness: str, stamps=None, record_path: str |
     if wanted is None:
         return StopState(session_id, harness, latched=is_latched, past_mark=is_latched,
                          reason="no stop mark is stamped")
-    source, _path, why = _record_source(session_id, harness, record_path, session_roots)
+    source, _path, why = _hand_in_source(session_id, harness, record_path, session_roots)
     if source is None:
         return StopState(session_id, harness, latched=is_latched, past_mark=is_latched,
                          mark=wanted, reason=why or "no record found")

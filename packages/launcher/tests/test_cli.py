@@ -157,7 +157,7 @@ def test_every_verb_has_a_handler():
                               "handoffs", "deliver", "fire", "child", "end-child", "relaunch", "exit-session", "exits",
                               "sessions", "resume", "fork", "park", "restore", "unpark",
                               "clear-expired", "keep-warm", "show", "queue", "wait", "signins",
-                              "serve"}
+                              "serve", "watch"}
 
 
 REFUSED = [
@@ -687,6 +687,25 @@ def test_presets_show_a_name_shows_every_preset_of_it(capsys):
     assert out.split("\n\n")[0].splitlines() == [
         "[seat.planner]", 'harness = "claude"', 'identity = "planner"', 'cwd = "/work"']
     assert "[project.planner]" in out and "scratch = true" in out
+
+
+def test_presets_show_child_marks_the_keys_a_fork_leaves_unused(capsys):
+    write_presets('[child.fork]\nbrief = "look"\n\n'
+                  '[child.fresh]\nstart = "fresh"\ncontext = "prompt"\n')
+    code, out, _ = run(["presets", "show", "child.fork"], capsys)
+    assert code == codes.OK
+    lines = out.splitlines()
+    assert 'context = "none"   # unused for a fork' in lines
+    assert "context_turns = 3   # unused for a fork" in lines
+    assert 'brief = "look"' in lines
+    shown = json.loads(run(["presets", "show", "child.fork", "--json"], capsys)[1])
+    assert shown["unused"] == ["context", "context_turns"]
+    assert shown["values"]["context"] == "none"
+    code, out, _ = run(["presets", "show", "child.fresh"], capsys)
+    assert code == codes.OK
+    assert 'context = "prompt"' in out.splitlines() and "unused" not in out
+    shown = json.loads(run(["presets", "show", "child.fresh", "--json"], capsys)[1])
+    assert shown["unused"] == []
 
 
 def test_presets_show_one_kind(capsys):

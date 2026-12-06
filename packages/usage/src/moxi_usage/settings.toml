@@ -103,7 +103,7 @@ group = "Limits"
 [notice]  # noqa: MX4 -- the table of notice rows, not a switch
 type = "list"
 default = []
-doc = "Limit notices, each a [[notice]] row with harness, window, kind (mark or reset), percent for a mark, optional max_age_s, to, tell_live_agents, tell_directors, interrupt, expires, text, copy_to and copy_text. A row without text uses the shipped mark or reset words; a row without copy_text uses those words followed by who was told."
+doc = "Limit notices, each a [[notice]] row with harness, window, kind (mark or reset), percent for a mark, optional max_age_s, to, tell_live_agents, tell_directors, tell_queue_owner (comms' queue owner, [policy] queue_owner), interrupt, expires, text, copy_to and copy_text. A row without text uses the shipped mark or reset words; a row without copy_text uses those words followed by who was told."
 read = "use"
 label = "Limit notice rows"
 group = "Limits"
@@ -172,6 +172,15 @@ read = "use"
 label = "Refuse its tools past"
 common = true
 unit = "tokens"
+
+[ceiling.scopes]
+type = "list"
+default = []
+doc = "First-prompt worker-ceiling scopes, each a [[ceiling.scopes]] row with a distinct name, a match regular expression searched from each line's start, warn_at and stop_at as <k>x restart-point multiples, and allow_commands. A named root capture is a hand-off folder only when it names an existing absolute folder."
+read = "use"
+label = "First-prompt worker-ceiling scopes"
+line = "A matching agent takes the row's live marks; every other agent keeps the token rule."
+group = "Worker ceiling"
 
 [ceiling.return_tools]
 type = "list"
