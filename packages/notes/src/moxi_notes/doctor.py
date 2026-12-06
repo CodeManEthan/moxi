@@ -333,7 +333,8 @@ def _exports(places) -> Row:
         return Row(MODULE, "exports", "fail", "; ".join(problems + history + waits),
                    "moxi notes export list")
     if history:
-        return Row(MODULE, "exports", "warn", "; ".join(history + waits), HISTORY_FIX)
+        fix = "; ".join(dict.fromkeys([HISTORY_FIX, *fixes]))
+        return Row(MODULE, "exports", "warn", "; ".join(history + waits), fix)
     if waits:
         return Row(MODULE, "exports", "warn", "; ".join(waits),
                    "; ".join(dict.fromkeys(fixes)))

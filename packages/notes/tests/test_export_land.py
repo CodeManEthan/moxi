@@ -190,7 +190,9 @@ def test_git_refuses_to_fetch_a_branch_with_a_dotdot_part_and_the_others_still_l
     assert result.state == "failed"
     failed = [b for b in result.branches if b.state == "failed"]
     assert [b.branch for b in failed] == [bad.branch]
-    assert failed[0].line.startswith(f"land api: failed: {bad.branch}: git fetch: ")
+    assert failed[0].line.startswith(
+        f"land api: failed: {bad.branch}: git fetch: error: object ")
+    assert ": hasDot" in failed[0].line
     assert (root / "work/api/plan.md").read_text() == "from the good session\n"
     nothing_escaped(root)
     assert records()["land.api"]["fix"] == "moxi notes export land api"

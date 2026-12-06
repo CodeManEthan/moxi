@@ -323,7 +323,7 @@ def test_exports_fails_on_a_clone_off_its_default_branch(tmp_path, monkeypatch):
 
 
 def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeypatch):
-    from moxi_notes import export
+    from moxi_notes import export, export_state
 
     from export_kit import origin_and_clone, set_row, world
     from export_kit import row as export_row
@@ -337,7 +337,14 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
     found = rows()["exports"]
     assert found.state == "warn"
     assert found.detail.startswith("api: 1 files taken out stay in ")
-    assert found.fix == doctor.HISTORY_FIX
+    assert found.fix == (f"{doctor.HISTORY_FIX}; "
+                         "moxi config set notes snapshot.timer true")
+    export_state.update("api", land={"at": "2026-12-06T10:00:00Z", "ok": False,
+                                     "line": "failed: origin can't be reached"})
+    found = rows()["exports"]
+    assert found.fix == (f"{doctor.HISTORY_FIX}; moxi notes export land api; "
+                         "moxi config set notes snapshot.timer true")
+    export_state.update("api", land=None)
     _, fresh = origin_and_clone(tmp_path, "fresh")
     set_row("api", folder="work/api", clone=str(fresh))
     configure(export__auto_land=False)

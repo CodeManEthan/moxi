@@ -190,6 +190,9 @@ def _try(run, *args: str) -> str | None:
 
 def _remote_line(done) -> str:
     lines = (done.stderr or "").strip().splitlines()
+    for line in lines:
+        if line.startswith("error: object "):
+            return line
     return lines[-1] if lines else f"git exited {done.returncode}"
 
 
