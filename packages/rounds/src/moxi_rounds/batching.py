@@ -211,9 +211,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import (builds, check_line, checking, ci, claiming, drift, finish_gates, finish_lock,
-               finishing, folders, leads, places, queue_ci, queue_file, queue_log,
-               rebuilding, removal, step_workers, telling, workers, write)
+from . import (builds, check_line, check_wait, checking, ci, claiming, drift, finish_gates,
+               finish_lock, finishing, folders, leads, places, queue_ci, queue_file,
+               queue_log, rebuilding, removal, step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -337,7 +337,8 @@ class _Pass:
             self.ci = queue_ci.QueueCi(
                 found, local_log=queue_file.queue_dir(repo, env) / "local.log",
                 limits=checking.LockLimits(settings), env=env,
-                say=lambda line: say(f"lander of {repo}: {line}"))
+                say=lambda line: say(f"lander of {repo}: {line}"),
+                new_alert=self.new_alert)
         self.declared = found
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
@@ -2176,6 +2177,15 @@ class _Pass:
             "is dealt with.")
 
     # -- telling -------------------------------------------------------------------------
+
+    def new_alert(self) -> check_wait.Alert:
+        """The alert of one `ci.local` wait in the check line, to the director."""
+        return check_wait.Alert(
+            checking.lock_file(self.env), at_once=checking.lock_setting(self.settings,
+                                                                        "at_once"),
+            minutes=check_wait.minutes(self.settings),
+            recipient=lambda fields: self.director(), lander=True,
+            say=lambda line: self.say(f"lander of {self.repo}: {line}"))
 
     def director(self) -> str | None:
         """The project's director, None when none is set."""

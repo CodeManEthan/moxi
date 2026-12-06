@@ -6,12 +6,12 @@
 // It reads `/api/state` (every live launch's state) and follows the topic `sessions`; it
 // reads `/api/launches` and follows the topic `launches` for each row's harness, target
 // and directory. A launch log that can't be read leaves those out and nothing else. It
-// reads both routes again when its tab is shown. Its heading links to the launcher's page;
-// on that page, where the panel places it, the link marks the current page and goes nowhere.
+// reads both routes again when its tab is shown. Its heading is plain text: the launcher
+// has no page of its own, and a session is started from Home's box.
 
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, navigate, subscribe } from "/m/ui/client.js";
+import { api, subscribe } from "/m/ui/client.js";
 
 import { Feed, parseLaunches, parseStates } from "./feed.ts";
 import type { Launches, States } from "./feed.ts";
@@ -27,9 +27,6 @@ const STYLES = css`
               border: 1px solid var(--moxi-border); border-radius: var(--moxi-radius-lg);
               background: var(--moxi-bg-raised); color: var(--moxi-text); font-family: var(--moxi-font-sans); }
   h2 { margin: 0; font-size: 1.1em; }
-  a { color: var(--moxi-accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 2px; }
   p { margin: 0; overflow-wrap: anywhere; }
   code { font-family: var(--moxi-font-mono); font-size: var(--moxi-font-size-sm); overflow-wrap: anywhere; }
   .help, .dim { color: var(--moxi-text-dim); font-size: var(--moxi-font-size-sm); }
@@ -51,11 +48,6 @@ const STYLES = css`
   .lines li { display: block; padding: 0; border: 0; overflow-wrap: anywhere; }
   .placeholder { height: 2.6em; border-radius: var(--moxi-radius); background: var(--moxi-bg-sunken); border-top: 0; }
 `;
-
-/** Whether the shell is showing the launcher's own page. */
-function onPanel(): boolean {
-  return location.pathname.startsWith("/m/launcher/");
-}
 
 export class LauncherSessions extends LitElement {
   static styles = STYLES;
@@ -103,7 +95,7 @@ export class LauncherSessions extends LitElement {
     const view = sessionsView(states, launches);
     if (view.state === "gone") return nothing;
     return html`<div class="sessions" data-state=${view.state} data-red=${String(view.red)}>
-      <h2><a href="/m/launcher/" aria-current=${onPanel() ? "page" : nothing} @click=${this.#open}>Sessions</a></h2>
+      <h2>Sessions</h2>
       <p class="help">Each launched session that is running, and whether it needs a look.</p>
       ${this.#status(view.state, view.detail)}
       ${view.state === "loading" ? html`<ul>${[0, 1].map(() => html`<li class="placeholder"></li>`)}</ul>` : nothing}
@@ -129,20 +121,13 @@ export class LauncherSessions extends LitElement {
       case "error":
         return html`<p class="problem" data-line="error">The launcher's state could not be read: ${detail}</p>`;
       case "empty":
-        return html`<p class="dim" data-line="empty">No launched session is running. Start one from the launcher's page, or with <code>moxi launcher run</code>.</p>`;
+        return html`<p class="dim" data-line="empty">No launched session is running. Start one from Home's box, or with <code>moxi launcher run</code>.</p>`;
       case "failed":
         return html`<p class="problem" data-line="failed" title=${detail ?? nothing}>Can't reach the launcher's page server.</p>`;
       default:
         return nothing;
     }
   }
-
-  #open = (event: MouseEvent): void => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    // Shown again, the panel would lose what its form holds.
-    if (!onPanel()) navigate("launcher");
-  };
 }
 
 if (!customElements.get(TAG)) customElements.define(TAG, LauncherSessions);

@@ -1693,6 +1693,7 @@ launcher	packages/launcher/tests/test_browser_home_where.py	-	name	test_without_
 launcher	packages/launcher/tests/test_browser_phone_running.py	"folder": "page"}	keep	folder	folder
 launcher	packages/launcher/tests/test_browser_phone_running.py	_seen	kwonly	visible	visible
 launcher	packages/launcher/tests/test_browser_project_facts.py	return str(Path(shell.env["HOME"]) / found.root)	keep	HOME	HOME
+launcher	packages/launcher/tests/test_bypass_key.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_a_typed_relative_path_is_read_against_this_directory	test_a_typed_relative_path_is_read_against_this_dir
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_launcher_rows_are_left_to_the_caller_but_codex_cwd_takes_the_launch_directory	test_launcher_rows_are_left_to_the_caller_but_codex_cwd_takes_the_launch_dir
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_the_trust_override_names_the_launch_directory_as_a_toml_key	test_the_trust_override_names_the_launch_dir_as_a_toml_key
@@ -2577,6 +2578,8 @@ moxi	packages/moxi/src/moxi/cli.py	_DONE = {"set": "set", "unset": "unset", "add
 moxi	packages/moxi/src/moxi/cli.py	_paths_of	name	directories	store_dirs
 moxi	packages/moxi/src/moxi/cli.py	_switch_entries	kwonly	with_named	with_named
 moxi	packages/moxi/src/moxi/cli.py	if argv and argv[0] in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	changed = config._change(args.module, args.key, "set", value, by=args.by,	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	refused = _timer_fence(args.module, args.key, "set", value)	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	if op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	if op in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	shortcut_text	name	windows	is_windows
@@ -2880,7 +2883,7 @@ moxi	packages/moxi/tests/conftest.py	-	name	link_folder	link_dir
 moxi	packages/moxi/tests/fake_backend.py	env = [f"env = {name}={value}" for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/tests/settle_procs.py	parent.run_settle	name	skills	install_skills
 moxi	packages/moxi/tests/test_aio.py	var.set("set in main")	keep	set	set
-moxi	packages/moxi/tests/test_announcement.py	@pytest.mark.parametrize("name", ["moxi", "set", "unset", "runtime", "installs", "test",	keep	set	set
+moxi	packages/moxi/tests/test_announcement.py	@pytest.mark.parametrize("name", ["moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
 moxi	packages/moxi/tests/test_announcement.py	assert ext.module == "repo" and ext.load().NAME == "hooks"	keep	NAME	NAME
 moxi	packages/moxi/tests/test_announcement.py	assert found.stores["record"]["kind"] == "sqlite"	keep	record	record
 moxi	packages/moxi/tests/test_announcement.py	runtime=True)	use	runtime=	is_runtime=
@@ -3086,7 +3089,7 @@ moxi	packages/moxi/tests/test_ipc_wire.py	reply = inbound.receive(hello_line(0, 
 moxi	packages/moxi/tests/test_ipc_wire.py	req	name	id	request_id
 moxi	packages/moxi/tests/test_log.py	run_roller	name	out	fh
 moxi	packages/moxi/tests/test_names.py	-	name	test_a_skill_folder_is_any_but_dot_named_and_pycache	test_a_skill_dir_is_any_but_dot_named_and_pycache
-moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "runtime", "installs", "test",	keep	set	set
+moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
 moxi	packages/moxi/tests/test_names.py	for name in ("doctor", "installs", "set", "moxi", "test"):	keep	set	set
 moxi	packages/moxi/tests/test_paths.py	-	name	shell_folders	shell_dirs_fixture
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_created_runtime_directory_grants_only_this_user	test_a_created_runtime_dir_grants_only_this_user
@@ -3468,6 +3471,7 @@ moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_add_to_members	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_add_to_sources	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_array_tokens	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/rename.py	_relative	kwonly	package	package
+moxi-dev	packages/moxi-dev/src/moxi_dev/scope.py	self._done.set()	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/stamp.py	_git	name	input	stdin_data
 moxi-dev	packages/moxi-dev/src/moxi_dev/testing.py	"""uv's cache and installed-Python directories, as uv finds them from `environ`;	keep	environ	environ
 moxi-dev	packages/moxi-dev/src/moxi_dev/testing.py	"HOME": ".",	keep	HOME	HOME
@@ -7306,6 +7310,7 @@ ui	packages/ui/tests/test_browser_home.py	fixture_kit.fail_check(shell, on=False
 ui	packages/ui/tests/test_browser_push.py	_hide	kwonly	hidden	hidden
 ui	packages/ui/tests/test_browser_push.py	_in_thread.run	name	err	exc
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "limit", "value": "12"}],	keep	set	set
+ui	packages/ui/tests/test_browser_settings.py	assert shell.moxi("config", "set", "fixture", "loud", "true").returncode == 0	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "add": "backup"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "remove": "backup"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "value": "{backup = true}"}],	keep	set	set

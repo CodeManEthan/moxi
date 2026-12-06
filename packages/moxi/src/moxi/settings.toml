@@ -98,6 +98,36 @@ line = "In MiB, for every test run outside the check lock together; 0 for none."
 group = "Memory caps"
 unit = "MiB"
 
+[memory_gate.job_need_mib]
+type = "int"
+default = 0
+doc = "The room, in MiB, a queue launch of an agent or command job needs from the memory gate; where the launcher's memory.job_max_mib is set, that figure is used instead."
+read = "use"
+label = "A job's need"
+line = "In MiB; the job scope's own figure wins where one is set."
+group = "Memory gate"
+unit = "MiB"
+
+[memory_gate.psi_some_avg60_max]
+type = "float"
+default = 0.0
+doc = "The memory pressure (some avg60, a percent) above which no queue launch starts; 0 reads no pressure. Read only while the gate is on, and only on Linux."
+read = "use"
+label = "Most memory pressure"
+line = "A percent of the last minute; 0 reads none."
+group = "Memory gate"
+unit = "percent"
+
+[memory_gate.reserve_mib]
+type = "int"
+default = 0
+doc = "What a queue launch must leave free, in MiB, after the room every running Moxi scope may still take and its own need; 0 turns the memory gate off."
+read = "use"
+label = "Memory kept free"
+line = "In MiB; 0 turns the gate off and every launch starts as it comes."
+group = "Memory gate"
+unit = "MiB"
+
 [time.zone]
 type = "string"
 default = "machine"
