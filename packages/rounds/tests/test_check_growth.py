@@ -14,7 +14,9 @@ import sys
 import textwrap
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_slots import fields, lock
@@ -101,6 +103,65 @@ def test_sampling_writes_use_and_peak_and_remembers_the_peak(fenced, tmp_path,
     peaks = json.loads(check_line.peaks_file(lock()).read_text(encoding="utf-8"))
     [peak] = peaks["proj-a"]["check"]
     assert peak >= record["peak_mib"]
+
+
+def test_run_held_passes_the_cap_and_every_existing_run_option(fenced, tmp_path,
+                                                              monkeypatch):
+    called = {}
+
+    def run(argv, **options):
+        called.update(argv=argv, **options)
+        options["on_start"](proc.identity(os.getpid()))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(proc, "run", run)
+    cap = object()
+    output = tmp_path / "check.log"
+    with check_line.slot(lock(), fields(), wait=False) as taken:
+        code, _duration_s = checking.run_held(
+            taken, [PY, "-c", "pass"], cwd=tmp_path, output=output, timeout_s=60,
+            fix="fix it", cap=cap)
+
+    assert code == 0
+    assert called["argv"] == [PY, "-c", "pass"]
+    assert called["timeout_s"] == 60 and called["cwd"] == tmp_path
+    assert called["output"] == output and called["first_signal"] == "SIGINT"
+    assert called["grace_s"] == checking.GRACE_S and called["tag"] == taken.tag
+    assert called["end_leftovers"] is True and called["cap"] is cap
+    assert callable(called["on_start"]) and not any(
+        key.startswith("GIT_") for key in called["env"])
+
+
+def test_a_windows_job_memory_end_is_recorded():
+    plan = SimpleNamespace(cap=proc.Cap(128), backend="job")
+
+    assert checking.cap_fields(plan, 0xC0000017) == {
+        "cap_mib": 128, "cap_end": "memory"}
+
+
+WATCH_LINE = (b"moxi capwatch: ended the run (pid 4242) for memory: it and its "
+              b"descendants held 512 MiB, past its 128 MiB cap, in 2 samples a second "
+              b"apart\n")
+
+
+@pytest.mark.parametrize("code", [-15, -9])
+def test_a_watch_memory_end_is_read_from_the_runs_output(tmp_path, code):
+    plan = SimpleNamespace(cap=proc.Cap(128), backend="watch")
+    output = tmp_path / "check.log"
+    output.write_bytes(b"x" * 100_000 + b"\n" + WATCH_LINE)
+
+    assert checking.cap_fields(plan, code, output) == {"cap_mib": 128, "cap_end": "memory"}
+
+
+@pytest.mark.parametrize(("code", "said"), [(-9, b"killed\n"), (1, WATCH_LINE),
+                                            (None, WATCH_LINE)])
+def test_a_watch_run_with_no_memory_end_records_only_its_figure(tmp_path, code, said):
+    plan = SimpleNamespace(cap=proc.Cap(128), backend="watch")
+    output = tmp_path / "check.log"
+    output.write_bytes(said)
+
+    assert checking.cap_fields(plan, code, output) == {"cap_mib": 128}
+    assert checking.cap_fields(plan, code, tmp_path / "gone.log") == {"cap_mib": 128}
 
 
 def test_a_run_too_short_to_sample_remembers_no_peak(fenced, tmp_path):

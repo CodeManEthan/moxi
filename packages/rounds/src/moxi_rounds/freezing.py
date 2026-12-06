@@ -27,8 +27,8 @@ entry changed. `Plan.kept_off` names each such stage with its ruling. Holding it
 again is an act of its own, by the verbs that widen a hold or add a wait.
 
 Three things a block may not say of a stage, each refused: a recorded stage's id with
-another repo, branch or child round; the id of a stage that left the plan; and, in a
-round whose flow does not verify its design, a second stage in one repo. And a wait is
+another repo, branch, child round or `render_pages`; the id of a stage that left the
+plan; and, in a round whose flow does not verify its design, a second stage in one repo. And a wait is
 added only while it can still be met: one for a stage that left the plan, or one that
 closes a circle with the waits on record, is refused as the verb that adds a wait by
 hand refuses it.
@@ -259,6 +259,8 @@ def _declared(block: design_block.DesignBlock) -> dict:
                 entry["files"] = stage.files
             if stage.packages is not None:
                 entry["packages"] = list(stage.packages)
+            if stage.render_pages:
+                entry["render_pages"] = list(stage.render_pages)
         planned.append(entry)
     traced = []
     for row in block.traces:
@@ -585,7 +587,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     that the round already used for one since ruled or withdrawn, a stage named that
     is none, options that break a question's rules, a prepared answer that does not
     speak of exactly the options its question offers, a recorded stage given
-    another repo, branch or child round, a stage that left the plan, a wait added for
+    another repo, branch, child round or `render_pages`, a stage that left the plan, a wait added for
     a stage that left it or that closes a circle of waits, or a second stage in one
     repo where the flow does not verify the design. A version
     frozen as a change of records only is also `Refused` when its pointer is missing
