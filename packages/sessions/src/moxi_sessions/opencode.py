@@ -72,7 +72,6 @@ sqlite3 is imported on first use, so importing this module costs nothing until a
 from __future__ import annotations
 
 import json
-import ntpath
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping
@@ -156,22 +155,17 @@ def _sqlite():
 
 # --- the connection ---------------------------------------------------------------------
 
-def _plain_windows_path(path: str) -> str:
-    """A long-form drive or UNC path as the ordinary path it names.
+def _windows_read_only_uri(path: str) -> str:
+    """SQLite's read-only URI for an absolute Windows drive, UNC or long path.
 
-    A long form that depends on its literal spelling stays long: taking off its prefix
-    would then name another file.
+    A long path keeps its `\\?\\` prefix in the URI path. Removing it can change a
+    literal name, such as one ending in a dot, and can put a long name back under the
+    ordinary path-length limit.
     """
-    if not path.startswith("\\\\?\\"):
-        return path
-    rest = path[4:]
-    if rest[:4].upper() == "UNC\\":
-        named = "\\\\" + rest[4:]
-    elif rest[:1].isalpha() and rest[1:3] == ":\\":
-        named = rest
-    else:
-        return path
-    return named if ntpath.normpath(named) == named else path
+    from urllib.parse import quote
+
+    prefix = "file://" if path.startswith("\\\\") else "file:///"
+    return prefix + quote(path.replace("\\", "/"), safe="/:") + "?mode=ro"
 
 
 def _read_only_uri(path: Path) -> str:
@@ -179,15 +173,10 @@ def _read_only_uri(path: Path) -> str:
     path = path.absolute()
     if os.name != "nt":
         return path.as_uri() + "?mode=ro"
-    from urllib.parse import quote
-
-    text = _plain_windows_path(str(path))
-    if text.startswith("\\\\"):
-        # Keep the UNC name in the URI path. A `file://server/...` authority is not a
-        # UNC name to SQLite when the server is `localhost`; SQLite discards that
-        # authority and opens a local `/share/...` path instead.
-        return "file://" + quote(text.replace("\\", "/"), safe="/:") + "?mode=ro"
-    return Path(text).as_uri() + "?mode=ro"
+    # Keep a UNC name in the URI path. A `file://server/...` authority is not a UNC name
+    # to SQLite when the server is `localhost`; SQLite discards that authority and opens
+    # a local `/share/...` path instead.
+    return _windows_read_only_uri(str(path))
 
 
 def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None,

@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- OpenCode databases named by a Windows UNC path or a `\\?\\` extended path now open
+  read only. The extended spelling stays intact instead of being normalized, which keeps
+  paths over the ordinary length limit readable and avoids redirecting a literal name,
+  such as one ending in a dot, to a different file.
 - The archive folders' answer test and the walk over them are the core's
   (`moxi.archives`), so sessions requires moxi 0.1.14. On Linux and macOS nothing
   changes. On Windows a drive or UNC archive folder (`E:\old`, `\\nas\old`), which

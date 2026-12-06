@@ -12,11 +12,13 @@ import logging
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 from test_codex_clock import (TID, drifting, measured_seconds, one_turn,
                               sessions_root)
 
+from moxi import proc
 from moxi_cache import api, codex, drift, table
 
 
@@ -188,10 +190,13 @@ def test_a_killed_learner_frees_the_lock_and_names_itself_while_it_holds_it(capl
             "time.sleep(60)\n")
     held = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
                             env=dict(os.environ))
+    holder = None
     try:
         # The interpreter's own pid, which on Windows is not Popen's: a venv's python is
         # a launcher that starts the real one.
         state, pid = held.stdout.readline().split()
+        holder = proc.identity(int(pid))
+        assert holder is not None
         assert state == "learning"
         assert drift.learner_holds_lock() is True
         with caplog.at_level(logging.WARNING, logger="moxi.cache"):
@@ -201,6 +206,11 @@ def test_a_killed_learner_frees_the_lock_and_names_itself_while_it_holds_it(capl
     finally:
         held.kill()
         held.wait(timeout=30)
+        if holder is not None:
+            deadline = time.monotonic() + 30
+            while proc.alive(holder) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert not proc.alive(holder), "the interpreter holding the lock ended"
     assert drift.lock_path().is_file()                 # the file stays, and means nothing
     assert drift.learner_holds_lock() is False
     third = api.open_store(learn=True)
