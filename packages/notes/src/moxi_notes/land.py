@@ -76,6 +76,8 @@ from . import settings as _settings
 #: The prefix of a session's branch, and the id's alphabet after it.
 BRANCH_PREFIX = "notes-cloud/"
 _ID = re.compile(r"^[a-z0-9-]+$")
+#: Git leaves an fsck message id such as `hasDotdot` untranslated in its error line.
+_FSCK_LINE = re.compile(r": has[A-Z][A-Za-z0-9]*: ")
 #: Where landing fetches a branch in the clone: this prefix and the branch's name.
 FETCH_PREFIX = "refs/moxi-land/"
 #: The snapshot cycle lands a row at most once in this many seconds.
@@ -191,7 +193,7 @@ def _try(run, *args: str) -> str | None:
 def _remote_line(done) -> str:
     lines = (done.stderr or "").strip().splitlines()
     for line in lines:
-        if line.startswith("error: object "):
+        if _FSCK_LINE.search(line):
             return line
     return lines[-1] if lines else f"git exited {done.returncode}"
 

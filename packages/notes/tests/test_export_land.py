@@ -202,6 +202,16 @@ def test_git_refuses_to_fetch_a_branch_with_a_dotdot_part_and_the_others_still_l
     assert "land.api" not in records()
 
 
+def test_a_translated_git_fsck_line_keeps_its_cause():
+    sha = "1" * 40
+    done = subprocess.CompletedProcess(
+        ["git", "fetch"], 1, stderr=(
+            f"Fehler: Objekt {sha}: hasDotdot: enthält '..'\n"
+            "Schwerwiegend: index-pack fehlgeschlagen\n"))
+    assert land._remote_line(done) == (
+        f"Fehler: Objekt {sha}: hasDotdot: enthält '..'")
+
+
 def test_a_target_outside_the_rows_notes_fails_the_branch_and_writes_nothing(
         tmp_path, monkeypatch):
     root, origin = exported_world(tmp_path)
