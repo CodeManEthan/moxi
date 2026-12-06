@@ -3,9 +3,12 @@
 ## 0.1.5 (unreleased)
 
 - Claude launches can set `settings` and `strict_mcp_config` in defaults, presets or
-  flags. A bypass slot launch merges the settings row into its one private run settings
-  file. A `~` in the row's file name is expanded, and a launch with both the row and a
-  passed-on `--settings` is refused. Codex presets can switch MCP servers off through
+  flags. A launch that writes its own run settings file merges the settings row into it:
+  every Claude launch while compaction is off (the default), and a bypass slot launch
+  always. A `~` in the row's file name is expanded, and a launch with both the row and a
+  passed-on `--settings` is refused. The row shares its name with Antigravity's
+  `settings` posture row, so a `[defaults]` `settings` value reaches Antigravity
+  launches too, passed as written with no `~` expansion. Codex presets can switch MCP servers off through
   their existing `config` row in interactive, exec and turns-host launches; a Codex
   profile remains refused in host mode because turns' host has no profile flag.
 
