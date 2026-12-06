@@ -46,11 +46,14 @@ KID = textwrap.dedent("""
 #: A run's first process, which holds nothing of its own: for each phase of `argv[3]`
 #: (each `{"kids": [...], "grow_mib": n}`), it starts that phase's children with the
 #: script `argv[2]`, then waits until the holder record `argv[1]` shows a sample at
-#: least `grow_mib` above the one it showed when the phase began (or 20 s pass). Then
-#: it ends every child and ends.
+#: least `grow_mib` above the one it showed when the phase began (or 20 s pass). When
+#: `argv[4]` is present, it first moves there, standing in for a launcher that reports a
+#: different working directory. Then it ends every child and ends.
 RUN = textwrap.dedent("""
-    import json, pathlib, subprocess, sys, time
+    import json, os, pathlib, subprocess, sys, time
     record, kid, phases = pathlib.Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
+    if len(sys.argv) > 4:
+        os.chdir(sys.argv[4])
 
     def use():
         try:
@@ -113,25 +116,31 @@ def test_a_sample_credits_each_process_to_the_package_it_works_in_or_its_parents
         pids = json.loads(parent.stdout.readline())
         first = proc.identity(parent.pid)
 
-        use_mib, parts = check_line.tree_parts(first, ["a", "b"], "pkg/{name}")
+        use_mib, parts = check_line.tree_parts(
+            first, ["a", "b"], "pkg/{name}", root=str(root))
     finally:
         parent.stdin.close()
         parent.wait(timeout=PROC_WAIT_S)
         parent.stdout.close()
 
     assert use_mib >= 3 * 64
-    assert parts == {pids["parent"]: "", pids["child"]: "a", pids["grandchild"]: "a"}
-    assert check_line.tree_parts(first, ["a"], "pkg/{name}") is None
+    assert {name: parts[pid] for name, pid in pids.items()} == {
+        "parent": "", "child": "a", "grandchild": "a"}
+    assert check_line.tree_parts(first, ["a"], "pkg/{name}", root=str(root)) is None
 
 
-def run(tmp_path: Path, record_fields: dict, phases: list) -> int:
+def run(tmp_path: Path, record_fields: dict, phases: list,
+        *, first_cwd: Path | None = None) -> int:
     """Run `RUN` with `phases` under a place held with `record_fields`, sampling every
     0.05 s; its exit code."""
     with check_line.slot(lock(), record_fields, wait=False) as taken:
+        argv = [PY, script(tmp_path, "run.py", RUN),
+                str(check_line.holder_file(taken.path)),
+                script(tmp_path, "kid.py", KID), json.dumps(phases)]
+        if first_cwd is not None:
+            argv.append(str(first_cwd))
         code, _duration_s = checking.run_held(
-            taken, [PY, script(tmp_path, "run.py", RUN),
-                    str(check_line.holder_file(taken.path)),
-                    script(tmp_path, "kid.py", KID), json.dumps(phases)],
+            taken, argv,
             cwd=tmp_path / "root", output=tmp_path / "check.log", timeout_s=60)
     return code
 
@@ -157,6 +166,18 @@ def test_two_packages_present_at_once_are_each_credited_the_whole_tree(
     parts = package_peaks()["proj-a"]["check"]
     assert whole >= 2 * 64
     assert parts["a"] == parts["b"] == [whole]
+
+
+def test_a_run_uses_its_recorded_root_when_the_first_process_reports_another(
+        fenced, tmp_path, monkeypatch):
+    monkeypatch.setattr(check_line, "SAMPLE_S", 0.05)
+    root, elsewhere = tree(tmp_path)
+
+    assert run(tmp_path, picking("a"), [
+        {"kids": [kid("a", root / "pkg" / "a")], "grow_mib": 64}],
+        first_cwd=elsewhere) == 0
+
+    assert package_peaks()["proj-a"]["check"]["a"]
 
 
 def test_a_run_records_each_parts_peak(fenced, tmp_path, monkeypatch):
@@ -273,7 +294,7 @@ def test_by_package_admits_on_the_estimate_plus_both_headroom_figures(reserve_gr
     assert (admitted.k, admitted.need_mib, admitted.own_need) == (2, 11104, NEED)
     assert decide(line - 1, NEED).k is None
     assert decide(line - 1, NEED).reason == "memory"
-    # by_package off: B1's decision, on need_mib
+    # Without a per-package need, need_mib governs admission.
     assert decide(line, None).k is None
     assert decide(kept + 14336, None).k == 2
     assert decide(kept + 14336, None).need_mib == 14336

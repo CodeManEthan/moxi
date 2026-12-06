@@ -59,10 +59,11 @@ keeps the last good figures, says so once, and says once when they read again
 The run that holds a place writes its holder record (`write_holder`): the ticket's
 fields less `since`, `check_lock` (which place), its `memory_mib` when declared, the
 run's `run_tag`, `expect_mib` when its repo and step have enough peaks (below), then
-`since`, the time it took the place; it adds `output` (the run's output file,
-`update_holder`), and `run_pid` and `run_started` once its command has started
-(`name_first`), and removes the record when it releases. A reader trusts it as the
-holder's only while its `pid` and `created` name a live process (`holder`). The doctor's
+`since`, the time it took the place; it adds `output` (the run's output file) and `cwd`
+(the working directory it starts in) through `update_holder`, and `run_pid` and
+`run_started` once its command has started (`name_first`), and removes the record when
+it releases. A reader trusts it as the holder's only while its `pid` and `created` name a
+live process (`holder`). The doctor's
 check lock row reads all of this without taking any lock (`tickets`, `holder`,
 `lock_pid`, `orphan`).
 
@@ -78,8 +79,9 @@ stall clock reads no sample.
 **A run's parts.** When the holder record names the packages the run picked (`pick`,
 with `pick_folder`, the folder of each relative to the run's root with `{name}` filled),
 each sample also reads each process's working directory (`tree_parts`). The run's root
-is its first process's. A process belongs to the picked package whose folder holds its
-working directory, else to its parent's package, else to the run's own part, `""`. The
+is the working directory recorded when it starts, or its first process's when none was
+recorded. A process belongs to the picked package whose folder holds its working
+directory, else to its parent's package, else to the run's own part, `""`. The
 sample's whole figure is credited to each package with a process in it, or to `""` when
 none has, and each part's peak for the run is the highest credited to it. When the run
 ends those peaks are added to `check.package-peaks.json` (`PACKAGE_PEAKS_FILE`,
@@ -694,14 +696,15 @@ def _holds(dir_path: str, path: str) -> bool:
     return path == dir_path or path.startswith(dir_path.rstrip(os.sep) + os.sep)
 
 
-def tree_parts(first: proc.ProcId, names: Iterable[str],
-               template: str) -> tuple[int, dict[int, str]] | None:
+def tree_parts(first: proc.ProcId, names: Iterable[str], template: str,
+               *, root: str | None = None) -> tuple[int, dict[int, str]] | None:
     """A run's resident memory as `tree_mib` reads it, and the part each of its
     processes belongs to, by pid: the package of `names` whose folder (the run's root,
-    its first process's working directory, then `template` with `{name}` filled) holds
-    its working directory, the deepest where two do; else its parent's part; else the
-    run's own, `""`. A process whose working directory can't be read is placed by its
-    parent. None when the first process is gone or its pid now names another."""
+    `root` when given, else its first process's working directory, then `template` with
+    `{name}` filled) holds its working directory, the deepest where two do; else its
+    parent's part; else the run's own, `""`. A process whose working directory can't be
+    read is placed by its parent. None when the first process is gone or its pid now
+    names another."""
     import psutil
 
     if not proc.alive(first):
@@ -718,7 +721,7 @@ def tree_parts(first: proc.ProcId, names: Iterable[str],
         except (psutil.Error, OSError, ValueError):
             return None
 
-    root = cwd(top)
+    root = cwd(top) if root is None else _resolved(root)
     dirs = sorted(((_resolved(os.path.join(root, template.replace("{name}", name))), name)
                    for name in names), key=lambda one: len(one[0]), reverse=True
                   ) if root is not None else []
@@ -944,13 +947,15 @@ def sampling(lock_path: Path, *, peak_runs: int = Limits.peak_runs) -> Iterator[
     record = read_holder(lock_path) or {}
     repo, step = record.get("repo"), record.get("step")
     pick = picked(record)
+    root = record.get("cwd")
+    root = root if isinstance(root, str) else None
     found = Sampled()
     stop = threading.Event()
 
     def read(first: proc.ProcId) -> int | None:
         if pick is None:
             return tree_mib(first)
-        got = tree_parts(first, *pick)
+        got = tree_parts(first, *pick, root=root)
         if got is None:
             return None
         use, parts = got
@@ -1516,8 +1521,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     be taken now, and raises `NotFree` otherwise. `say` gets the waiting lines, each once
     and again only when its reason or the figures in it change. `available` reads the
     free memory, in MiB. `limits`, when given, is called at every poll of the wait (once
-    without `wait`) and its figures stand for `at_once`, `need_mib` and `reserve_growth`
-    at that poll; while its `problem` is set the waiter says so once and keeps waiting.
+    without `wait`) and its figures stand for `at_once`, `need_mib`, `reserve_growth`,
+    `by_package`, `reserve_mib`, `growth_mib`, `peak_runs` and `peak_min_runs` at that
+    poll; while its `problem` is set the waiter says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
     Progress restarts that clock, so a moving line has no total wait limit.

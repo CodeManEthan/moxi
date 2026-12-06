@@ -160,7 +160,7 @@ class QueueCi:
                              memory_mib=self.found.local_memory_mib, limits=self.limits,
                              first=True, say=self.say,
                              available=check_line.available_mib) as taken:
-            check_line.update_holder(taken.path, output=str(self.local_log))
+            check_line.update_holder(taken.path, output=str(self.local_log), cwd=str(place))
             began = time.monotonic()
             try:
                 with check_line.sampling(taken.path,

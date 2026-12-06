@@ -216,10 +216,10 @@ line = "Read only with at_once above 1 and need_mib above 0."
 [check_lock.by_package]
 type = "bool"
 default = false
-doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept in check.package-peaks.json beside the check lock); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no figure at all needs check_lock.need_mib. Its estimate is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0 and check_lock.at_once is above 1."
+doc = "Whether a run's need to start beside running ones is its own estimate plus check_lock.reserve_mib and check_lock.growth_mib, in place of check_lock.need_mib. Its estimate is the highest memory the packages its check picked and its own part reached in their last runs (each part's last check_lock.peak_runs, kept in check.package-peaks.json beside the check lock); a part with fewer than check_lock.peak_min_runs recorded runs reads as its repo's figure, and a run with no pick is expected to reach its repo's. A run with no figure at all needs check_lock.need_mib. Its estimate is also what the room kept for it to grow reads. Read only when check_lock.need_mib is above 0."
 read = "use"
 label = "Need each check's own estimate"
-line = "Read only with need_mib above 0 and at_once above 1."
+line = "Read only with need_mib above 0."
 
 [check_lock.reserve_mib]
 type = "int"

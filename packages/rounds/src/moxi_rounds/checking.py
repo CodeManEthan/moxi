@@ -1401,13 +1401,14 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
              timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
-    only. The place's holder record names the output file, and the command's first
-    process once it starts, and holds its memory as sampled (`check_line.sampling`),
+    only. The place's holder record names the output file, working directory and the
+    command's first process once it starts, and holds its memory as sampled
+    (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
     tag, with the caller's environment less every `GIT_` variable, and everything it
     started is ended before this returns, however it ends: SIGINT first, then SIGKILL
     `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
-    check_line.update_holder(taken.path, output=str(output))
+    check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
         with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):

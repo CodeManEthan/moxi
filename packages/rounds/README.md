@@ -2093,11 +2093,12 @@ reserve_growth = true
 A check's memory follows the largest package it runs more than how many it runs, so a
 check that picked small packages needs less room than one that picked a large one. When a
 run's holder record names a pick (`pick`, `pick_folder`; see `check.pick` above), each
-sample also reads every process's working directory. The run's root is its first
-process's; a process belongs to the picked package whose folder (the root, then
-`pick_folder` filled) holds its working directory, else to its parent's package, else to
-the run's own part. The sample's whole figure is credited to each package with a process
-in it, or to the run's own part when none has, so a package's figure counts whatever ran
+sample also reads every process's working directory. The run's root is the working
+directory recorded when it starts, falling back to its first process's; a process belongs
+to the picked package whose folder (the root, then `pick_folder` filled) holds its working
+directory, else to its parent's package, else to the run's own part. The sample's whole
+figure is credited to each package with a process in it, or to the run's own part when
+none has, so a package's figure counts whatever ran
 beside it and is too high, never too low. When the run ends, each part's peak is added to
 `check.package-peaks.json` beside the check lock under its repo, step and part (the run's
 own part is `""`), the newest `peak_runs` kept, whether or not `by_package` is on.
