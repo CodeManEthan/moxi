@@ -2,6 +2,13 @@
 
 ## 0.1.0 (unreleased)
 
+- `bump` sets each released package's floors on the other packages it requires to the
+  versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
+  that package is in the run or released. It refuses a run that leaves out a package its
+  `dependencies` need, directly or through others, with unreleased changes (no release tag
+  at its version, a line under `## Unreleased`, or a file changed since its tag), and
+  prints the command that takes them along; and a floor to set on a requirement written
+  with a clause other than `>=` and `<`.
 - `bump` takes the release version from the CHANGELOG: a version its newest dated
   heading names is raised by `--part`, and an undated one is released as it stands
   unless the raise is higher. It refuses a version below the newest dated one, a package

@@ -8,11 +8,10 @@ write nothing. A verb that can't act raises a
 `Failure` whose `code` is the exit code (`Usage` 2, `Refused` 3, else 1) and whose text
 says what to do.
 
-This module is the one other modules import from repo, so it also hands out the
-committer's and the git hook pieces' names: the package's exports (`git`, `Spec`,
-`commit_saved`, `HookContext`, `Outcome` and the rest), `SpecError` and `PATHSPEC_VARS`.
-Each is the same object as in its home module and is loaded only when first asked for, so
-importing this module loads nothing it didn't load before.
+This module is the one other modules import from repo, so it also hands out the added-data
+reader, committer and git hook pieces' names. Each is the same object as in its home module
+and is loaded only when first asked for, so importing this module loads nothing it didn't
+load before.
 
 A repo is named by a path inside any of its work trees; repo keeps an index of the repos it
 has written to (the `repos` store), which `refresh` and listings walk. An indexed repo is
@@ -1839,21 +1838,32 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
     return out
 
 
-#: Each name this module hands out for another module -> the module it comes from. Seven
-#: are not package exports: `SpecError`, which `save_spec` raises; `saved_spec`, the spec a
-#: name last saved; `last_commit_time`, when an author last committed; `PATHSPEC_VARS`,
-#: the environment variables that change how git reads a pathspec; `interpreter`, the
-#: Python the git hook entries run; `resolve_project`, the path a PATH argument names,
-#: which may be a project key; and `ProjectUnavailable`, which it raises with an exit
-#: code in `code`.
-REEXPORTS = {**_PACKAGE_EXPORTS, "SpecError": "moxi_repo.committer",
-             "saved_spec": "moxi_repo.committer", "last_commit_time": "moxi_repo.committer",
-             "PATHSPEC_VARS": "moxi_repo.gitrun", "interpreter": "moxi_repo.gitconf",
-             "resolve_project": "moxi_repo.projects",
-             "ProjectUnavailable": "moxi_repo.projects", "resolve_repo": "moxi_repo.gitconf",
-             "NotARepo": "moxi_repo.gitconf", "comment_prefix": "moxi_repo.commit_rules",
-             "quote_arg": "moxi_repo.run", "CommitProof": "moxi_repo.proof_read",
-             "Proof": "moxi_repo.proof_read"}
+#: Each name this module hands out for another module -> the module it comes from. This
+#: includes the package exports, the added-data reader, and supporting names from repo's
+#: committer, git hooks, project resolver and commit-proof reader.
+REEXPORTS = {
+    **_PACKAGE_EXPORTS,
+    "Added": "moxi_repo.added",
+    "CommitProof": "moxi_repo.proof_read",
+    "FileChange": "moxi_repo.added",
+    "NotARepo": "moxi_repo.gitconf",
+    "PATHSPEC_VARS": "moxi_repo.gitrun",
+    "ProjectUnavailable": "moxi_repo.projects",
+    "Proof": "moxi_repo.proof_read",
+    "ReadError": "moxi_repo.added",
+    "ScanError": "moxi_repo.added",
+    "SpecError": "moxi_repo.committer",
+    "comment_prefix": "moxi_repo.commit_rules",
+    "identity": "moxi_repo.added",
+    "interpreter": "moxi_repo.gitconf",
+    "last_commit_time": "moxi_repo.committer",
+    "parse_patch": "moxi_repo.added",
+    "quote_arg": "moxi_repo.run",
+    "read_added": "moxi_repo.added",
+    "resolve_project": "moxi_repo.projects",
+    "resolve_repo": "moxi_repo.gitconf",
+    "saved_spec": "moxi_repo.committer",
+}
 
 
 def __getattr__(name):

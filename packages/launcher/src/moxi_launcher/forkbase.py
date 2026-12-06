@@ -22,13 +22,13 @@ else `failed`.
 reuse off (`queue add --no-reuse`) starts fresh and asks for no base; so does every job
 while reuse can't work here (`reuse_unavailable`: no stable-layout flag in the installed
 Claude Code, no usage interface 8, turns or cache), or one in another repository or whose
-compared rows differ from the base's (`api.compared_rows`). Otherwise J forks an eligible
-base. A ready base that is not eligible is recorded `expired` with why. J then starts
-fresh naming why: its base is building; or its entry's own wall-clock bound is at or
-under the run limit its preset gives, which would pass a base job over, the generation is
-latched, the table's `builds_per_day` is spent in the last 24 hours, or a failed build's
-wait (60 seconds after the first failure in a row, 300 after the second) has not passed;
-or there is no base, or it expired, is out of date, failed or was displaced, and J asks
+compared rows differ from the base's (`compared_rows`: `api.compared_rows` and the
+entry's usage account). Otherwise J forks an eligible base. A ready base that is not
+eligible is recorded `expired` with why. J then starts fresh naming why: its base is
+building; or its entry's own wall-clock bound is at or under the run limit its preset
+gives, which would pass a base job over, the generation is latched, the table's
+`builds_per_day` is spent in the last 24 hours, or a failed build's wait (60 seconds after
+the first failure in a row, 300 after the second) has not passed; or there is no base, or it expired, is out of date, failed or was displaced, and J asks
 for one (`queue_store.demand`).
 
 **Building one** (`Bases.make_demanded`). A base job is a queue job like any other. It
@@ -83,7 +83,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from moxi import modules
+from moxi import modules, times
 from moxi.config import ConfigError
 
 from . import api, catalog, presets, queue_store, rotation, store
@@ -104,6 +104,10 @@ CACHE_INTERFACE = 1
 GATE_SHARE = 0.80
 #: The weights of a run's weighted cost, as usage points weigh tokens.
 GATE_WEIGHTS = MappingProxyType({"cache_read": 0.10, "cache_write": 1.25, "output": 5.00})
+#: The row the compared rows add for the entry's usage account: a session is kept in the
+#: harness home of the account it ran in, so a base built under one can't be forked under
+#: another.
+USAGE_ACCOUNT_ROW = "usage_account"
 
 
 # -- identity -------------------------------------------------------------------------------
@@ -168,7 +172,7 @@ def inputs_digest(table: rotation.ForkBase, brief: str) -> str:
 
 
 def rows_digest(rows: Mapping[str, object]) -> str:
-    """SHA-256 over compared rows, as `api.compared_rows` gives them."""
+    """SHA-256 over compared rows, as `compared_rows` gives them."""
     text = json.dumps(dict(rows), sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -368,7 +372,7 @@ class Bases:
         request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
                                       first=not job.runs, run_n=len(job.runs) + 1)
         try:
-            return api.compared_rows(request, env=self.env)
+            return compared_rows(request, item, env=self.env)
         except (catalog.Refused, ConfigError, ValueError):
             return None
 
@@ -387,7 +391,7 @@ class Bases:
                                       first=not job.runs, run_n=len(job.runs) + 1)
         try:
             resolved = presets.resolve(request, env=self.env)
-            rows = api.compared_rows(request, env=self.env)
+            rows = compared_rows(request, item, env=self.env)
         except (catalog.Refused, ConfigError, ValueError):
             return None
         cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -539,7 +543,7 @@ class Bases:
         text = (f"queue: fork base {now.item.name}/{now.table.work} in {now.table.repo}: "
                 f"{len(window)} builds in 24 hours ({said}) spent builds_per_day "
                 f"{now.table.builds_per_day}; its jobs start fresh until "
-                f"{store.stamp(frees)[:19]}Z, when the oldest build leaves the window.")
+                f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-budget:{':'.join(now.key)}:{oldest.started_at}")
 
@@ -616,6 +620,13 @@ class Bases:
                 "brief, the inputs or the resolved rows change.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-latched:{':'.join(base.key)}:{base.generation}")
+
+
+def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
+                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+    """The rows a job and a base compare on `item`: `api.compared_rows` and the entry's
+    usage account."""
+    return {**api.compared_rows(request, env=env), USAGE_ACCOUNT_ROW: item.usage_account}
 
 
 def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, Any]:
@@ -776,7 +787,8 @@ def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[st
 
 
 __all__ = ["BUDGET_WINDOW_S", "CACHE_INTERFACE", "FAILURE_WAITS_S", "GATE_SHARE", "GATE_WEIGHTS",
-           "GIT_WAIT_S", "TURNS_INTERFACE", "USAGE_INTERFACE", "Bases", "Decision",
-           "GateRun", "Table", "base_brief", "base_settings", "cache_kind", "canonical",
-           "cause_of", "common_dir", "fresh_words", "gate", "generation_of", "inputs_digest",
-           "reuse_off", "reuse_unavailable", "rows_digest", "same_dir", "weighted_cost"]
+           "GIT_WAIT_S", "TURNS_INTERFACE", "USAGE_ACCOUNT_ROW", "USAGE_INTERFACE", "Bases",
+           "Decision", "GateRun", "Table", "base_brief", "base_settings", "cache_kind",
+           "canonical", "cause_of", "common_dir", "compared_rows", "fresh_words", "gate",
+           "generation_of", "inputs_digest", "reuse_off", "reuse_unavailable", "rows_digest",
+           "same_dir", "weighted_cost"]

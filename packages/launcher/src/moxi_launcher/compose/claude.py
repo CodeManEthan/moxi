@@ -44,10 +44,15 @@ copy of the parent's conversation and leaves the parent as it is.
 `autoCompactEnabled: false` and `idleCompaction: false` in a run file of its own,
 `<runs>/<request id>.settings.json`, passed as `--settings <file>` after the rows. A slot
 launch in `bypassPermissions` also carries `skipDangerousModePermissionPrompt: true`.
-When the launch passes a `--settings` of its own among its extra flags, the run file holds
-those settings with the launcher's keys laid over them (the user's file is read, never
-changed), and the run file's `--settings` takes the place of the user's, so the argv holds
-one. A terminal or headless launch, or one in another mode, carries no bypass key.
+When the launch gives settings of its own, in its `settings` row or as a `--settings`
+among its extra flags, the run file holds those settings with the launcher's keys laid
+over them (the user's file is read, never changed), and the run file's `--settings` takes
+the place of the user's, so the argv holds one. A terminal or headless launch, or one in
+another mode, carries no bypass key.
+
+**Settings.** A launch gives its settings once: a `settings` row together with a passed-on
+`--settings` is refused in every target, since Claude reads only one. A `settings` row
+naming a file has its `~` expanded, which Claude does not do; inline JSON passes as written.
 
 **A tool limit** (`tool_limit`, `moxi_launcher.tool_limit`) composes `--permission-mode
 dontAsk` and `--allowedTools` with the tool names its list admits, over whatever the
@@ -78,7 +83,8 @@ ADDITIONS = "<launch additions>"
 ORDER = ("session_id", "resume", "append_system_prompt_file", "agent", "model", "effort",
          "max_budget_usd", "tools",
          "allowed_tools", "disallowed_tools", "plugin_dir", ADDITIONS, "mcp_config",
-         "add_dir", "native_name", "remote_control", "permission_mode")
+         "settings", "strict_mcp_config", "add_dir", "native_name", "remote_control",
+         "permission_mode")
 #: Rows the comms wrapper sets itself: they leave the claude argv.
 WRAPPER_ROWS = frozenset({"session_id", "native_name"})
 #: The flag that makes a resume a fork: a new session from a copy of the conversation.
@@ -165,6 +171,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             raise ValueError("a launch is a resume or a fork, not both")
         owned["resume"] = ctx.fork_of
     shown_as = display_name(values)
+    common.given_settings(values)
+    if values.get("settings"):
+        catalog.refuse_posture_settings(HARNESS, str(values["settings"]), mode_)
+        values = {**values, "settings": common.settings_arg(str(values["settings"]))}
     fit = catalog.fit(HARNESS, mode_, {**values, "native_name": shown_as, **owned},
                       ctx.chosen)
     additions = ctx.additions if (turns and not identity) else None
@@ -186,7 +196,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     for name in ORDER:
         if name == ADDITIONS:
             flags += list(additions.argv) if additions is not None else []
-        elif name in fit.applied and not (identity and name in WRAPPER_ROWS):
+        elif (name in fit.applied and not (identity and name in WRAPPER_ROWS)
+              and not (settings_file is not None and name == "settings")):
             flags += rows[name].tokens(mode_, fit.applied[name], cwd=cwd)
             if name == "resume" and ctx.fork_of:
                 flags.append(FORK_FLAG)

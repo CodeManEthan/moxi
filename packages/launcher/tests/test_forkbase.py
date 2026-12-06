@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, cli, forkbase, live, presets, queue, queue_store,
@@ -79,10 +80,11 @@ class World:
 
     def write(self, *, table: str | None = None, max_running: int = 20,
               accepts: tuple[str, ...] = ("check", "build"), extra: str = "",
-              wall_clock_s: int | None = None) -> None:
+              wall_clock_s: int | None = None, account: str | None = None) -> None:
         text = (f"[rotation.c1]\nharness = \"claude\"\nmax_running = {max_running}\n"
                 f"accepts = {_toml(list(accepts))}\n"
                 + (f"wall_clock_s = {wall_clock_s}\n" if wall_clock_s is not None else "")
+                + (f"usage_account = \"{account}\"\n" if account else "")
                 + (self.table() if table is None else table) + extra)
         file = presets.path()
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -124,8 +126,35 @@ class Room:
         return []
 
 
-def run(at: datetime = T0, launch=None) -> tick.Ticked:
-    return tick.tick(room_api=Room(), teller=None, launch=launch, at=at)
+class AccountRoom(Room):
+    """usage's room, account and job interfaces: each account has its own Claude home."""
+
+    ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+    JobStart = SimpleNamespace
+
+    def __init__(self, homes: Path) -> None:
+        self.homes = homes
+
+    def account_home(self, harness, account, *, env=None):
+        home = self.homes / account
+        return SimpleNamespace(usage_account_id=account, harness=harness,
+                               variable="CLAUDE_CONFIG_DIR", value=str(home),
+                               source_root=str(home / "projects"))
+
+    def state_home(self, *, env=None):
+        return str(self.homes / "usage-state")
+
+    def begin_job(self, run_id, entry, harness, account, work, model, started_at, *,
+                  env=None):
+        values = {"run_id": run_id, "usage_account_id": account}
+        return SimpleNamespace(as_dict=lambda: values)
+
+    def finish_job(self, start, ended_at, outcome, session_id, *, env=None):
+        return SimpleNamespace(as_dict=lambda: {"run_id": start.run_id})
+
+
+def run(at: datetime = T0, launch=None, room=None) -> tick.Ticked:
+    return tick.tick(room_api=room or Room(), teller=None, launch=launch, at=at)
 
 
 def find(job_id: str) -> queue_store.Job:
@@ -183,18 +212,19 @@ def launch_row(request_id: str) -> store.LaunchRow:
         conn.close()
 
 
-def built(world: World, *, ids=("a", "b", "c", "d", "e", "f")) -> queue_store.Base:
+def built(world: World, *, ids=("a", "b", "c", "d", "e", "f"), account=None,
+          room=None) -> queue_store.Base:
     """A base made on the first job's ask and built, ready; then `ids` queued and walked,
     each forking it."""
-    world.write()
+    world.write(account=account)
     world.add("first")
-    run()
+    run(room=room)
     base = base_job()
     assert base is not None and base.state == "running"
     finish(base)
     for job_id in ids:
         world.add(job_id)
-    run(T0 + timedelta(seconds=60))
+    run(T0 + timedelta(seconds=60), room=room)
     return builds()[-1]
 
 
@@ -641,12 +671,13 @@ def test_a_continuation_forks_the_base_again(world):
 # -- eligibility ---------------------------------------------------------------------------
 
 
-def eligible(world: World, build: queue_store.Base, at: datetime) -> str | None:
+def eligible(world: World, build: queue_store.Base, at: datetime, room=None
+             ) -> str | None:
     conn = store.connect()
     try:
-        ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
-                             at=at)
-        ticking._read_rotation()
+        ticking = tick._Tick(conn, env=None, room_api=room or Room(), teller=None,
+                             launch=None, at=at)
+        ticking._load_rotation()
         item = ticking.entries[0]
         bases = forkbase.Bases(ticking)
         now = bases.table_now(item, item.fork_base_for("check"))
@@ -765,6 +796,26 @@ def test_a_moved_ref_changed_inputs_or_rows_make_a_new_generation(world):
     world.write(extra='\n[defaults]\nmodel = "claude-sonnet-5-5"\n')
     assert eligible(world, build, T0 + timedelta(seconds=90)) == \
         "its resolved rows changed"
+
+
+def test_a_changed_usage_account_makes_a_new_generation_its_jobs_dont_fork(world):
+    room = AccountRoom(world.root / "accounts")
+    build = built(world, account="one", room=room)
+    a = find("a")
+    assert a.last_run["fork_of"] == build.session_id and a.last_run["usage_account"] == "one"
+    assert eligible(world, build, T0 + timedelta(seconds=90), room) is None
+    world.write(account="two")
+    assert eligible(world, build, T0 + timedelta(seconds=90), room) == \
+        "its resolved rows changed"
+    world.add("g")
+    run(T0 + timedelta(seconds=120), room=room)
+    g = find("g")
+    assert g.state == "running" and g.last_run["usage_account"] == "two"
+    assert g.last_run.get("fork_of") is None
+    assert g.last_run["fresh_because"] == [
+        "its base is out of date: its resolved rows changed"]
+    row = launch_row(g.last_run["request_id"])
+    assert row.fork_of is None
 
 
 def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(
@@ -1307,7 +1358,7 @@ def add_build(world: World, state: str, minutes: int, generation_of=None) -> Non
     try:
         ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
                              at=T0)
-        ticking._read_rotation()
+        ticking._load_rotation()
         item = ticking.entries[0]
         now = forkbase.Bases(ticking).table_now(item, item.fork_base_for("check"))
         at = store.stamp(T0 + timedelta(minutes=minutes))
@@ -1342,6 +1393,27 @@ def test_a_spent_budget_sends_jobs_fresh_with_one_notice(world):
     finally:
         conn.close()
     assert len(notes) == 1 and "2 first" in notes[0].detail["text"]
+
+
+@pytest.mark.parametrize(("clock", "until"), [("12-hour", "2026-12-02 5:30:00 PM"),
+                                              ("24-hour", "2026-12-02 17:30:00")])
+def test_the_budget_notice_says_when_it_frees_in_the_setting(world, clock, until):
+    time_settings("Asia/Kolkata", clock)
+    world.write(table=world.table(builds_per_day=2))
+    add_build(world, "ready", 0, generation_of="old")
+    add_build(world, "ready", 10, generation_of="older")
+    for job_id in "abcdef":
+        world.add(job_id)
+    run(T0 + timedelta(minutes=20))
+    conn = store.connect()
+    try:
+        [note] = [e for e in queue_store.events_log(conn) if e.kind == "notice"
+                  and (e.once_key or "").startswith("base-budget:")]
+    finally:
+        conn.close()
+    text = note.detail["text"]
+    assert f"its jobs start fresh until {until}, when the oldest build" in text
+    assert_no_raw_times(text, clock)
 
 
 @pytest.mark.parametrize(("failures", "minutes_after", "made"), [

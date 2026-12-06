@@ -17,10 +17,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import exit as codes
+from moxi import exit as codes, modules
+from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
-                           queue, queue_store, rotation, store, targets, tick, waiter)
+                           queue, queue_store, rotation, store, targets, tick, usage_client,
+                           waiter)
 
 REAL_UNDER_WAITER = targets._under_waiter
 CLAUDE_SUPPORT = tick.claude_stable_prefix_supported
@@ -159,10 +161,12 @@ class Launcher:
 
     def __init__(self, argv=("x",)) -> None:
         self.requests: list = []
+        self.envs: list[dict | None] = []
         self.argv = list(argv)
 
     def __call__(self, request, *, env=None):
         self.requests.append(request)
+        self.envs.append(env)
         conn = store.connect()
         try:
             if store.get(conn, request.request_id) is None:
@@ -931,6 +935,192 @@ def test_a_run_ending_zero_is_done_and_its_chain_told(usage, brief, tmp_path):
     assert (job.state, job.runs[0]["end"]["outcome"]) == ("done", "done")
     assert [t for _, _, t in comms.sent] == ["queue: j: j ended done."]
     assert [sent[:2] for sent in comms.sent] == [("console", ["lead"])]
+
+
+def test_a_queue_run_is_stamped_home_selected_and_bracketed(brief, tmp_path):
+    class AccountUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def __init__(self):
+            super().__init__()
+            self.begun = []
+            self.finished = []
+
+        def account_home(self, harness, account, *, env=None):
+            assert (harness, account) == ("claude", "max")
+            return SimpleNamespace(usage_account_id="max", harness=harness,
+                                   variable="CLAUDE_CONFIG_DIR", value="/accounts/max",
+                                   source_root="/accounts/max/projects")
+
+        def state_home(self, *, env=None):
+            return "/state/usage"
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = dict(run_id=run_id, usage_account_id=account, harness=harness,
+                          source_root="/accounts/max/projects", started_at=started_at)
+            self.begun.append((entry, work, values))
+            return SimpleNamespace(as_dict=lambda: values)
+
+        def finish_job(self, start, ended_at, outcome, session_id, *, env=None):
+            self.finished.append((start, outcome, session_id))
+            values = {"run_id": start.run_id, "session_state": "joined",
+                      "telemetry_state": "complete", "tokens": 1, "windows": 1,
+                      "error": None}
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = AccountUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    rotation.save("a1", {"usage_account": "max"},
+                  check_account=lambda harness, account: [])
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert job.runs[0]["usage_account"] == "max"
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "max"}
+    assert launcher.envs[0]["CLAUDE_CONFIG_DIR"] == "/accounts/max"
+    assert usage.begun[0][:2] == ("a1", "build")
+    assert job.runs[0]["usage_started_at"] == usage.begun[0][2]["started_at"]
+    assert usage_client.recorded_state_home() == "/state/usage"
+    end_row(job.request_id, 0)
+    run_tick(usage)
+    job = find("j")
+    assert job.runs[0]["usage_result"]["telemetry_state"] == "complete"
+    assert usage.finished[0][1] == "done"
+    assert usage.finished[0][2]
+
+
+def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
+        brief, tmp_path, monkeypatch):
+    real_usage = modules.load("usage", interface=12).api
+
+    backup = tmp_path / "claude-backup"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))
+    implicit = real_usage.account_home("claude")
+    assert implicit.usage_account_id == "claude"
+    assert implicit.source_root == str(backup / "projects")
+    assert implicit.value is None
+
+    class InstalledUsage(Usage):
+        ACCOUNT_ENV = real_usage.ACCOUNT_ENV
+        JobStart = real_usage.JobStart
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append((harness, account))
+            return real_usage.account_home(harness, account, env=env)
+
+        def state_home(self, *, env=None):
+            return real_usage.state_home(env=env)
+
+        def begin_job(self, *args, **kwargs):
+            raise OSError("usage store unavailable")
+
+    usage = InstalledUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+
+    job = find("j")
+    assert job.state == "running" and "usage_account" not in job.runs[0]
+    assert usage.accounts == []
+    assert launcher.requests[0].stamps == {}
+    assert launcher.envs == [None]
+    assert os.environ["CLAUDE_CONFIG_DIR"] == str(backup)
+
+
+def test_a_default_account_removes_the_harness_home_override():
+    selected = usage_client.Selected(
+        "ultra", "claude", "CLAUDE_CONFIG_DIR", None, "/accounts/ultra/projects",
+        "MOXI_USAGE_ACCOUNT")
+    env = usage_client.launch_env(
+        selected, {"CLAUDE_CONFIG_DIR": "/wrong-account", "KEPT": "yes"})
+    assert env == {"KEPT": "yes"}
+
+
+def test_a_recovered_launch_keeps_the_account_recorded_on_its_run(
+        brief, tmp_path):
+    class ChangedUsage(Usage):
+        ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+        JobStart = SimpleNamespace
+
+        def __init__(self):
+            super().__init__()
+            self.accounts = []
+            self.begun = []
+
+        def account_home(self, harness, account, *, env=None):
+            self.accounts.append(account)
+            root = f"/accounts/{account}"
+            return SimpleNamespace(usage_account_id=account, harness=harness,
+                                   variable="CLAUDE_CONFIG_DIR", value=root,
+                                   source_root=f"{root}/projects")
+
+        def state_home(self, *, env=None):
+            return "/state/usage"
+
+        def begin_job(self, run_id, entry, harness, account, work, model, started_at,
+                      *, env=None):
+            values = {"run_id": run_id, "usage_account_id": account,
+                      "harness": harness, "source_root": f"/accounts/{account}/projects",
+                      "started_at": started_at}
+            self.begun.append(values)
+            return SimpleNamespace(as_dict=lambda: values)
+
+    usage = ChangedUsage()
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    rotation.save("a1", {"usage_account": "new"},
+                  check_account=lambda harness, account: [])
+    job = add(brief, tmp_path, "--id", "j")
+    conn = store.connect()
+    try:
+        queue_store.update(
+            conn, job.seq, state="launching", request_id="rid-1", entry="a1",
+            runs=[{"n": 1, "request_id": "rid-1", "entry": "a1",
+                   "harness": HARNESS_A, "usage_account": "old",
+                   "usage_started_at": 100.0}])
+    finally:
+        conn.close()
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    assert usage.accounts == ["new", "old"]
+    assert usage.begun[0]["started_at"] == 100.0
+    assert launcher.requests[0].stamps == {"MOXI_USAGE_ACCOUNT": "old"}
+    assert launcher.envs[0]["CLAUDE_CONFIG_DIR"] == "/accounts/old"
+
+
+def test_a_failure_after_usage_begin_closes_the_observation(
+        usage, brief, tmp_path, monkeypatch):
+    selected = usage_client.Selected(
+        "max", HARNESS_A, "CLAUDE_CONFIG_DIR", "/accounts/max",
+        "/accounts/max/projects", "MOXI_USAGE_ACCOUNT")
+    finished = []
+    monkeypatch.setattr(usage_client, "select", lambda *args, **kwargs: selected)
+    monkeypatch.setattr(
+        usage_client, "begin",
+        lambda *args, **kwargs: {"run_id": "run", "source_root": selected.source_root})
+    monkeypatch.setattr(
+        usage_client, "finish",
+        lambda api, handle, ended_at, outcome, session_id, **kwargs:
+        finished.append((handle, outcome, session_id)) or {"telemetry_state": "unavailable"})
+    monkeypatch.setattr(
+        tick, "clear_handoff",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("read only")))
+    write_rotation(("a1", HARNESS_A, 1), rules=False)
+    add(brief, tmp_path, "--id", "j")
+    launcher = Launcher()
+    run_tick(usage, launcher)
+    job = find("j")
+    assert launcher.requests == []
+    assert (job.state, job.reason) == ("failed", "handoff-folder")
+    assert finished[0][1:] == ("launch-failed", None)
+    assert job.runs[0]["usage_result"]["telemetry_state"] == "unavailable"
 
 
 @pytest.mark.parametrize(("again", "new_id"), [
@@ -1810,6 +2000,31 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]
+
+
+def test_queue_list_shows_a_headless_codex_wrap_note(monkeypatch, capsys):
+    from moxi_launcher import compose
+
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("""\
+[project.codex-queue]
+harness = "codex"
+identity = "coder"
+
+[rotation.codex]
+harness = "codex"
+preset = "project.codex-queue"
+
+[rotation.codex.limit]
+wrap_marks = [{ window = "5h", percent = 92 }]
+""")
+    monkeypatch.setattr(compose, "installed", lambda: frozenset({"comms", "turns"}))
+    monkeypatch.setattr(compose, "host_script", lambda: "/host")
+
+    assert cli.main(["queue", "list"]) == codes.OK
+    assert "wrap_marks can't reach its runs: headless Codex runs as codex exec" in \
+        capsys.readouterr().out
 
 
 def test_queue_tick_by_hand_with_the_switch_off(capsys, monkeypatch):
@@ -2707,9 +2922,10 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
                                                                          tmp_path):
     from moxi_launcher import room
 
+    time_settings("UTC", "24-hour")
     at = datetime(2026, 11, 29, 14, 20, tzinfo=timezone.utc)
-    assert room.expected(at.timestamp()) == "2026-11-29 14:20Z"
-    assert room.expected(at) == "2026-11-29 14:20Z"
+    assert room.expected(at.timestamp()) == "2026-11-29 14:20"
+    assert room.expected(at) == "2026-11-29 14:20"
     assert room.expected("14:20") == "14:20"
 
     class Epoch(Usage):
@@ -2726,12 +2942,12 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     comms = Comms()
     run_tick(epoch, Launcher(), comms=comms)
     assert any("j was cut off by claude's limit; it continues when room returns "
-               "(expected 2026-11-29 14:20Z)." in t for _, _, t in comms.sent)
+               "(expected 2026-11-29 14:20)." in t for _, _, t in comms.sent)
     epoch.full = {HARNESS_A}
     add(brief, tmp_path, "--id", "k", "--harness", HARNESS_A)
     write_rotation(("a1", HARNESS_A, 3))
     run_tick(epoch, Launcher())
-    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20Z)"
+    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------

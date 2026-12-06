@@ -18,7 +18,7 @@ from test_presets import NONE, write
 
 REASON = ("only you can start Antigravity: Google's consumer terms forbid agents, queues "
           "and scripts launching agy; run moxi launcher run --harness antigravity in your "
-          "own terminal, or press launch on the launcher page")
+          "own terminal, or launch it from Home's box")
 
 
 @pytest.fixture

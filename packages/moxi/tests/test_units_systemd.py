@@ -120,8 +120,15 @@ def test_a_plain_daemon_has_no_kill_mode_and_no_memory_lines(unit_root):
     [group] = SystemdBackend().render(spec(command=("/opt/ana/bin/x", "--port", "1"),
                                            cwd="/srv/ana"))
     text = group.files[0][1]
-    assert "KillMode" not in text and "Memory" not in text
+    assert "KillMode" not in text and "Memory" not in text and "Slice" not in text
     assert "ExecStart=/opt/ana/bin/x --port 1\nWorkingDirectory=/srv/ana\n" in text
+
+
+def test_a_daemon_that_declares_a_slice_runs_in_it(unit_root):
+    [group] = SystemdBackend().render(spec(memory_swap_max="0",
+                                           slice_name="moxi-sessions.slice"))
+    text = group.files[0][1]
+    assert "MemorySwapMax=0\nSlice=moxi-sessions.slice\n\n[Install]\n" in text
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the golden text writes the gate's path "
@@ -494,6 +501,18 @@ def test_each_service_carries_the_recorded_path_after_moxi_home(
         for path, text in zip(change.paths, change.texts):
             if path.suffix in (".timer", ".socket"):
                 assert "Environment=" not in text
+
+
+def test_a_declared_slice_reaches_the_planned_unit_and_none_plans_as_before(w):
+    w.script("moxi-demo-relay")
+    w.module(DAEMONS=DAEMON)
+    [plain] = units.plan("demo")
+    assert "Slice=" not in plain.text
+    w.module(ANNOUNCES="4", DAEMONS="{'relay': {'command': 'moxi-demo-relay', 'doc': "
+                                    "'the relay', 'slice': 'moxi-sessions.slice'}}")
+    [sliced] = units.plan("demo")
+    assert sliced.text == plain.text.replace(
+        "RestartSec=2\n", "RestartSec=2\nSlice=moxi-sessions.slice\n")
 
 
 def test_a_service_is_byte_identical_with_no_record_when_environment_d_sets_path(  # noqa: MX3 -- pinned test name
