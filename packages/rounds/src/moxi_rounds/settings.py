@@ -788,21 +788,25 @@ def _check_check(file, where, value, *,
 PROJECT_CHECK_KEYS = (
     "command",
     "memory_mib",
+    "precheck",
     "precheck_from",
     "precheck_run",
+    "precheck_timeout_s",
     "scoped",
     "settings",
     "timeout_s",
 )
-#: The keys of a project's check table that turn the pre-check on, which come together.
-PRECHECK_KEYS = ("precheck_run", "settings")
+#: The keys of a project's check table that turn the pre-check and its gate on, which
+#: come together: the gate's command, the part's and the settings command.
+PRECHECK_KEYS = ("precheck", "precheck_run", "settings")
 
 
 def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped` and
-    the pre-check's command lines, `precheck_run` and `settings`, which come together,
-    with `precheck_from`, the commit of the repo the pre-check applies from, which needs
-    them."""
+    the pre-check's command lines, `precheck`, `precheck_run` and `settings`, which come
+    together, with `precheck_from`, the commit of the repo the pre-check applies from,
+    and `precheck_timeout_s`, the limit on the gate's and the settings command, which
+    need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     for key in PRECHECK_KEYS:
         if key in value:
@@ -812,8 +816,16 @@ def _check_project_check(file, where, value) -> None:
         missing = next(key for key in PRECHECK_KEYS if key not in value)
         raise ConfigError(file, f"{where}.{missing}",
                           f"is missing, and {named[0]} needs it",
-                          "the pre-check's precheck_run and settings come together: "
-                          "name both, or neither")
+                          "the pre-check's precheck, precheck_run and settings come "
+                          "together: name all three, or none")
+    if "precheck_timeout_s" in value:
+        flows.check_timeout(file, f"{where}.precheck_timeout_s",
+                            value["precheck_timeout_s"])
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_timeout_s",
+                              "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
     if "precheck_from" in value:
         commit = value["precheck_from"]
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -824,7 +836,8 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_from",
                               "names a commit for a pre-check the table doesn't run",
-                              "name precheck_run and settings too, or remove it")
+                              "name precheck, precheck_run and settings too, or "
+                              "remove it")
 
 
 def _check_command_line(file, where, command) -> None:

@@ -202,12 +202,15 @@ TYPES = _types(
     # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
     # `first_commit_at` is when the build's first commit past its base was committed,
-    # written where git gave it.
+    # written where git gave it. Where the repo names the pre-check's gate, a run of
+    # its check says how the gate let it run (`precheck`): the gate's argv, the tip, the
+    # settings fingerprint and how many parts were handed; or that the gate doesn't
+    # apply to the build, or that the operator's skip stands.
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pushed", "candidate", "batch", "check_lock", "available_mib",
                "need_mib", "reserved_mib", "lane", "lane_host", "lane_check_lock",
-               "first_commit_at")),
+               "first_commit_at", "precheck")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
@@ -216,11 +219,12 @@ TYPES = _types(
     # queue member's read, which the lander writes, also names the candidate commit, the
     # batch, the run ids and the failures excused as the target's own. A carried landing
     # also names `carried`: the head it was carried onto (`onto`), the merge (`commit`)
-    # and, where `ci.local` ran at that merge, its exit code (`local`).
+    # and, where `ci.local` ran at that merge, its exit code (`local`). A check by CI
+    # names how the pre-check's gate let it run (`precheck`), as `check.ran` does.
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
                "workflows", "reading", "pushed", "candidate", "batch", "run", "excused",
-               "carried")),
+               "carried", "precheck")),
     # A part of a build's pre-check ran and rounds recorded its result: the stage, the
     # build (its commission's line), the tip and its merge-base with the target, the
     # part's id and the run id rounds made for the run, the argv, exit code, duration and
