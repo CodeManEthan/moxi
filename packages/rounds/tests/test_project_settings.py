@@ -33,7 +33,7 @@ def test_an_empty_config_gives_a_round_the_defaults():
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
-        "stage_files": 0, "stage_packages": 0}
+        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
@@ -118,6 +118,17 @@ def test_a_project_with_no_table_reads_the_defaults_table(write_config):
     assert settings.build_setting(read, "proj-b", "check_on") == "tip"
     assert settings.build_setting(read, "proj-b", "finish") == [{"do": "merge",
                                                                  "id": "merge"}]
+
+
+@pytest.mark.parametrize("minutes", [10, 1440])
+def test_a_project_stall_notice_accepts_each_boundary(minutes):
+    assert settings.check_text(project(f"stall_notice_minutes = {minutes}")) is None
+
+
+@pytest.mark.parametrize("minutes", [9, 1441])
+def test_a_project_stall_notice_refuses_a_value_outside_the_range(minutes):
+    error = refusal(project(f"stall_notice_minutes = {minutes}"))
+    assert "10 through 1440" in error.problem
 
 
 def test_a_round_reads_its_home_project_and_a_build_its_repo(write_config):
