@@ -35,6 +35,9 @@ OPTIONAL = {
                  "while either can't run, the section is off.",
     "secrets": "The chat redaction every line of the startup section passes through, with "
                "its personal-data set. Without it the section is off.",
+    "machines": "Lanes: a project's check sent to another machine of the machines record "
+                "over ssh. Without it no lane is used, a plain check runs here, and "
+                "--lane is refused.",
     "sessions": "Settles which agent of a session ran a claim or a commission from the "
                 "session's own records, and cuts local paths before the startup section "
                 "shows them. Without it a build records the session only and the "

@@ -2,6 +2,34 @@
 
 ## 0.1.6 (unreleased)
 
+- A lane is now a machine of the machines record (`moxi machines`, the new `machines`
+  extra), named by the machine's name. The record keeps how to reach it, how Moxi runs
+  there and how long reaching it may take; `[lanes.<name>]` holds only `shared_lock` and
+  is optional, and a project's `[projects.<key>.lanes.<name>]` needs no `[lanes]` table.
+  A `[lanes.<name>]` that still holds `host`, `moxi`, `ssh` or `connect_timeout_s` is
+  refused with the commands that move them into the record, quoted for this system's
+  shell. rounds reads no role of a machine.
+- machines builds a lane's ssh session, to which rounds adds its two `ServerAlive`
+  settings, now after `ControlPath=none`, and says why ssh couldn't start or reach the
+  machine. Each fix about reaching a lane's machine names the `moxi machines` command that
+  changes it; serve missing there names `moxi machines set <name> --moxi`.
+- A lane whose machine can't be used (machines not installed, the record lacking it, its
+  `reach` none, or the record unreadable) is passed over by a plain check with one line
+  and its fix, refuses `--lane` before anything is sent, and gets a `warn` doctor row;
+  `moxi config rounds check` notes it and never refuses it. With machines absent and
+  lanes named, one `lanes` doctor row warns. The doctor's lane rows cover the lanes the
+  projects name.
+- The holder of a check-lock place now learns each picked package's memory: when its
+  run names a pick, each sample places every process in the package whose folder holds
+  its working directory (else its parent's, else the run's own part), and each part's
+  peak is kept in `check.package-peaks.json` beside the check lock. With the new
+  `check_lock.by_package` on and `need_mib` above 0, a run's need to start beside others
+  is its estimate, the highest figure among its pick's packages and its own part (a
+  part with too few runs reads as its repo's figure), plus the new `reserve_mib` and
+  `growth_mib`; that estimate is its holder's `expect_mib` and `check.ran`'s
+  `estimate_mib`, and the waiting lines and the doctor name it. The growth reserve's
+  peak counts become `check_lock.peak_runs` (20) and `check_lock.peak_min_runs` (5).
+  Everything new ships off or at 0, so admission is unchanged until you set it.
 - A queue project may set `drift_merge = "on_conflict"`: a drift re-check owed at a tip
   that holds no merge of the target is then read once more by a trial merge of the tip
   and the target (`git merge-tree --write-tree`, with the target's own attributes).
@@ -350,12 +378,12 @@
   line in order with a lander's first, and the reading and the need when the first in
   line waits for memory. It warns for each place as before, and for an orphan's run
   still running, naming its pid.
-- Lanes: other machines a check can run on, reached over ssh. `[lanes.<name>]` names
-  one (`host`, `moxi`, `ssh`, `connect_timeout_s`, `shared_lock`), and a project sends
-  checks only to the lanes its `[projects.<key>.lanes.<name>]` tables name, each with its
-  own `command`, `scoped`, `timeout_s`, `memory_mib` and `preflight` if it gives them.
-  `moxi config rounds check` refuses a bad lane table, and prints a project's words and
-  a lane's under each other where the lane gives its own.
+- Lanes: other machines a check can run on, reached over ssh, each a machine of the
+  machines record (above), and a project sends checks only to the lanes its
+  `[projects.<key>.lanes.<name>]` tables name, each with its own `command`, `scoped`,
+  `timeout_s`, `memory_mib` and `preflight` if it gives them. `moxi config rounds check`
+  refuses a bad lane table, and prints a project's words and a lane's under each other
+  where the lane gives its own.
 - A check that can't take a place here now runs on the first lane its project names
   that is free now, else waits here as before. `check --urgent` keeps it here, and
   `check --lane NAME` sends it to that lane, waiting in its line. Only the repo's
