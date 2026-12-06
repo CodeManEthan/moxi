@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The contract check counts `memgate` among the core modules another module may import.
 - Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
   the check's static, stamp, lint and touched-package test work as short memory-capped
   parts, with power-of-two test shards, bounded runs and detached completion for work
