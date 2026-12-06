@@ -900,6 +900,27 @@ def _passed_on_problem(where: str, key: str, value: object,
     return None
 
 
+#: The launcher rows a plain harness can't carry that a preset of it is refused for at
+#: check; the others it can't carry are refused when the launch composes.
+REFUSED_UNCARRIED = ("skills",)
+
+
+def _not_carried_problem(where: str, key: str, value: object,
+                         harness: str) -> Problem | None:
+    """The refusal every launch of a plain `harness` would meet at compose for a preset's
+    `value` of a `REFUSED_UNCARRIED` row it can't carry (`compose.plain.NOT_CARRIED`)."""
+    if (key not in REFUSED_UNCARRIED or not catalog.plain(harness)
+            or not catalog.is_set(value)):
+        return None
+    from .compose import plain
+
+    try:
+        plain.refuse_not_carried(harness, {key: value})
+    except plain.NotCarried as exc:
+        return Problem.of(where, key, exc)
+    return None
+
+
 def _contextual_default_problem(defaults: Mapping[str, object],
                                 harness: str) -> Problem | None:
     """The Muse config fence met by this launch's `[defaults]` value, if any.
@@ -950,7 +971,8 @@ def _check_preset(preset: Preset, base_harness: str, avail,
             problems.append(problem)
             continue
         values[key] = _checked(row, value)
-        problem = _passed_on_problem(where, key, values[key], (harness,))
+        problem = (_not_carried_problem(where, key, values[key], harness)
+                   or _passed_on_problem(where, key, values[key], (harness,)))
         if problem is not None:
             problems.append(problem)
     for inline, from_file in TWO_SPELLINGS:

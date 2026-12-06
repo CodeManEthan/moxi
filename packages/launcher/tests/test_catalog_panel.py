@@ -45,6 +45,7 @@ ASSIGNED = {
         "mcp_config",
         "strict_mcp_config",
     },
+    ("tools", "Skills"): {"skills"},
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors", "posture"},
@@ -111,6 +112,7 @@ LABELS = {
     "terminal_sandbox": "Terminal sandbox",
     "skip_permissions": "Skip permissions",
     "auto_approve": "Auto-approve", "title": "Session title",
+    "skills": "Skills kept",
     "variant": "Effort / reasoning",
 }
 

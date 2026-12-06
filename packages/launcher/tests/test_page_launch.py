@@ -605,7 +605,10 @@ EVERY_ROW = [(harness, name, layer)
              if name != catalog.EXTRA or catalog.passes_on(harness)
              if _has_other_value(harness, name)
              for layer in ("defaults", "seat")
-             if not (layer == "defaults" and name in presets.PER_SEAT)]
+             if not (layer == "defaults" and name in presets.PER_SEAT)
+             # A plain harness's seat keeping skills is refused at check.
+             if not (layer == "seat" and catalog.plain(harness)
+                     and name in presets.REFUSED_UNCARRIED)]
 
 
 def _resolved(request) -> tuple:

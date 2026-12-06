@@ -286,7 +286,7 @@ def test_a_page_form_fills_no_default_identity_for_a_plain_harness():
     assert "codex" not in pagehandlers.default_harnesses()
 
 
-NOT_CARRIED = ("identity", "scope", "posture", "instructions", "instructions_file")
+NOT_CARRIED = ("identity", "scope", "posture", "instructions", "instructions_file", "skills")
 
 
 def everything(module: str) -> bool:

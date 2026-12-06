@@ -334,6 +334,19 @@ def test_a_muse_clashing_defaults_config_is_left_out_only_for_muse():
     assert "a Muse Code launch with no preset leaves config out" in warning.problem
 
 
+@pytest.mark.parametrize("harness", ["muse", "grok"])
+def test_a_plain_preset_keeping_skills_is_refused_at_check(harness):
+    [problem] = problems(f'[seat.r]\nharness = "{harness}"\nskills = ["commit"]\n')
+    assert (problem.where, problem.key, problem.code, problem.level) == (
+        "seat.r", "skills", "not-carried", presets.ERROR)
+    assert problem.problem.startswith(f"{harness} launches take no skills")
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_claude_or_codex_preset_keeps_skills(harness):
+    assert problems(f'[seat.r]\nharness = "{harness}"\nskills = ["commit"]\n') == []
+
+
 @pytest.mark.parametrize("item", ["approval_x=1", "contributor.enabled=false"])
 def test_each_muse_only_defaults_config_fence_leaves_the_row_out(item):
     text = f'[defaults]\nconfig = ["{item}"]\n'

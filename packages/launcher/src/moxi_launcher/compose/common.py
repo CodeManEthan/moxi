@@ -37,6 +37,7 @@ from .. import catalog, store
 from ..catalog import TAKES_POLICY
 from ..codex_trust import Trust
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
+from ..skills import Skill
 
 #: The first line of the identity block.
 HEADER = "--- LAUNCH IDENTITY (stamped at launch) ---"
@@ -267,7 +268,10 @@ class Context:
     could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
     gives. `runs_dir` holds the system prompt file and the
-    settings run file. `moxi` is the command comms' wrappers run under; `host` turns' Codex host, None
+    settings run file. `skills` lists every skill the session would see, read when the
+    launch has a `skills` row (`skills.installed`), else None; `skills_dir` is the folder
+    the hash-named settings file of such a Claude launch goes in. `moxi` is the command
+    comms' wrappers run under; `host` turns' Codex host, None
     when it is not installed. `comms_codex` and `comms_headless` say whether comms takes
     its Codex wrapper's per-launch settings and its headless flags, and
     `comms_codex_resume` whether that wrapper resumes a thread it is told to (read only
@@ -305,6 +309,8 @@ class Context:
     codex_context_window: int | None = None
     codex_trust: Trust | None = None
     runs_dir: str = ""
+    skills: tuple[Skill, ...] | None = None
+    skills_dir: str = ""
     moxi: str = "moxi"
     host: str | None = None
     comms_codex: bool = False
@@ -366,7 +372,9 @@ class Composition:
     in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
     one line each. `compaction_controlled` is true when the composer applied its
-    harness's per-run control for a launch with automatic compaction off.
+    harness's per-run control for a launch with automatic compaction off. `skills_hash`
+    is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
+    (Claude's settings file, Codex's override), None without the row.
     """
 
     harness: str
@@ -385,6 +393,7 @@ class Composition:
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     compaction_controlled: bool = False
+    skills_hash: str | None = None
 
 
 # -- values -----------------------------------------------------------------------------

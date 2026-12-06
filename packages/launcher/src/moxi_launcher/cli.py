@@ -303,7 +303,8 @@ def preview_json(composition) -> dict:
             "env": dict(composition.env), "removes": list(composition.unset_env),
             "first_turn": composition.first,
             "not_applied": list(composition.not_applied),
-            "warnings": list(composition.warnings), "values": dict(composition.values)}
+            "warnings": list(composition.warnings), "values": dict(composition.values),
+            "skills_hash": composition.skills_hash}
 
 
 def _preview(args: argparse.Namespace, prog: str) -> int:
@@ -332,6 +333,8 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
     trust = composition.values.get("trust")
     if isinstance(trust, dict) and trust.get("line"):
         print(f"folder trust: {trust['line']}")
+    if composition.skills_hash is not None:
+        print(f"skills kept: {composition.skills_hash}")
     if composition.first:
         print("first turn, sent once the session is ready:")
         for line in composition.first.splitlines():

@@ -12,7 +12,8 @@ holds everything else a composer reads.
 launch names (its brief, handoff and instructions files are read here, and the settings
 its own `--settings` gives when the launcher merges per-run settings), a Codex
 launch's folder trust (`codex_trust`, which reads Codex's config) and full model window
-from its models cache, the handoff
+from its models cache, the skills a launch with a `skills` row would see
+(`skills.installed`), the handoff
 folder, turns' Codex host, and, for a Claude launch without comms, turns' launch
 additions, which write nothing.
 
@@ -36,7 +37,7 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import catalog, codex_trust, first, handoffs, presets, settings, slots
+from .. import catalog, codex_trust, first, handoffs, presets, settings, skills, slots
 from . import claude, codex, common, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
                      SettingsFile, TooLong, TurnsAdditions, Unreadable, child_env, first_turn,
@@ -128,9 +129,12 @@ def context(values: Mapping[str, object], *, request_id: str,
         "instructions_file", values.get("instructions_file"))
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
+    keeps = harness in skills.HARNESSES and bool(skills.kept_names(values))
+    listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env)
+               if keeps else None)
     user_settings = None
     if (not compaction_enabled and harness == "claude") or common.skip_key_owed(
-            harness, common.with_defaults(harness, values)):
+            harness, common.with_defaults(harness, values)) or (keeps and harness == "claude"):
         given = common.given_settings(values)
         if given is not None:
             user_settings = common.read_settings(given, str(values.get("cwd") or "."))
@@ -181,6 +185,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    user_settings=user_settings, compaction_enabled=compaction_enabled,
                    codex_context_window=codex_context_window, codex_trust=trust,
                    runs_dir=str(Layout(MODULE).state_dir(launch_env) / "runs"),
+                   skills=listing,
+                   skills_dir=str(Layout(MODULE).state_dir(launch_env) / skills.SETTINGS_DIR),
                    moxi=moxi_command(), host=host,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))

@@ -73,6 +73,23 @@ Codex presets can switch off an account MCP server with a `config` item such as
 host modes. Codex profiles remain available only in interactive and exec modes: turns'
 host has no profile flag, so a chosen profile there is refused rather than ignored.
 
+A Claude or Codex preset can keep a set of skills: `skills = ["commit", "handoff"]`
+switches off, for that launch only, every other skill the session would see, a skill
+installed later too. The launcher lists them at launch from the harness's folders: for
+Claude, the account's skills folder, the `.claude/skills` folder of the launch's folder
+and of each one above it, and the skills of installed and claude.ai-synced plugins; for
+Codex, its home's skills (`.system` included), `~/.agents/skills`, and the `.agents/skills`
+and `.codex/skills` folders up to the repository's top. Claude gets one settings file,
+named by the SHA-256 of its bytes under the launcher's state folder, that switches each
+one off by name in `skillOverrides`, merged with a `settings` row and the launch's own
+`skillOverrides`; its bundled skills are off too unless the row keeps `bundled`. Claude
+switches no plugin skill off by name, so those stay listed and the launch warns. Codex
+gets a `skills.config` override that switches each one off by its `SKILL.md`'s path; a
+Codex skill is kept by the `name` in its file or by its folder. Every session of a role
+with the same installed skills gets the same file, so `preview` shows the hash (`skills
+kept: <sha>`) and the launch records it as `skills_hash`. Every other harness refuses the
+row, and `presets check` refuses it in that harness's presets.
+
 `--profile-dir DIR` sets the selected harness's published profile variable in the
 launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
 sets usage's published state-root variable and is offered when the installed usage

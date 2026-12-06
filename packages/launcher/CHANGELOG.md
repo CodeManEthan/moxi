@@ -2,6 +2,15 @@
 
 ## 0.1.5 (unreleased)
 
+- A `skills` launcher row keeps a set of skills on a Claude or Codex launch and switches
+  every other skill the session would see off for that launch only. Claude gets one
+  settings file named by the SHA-256 of its bytes under the launcher's state folder,
+  holding `skillOverrides` (merged with a `settings` row and the launch's own) and, unless
+  `bundled` is kept, `disableBundledSkills`, with `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`
+  stamped; plugin skills stay listed, with a warning. Codex gets a `skills.config`
+  override that switches skills off by path. `preview` shows the hash and the launch
+  records it as `skills_hash`. Every plain harness refuses the row, and `presets check`
+  refuses it in a seat or project preset of a plain harness.
 - Shown times follow the core time settings: the log, the exit log, the past-sessions
   list, a session's state, holds, the run queue (its page and the fork base's budget
   notice included), `log --machine` and `log --all-machines`, and a launch's name are in
