@@ -17,7 +17,7 @@
   or monitor's report included), and waits for the work the host lists. A headless
   session's adapter that dies is not replaced, by the daemon or the listener: the session
   ends with it, and the listener says so. `HEADLESS` names `claude` and `codex`.
-  Requires moxi-turns 0.2.12.
+  It needs the moxi-turns release that ships `moxi-turns-claude-host`.
 - A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
   (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`

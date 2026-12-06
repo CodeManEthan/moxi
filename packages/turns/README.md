@@ -61,7 +61,7 @@ Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
-[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.12/packages/turns/contracts/socket-protocol.md).
+[contracts/socket-protocol.md](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.11/packages/turns/contracts/socket-protocol.md).
 `moxi_turns.find` and `moxi_turns.wait_ready` each take one lookup: `session_id` names a
 session, `pid` walks up from a process to the nearest harness, and `harness_pid` matches
 only the endpoint whose harness process has that pid. `descendant_of_pid` walks down to
@@ -250,6 +250,12 @@ turned on during the run reaches the next run. An Agent SDK run is guarded only 
 Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an older
 Claude Code (2.1.211 doesn't) loads none, unless the caller points its `cli_path` at a
 newer one.
+
+A run of turns' Claude host (`moxi-turns-claude-host`, a headless session comms runs) is
+the one exception: the host serves the session's endpoint itself, and each run's
+environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The `--headless` endpoint the
+runner spawns in a run whose Claude Code is that host's child serves the guards alone: no
+caller finds it, and it raises no listener event, holds no Stop and keeps no report duty.
 
 `moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
 no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
@@ -647,4 +653,4 @@ the other modules give them.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.12/packages/turns/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-turns-v0.2.11/packages/turns/LICENSE).

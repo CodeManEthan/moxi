@@ -175,12 +175,16 @@ def test_a_runner_without_the_guards_only_mode_cannot_start(tmp_path, monkeypatc
         claude_host.guard_check(_plan(tmp_path))
 
 
+def test_this_turns_endpoint_serves_a_hosts_run_the_guards_alone(tmp_path, claude_root):
+    # The real check, against this turns' own endpoint.
+    assert claude_host.runner_guards_only() is True
+    assert claude_host.guard_check(_plan(tmp_path))[0] == "--plugin-dir"
+
+
 def test_the_host_adds_its_own_runner_unless_the_passthrough_loads_it(tmp_path,
-                                                                      monkeypatch,
                                                                       claude_root):
     from moxi_turns.claude_setup import claude_plugin_dirs
 
-    monkeypatch.setattr(claude_host, "runner_guards_only", lambda: True)
     runner, gate = claude_plugin_dirs()
     assert claude_host.guard_check(_plan(tmp_path)) == [
         "--plugin-dir", str(runner), "--plugin-dir", str(gate)]
@@ -193,8 +197,7 @@ def test_the_host_adds_its_own_runner_unless_the_passthrough_loads_it(tmp_path,
     assert claude_host.guard_check(_plan(tmp_path, "--plugin-dir", str(runner))) == []
 
 
-def test_another_moxi_turns_runner_cannot_start(tmp_path, monkeypatch, claude_root):
-    monkeypatch.setattr(claude_host, "runner_guards_only", lambda: True)
+def test_another_moxi_turns_runner_cannot_start(tmp_path, claude_root):
     stray = tmp_path / "stray" / "moxi-turns"
     (stray / ".claude-plugin").mkdir(parents=True)
     (stray / ".claude-plugin" / "plugin.json").write_text('{"name": "moxi-turns"}')
@@ -344,6 +347,8 @@ def test_a_new_session_runs_its_first_turn_with_the_text_on_stdin(host):
     assert argv[argv.index("--settings") + 1] == str(hosted.harness.settings_path)
     assert argv[-2:] == ["--model", "opus"]
     assert text not in argv and run["cwd"] == str(hosted.work.resolve())
+    # The run names its host, its parent, so the runner's endpoint serves the guards alone.
+    assert run["host"] == str(os.getpid()) and run["ppid"] == os.getpid()
     message = hosted.written()[0]
     assert message["message"] == {"role": "user", "content": text}
     assert message["priority"] == "later" and message["session_id"] == ""
@@ -1066,11 +1071,9 @@ def test_ending_a_held_run_closes_the_lifeline_not_stdin(stream, monkeypatch):
 
 # -- the host as a process -------------------------------------------------------------------
 
-#: Runs the host with its guard check passed: this branch's runner may predate the
-#: guards-only mode, which the check would refuse.
+#: Runs the host with its harness's start held back.
 _HOST = ("import sys, time\n"
          "from moxi_turns import claude_host\n"
-         "claude_host.runner_guards_only = lambda: True\n"
          "start = claude_host.ClaudeHostHarness.start\n"
          "def held_start(self):\n"
          "    time.sleep({start_hold_s})\n"

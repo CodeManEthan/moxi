@@ -66,7 +66,10 @@ answered empty, and a compaction's raises `ready("compact")`. The host raises `t
 each turn's end, `usage` once per run (the stream's rate-limit windows as `rateLimits`,
 `utilization` read as a fraction, with the last result's `usage` and `modelUsage`), and
 `gone` as it ends. The host registers no tool or permission hook: turns' Claude runner,
-which every run loads, judges the guards.
+which every run loads, judges the guards. Each run's environment names the host's pid
+(`CLAUDE_HOST_ENV`), so the endpoint the runner spawns for the run serves the guards alone
+(`claude_endpoint.GuardsOnly`): no caller finds it and it raises no listener event, holds
+no Stop and keeps no report duty. The host's endpoint is the session's one endpoint.
 
 Refusals, exit 2 before anything starts: a passthrough word the host owns (`-p`,
 `--print`, `--input-format`, `--output-format`, `--session-id`, `--bg`,
@@ -81,9 +84,9 @@ environment that sets either variable to anything but empty, `0` or `false`.
 
 Checks, exit 1 before the first run: a Claude Code older than `MIN_CLAUDE` (the first
 seen to write `command_lifecycle` and take `priority` and `cancel_async_message`); a
-turns whose Claude runner has no guards-only mode; a passthrough `--plugin-dir` that
-loads another `moxi-turns` runner (with none, the host adds its own runner's and gate's);
-a ping path the command form can't write. And at a run's first `init`: when the host's
+turns whose Claude endpoint has no guards-only mode for a host's run; a passthrough
+`--plugin-dir` that loads another `moxi-turns` runner (with none, the host adds its own
+runner's and gate's); a ping path the command form can't write. And at a run's first `init`: when the host's
 own SessionStart hook has not called, hooks are off in this session's settings, and when
 the run has written no `command_lifecycle` line for a message of the host's, this Claude
 Code can't be driven: the run ends, its turn reads `error`, and the host exits 1.
@@ -178,6 +181,9 @@ NO_LIFECYCLE_LINE = ("this Claude Code wrote no command_lifecycle line for a mes
                      "headless Claude session can't tell its turns apart")
 UNGUARDED_LINE = ("this turns' Claude runner does not guard a run nobody attends; a "
                   "headless Claude session would run unguarded")
+#: The variable each run's environment sets to the host's pid, so the endpoint turns'
+#: runner spawns in the run serves the guards alone (`claude_endpoint.hosted`).
+CLAUDE_HOST_ENV = "MOXI_TURNS_CLAUDE_HOST"
 WINDOWS_LINE = ("a headless Claude session needs turns' Windows port: a run's stdin "
                 "there, and the endpoint's named-pipe server")
 
@@ -369,17 +375,12 @@ def check_claude(plan: Plan, env) -> None:
 
 
 def runner_guards_only() -> bool:
-    """Whether this turns' Claude runner judges a run nobody attends: its endpoint has
-    the guards-only mode (`GuardsOnly` and `--guards-only`)."""
+    """Whether this turns' Claude endpoint serves a host's run the guards alone: it has
+    `GuardsOnly` and the check that picks it (`hosted`)."""
     from . import claude_endpoint
 
-    if not hasattr(claude_endpoint, "GuardsOnly"):
-        return False
-    try:
-        return "--guards-only" in Path(claude_endpoint.__file__).read_text(
-            encoding="utf-8")
-    except OSError:
-        return False
+    return hasattr(claude_endpoint, "GuardsOnly") and callable(
+        getattr(claude_endpoint, "hosted", None))
 
 
 def _loads_runner(plugin_dir: Path) -> bool:
@@ -850,8 +851,9 @@ class ClaudeHostHarness(Harness):
             run.fifo.unlink()
         try:
             os.mkfifo(run.fifo, 0o600)
-            run.proc = moxi_proc.spawn(procs.with_stdin(run.fifo, argv, self.env),
-                                       lifeline="watch", env=self.env, cwd=self.cwd,
+            env = {**self.env, CLAUDE_HOST_ENV: str(os.getpid())}
+            run.proc = moxi_proc.spawn(procs.with_stdin(run.fifo, argv, env),
+                                       lifeline="watch", env=env, cwd=self.cwd,
                                        stdout=subprocess.PIPE)
             run.fd = self._open_stdin(run)
         except (OSError, RuntimeError) as exc:
@@ -1353,8 +1355,8 @@ def main(argv: list[str] | None = None) -> int:
     return moxi_exit.OK
 
 
-__all__ = ["ClaudeHostHarness", "HOLD_S", "MIN_CLAUDE", "PROG", "Plan", "RESULT_WAIT_S",
-           "StartError", "UsageError", "check_claude", "claude_version", "guard_check",
+__all__ = ["CLAUDE_HOST_ENV", "ClaudeHostHarness", "HOLD_S", "MIN_CLAUDE", "PROG", "Plan",
+           "RESULT_WAIT_S", "StartError", "UsageError", "check_claude", "claude_version", "guard_check",
            "main", "parse", "rate_limits", "runner_guards_only"]
 
 

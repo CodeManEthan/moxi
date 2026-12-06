@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.12 (unreleased)
+## 0.2.11 (unreleased)
 
 - What a session hook raises on the endpoint and answers is one function,
   `codex_hooks.answer_hook` (`answer_tool` for a tool hook), which the Codex host's
@@ -49,10 +49,16 @@
     name, `--no-session-persistence`, `-w`/`--worktree`, `--tmux`, `--bare`,
     `--safe-mode`, a `--settings` that turns hooks or turns' plugin off, and
     `CLAUDE_CODE_SIMPLE` or `CLAUDE_CODE_SAFE_MODE` set in its environment. It exits 1
-    for a Claude Code older than 2.1.332, a turns' runner without the guards-only mode,
-    another `moxi-turns` runner in a passthrough `--plugin-dir`, and a run whose hooks
-    don't call (hooks turned off by settings it could not read). Windows isn't served
-    yet: the host exits 1 there with its reason.
+    for a Claude Code older than 2.1.332, a turns whose endpoint can't serve a host's run
+    the guards alone, another `moxi-turns` runner in a passthrough `--plugin-dir`, and a
+    run whose hooks don't call (hooks turned off by settings it could not read). Windows
+    isn't served yet: the host exits 1 there with its reason.
+  - Each run's environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The
+    `--headless` endpoint turns' runner spawns in a run whose Claude Code is that host's
+    child serves the guards alone (`claude_endpoint.GuardsOnly`): no caller finds it, and
+    it raises no listener event, holds no Stop and keeps no report duty, so the host's
+    endpoint is the session's one endpoint. A Claude Code a run starts in turn gets the
+    full endpoint.
   - `turns.claude_host_refusal(argv, env=None)` says why the host would refuse a line
     (exit 2), or None, so a launch about to exec it refuses before anything starts.
   - At its end the host leaves no endpoint folder, run FIFO, settings file or
@@ -66,9 +72,6 @@
   endpoint starting and stays.
 - A hook's input forwarded once reads the same through `hook_fields` again, so the
   `moxi.ipc` hook server keeps a Stop's `tasks` and `crons`.
-
-## 0.2.11 (unreleased)
-
 - A run-limit call count advances only after every guard admits the call, so a tool-list
   refusal leaves the child's call budget unchanged. A listed report command accepts a
   safe double-quoted argument, so a report may contain an apostrophe; the single-quoted

@@ -81,6 +81,16 @@ listeners, its Stop and a reporting child's check, whose guards run nobody watch
 `on_error = "deny"`). `--guards-only`, the flag an older runner passes for such a session,
 runs it the same way.
 
+A host's run: `moxi-turns-claude-host` serves a headless session's endpoint itself and
+names its pid in each run's environment (`CLAUDE_HOST_ENV`). A headless endpoint whose
+Claude Code is that host's child (`hosted`) serves the guards alone (`GuardsOnly`): it
+loads the guards that are on once, nobody watching, sends the table on its first line
+with `guards_ok` and `stand_in`, writes the record, and answers `/ask/guard` on its
+`mod.sock`. It opens no caller socket, so no caller finds it; its context, Stop and
+after-tool answers add nothing, and it raises no listener event, keeps no usage and
+submits nothing. The host's endpoint is the session's one endpoint. A Claude Code a
+host's run starts in turn is not the host's child, so its endpoint is the full one.
+
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
 the floors let through on the main loop (every row for an agent's call), and the
@@ -1152,6 +1162,148 @@ def _stop_facts(body: dict[str, Any]) -> StopFacts:
         crons=crons if isinstance(crons, int) and not isinstance(crons, bool) else None)
 
 
+# -- a host's run ------------------------------------------------------------------------
+
+
+def hosted(env: Mapping[str, str], ppid: int) -> bool:
+    """Whether the Claude Code at `ppid` is a run of the host `env` names
+    (`CLAUDE_HOST_ENV`): its parent is that host's pid. A Claude Code a run starts in turn
+    reads False, as does a stamp that is not a pid."""
+    from moxi import proc as moxi_proc
+
+    from .claude_host import CLAUDE_HOST_ENV
+
+    stamp = env.get(CLAUDE_HOST_ENV, "")
+    if not stamp.isdecimal() or int(stamp) <= 0:
+        return False
+    return moxi_proc.parent(ppid) == int(stamp)
+
+
+class GuardsOnly:
+    """The endpoint of a host's run: the guards' half alone.
+
+    It loads the guards that are on once, at its first line, with nobody watching, and
+    answers `/ask/guard` on `mod.sock`. A `/report` is answered in sequence order and
+    records the session id from `session` and the open main turn's id and start time from
+    `turn.start` and `turn.complete`, which the guards' calls carry. A context, Stop or
+    after-tool ask is answered with nothing to add, and a usage report or the runner's
+    `/live`, `/agents` and `/recent` answers are taken and dropped; the gate's paths are
+    refused. With no `guards` given it makes its runner with `watched` false."""
+
+    name = ClaudeHarness.name
+
+    def __init__(self, out: BinaryIO, *, env: dict[str, str] | None = None,
+                 cwd: str | None = None, guards: GuardRunner | None = None,
+                 seen_path: str | os.PathLike | None = None, on_end=None):
+        self.env: dict[str, str] = dict(os.environ if env is None else env)
+        self.cwd = os.getcwd() if cwd is None else cwd
+        self.guards = guards if guards is not None \
+            else GuardRunner(self.name, env=self.env, watched=False)
+        if seen_path is not None:
+            self.guards.seen_path = Path(seen_path)
+        elif self.guards.seen_path is None:
+            self.guards.seen_path = guards_seen.record_path(self.env)
+        #: The session's id, once a `session` report names it.
+        self.session_id: str | None = None
+        #: The open main turn's id, while one was reported.
+        self.turn_id: str | None = None
+        #: The wall-clock start of the open main turn, while one was reported.
+        self.turn_started_at: float | None = None
+        self._lock = threading.Lock()
+        self._last_seq = 0
+        self.server: leg.LegServer | None = None
+        #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
+        self.endpoint_dir: Path | None = None
+        self._lines = leg.LineWriter(out, on_broken=on_end)
+
+    def make_dir(self) -> Path:
+        """Make a directory of its own (0700) under version 2's root, named as an
+        endpoint's: it holds no `hello.json`, so no caller finds it."""
+        from moxi.paths import Layout
+
+        from . import config as turns_config
+        from . import protocol
+
+        root = protocol.v2_root(Layout(turns_config.MODULE).runtime_dir(self.env,
+                                                                        create=True))
+        root.mkdir(mode=0o700, exist_ok=True)
+        with contextlib.suppress(OSError):
+            os.chmod(root, 0o700)
+        endpoint_dir = root / protocol.endpoint_name(self.name, secrets.token_hex(6))
+        endpoint_dir.mkdir(mode=0o700)
+        os.chmod(endpoint_dir, 0o700)
+        self.endpoint_dir = endpoint_dir
+        return endpoint_dir
+
+    def serve(self, path: str) -> None:
+        """Listen on `mod.sock` at `path`."""
+        self.server = leg.LegServer(path, self.handle).start()
+        os.chmod(path, 0o600)
+
+    def first_line(self) -> bool:
+        from .endpoint import package_version
+
+        table, health = load_table(self.guards)
+        return self._lines.write({
+            "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
+            "endpoint_version": package_version(), "pid": os.getpid(), "guards": table,
+            **health})
+
+    def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        if path == leg.PATH_GUARD:
+            with self._lock:
+                session_id = self.session_id
+                turn_started_at = self.turn_started_at
+            tc, ids, step = guard_ask(body, session_id=session_id, record_path=None,
+                                      env=self.env, launch_cwd=self.cwd,
+                                      turn_started_at=turn_started_at)
+            return self.guards.ask(tc, ids, step).to_leg()
+        if path == leg.PATH_REPORT:
+            self._report(body)
+            return {}
+        if path in (leg.PATH_CONTEXT, leg.PATH_AFTER_TOOL):
+            return {"context": None}
+        if path == leg.PATH_STOP:
+            return {"reason": None}
+        if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+            return {}
+        raise leg.BadRequest(f"{path} is not served by a host's run's endpoint")
+
+    def _report(self, body: dict[str, Any]) -> None:
+        kind = body.get("kind")
+        seq = body.get("seq")
+        with self._lock:
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                if seq <= self._last_seq:
+                    return
+                self._last_seq = seq
+            if kind == leg.R_SESSION:
+                self.session_id = _opt_str(body, "session_id") or self.session_id
+            elif kind == leg.R_TURN_START:
+                turn_id = _opt_str(body, "turn_id")
+                if turn_id is None or turn_id != self.turn_id \
+                        or self.turn_started_at is None:
+                    self.turn_id = turn_id
+                    self.turn_started_at = time.time()
+            elif kind == leg.R_TURN_COMPLETE:
+                turn_id = _opt_str(body, "turn_id")
+                if turn_id is None or self.turn_id is None or turn_id == self.turn_id:
+                    self.turn_id = None
+                    self.turn_started_at = None
+
+    def close(self) -> None:
+        self.guards.close()
+        if self.server is not None:
+            with contextlib.suppress(OSError):
+                self.server.close()
+            with contextlib.suppress(OSError):
+                os.unlink(self.server.path)
+        if self.endpoint_dir is not None:
+            from . import protocol
+
+            protocol.remove_endpoint_dir(self.endpoint_dir)
+
+
 # -- the process ------------------------------------------------------------------------
 
 
@@ -1219,7 +1371,8 @@ def mod_sock_path(ep) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
-    `--headless` its guards run nobody watching."""
+    `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
+    as `GuardsOnly`."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
@@ -1242,6 +1395,8 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()
+    if args.headless and hosted(os.environ, ppid):
+        return _guards_only(leg_out, life, ppid)
     harness = ClaudeHarness(leg_out, pid=ppid, on_end=life.end, watched=not args.headless)
 
     from moxi.config import ConfigError
@@ -1278,6 +1433,29 @@ def main(argv: list[str] | None = None) -> int:
             life.end(f"cannot open the endpoint socket: {exc}")
     life.wait()
     ep.stop(life.reason or "the endpoint ended")
+    return 0
+
+
+def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
+    """A host's run's endpoint's life: its first line, `/ask/guard`, then its end."""
+    harness = GuardsOnly(leg_out, on_end=life.end)
+    sock: str | None = None
+    try:
+        from . import protocol
+
+        sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
+        harness.serve(sock)
+    except OSError as exc:
+        log.error("cannot listen on %s: %s", sock or "mod.sock", exc)
+        leg.LineWriter(leg_out).write({"op": leg.LINE_FAILED, "leg": leg.LEG,
+                                       "error": f"mod.sock: {exc}"})
+        harness.close()
+        return 2
+    life.watch_parent(ppid)
+    harness.first_line()
+    life.wait()
+    harness.close()
+    log.info("a host's run's endpoint ended: %s", life.reason or "the endpoint ended")
     return 0
 
 

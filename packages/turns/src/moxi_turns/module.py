@@ -35,6 +35,9 @@ INTERNAL_ENV = {
     "MOXI_TURNS_CODEX_HOST": "the hook socket a Codex host sets on its app-server, where "
                              "turns' user-level Codex guards hook asks whether the host "
                              "judges a call",
+    "MOXI_TURNS_CLAUDE_HOST": "the pid a headless Claude host sets in each run's "
+                              "environment, so the endpoint turns' runner spawns in the "
+                              "run serves the guards alone",
 }
 #: Per-launch stamps turns' launch additions render, so a launcher scrubs them from what
 #: it inherits and stamps its own. turns also reads them, so they stay in INTERNAL_ENV.

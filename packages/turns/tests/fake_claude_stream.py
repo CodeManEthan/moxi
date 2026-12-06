@@ -33,7 +33,8 @@ A message's text may hold steps, each `[[word args]]`, run in order in its turn:
 
 Driven by its environment:
 
-    FAKE_STREAM_DIR           its records: runs.jsonl (each run's argv and pid),
+    FAKE_STREAM_DIR           its records: runs.jsonl (each run's argv, pid, parent's
+                              pid and MOXI_TURNS_CLAUDE_HOST),
                               stdin.jsonl, hooks.jsonl (each hook's input and output),
                               children.json
     FAKE_STREAM_NO_HOOKS      set: no SessionStart before the first init (hooks off)
@@ -313,7 +314,8 @@ class Stub:
 
     def run(self):
         self.record("runs.jsonl", {"pid": os.getpid(), "argv": self.argv,
-                                   "cwd": os.getcwd()})
+                                   "cwd": os.getcwd(), "ppid": os.getppid(),
+                                   "host": os.environ.get("MOXI_TURNS_CLAUDE_HOST")})
         if not os.environ.get("FAKE_STREAM_NO_HOOKS"):
             self.hook("SessionStart", source=self.source)
         threading.Thread(target=self.read, daemon=True).start()
