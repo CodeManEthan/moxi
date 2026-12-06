@@ -960,13 +960,16 @@ def test_a_command_that_needs_the_sessions_dir_is_not_given_without_it(roots):
     assert thread["resume"] == {"command": f"codex resume {tid(1)}", "folder": None}
 
 
-def test_a_harness_left_out_of_the_table_has_no_resume_command(roots, monkeypatch):
+def test_a_harness_left_out_of_the_table_is_rejected(roots, monkeypatch):
     monkeypatch.delitem(resume_module.LINES, CODEX)
     codex(roots, 1, NOW - 10)
 
-    assert resume(CODEX, "abc") is None
-    assert resume("other", "abc") is None
-    assert opened(roots, tid(1), CODEX)["resume"] is None
+    with pytest.raises(ValueError):
+        resume(CODEX, "abc")
+    with pytest.raises(ValueError):
+        resume("other", "abc")
+    with pytest.raises(ValueError):
+        opened(roots, tid(1), CODEX)
 
 
 # --- the sessions as one run ----------------------------------------------------------------

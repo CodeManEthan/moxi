@@ -65,8 +65,14 @@ fixture returns its value):
   Windows the test's `LOCALAPPDATA`), so the core's anchor, and the record of the
   terminal's environment kept there, are the test's own and never the real account's.
   The `terminal_record` fixture writes such a record.
-- Byte code. `sys.dont_write_bytecode` is set for the test, so a module first imported
-  inside it is compiled in memory and nothing is written next to its source.
+- Byte code. `sys.dont_write_bytecode` is set by the first test's fence and stays set to
+  the run's end, which gives the run back its own value. So a module first imported
+  inside a test is compiled in memory and nothing is written next to its source, and the
+  same holds for a module that a thread the test left running imports between tests or
+  during a later test (a listener thread outlives the wait it was asked in). The import
+  system reads the switch before it writes a module's byte code; turned back on between
+  tests, it would let such a thread start that write and finish it after the next
+  test's fence is up, a refusal no test made.
 - Writes. An audit hook (`sys.addaudithook`) refuses, with `FenceError`, a write whose
   path resolves outside the test's own tmp: the run's pytest temp root (`--basetemp`,
   else the `pytest-of-<user>/pytest-<n>` directory, or under xdist the worker's own
@@ -962,6 +968,16 @@ def _install() -> None:
 
 _SESSION: dict[str, Any] = {}
 
+#: `sys.dont_write_bytecode` as the run had it before its first fence, under `"run"`.
+_BYTECODE: dict[str, bool] = {}
+
+
+def _stop_bytecode() -> None:
+    """Turn byte-code writes off for this test and the rest of the run (module doc, Byte
+    code)."""
+    _BYTECODE.setdefault("run", sys.dont_write_bytecode)
+    sys.dont_write_bytecode = True
+
 
 #: This process's short root outside a fence, under `"root"`: its short process dir, or
 #: in a nested run's child process the outer test's short directory.
@@ -1590,6 +1606,14 @@ def pytest_configure(config: pytest.Config) -> None:
     if not hasattr(config, "workerinput"):
         watch_parent(os.environ)
     _install()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    # The run ends: it gets back the byte-code switch it had before its first fence. A
+    # pytest run inside a fenced test (pytester's in-process run) ends inside the outer
+    # test's fence, so the switch stays off for the outer run.
+    if not _GUARD.active and "run" in _BYTECODE:
+        sys.dont_write_bytecode = _BYTECODE.pop("run")
 
 
 # This process's armed dump (`arm_stacks`): the thread that writes it.
@@ -2986,7 +3010,7 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
         for key, value in env.items():
             patcher.setenv(key, value)
         patcher.setattr(tempfile, "tempdir", str(short))
-        patcher.setattr(sys, "dont_write_bytecode", True)
+        _stop_bytecode()
         if not request.node.get_closest_marker("honest_fsync"):
             patcher.setattr(os, "fsync", _quiet_fsync)
             if _REAL_FDATASYNC is not None:

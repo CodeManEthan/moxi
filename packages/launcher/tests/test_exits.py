@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import proc
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, time_settings
 
 from moxi_launcher import exits, first, fork, job, relaunch, store, target
 
@@ -794,13 +794,14 @@ def test_background_shells_reads_the_children_of_the_process(tmp_path):
 
 
 def test_the_exit_log_lists_every_verdict_newest_first(conn):
+    time_settings("Asia/Kolkata", "12-hour")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="refused", word="changed",
                    detail="another endpoint", at="2026-10-01T00:00:00.000000Z")
     store.add_exit(conn, request_id="r1", session_id=SID, verdict="exited", slot="3",
                    at="2026-10-02T00:00:00.000000Z")
     result = exits.exits(conn=conn)
     assert result.exit_code == 0
-    assert result.lines[0].startswith("2026-10-02T00:00:00.000000Z exited session")
+    assert result.lines[0].startswith("2026-10-02 5:30:00 AM exited session")
     assert "refused (changed)" in result.lines[1] and "another endpoint" in result.lines[1]
     assert [e["verdict"] for e in result.data["exits"]] == ["exited", "refused"]
     assert len(exits.exits(conn=conn, limit=1).data["exits"]) == 1

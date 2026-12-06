@@ -414,6 +414,74 @@ def test_a_failed_verify_on_schedule_again_puts_the_units_back(clone, env, fakes
     assert fakes.calls("systemctl") == []
 
 
+def write_machines(text: str) -> None:
+    """Write `text` as the machines record of this test's Moxi home."""
+    from moxi import paths
+
+    path = paths.Layout("machines").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+RECORD = ('[machines.host-b]\nreach = "none"\nos = "windows"\n'
+          '[machines.box-c]\nhost = "box-c"\nos = "linux"\n')
+
+
+@pytest.mark.parametrize("name", ["host-b", "HOST-B", "box-c"])
+def test_take_naming_a_recorded_machine_is_accepted_whatever_its_reach(
+        clone, env, fakes, tmp_path, name):
+    write_machines(RECORD)
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"{name}={results}") == 0
+
+
+def test_take_naming_a_machine_the_record_lacks_exits_2_and_writes_nothing(
+        clone, env, fakes, tmp_path, capsys):
+    write_machines(RECORD)
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"host-x={results}") == 2
+    assert capsys.readouterr().err.strip() == (
+        "moxi-dev timed schedule: --take host-x: the machines record has no machine "
+        "host-x (its machines: host-b, box-c); fix: moxi machines add host-x --reach none "
+        "--os <its system>, or take one of those")
+    assert unit_files(env) == [] and not run_dir(clone, env).exists()
+    assert fakes.calls("uv") == []
+
+
+def test_take_with_the_record_unreadable_exits_2_with_its_reason(
+        clone, env, fakes, tmp_path, capsys):
+    write_machines('[machines.host-b]\nos = "plan9"\n')
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"host-b={results}") == 2
+    assert "--take: the machines record can't be read: " in capsys.readouterr().err
+    assert unit_files(env) == []
+
+
+@pytest.mark.parametrize("absent", ["empty record", "machines not installed"])
+def test_take_checks_no_name_with_machines_absent_or_the_record_empty(
+        clone, env, fakes, tmp_path, monkeypatch, absent):
+    from moxi import modules
+
+    if absent == "empty record":
+        write_machines("")
+    else:
+        write_machines(RECORD)
+        real = modules.load
+        monkeypatch.setattr(modules, "load", lambda name, **kw: (
+            real("no-such-module", **kw) if name == "machines" else real(name, **kw)))
+    results = tmp_path / "results"
+    results.mkdir()
+    assert do_schedule(clone, env, "--take", f"host-x={results}") == 0
+
+
+def test_machine_is_not_checked_against_the_record(clone, env, fakes):
+    write_machines(RECORD)
+    assert do_schedule(clone, env, machine="here-box") == 0
+
+
 @pytest.mark.parametrize("held, says", [("Linger=no\n", True), ("Linger=yes\n", False)])
 def test_linger_off_prints_its_line_and_goes_on(clone, env, fakes, capsys, held, says):
     fakes.answer("loginctl", {"stdout": held})

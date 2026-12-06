@@ -700,7 +700,7 @@ a uv upgrade has removed that interpreter, the service prints `moxi-dev timed ti
 the stamp (below) each time main moves.
 
 Before the timer starts, `schedule` checks, in order, and exits 2 with no unit left when a
-check fails: the source is a uv workspace root and its clone's top level; uv, Python 3.12
+check fails: each `--take NAME` is a machine of the machines record (below); the source is a uv workspace root and its clone's top level; uv, Python 3.12
 and, on a clone, git resolve to absolute paths; with `--stamp`, main's reflog exists, and
 each `--take` folder exists; linger is on, or it says the timer fires only while you are
 logged in (`loginctl enable-linger` keeps it firing) and goes on; the run tree can be made
@@ -779,6 +779,14 @@ A test host needs no clone and no git directory. A clone's working tree is synce
   host's results arrive in, and each of its ticks runs `moxi-dev timed take DIR/NAME
   --machine NAME` after its own run, so the host's runs and tick files join this clone's
   record, which `show` reads. `moxi-dev timed take` does the same by hand.
+- The host's name and the machines record. With machines installed (moxi-dev's
+  `machines` extra) and a record that holds a machine, `schedule --take NAME` refuses a
+  `NAME` the record lacks, so a host is named as the record names it; record it with
+  `moxi machines add NAME --reach none --os <its system>`, since its results arrive by
+  file sync and Moxi doesn't reach it over ssh (any `reach` passes). A record that can't
+  be read refuses the same way. With machines absent or the record empty nothing is
+  checked. moxi-dev reads no role, and `--machine` (the machine `schedule` runs on),
+  `timed take`, `timed show` and the tick check no name.
 
 For example, with the host's results folder `~/moxi-timed` arriving on the clone's machine
 as `~/moxi-timed-host-a`, on the clone's machine and then on the host:

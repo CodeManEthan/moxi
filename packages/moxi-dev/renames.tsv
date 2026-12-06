@@ -237,6 +237,8 @@ comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	ClaudeAdapter.loo
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	ClaudeAdapter.look	name	e	exc
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	self.shim.notify_endpoint(present=False)	keep	present	present
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	self.shim.notify_endpoint(present=True)	keep	present	present
+comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	return self.shim._client	keep	_client	_client
+comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	self._brief_failed(f"{'refused' if refused else 'lost'}: {reason}")	keep	refused	refused
 comms	packages/comms/src/moxi_comms/adapters/claude_adapter.py	serve	name	e	exc
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	ClaudeShim._attempt	name	e	exc
 comms	packages/comms/src/moxi_comms/adapters/claude_shim.py	ClaudeShim._open	name	e	exc
@@ -832,6 +834,7 @@ comms	packages/comms/tests/test_claim_wire.py	code, out = rig.send("reviewer@pro
 comms	packages/comms/tests/test_claim_wire.py	code, out = rig.send("reviewer@proj-a", "no posture", posture=None, sender=planner)	keep	fail	fail
 comms	packages/comms/tests/test_claim_wire.py	got, out = rig.send("reviewer@proj-a", "hello",	keep	fail	fail
 comms	packages/comms/tests/test_claude_adapter.py	return rig.send(REVIEWER, text, *flags, sender=PLANNER)	keep	fail	fail
+comms	packages/comms/tests/test_claude_headless.py	return rig.send(IDENTITY, text, *flags, sender=PLANNER)	keep	fail	fail
 comms	packages/comms/tests/test_claude_adapter.py	return rig.send(REVIEWER, text, *flags, sender=PLANNER)	keep	interrupt	interrupt
 comms	packages/comms/tests/test_claude_adapter.py	assert rig.send(REVIEWER, "from the builder", sender=BUILDER)[0] == 0	keep	fail	fail
 comms	packages/comms/tests/test_claude_adapter.py	send(rig, "refused")	keep	refused	refused
@@ -3943,6 +3946,7 @@ rounds	packages/rounds/src/moxi_rounds/ci.py	_json	name	error	exc
 rounds	packages/rounds/src/moxi_rounds/cli.py	("--closed", args.closed),	keep	closed	closed
 rounds	packages/rounds/src/moxi_rounds/cli.py	_cleanup_lines	name	folder	removed_dir
 rounds	packages/rounds/src/moxi_rounds/cli.py	_finish	name	failed	exc
+rounds	packages/rounds/src/moxi_rounds/cli.py	done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	done = verdicts.record(args.round, args.report, by=_actor(args))	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/cli.py	dropped = dropping.drop(args.round, by=args.by, record=args.record,	keep	record	record
 rounds	packages/rounds/src/moxi_rounds/cli.py	dropped = dropping.drop_build(args.round, args.stage, by=args.by,	keep	round	round
@@ -4252,6 +4256,7 @@ rounds	packages/rounds/src/moxi_rounds/next_step.py	parts = [f"round {said['roun
 rounds	packages/rounds/src/moxi_rounds/next_step.py	planned = [stage.id for stage in stages.in_plan(state) if stage.round is None]	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/next_step.py	reads = [str(versions.file(found.folder, asked.version))]	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	return {"reads": ["the numbers below", str(found.folder / rendering.NOTE_FILE),	use	found.folder	found.round_dir
+rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "flow": found.state.flow}	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/next_step.py	said = {"round": found.name, "folder": str(found.folder), "notice": found.notice}	use	found.folder	found.round_dir
 rounds	packages/rounds/src/moxi_rounds/next_step.py	lines += [line for one in group.get("changed", ())	keep	changed	changed
 rounds	packages/rounds/src/moxi_rounds/open_builds.py	"""One open build: `round`, the name of the round that holds it, the `build` as its	keep	round	round
@@ -4930,6 +4935,7 @@ rounds	packages/rounds/tests/test_drift.py	test_show_s_data_and_the_round_note_c
 rounds	packages/rounds/tests/test_drift.py	test_the_target_merged_into_the_branch_apart_from_the_build_counts_as_verified	name	folder	round_dir
 rounds	packages/rounds/tests/test_drift.py	test_the_target_moved_again_after_its_merge_into_the_branch_is_still_read	name	folder	round_dir
 rounds	packages/rounds/tests/test_drift.py	verify	name	folder	round_dir
+rounds	packages/rounds/tests/test_drift_trial.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set
 rounds	packages/rounds/tests/test_drop.py	@pytest.mark.parametrize("which", ["round", "project"])	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	path = (write.round_lock("proj-a", "a-round") if which == "round" else	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	rounds	name	folder	rounds_dir
@@ -6562,6 +6568,9 @@ turns	packages/turns/src/moxi_turns/claude_endpoint.py	slot[0].set()	keep	set	se
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	task.done.set()	keep	set	set
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	self._loaded = False	keep	_loaded	_loaded
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	first, self._loaded = not self._loaded, True	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/claude_host.py	self._loaded = False	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/claude_host.py	first = not self._loaded	keep	_loaded	_loaded
+turns	packages/turns/src/moxi_turns/claude_host.py	self._loaded = True	keep	_loaded	_loaded
 turns	packages/turns/src/moxi_turns/claude_endpoint.py	"environ", "fork", "keep", "stale-agents"})	keep	environ	environ
 turns	packages/turns/src/moxi_turns/claude_setup.py	-	name	PACKAGE_FOLDER	PACKAGE_DIR
 turns	packages/turns/src/moxi_turns/claude_setup.py	-	name	_market_folder	_marketplace_dir
@@ -6634,6 +6643,7 @@ turns	packages/turns/src/moxi_turns/codex_hooks.py	command	name	wait_seconds	wai
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted = getattr(self.harness, "compacted", None)	use	"compacted"	"on_compacted"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	compacted()	keep	compacted	compacted
 turns	packages/turns/src/moxi_turns/codex_hooks.py	hooks_socket	name	directory	endpoint_dir
+turns	packages/turns/src/moxi_turns/codex_hooks.py	where.add_argument("--hooks", metavar="NAME")	keep	NAME	NAME
 turns	packages/turns/src/moxi_turns/codex_hooks.py	parser.add_argument("--wait-seconds", type=float, default=PING_TIMEOUT,	use	"--wait-seconds"	"--wait-s"
 turns	packages/turns/src/moxi_turns/codex_hooks.py	reply = self.conn.recv(self.wait_seconds)	use	self.wait_seconds	self.wait_s
 turns	packages/turns/src/moxi_turns/codex_hooks.py	self.wait_seconds = wait_s	use	self.wait_seconds	self.wait_s
@@ -8847,6 +8857,7 @@ sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in
 memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/tests/test_timed_schedule.py	return {"PATH": str(fakes.bin_dir), "HOME": str(tmp_path / "home"),	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
 directories	packages/directories/src/moxi_directories/backup.py	return moxi.paths.Layout(MODULE).runtime_dir(env, create=True) / f"backup-{name}.{which}"	keep	create	create
 directories	packages/directories/src/moxi_directories/backup.py	"""What one go-round did: `state` is `taken`, `failed`, `refused` (the root is not the	keep	refused	refused

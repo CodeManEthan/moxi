@@ -142,6 +142,8 @@ def test_the_package_requires_the_core_and_turns_and_codex_is_an_extra():
                                                   "mcp>=2.3,<3", "uvicorn>=0.54,<1"]
     assert [d.split(">")[0] for d in project["optional-dependencies"]["codex"]] == \
         ["moxi-turns[codex]"]
+    assert [_name_and_ceiling(d) for d in project["optional-dependencies"]["launcher"]] == \
+        ["moxi-launcher<0.2"]
     dev = PYPROJECT["dependency-groups"]["dev"]
     assert "pytest" in dev and any(d.startswith("websockets") for d in dev)
     assert "sources" not in PYPROJECT.get("tool", {}).get("uv", {}), \

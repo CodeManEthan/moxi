@@ -45,7 +45,8 @@ UNREACHABLE = [PY, "-c", "import sys; sys.stderr.write('no route to host\\n'); "
 
 
 class Lanes:
-    """The project `proj-a`'s check, the script above, and the lane `far`."""
+    """The project `proj-a`'s check, the script above, and the lane `far`, a machine of
+    the test's machines record (unless `recorded` is false)."""
 
     def __init__(self, write_config, tmp_path: Path):
         self.write_config = write_config
@@ -55,15 +56,21 @@ class Lanes:
         self.words = [PY, str(self.script), str(checking.lock_file())]
 
     def configure(self, *, lane: str = "", project: str = "", machine: str = "",
-            ssh: list[str] | None = None, check: str = "", named: bool = True,
-            scoped: bool = False) -> None:
+                  ssh: list[str] | None = None, check: str = "", named: bool = True,
+                  scoped: bool = False, recorded: bool = True) -> None:
+        """Write rounds' config: `machine` is what `[lanes.far]` holds (none when
+        empty), `lane` what the project's lane table holds (none with `named` false)."""
+        if ssh is not None:
+            self.lane.ssh = ssh
+        if recorded:
+            assert self.lane.table["machine"].roles == ()
         command = shlex.join([*self.words, "here", "{root}"])
         more = "" if not scoped else (
             f', scoped = {json.dumps(shlex.join([*self.words, "scoped", "{base}"]))}')
         lane_table = "" if not named else f"\n[projects.proj-a.lanes.far]\n{lane}\n"
+        lanes_table = f"[lanes.far]\n{machine}\n" if machine else ""
         self.write_config(
-            f"[lanes.far]\nhost = \"far-test\"\nssh = "
-            f"{json.dumps(ssh or self.lane.table['ssh'])}\n{machine}\n"
+            f"{lanes_table}"
             f"[projects.proj-a]\ncheck = {{ command = {json.dumps(command)}{more}"
             f"{check} }}\n{project}\n{lane_table}")
 
@@ -285,7 +292,60 @@ def test_lane_is_refused_when_the_lane_can_t_be_reached(build, lanes):
 
     [unmet] = caught.value.unmet
     assert "ssh could not reach far-test" in unmet.reason and "ssh far-test" in unmet.fix
+    assert "moxi machines set far --host" in unmet.fix
     assert ran(path) == []
+
+
+def test_a_plain_check_passes_over_a_lane_whose_machine_is_absent_with_one_line(
+        build, lanes, holder):
+    path, _tree, _made = build
+    lanes.configure(recorded=False)
+    held = holder(checking.lock_file())
+    said: list[str] = []
+    free_later(held)
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+
+    assert done.passed and done.lane is None and ran(path)[0]["check_lock"] == 1
+    assert said.count("lane far: the machines record has no machine far; "
+                      "moxi machines add far") == 1
+    assert lanes.lane.relayed() == []
+
+
+def test_a_plain_check_passes_over_every_lane_with_machines_absent(
+        build, lanes, machines_absent):
+    path, _tree, _made = build
+    lanes.configure(recorded=False)
+    said: list[str] = []
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+
+    assert done.passed and done.lane is None
+    assert said[0] == ("lane far: machines isn't installed, so no lane is used; "
+                       "moxi install machines")
+
+
+@pytest.mark.parametrize("absent, reason, fix", [
+    ("unrecorded", "the machines record has no machine far", "moxi machines add far"),
+    ("reach none", "the machine far has reach none, so Moxi doesn't reach it from here",
+     "moxi machines set far --reach ssh --host <host>"),
+    ("not installed", "machines isn't installed, so no lane is used",
+     "moxi install machines")])
+def test_lane_on_an_absent_machine_is_refused_with_nothing_sent(
+        build, lanes, monkeypatch, machines_record, absent, reason, fix):
+    path, _tree, _made = build
+    lanes.configure(recorded=False)
+    if absent == "reach none":
+        machines_record.add("far", reach="none", os="linux")
+    if absent == "not installed":
+        monkeypatch.setattr(own, "machines_api", lambda: None)
+
+    with pytest.raises(Refused) as caught:
+        checking.check(ROUND, "B1", by="coder", lane="far")
+
+    [unmet] = caught.value.unmet
+    assert (unmet.reason, unmet.fix) == (f"lane far: {reason}", fix)
+    assert ran(path) == [] and lanes.lane.relayed() == []
 
 
 def test_lane_is_refused_when_that_lane_is_not_ready(build, lanes):
@@ -421,7 +481,7 @@ def test_a_scoped_check_that_goes_to_a_lane_carries_its_pick(
 
 def test_the_lane_s_memory_is_its_table_s_else_the_check_s_else_kept(write_config):
     def words(lane: str, check: str = "") -> list[str]:
-        write_config('[lanes.far]\nhost = "h"\n[projects.proj-a]\ncheck = { command = '
+        write_config('[projects.proj-a]\ncheck = { command = '
                      f'"run {{memory_mib}}"{check} }}\n[projects.proj-a.lanes.far]\n{lane}\n')
         return checking.lane_words(own.load(), "proj-a", "far", "command")
 

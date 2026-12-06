@@ -20,10 +20,12 @@ import textwrap
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
 from moxi import proc
+from moxi_dev.testing import time_settings
 
 from moxi_dev.testing import toml_string
 
@@ -571,7 +573,9 @@ def test_the_forms_modes_are_null_where_a_launch_under_the_identity_is_refused(m
     installed(monkeypatch, "comms", "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
     monkeypatch.setattr(presets, "comms_codex", lambda: True)
-    assert form_modes("identity=planner") == {"terminal": "interactive", "headless": None,
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        HEADLESS=frozenset({"claude", "codex"})))
+    assert form_modes("identity=planner") == {"terminal": "interactive", "headless": "print",
                                               "slot": "interactive"}
     monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace())
     assert form_modes("harness=codex&identity=planner") == {
@@ -1117,12 +1121,13 @@ def test_a_session_with_no_registry_row_is_not_listed(fake_slots):
 
 
 def test_a_taken_slot_names_the_launch_the_log_holds_for_it(fake_slots, log):
+    time_settings("Asia/Kolkata", "24-hour")
     launched(log, "named", "2026-01-01T09:00:00.000000Z", identity="planner",
              cwd="/src/proj-a")
     launched(log, "bare", "2026-01-01T10:30:00.000000Z", cwd="/src/proj-b")
     launched(log, "called", "2026-01-01T11:00:00.000000Z", identity="planner",
              cwd="/src/proj-a", values={"name": "proj-a-opus-Jan-01 11:00"})
-    at = store.parse_time("2026-01-01T10:30:00.000000Z").astimezone()
+    at = store.parse_time("2026-01-01T10:30:00.000000Z").astimezone(ZoneInfo("Asia/Kolkata"))
 
     def taken(request_id, state="occupied"):
         return {"state": state, "launchable": state != "occupied",

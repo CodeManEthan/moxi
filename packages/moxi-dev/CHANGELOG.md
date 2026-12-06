@@ -62,6 +62,11 @@
   run's inputs); a home the clear keeps is the fence's to point. A pytest run in-process
   inside a run's loop (pytester's) no longer clears the harness homes the outer fence
   points, so the outer run's environment is as it was when the inner run ends.
+- `moxi-dev timed schedule --take NAME=DIR` checks `NAME` against the machines record
+  when machines is installed (the new `machines` extra) and its record holds a machine:
+  a name the record lacks, or a record that can't be read, exits 2 before anything is
+  written, with the `moxi machines add NAME --reach none` fix. With machines absent or
+  the record empty nothing is checked, as before.
 - The contract check counts `memgate` among the core modules another module may import.
 - With `memory_cap.tests` on, the pytest plugin re-runs every top-level test run started
   as pytest (`python -m pytest` or a pytest console script) under the core's memory cap at

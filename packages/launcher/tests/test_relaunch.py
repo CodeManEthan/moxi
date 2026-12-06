@@ -1254,7 +1254,7 @@ def test_the_held_words_name_a_live_subagent_with_its_last_write_and_stale_time(
                                     last_write_at=wrote)])
     result = call(conn, session=session)
     assert result.exit_code == 75 and result.data["word"] == "subagents"
-    stale_at = relaunch.quiet._utc(wrote + 3600.0)
+    stale_at = relaunch.quiet._shown(wrote + 3600.0)
     line = result.lines[0]
     assert line.startswith('held: subagents: 1 still working: "build check" (subagent, '
                            'waiting, last wrote 25 min ago, reads stale at '
@@ -1615,9 +1615,9 @@ def test_status_shows_the_run_the_latest_wait_first_then_every_event(conn):
     assert result.lines[0] == f"run {run.run_id}: relaunch (self) of session {SID} in slot 3: " \
                               "armed"
     assert result.lines[1].startswith("waiting on: person: a client was active 40 s ago")
-    assert [line.split(" ", 1)[1] for line in result.lines[2:]] == [
-        "wait word turn, detail turn 4 is open",
-        "wait word person, detail a client was active 40 s ago"]
+    assert [line.split(" wait ", 1)[1] for line in result.lines[2:]] == [
+        "word turn, detail turn 4 is open",
+        "word person, detail a client was active 40 s ago"]
     assert result.data["outcome"] == "armed" and result.data["wait"]["word"] == "person"
     assert [e["kind"] for e in result.data["events"]] == ["wait", "wait"]
 

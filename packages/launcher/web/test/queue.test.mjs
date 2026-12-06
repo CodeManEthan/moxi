@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
 import { parseQueue } from "../src/feed.ts";
 import {
   entryRoomText, groupJobs, jobKindText, parseQueueAct, parseQueueDetail, parseQueueTick,
@@ -108,6 +110,26 @@ test("entryRoomText shows unread, room, no room, room expected and early-clear n
   );
 });
 
+const KOLKATA_12 = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+
+for (const [clock, endsBy, stamp] of [
+  ["12-hour", "2026-12-01 7:30 PM", "2026-12-01 7:50 PM"],
+  ["24-hour", "2026-12-01 19:30", "2026-12-01 19:50"],
+]) {
+  test(`the queue's stored times show in the setting's zone and clock (${clock})`, () => {
+    const times = timesFor({ zone: "Asia/Kolkata", clock });
+    const bound = runBoundText(
+      { ends_by: "2026-12-01T14:00:00Z", bound_s: 14400, bound_from: "entry" }, times);
+    assert.equal(bound, `ends by ${endsBy} (4h (14400 s) from entry)`);
+    noRawTimes(bound, clock);
+    assert.equal(runBoundText({ ends_by: "2026-12-01T14:00:00Z", bound_s: null, bound_from: null }, times),
+                 `ends by ${endsBy}`);
+    assert.equal(shortStamp("2026-12-01T14:20:33.123Z", times), stamp);
+    assert.equal(shortStamp(null, times), "");
+    assert.equal(shortStamp("not a time", times), "not a time");
+  });
+}
+
 test("jobKindText, wallClockText, shortStamp and sessionLink format cleanly", () => {
   assert.equal(jobKindText({ harness: "command", harnesses: null, summary: "python check.py" }),
                "command · python check.py");
@@ -118,15 +140,10 @@ test("jobKindText, wallClockText, shortStamp and sessionLink format cleanly", ()
   assert.equal(wallClockText(180), "3m (180 s)");
   assert.equal(wallClockText(95), "95 s");
   assert.equal(
-    runBoundText({ ends_by: "2026-12-01T14:00:00Z", bound_s: 14400, bound_from: "entry" }),
-    "ends by 2026-12-01 14:00Z (4h (14400 s) from entry)",
-  );
-  assert.equal(
-    runBoundText({ ends_by: null, bound_s: 3600, bound_from: "job" }),
+    runBoundText({ ends_by: null, bound_s: 3600, bound_from: "job" }, KOLKATA_12),
     "wall clock 1h (3600 s) from job",
   );
-  assert.equal(runBoundText({ ends_by: null, bound_s: null, bound_from: null }), "");
-  assert.equal(shortStamp("2026-12-01T14:20:33.123Z"), "2026-12-01 14:20Z");
+  assert.equal(runBoundText({ ends_by: null, bound_s: null, bound_from: null }, KOLKATA_12), "");
 
   const withSessions = sessionLink({ request_id: "r1", session_id: "s1", harness: "codex" }, true);
   assert.deepEqual(withSessions, { module: "sessions", route: "codex/s1", label: "Open session" });

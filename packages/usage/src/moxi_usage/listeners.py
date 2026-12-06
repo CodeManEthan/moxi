@@ -57,10 +57,14 @@ def usage(event: Any) -> None:
     if not isinstance(rate_limits, list) or not rate_limits:
         return None                       # empty at session start and off a subscription
     try:
+        from moxi_sessions import api as sessions
+
         from . import readings
 
+        event_env = getattr(event, "env", None)
         readings.add_claude(rate_limits, observed_at=received,
-                            session_id=getattr(event, "session_id", None), now=received)
+                            session_id=getattr(event, "session_id", None), now=received,
+                            source_root=str(sessions.root("claude", event_env)))
     except Exception:  # noqa: BLE001 - a listener fails open
         _warn("usage: the Claude limits reading was not stored")
     return None
@@ -74,11 +78,14 @@ def codex_limits(event: Any) -> None:
         return None
     try:
         from moxi_sessions.api import codex
+        from moxi_sessions import api as sessions
 
         from . import readings
 
         records = codex.limits_from_app_server(payload, received)
-        readings.add_codex(records, now=received)
+        readings.add_codex(
+            records, now=received,
+            source_root=str(sessions.root("codex", getattr(event, "env", None))))
     except Exception:  # noqa: BLE001 - a listener fails open
         _warn("usage: the Codex app-server limits reading was not stored")
     return None

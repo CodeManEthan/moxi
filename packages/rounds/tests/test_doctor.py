@@ -400,6 +400,27 @@ def test_the_doctors_memory_words_name_the_room_kept_while_reserving(
                            "kept for the running checks to grow, 2.0G needed")
 
 
+def test_the_doctors_memory_words_name_the_first_in_lines_own_need(
+        write_config, holder, monkeypatch):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\nby_package = true\n"
+                 "reserve_mib = 1024\ngrowth_mib = 512\npeak_runs = 3\npeak_min_runs = 2\n")
+    path = checking.lock_file()
+    for peak in (2048, 3072):
+        check_line.remember_peak(path, "proj-a", "check", peak, peak_runs=3)
+        check_line.remember_parts(path, "proj-a", "check", {"": 512, "a": peak - 1024},
+                                  peak_runs=3)
+    held = hold(holder, 1, memory_mib=1024)
+    wait_in_line("proj-a/w", "B1", memory_mib=1024, pick=["a"], pick_folder="{name}")
+    monkeypatch.setattr(check_line, "available_mib", lambda: 3072)
+
+    detail = by_name()["check lock"].detail
+    held.stdin.close()
+
+    assert detail.endswith("; the first in line waits for memory: 3.0G available, 3.5G "
+                           "needed (its pick's estimate 2.0G, 1.0G reserve and 0.5G for the "
+                           "rest of the machine)")
+
+
 def test_the_doctor_says_the_check_lock_is_free():
     row = by_name()["check lock"]
 

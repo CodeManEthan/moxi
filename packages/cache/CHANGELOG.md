@@ -2,6 +2,12 @@
 
 ## 0.1.8 (unreleased)
 
+- With turns installed (the new `turns` extra), the watcher gives a clock record to each
+  live Claude session turns lists that `claude agents --json` does not, such as a
+  headless session turns' Claude host runs, with the host's pid: each tick that reads the
+  live list also calls `turns.sessions()`. A `turns.sessions()` that raises is logged once
+  until it answers again, and the tick keeps `claude agents`' list; a list that can't be
+  read still writes nothing, turns' sessions included.
 - A package whose metadata can't be read no longer fails the timer's tick, `moxi cache
   timers` or `doctor`. The timer keeps your config's subscriptions and those of the modules
   read before that package; the modules read after it go unread until it is fixed.
