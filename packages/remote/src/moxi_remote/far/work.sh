@@ -249,6 +249,7 @@ remote_sweep() {
     remote_seen=$remote_work/moxi-sweep.seen
     remote_new=$remote_work/moxi-sweep.seen.new
     remote_seen_output=
+    remote_tab=$(printf '\t')
     for remote_child in "$remote_work"/* "$remote_work"/.[!.]* "$remote_work"/..?*; do
         [ -e "$remote_child" ] || [ -L "$remote_child" ] || continue
         remote_name=${remote_child##*/}
@@ -281,7 +282,8 @@ remote_sweep() {
             [ "$remote_dry" = 1 ] || remote_take "$remote_child" || true
         fi
         if [ "$remote_unreadable" -eq 1 ] && [ -d "$remote_child" ]; then
-            remote_seen_output=${remote_seen_output}${remote_name}$(printf '\t')${remote_sum}$(printf '\t')${remote_then}$(printf '\n')
+            remote_seen_output="${remote_seen_output}${remote_name}${remote_tab}${remote_sum}${remote_tab}${remote_then}
+"
         fi
     done
     if [ "$remote_dry" != 1 ]; then
@@ -307,19 +309,31 @@ remote_random() {
     printf '%s\n' "$remote_hex"
 }
 
+remote_tick() {
+    sleep 1
+}
+
+remote_size_of() {
+    remote_bytes=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+    printf '%s\n' "${remote_bytes:-0}"
+}
+
 remote_prepare() {
     remote_work_raw=$1
     remote_job=$2
     remote_from=$3
     remote_age=$4
     remote_tar_bytes=$5
+    remote_silence=$6
     remote_work=$(remote_guard "$remote_work_raw" 1) || return 125
     remote_sweep "$remote_work" "$remote_age" 0 || return
     remote_run_dir=$remote_work/$remote_job-$(remote_random)
-    (umask 077 && mkdir -- "$remote_run_dir") || remote_fail "work directory exists"
+    (umask 077 && mkdir -- "$remote_run_dir") || {
+        remote_fail "work directory exists: $remote_run_dir"; return; }
     remote_marker=$remote_run_dir/moxi-work.marker
     remote_ok=0
-    trap 'if [ "$remote_ok" != 1 ]; then remote_remove_tree "$remote_run_dir" >/dev/null 2>&1 || true; fi' 0 1 2 15
+    trap 'if [ "$remote_ok" != 1 ]; then remote_remove_tree "$remote_run_dir" >/dev/null 2>&1 || true; fi' 0
+    trap 'exit 125' 1 2 15
     {
         printf 'tool=moxi remote run\n'
         printf 'job=%s\n' "$remote_job"
@@ -328,42 +342,37 @@ remote_prepare() {
     } > "$remote_marker" || return 125
     mkdir -- "$remote_run_dir/tree" "$remote_run_dir/tmp" || return 125
     if [ "$remote_tar_bytes" -gt 0 ]; then
-        remote_prepare_reason=$remote_run_dir/tmp/.prepare-reason
-        remote_controller=$$
-        (
-            remote_last=0; remote_still=0
-            while kill -0 "$remote_controller" 2>/dev/null; do
-                sleep 10
-                remote_size=$(wc -c < "$remote_run_dir/tree.tar" 2>/dev/null || printf 0)
-                if [ "$remote_size" = "$remote_last" ]; then
-                    remote_still=$((remote_still + 1))
-                else
-                    remote_still=0; remote_last=$remote_size
-                fi
-                if [ "$remote_still" -ge 6 ]; then
-                    printf 'stalled\n' > "$remote_prepare_reason"
-                    remote_jobs=$(remote_descendants "$remote_controller")
-                    for remote_job_pid in $remote_jobs; do
-                        kill -TERM "$remote_job_pid" 2>/dev/null || true
-                    done
-                    kill -TERM "$remote_controller" 2>/dev/null || true
-                    exit
-                fi
-            done
-        ) &
-        remote_prepare_watchdog=$!
-        dd bs=1 count="$remote_tar_bytes" of="$remote_run_dir/tree.tar" 2>/dev/null
-        remote_dd_code=$?
-        remote_prepare_jobs="$remote_prepare_watchdog $(remote_descendants "$remote_prepare_watchdog")"
-        for remote_job_pid in $remote_prepare_jobs; do
-            kill -TERM "$remote_job_pid" 2>/dev/null || true
+        remote_tar=$remote_run_dir/tree.tar
+        # An asynchronous list's stdin is /dev/null unless it is redirected, so the
+        # receiver reads this shell's stdin through descriptor 3.
+        exec 3<&0
+        cat <&3 > "$remote_tar" &
+        remote_receiver=$!
+        exec 3<&-
+        remote_seen_size=0
+        remote_seen_at=$(date -u +%s)
+        remote_stalled=0
+        while kill -0 "$remote_receiver" 2>/dev/null; do
+            remote_size=$(remote_size_of "$remote_tar")
+            [ "$remote_size" -lt "$remote_tar_bytes" ] || break
+            remote_now=$(date -u +%s)
+            if [ "$remote_size" != "$remote_seen_size" ]; then
+                remote_seen_size=$remote_size
+                remote_seen_at=$remote_now
+            elif [ $((remote_now - remote_seen_at)) -ge "$remote_silence" ]; then
+                remote_stalled=1
+                break
+            fi
+            remote_tick
         done
-        wait "$remote_prepare_watchdog" 2>/dev/null || true
-        [ ! -f "$remote_prepare_reason" ] && [ "$remote_dd_code" -eq 0 ] || return 125
-        [ "$(wc -c < "$remote_run_dir/tree.tar" | tr -d ' ')" = "$remote_tar_bytes" ] ||
-            return 125
-        tar -xf "$remote_run_dir/tree.tar" -C "$remote_run_dir/tree" || return 125
-        rm -f -- "$remote_run_dir/tree.tar" || return 125
+        kill -TERM "$remote_receiver" 2>/dev/null || true
+        wait "$remote_receiver" 2>/dev/null || true
+        [ "$remote_stalled" -eq 0 ] || {
+            remote_fail "the shipped tree stalled for $remote_silence seconds"; return; }
+        [ "$(remote_size_of "$remote_tar")" = "$remote_tar_bytes" ] || {
+            remote_fail "the shipped tree ended early"; return; }
+        tar -xf "$remote_tar" -C "$remote_run_dir/tree" || return 125
+        rm -f -- "$remote_tar" || return 125
     fi
     remote_ok=1
     trap - 0 1 2 15
@@ -400,7 +409,10 @@ remote_tagged() {
 remote_end_processes() {
     remote_end_dir=$1
     remote_root_pid=$2
-    remote_pids="$remote_root_pid $(remote_descendants "$remote_root_pid")"
+    remote_pids=
+    if [ -n "$remote_root_pid" ]; then
+        remote_pids="$remote_root_pid $(remote_descendants "$remote_root_pid")"
+    fi
     remote_pids="$remote_pids $(remote_holders "$remote_end_dir" 2>/dev/null || true)"
     remote_pids="$remote_pids $(remote_tagged "${remote_end_dir##*/}")"
     remote_unique=$(printf '%s\n' $remote_pids 2>/dev/null | sort -u)
@@ -417,11 +429,15 @@ remote_end_processes() {
     done
 }
 
+remote_first_line() {
+    sed -n '1p' "$1" 2>/dev/null || true
+}
+
 remote_run() {
     remote_work_raw=$1; remote_run_dir=$2; remote_cwd=$3; remote_timeout=$4
-    remote_system_temp=$5; remote_mode=$6; remote_line=$7; remote_env_count=$8
-    remote_arg_count=$9
-    shift 9
+    remote_silence=$5; remote_system_temp=$6; remote_mode=$7; remote_line=$8
+    remote_env_count=$9; remote_arg_count=${10}
+    shift 10
     remote_work=$(remote_guard "$remote_work_raw" 0) || return 125
     case "$remote_run_dir/" in "$remote_work/"*) ;; *) remote_fail "run is outside work_dir"; return ;; esac
     [ -d "$remote_run_dir" ] && [ ! -L "$remote_run_dir" ] &&
@@ -452,14 +468,18 @@ remote_run() {
     fi
     remote_gate=$remote_run_dir/tmp/.remote-heartbeats
     remote_reason_file=$remote_run_dir/tmp/.remote-reason
+    remote_done_file=$remote_run_dir/tmp/.remote-done
     : > "$remote_gate"
-    remote_command_pid=
     remote_interrupted=0
     trap 'remote_interrupted=1' 1 2 15
     if [ "$remote_mode" = line ]; then
-        (cd "$remote_here" && env "$@" sh -c "$remote_line" </dev/null) &
+        (cd "$remote_here" && env "$@" sh -c "$remote_line" </dev/null
+         remote_code=$?; printf '%s\n' "$remote_code" > "$remote_done_file"
+         exit "$remote_code") &
     else
-        (cd "$remote_here" && env "$@" </dev/null) &
+        (cd "$remote_here" && env "$@" </dev/null
+         remote_code=$?; printf '%s\n' "$remote_code" > "$remote_done_file"
+         exit "$remote_code") &
     fi
     remote_command_pid=$!
     remote_start=$(remote_started "$remote_command_pid")
@@ -467,52 +487,51 @@ remote_run() {
         printf 'pid=%s\n' "$remote_command_pid"
         printf 'started=%s\n' "$remote_start"
     } >> "$remote_run_dir/moxi-work.marker"
-    remote_controller=$$
+    # The lifeline. Nothing here waits on a signal: the reader and the timer only write
+    # the reason file, and this shell polls it, so a shell whose read a trapped signal
+    # doesn't break (bash 3.2) still ends the run.
+    exec 3<&0
     (
-        remote_last=0; remote_still=0
-        while kill -0 "$remote_command_pid" 2>/dev/null; do
-            sleep 10
-            remote_size=$(wc -c < "$remote_gate" | tr -d ' ')
-            if [ "$remote_size" = "$remote_last" ]; then
-                remote_still=$((remote_still + 1))
-            else
-                remote_still=0; remote_last=$remote_size
-            fi
-            if [ "$remote_still" -ge 6 ]; then
-                printf 'lost\n' > "$remote_reason_file"
-                kill -TERM "$remote_controller" 2>/dev/null || true
-                exit
-            fi
+        while IFS= read -r remote_heartbeat <&3; do
+            printf . >> "$remote_gate"
         done
+        [ -s "$remote_reason_file" ] || printf 'lost\n' > "$remote_reason_file"
     ) &
-    remote_watchdog=$!
+    remote_reader=$!
+    exec 3<&-
     (
         sleep "$remote_timeout"
-        if kill -0 "$remote_command_pid" 2>/dev/null; then
-            printf 'timeout\n' > "$remote_reason_file"
-            kill -TERM "$remote_controller" 2>/dev/null || true
-        fi
+        [ -s "$remote_reason_file" ] || printf 'timeout\n' > "$remote_reason_file"
     ) &
     remote_timer=$!
-    while kill -0 "$remote_command_pid" 2>/dev/null; do
-        if IFS= read -r remote_heartbeat; then
-            printf . >> "$remote_gate"
-        else
-            [ -f "$remote_reason_file" ] || printf 'lost\n' > "$remote_reason_file"
+    remote_seen_size=0
+    remote_seen_at=$(date -u +%s)
+    remote_reason=
+    while [ ! -s "$remote_done_file" ] && kill -0 "$remote_command_pid" 2>/dev/null; do
+        remote_reason=$(remote_first_line "$remote_reason_file")
+        [ -z "$remote_reason" ] || break
+        remote_size=$(remote_size_of "$remote_gate")
+        remote_now=$(date -u +%s)
+        if [ "$remote_size" != "$remote_seen_size" ]; then
+            remote_seen_size=$remote_size
+            remote_seen_at=$remote_now
+        elif [ $((remote_now - remote_seen_at)) -ge "$remote_silence" ]; then
+            printf 'lost\n' > "$remote_reason_file"
+            remote_reason=lost
             break
         fi
+        remote_tick
     done
-    remote_reason=$(sed -n '1p' "$remote_reason_file" 2>/dev/null || true)
     [ -z "$remote_reason" ] || remote_end_processes "$remote_run_dir" "$remote_command_pid"
     wait "$remote_command_pid"
     remote_code=$?
     trap - 1 2 15
-    remote_monitors="$remote_watchdog $remote_timer \
-$(remote_descendants "$remote_watchdog" "$remote_timer")"
+    remote_monitors="$remote_reader $remote_timer \
+$(remote_descendants "$remote_reader" "$remote_timer")"
     for remote_monitor in $remote_monitors; do
         kill -TERM "$remote_monitor" 2>/dev/null || true
     done
-    wait "$remote_watchdog" "$remote_timer" 2>/dev/null || true
+    wait "$remote_reader" "$remote_timer" 2>/dev/null || true
     remote_end_processes "$remote_run_dir" "$remote_command_pid"
     remote_take "$remote_run_dir" || true
     case "$remote_reason" in timeout) return 124 ;; lost) return 255 ;; esac
@@ -539,7 +558,14 @@ remote_remove() {
     [ -d "$remote_run_dir" ] && [ ! -L "$remote_run_dir" ] &&
         remote_is_marker "$remote_run_dir/moxi-work.marker" || {
         remote_fail "run directory is not marked"; return; }
-    remote_pid=$(remote_marker_value "$remote_run_dir/moxi-work.marker" pid 2>/dev/null || true)
-    [ -n "$remote_pid" ] && remote_end_processes "$remote_run_dir" "$remote_pid"
+    # The marker's pid is ended only while it still runs the process the run started.
+    remote_root=$(remote_marker_value "$remote_run_dir/moxi-work.marker" pid 2>/dev/null || true)
+    remote_root_start=$(remote_marker_value "$remote_run_dir/moxi-work.marker" started \
+        2>/dev/null || true)
+    if [ -z "$remote_root" ] || [ -z "$remote_root_start" ] ||
+            ! remote_pid_live "$remote_root" "$remote_root_start"; then
+        remote_root=
+    fi
+    remote_end_processes "$remote_run_dir" "$remote_root"
     remote_take "$remote_run_dir" || remote_fail "folder is still in use or could not be removed"
 }

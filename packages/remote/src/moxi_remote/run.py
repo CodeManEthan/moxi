@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -25,6 +27,7 @@ REMOVE_TIMEOUT_S = 90
 HEARTBEAT_S = 10
 END_GRACE_S = 60
 _SAFE_JOB = re.compile(r"[^A-Za-z0-9._-]")
+_EXIT_CODE = re.compile(rb"\s*(-?\d+)\s*")
 
 
 class RemoteError(Exception):
@@ -126,6 +129,9 @@ def _tree(request: Request) -> Tree:
                     rel_source = rel_root.relative_to(prefix)
                 except ValueError:
                     continue
+                # A tracked file deleted in the working tree is not shipped.
+                if not os.path.lexists(root / rel_root):
+                    continue
                 archive.add(root / rel_root, arcname=rel_source.as_posix(), recursive=False)
     except OSError as exc:
         archive_fh.close()
@@ -211,11 +217,12 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
 
 
 def _run_payload(machine, machine_settings, request: Request, tree: Tree,
-                 run_dir: str) -> bytes:
+                 run_dir: str, nonce: str) -> bytes:
     def replace(value: str) -> str:
         return value.replace("{work}", run_dir)
 
     values: dict[str, object] = {
+        "nonce": nonce,
         "work_dir": machine_settings.work_dir,
         "run_dir": run_dir,
         "cwd": tree.cwd,
@@ -233,6 +240,69 @@ def _run_payload(machine, machine_settings, request: Request, tree: Tree,
     return far.script(machine.os, "run", **values)
 
 
+class _ExitFilter:
+    """Pass the far stderr through, taking out the run's exit line."""
+
+    def __init__(self, nonce: str, out: BinaryIO):
+        self._token = f"{far.EXIT_MARK} {nonce} ".encode("ascii")
+        self._out = out
+        self._held = b""
+        self.code: int | None = None
+
+    def _write(self, data: bytes) -> None:
+        if data:
+            self._out.write(data)
+            self._out.flush()
+
+    def feed(self, data: bytes) -> None:
+        held = self._held + data
+        while (at := held.find(self._token)) >= 0:
+            end = held.find(b"\n", at)
+            if end < 0:
+                break
+            self._write(held[:at])
+            found = _EXIT_CODE.fullmatch(held[at + len(self._token):end])
+            if found:
+                self.code = int(found.group(1))
+            held = held[end + 1:]
+        else:
+            keep = next((size for size in range(min(len(held), len(self._token) - 1), 0, -1)
+                         if self._token.startswith(held[-size:])), 0)
+            self._write(held[:len(held) - keep])
+            self._held = held[len(held) - keep:]
+            return
+        self._write(held[:at])
+        self._held = held[at:]
+
+    def close(self) -> None:
+        self._write(self._held)
+        self._held = b""
+
+
+def _stderr_out() -> BinaryIO:
+    return getattr(sys.stderr, "buffer", None) or _TextOut(sys.stderr)
+
+
+class _TextOut:
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, data: bytes) -> None:
+        self._stream.write(data.decode("utf-8", errors="replace"))
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+
+def _pump(stream: BinaryIO, exit_filter: _ExitFilter) -> None:
+    try:
+        while chunk := os.read(stream.fileno(), 64 * 1024):
+            exit_filter.feed(chunk)
+    except (OSError, ValueError):
+        pass
+    exit_filter.close()
+
+
 def _heartbeat(child: subprocess.Popen, condition: threading.Condition) -> None:
     while True:
         with condition:
@@ -246,20 +316,29 @@ def _heartbeat(child: subprocess.Popen, condition: threading.Condition) -> None:
             return
 
 
-def _session(machine, payload: bytes, timeout_s: float) -> int:
+def _session(machine, payload: bytes, timeout_s: float, nonce: str) -> int:
+    """Run the far session; its code is the far exit line's, or 255 without one."""
     try:
-        child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE)
+        child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
+                                 stderr=subprocess.PIPE)
     except OSError as exc:
         raise _unreached(machine, b"", exc) from None
+    exit_filter = _ExitFilter(nonce, _stderr_out())
+    pump = threading.Thread(target=_pump, args=(child.stderr, exit_filter),
+                            name="moxi-remote-stderr", daemon=True)
+    pump.start()
     condition = threading.Condition()
     thread = threading.Thread(target=_heartbeat, args=(child, condition),
                               name="moxi-remote-heartbeat", daemon=True)
     try:
-        child.stdin.write(far.packet(payload, b"\n"))
-        child.stdin.flush()
+        try:
+            child.stdin.write(far.packet(payload, b"\n"))
+            child.stdin.flush()
+        except OSError:
+            pass
         thread.start()
         try:
-            return child.wait(timeout=timeout_s + END_GRACE_S)
+            child.wait(timeout=timeout_s + END_GRACE_S)
         except subprocess.TimeoutExpired:
             child.terminate()
             try:
@@ -268,6 +347,9 @@ def _session(machine, payload: bytes, timeout_s: float) -> int:
                 child.kill()
                 child.wait()
             return 255
+        # A far process the run could not end may still hold the stream open.
+        pump.join(timeout=5)
+        return 255 if exit_filter.code is None else exit_filter.code
     except KeyboardInterrupt:
         if child.stdin:
             try:
@@ -289,6 +371,7 @@ def _session(machine, payload: bytes, timeout_s: float) -> int:
                 pass
         if thread.is_alive():
             thread.join(timeout=1)
+        pump.join(timeout=1)
 
 
 def _remove(machine, work_dir: str, run_dir: str) -> tuple[bool, str]:
@@ -304,8 +387,27 @@ def _remove(machine, work_dir: str, run_dir: str) -> tuple[bool, str]:
     return False, said or f"remove exited {done.returncode}"
 
 
+def _interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def run(request: Request) -> int:
-    """Run one request and return its public exit code."""
+    """Run one request and return its public exit code.
+
+    SIGTERM is taken as Ctrl-C while it runs, so the remove session and the last line
+    still follow.
+    """
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        return _run(request)
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def _run(request: Request) -> int:
     machine = _machine(request.name)
     try:
         machine_settings = settings.read(machine)
@@ -322,8 +424,9 @@ def run(request: Request) -> int:
     removed = False
     why = "the run session ended without a result"
     try:
-        payload = _run_payload(machine, machine_settings, request, tree, run_dir)
-        code = _session(machine, payload, request.timeout_s)
+        nonce = secrets.token_hex(8)
+        payload = _run_payload(machine, machine_settings, request, tree, run_dir, nonce)
+        code = _session(machine, payload, request.timeout_s, nonce)
     finally:
         removed, why = _remove(machine, machine_settings.work_dir, run_dir)
     if removed:

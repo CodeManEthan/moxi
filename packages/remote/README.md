@@ -12,13 +12,15 @@ needs its native shell and `tar`, but it needs no Python, Moxi or git.
 
 By default, remote ships the tracked and unignored files of the git worktree containing
 the current directory. Uncommitted and untracked files go too. Ignored files, build
-output and `.git` stay here. `--from DIR` chooses another directory inside a git
-worktree. `--no-tree` starts with an empty `tree` directory.
+output, `.git` and a tracked file deleted in the worktree stay here. `--from DIR` chooses
+another directory inside a git worktree. `--no-tree` starts with an empty `tree`
+directory.
 
-Words after `--` reach the far process as words. `--line` instead runs one line in the
-far shell, for a pipeline or redirection. `--env KEY=VALUE` sets a value there. In any
-word, line or environment value, `{work}` becomes the full work directory on the far
-machine.
+Words after `--` reach the far process as words, byte for byte; on Windows each word is
+quoted on the program's command line by the C runtime's rules. `--line` instead runs one
+line in the far shell, for a pipeline or redirection. `--env KEY=VALUE` sets a value
+there. In any word, line or environment value, `{work}` becomes the full work directory
+on the far machine.
 
 Unless `--system-temp` is set, the command gets `TMPDIR` on Linux and macOS, `TEMP` and
 `TMP` on Windows, and `PYTEST_DEBUG_TEMPROOT` on every system inside its work directory.
@@ -55,6 +57,7 @@ that still use the directory. Linux also finds descendants that re-parented them
 by the run tag in their environment.
 
 The command's output streams back unchanged. Remote writes its own two status lines to
-stderr. Its exit status is the command's, or 124 for the far time limit, 125 for a remote
-failure before the command starts, 130 for an interrupt here, and 255 when the session
-ended without a command result.
+stderr. Its exit status is the command's, whatever the far account's login shell, or 124
+for the far time limit, 125 for a remote failure before the command starts, 130 for an
+interrupt here (Ctrl-C or SIGTERM), and 255 when the session ended without a command
+result.

@@ -1,11 +1,15 @@
 # Functions sent to Windows PowerShell 5.1 by moxi remote run.
 
+# Progress records would reach the near side's stderr as CLIXML.
+$ProgressPreference = 'SilentlyContinue'
+
 function Remote-Decode([string]$Value) {
   [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Value))
 }
 
 function Remote-Fail([string]$Message) {
   [Console]::Error.WriteLine("moxi remote run: $Message")
+  $global:RemoteFailed = $true
   $global:LASTEXITCODE = 125
   throw $Message
 }
@@ -164,7 +168,7 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText) {
     if (-not [IO.Directory]::Exists($Child) -or (Remote-IsReparse $Child)) { continue }
     $Marker = Join-Path $Child 'moxi-work.marker'
     if (-not (Remote-IsMarker $Marker)) {
-      if ($Name.EndsWith('.moxi-sweep', [StringComparison]::OrdinalIgnoreCase)) {
+      if (-not $Dry -and $Name.EndsWith('.moxi-sweep', [StringComparison]::OrdinalIgnoreCase)) {
         try { [IO.Directory]::Delete((Remote-Long $Child), $false) } catch {}
       }
       continue
@@ -198,17 +202,26 @@ function Remote-Sweep([string]$WorkRaw, [string]$AgeText, [string]$DryText) {
     if ([IO.Directory]::Exists($SeenPath) -or (Remote-IsReparse $SeenPath)) { return }
     [IO.File]::WriteAllLines((Remote-Long $NewPath), $NewRows.ToArray(),
       (New-Object Text.UTF8Encoding($false)))
-    if ([IO.File]::Exists($SeenPath)) {
-      if (Remote-IsReparse $SeenPath) { Remote-RemoveNode $NewPath; return }
-      [IO.File]::Replace((Remote-Long $NewPath), (Remote-Long $SeenPath), $null)
-    } else {
-      [IO.File]::Move((Remote-Long $NewPath), (Remote-Long $SeenPath))
+    if ([IO.File]::Exists($SeenPath) -and (Remote-IsReparse $SeenPath)) {
+      Remote-RemoveNode $NewPath; return
+    }
+    try {
+      if ([IO.File]::Exists($SeenPath)) {
+        # [NullString]::Value passes a real null: a plain $null becomes an empty path.
+        [IO.File]::Replace((Remote-Long $NewPath), (Remote-Long $SeenPath),
+          [NullString]::Value)
+      } else {
+        [IO.File]::Move((Remote-Long $NewPath), (Remote-Long $SeenPath))
+      }
+    } catch {
+      [Console]::Error.WriteLine(
+        "moxi remote run: first-seen state was not written: $($_.Exception.Message)")
     }
   }
 }
 
 function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
-    [string]$AgeHours, [string]$TarBytes) {
+    [string]$AgeHours, [string]$TarBytes, [string]$SilenceText) {
   $Work = Remote-Guard $WorkRaw $true
   Remote-Sweep $Work $AgeHours '0'
   do {
@@ -218,8 +231,9 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
   $Done = $false
   try {
     $Marker = Join-Path $RunDir 'moxi-work.marker'
-    $Lines = @('tool=moxi remote run', "job=$Job", "from=$FromName",
-      'made=' + [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))
+    $Made = 'made=' + [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',
+      [Globalization.CultureInfo]::InvariantCulture)
+    $Lines = @('tool=moxi remote run', "job=$Job", "from=$FromName", $Made)
     [IO.File]::WriteAllLines($Marker, $Lines, (New-Object Text.UTF8Encoding($false)))
     $Tree = Join-Path $RunDir 'tree'
     [IO.Directory]::CreateDirectory($Tree) | Out-Null
@@ -233,9 +247,11 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
         $Buffer = New-Object byte[] 65536
         $Left = $Count
         while ($Left -gt 0) {
-          $ReadTask = $script:RemoteInput.ReadAsync(
+          $ReadTask = $RemoteInput.ReadAsync(
             $Buffer, 0, [Math]::Min($Buffer.Length, $Left))
-          if (-not $ReadTask.Wait(60000)) { Remote-Fail 'the shipped tree stalled for 60 seconds' }
+          if (-not $ReadTask.Wait([int]([double]$SilenceText * 1000))) {
+            Remote-Fail "the shipped tree stalled for $SilenceText seconds"
+          }
           $Read = $ReadTask.Result
           if ($Read -eq 0) { Remote-Fail 'the shipped tree ended early' }
           $Output.Write($Buffer, 0, $Read); $Left -= $Read
@@ -252,7 +268,8 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
   }
 }
 
-if (-not ('MoxiRemote.Native' -as [type])) {
+function Remote-Native() {
+  if ('MoxiRemote.Native' -as [type]) { return }
   Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -281,10 +298,14 @@ namespace MoxiRemote {
 }
 
 function Remote-NewJob() {
+  Remote-Native
   $Job = [MoxiRemote.Native]::CreateJobObject([IntPtr]::Zero, $null)
   if ($Job -eq [IntPtr]::Zero) { Remote-Fail 'could not create the process job' }
   $Info = New-Object MoxiRemote.ExtendedLimits
-  $Info.BasicLimitInformation.LimitFlags = 0x2000
+  # The nested struct comes back as a copy: set its flag there, then store it back.
+  $Basic = $Info.BasicLimitInformation
+  $Basic.LimitFlags = 0x2000
+  $Info.BasicLimitInformation = $Basic
   $Size = [Runtime.InteropServices.Marshal]::SizeOf($Info)
   $Ptr = [Runtime.InteropServices.Marshal]::AllocHGlobal($Size)
   try {
@@ -299,37 +320,90 @@ function Remote-NewJob() {
 
 function Remote-Wrapper([string]$RunDir, [string]$Here, [string]$Mode, [string]$Line,
     [string[]]$EnvPairs, [string[]]$Words, [bool]$SystemTemp) {
-  $Encode = { param($Text) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$Text)) }
-  $EnvCode = ($EnvPairs | ForEach-Object { "'" + (&$Encode $_) + "'" }) -join ','
-  $WordCode = ($Words | ForEach-Object { "'" + (&$Encode $_) + "'" }) -join ','
-  $Here64 = &$Encode $Here; $Line64 = &$Encode $Line
-  $Gate64 = &$Encode (Join-Path $RunDir 'tmp\.remote-gate')
-  $Tmp64 = &$Encode (Join-Path $RunDir 'tmp')
-  $Tag64 = &$Encode ([IO.Path]::GetFileName($RunDir))
-  $Body = @"
-function D([string]`$v){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(`$v))}
-`$gate=D '$Gate64'; while(-not [IO.File]::Exists(`$gate)){Start-Sleep -Milliseconds 20}
+  $Encode = {
+    param($Text)
+    "'" + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$Text)) + "'"
+  }
+  $Temp = '$true'; if ($SystemTemp) { $Temp = '$false' }
+  $Values = [ordered]@{
+    '@GATE@' = (& $Encode (Join-Path $RunDir 'tmp\.remote-gate'))
+    '@HERE@' = (& $Encode $Here)
+    '@SCRATCH@' = (& $Encode (Join-Path $RunDir 'tmp'))
+    '@TAG@' = (& $Encode ([IO.Path]::GetFileName($RunDir)))
+    '@SETTEMP@' = $Temp
+    '@MODE@' = (& $Encode $Mode)
+    '@LINE@' = (& $Encode $Line)
+    '@ENV@' = (@($EnvPairs | ForEach-Object { & $Encode $_ }) -join ',')
+    '@WORDS@' = (@($Words | ForEach-Object { & $Encode $_ }) -join ',')
+  }
+  # Command words start one process whose command line quotes each word by the C
+  # runtime's rules, so an empty word, a quote or a space arrives as it was sent.
+  $Body = @'
+$ProgressPreference = 'SilentlyContinue'
+function D([string]$v) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($v)) }
+function Q([string]$a) {
+  if ($a.Length -gt 0 -and $a -notmatch '[\s"]') { return $a }
+  $s = '"'; $n = 0
+  foreach ($c in $a.ToCharArray()) {
+    if ($c -eq '\') { $n++; continue }
+    if ($c -eq '"') { $s += ('\' * (2 * $n + 1)) + '"' } else { $s += ('\' * $n) + $c }
+    $n = 0
+  }
+  return $s + ('\' * (2 * $n)) + '"'
+}
+$gate = D @GATE@
+$waited = [Diagnostics.Stopwatch]::StartNew()
+while (-not [IO.File]::Exists($gate)) {
+  if ($waited.Elapsed.TotalSeconds -ge 60) { exit 125 }
+  Start-Sleep -Milliseconds 20
+}
 try {
-Set-Location -LiteralPath (D '$Here64')
-foreach(`$p in @($EnvCode)){`$x=D `$p;`$a=`$x.IndexOf('=');[Environment]::SetEnvironmentVariable(`$x.Substring(0,`$a),`$x.Substring(`$a+1),'Process')}
-[Environment]::SetEnvironmentVariable('MOXI_WORK_RUN',(D '$Tag64'),'Process')
-"@
-  if (-not $SystemTemp) {
-    $Body += "`n`$t=D '$Tmp64';[Environment]::SetEnvironmentVariable('TEMP',`$t,'Process');[Environment]::SetEnvironmentVariable('TMP',`$t,'Process');[Environment]::SetEnvironmentVariable('PYTEST_DEBUG_TEMPROOT',`$t,'Process')"
+  Set-Location -LiteralPath (D @HERE@)
+  foreach ($p in @(@ENV@)) {
+    $x = D $p; $a = $x.IndexOf('=')
+    [Environment]::SetEnvironmentVariable($x.Substring(0, $a), $x.Substring($a + 1), 'Process')
   }
-  if ($Mode -eq 'line') {
-    $Body += "`nInvoke-Expression (D '$Line64');if(`$null -eq `$LASTEXITCODE){exit 0}else{exit `$LASTEXITCODE}"
-  } else {
-    $Body += "`n`$w=@($WordCode)|ForEach-Object{D `$_};if(`$w.Count -eq 0){exit 125};if(`$w.Count -eq 1){& `$w[0]}else{& `$w[0] `$w[1..(`$w.Count-1)]};exit `$LASTEXITCODE"
+  [Environment]::SetEnvironmentVariable('MOXI_WORK_RUN', (D @TAG@), 'Process')
+  if (@SETTEMP@) {
+    $t = D @SCRATCH@
+    foreach ($n in @('TEMP', 'TMP', 'PYTEST_DEBUG_TEMPROOT')) {
+      [Environment]::SetEnvironmentVariable($n, $t, 'Process')
+    }
   }
-  $Body += "`n} catch {[Console]::Error.WriteLine(`$_);exit 125}"
+  if ((D @MODE@) -eq 'line') {
+    $global:LASTEXITCODE = $null
+    Invoke-Expression (D @LINE@)
+    if ($null -eq $LASTEXITCODE) { exit 0 } else { exit $LASTEXITCODE }
+  }
+  $w = @(@(@WORDS@) | ForEach-Object { D $_ })
+  if ($w.Count -eq 0) { exit 125 }
+  $rest = @(); if ($w.Count -gt 1) { $rest = @($w[1..($w.Count - 1)]) }
+  $app = Get-Command -Name $w[0] -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($null -eq $app) {
+    $global:LASTEXITCODE = $null
+    & $w[0] @rest
+    if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE } elseif ($?) { exit 0 } else { exit 1 }
+  }
+  $info = New-Object Diagnostics.ProcessStartInfo
+  $info.FileName = $app.Source
+  $info.Arguments = (@($rest | ForEach-Object { Q $_ }) -join ' ')
+  $info.UseShellExecute = $false
+  $info.WorkingDirectory = (Get-Location).ProviderPath
+  $child = [Diagnostics.Process]::Start($info)
+  $child.WaitForExit()
+  exit $child.ExitCode
+} catch { [Console]::Error.WriteLine("moxi remote run: $_"); exit 125 }
+'@
+  foreach ($Key in $Values.Keys) { $Body = $Body.Replace($Key, $Values[$Key]) }
   $Path = Join-Path $RunDir 'tmp\run.ps1'
   [IO.File]::WriteAllText($Path, $Body, (New-Object Text.UTF8Encoding($false)))
   return $Path
 }
 
 function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
-    [string]$TimeoutText, [string]$SystemTempText, [string]$Mode, [string]$Line,
+    [string]$TimeoutText, [string]$SilenceText, [string]$SystemTempText, [string]$Mode,
+    [string]$Line,
     [string]$EnvCountText, [string]$ArgCountText) {
   $Work = Remote-Guard $WorkRaw $false
   $FullRun = [IO.Path]::GetFullPath($RunDir)
@@ -367,16 +441,16 @@ function Remote-Run([string]$WorkRaw, [string]$RunDir, [string]$Cwd,
       "pid=$($Process.Id)", "started=$($Process.StartTime.ToUniversalTime().ToString('o'))")
     [IO.File]::WriteAllText((Join-Path $FullRun 'tmp\.remote-gate'), '')
     $Buffer = New-Object byte[] 1
-    $ReadTask = $script:RemoteInput.ReadAsync($Buffer, 0, 1)
+    $ReadTask = $RemoteInput.ReadAsync($Buffer, 0, 1)
     $LastBeat = [Diagnostics.Stopwatch]::StartNew()
     $Whole = [Diagnostics.Stopwatch]::StartNew()
     $Reason = $null
     while (-not $Process.HasExited) {
       if ($ReadTask.IsCompleted) {
         if ($ReadTask.Result -eq 0) { $Reason = 'lost'; break }
-        $LastBeat.Restart(); $ReadTask = $script:RemoteInput.ReadAsync($Buffer, 0, 1)
+        $LastBeat.Restart(); $ReadTask = $RemoteInput.ReadAsync($Buffer, 0, 1)
       }
-      if ($LastBeat.Elapsed.TotalSeconds -ge 60) { $Reason = 'lost'; break }
+      if ($LastBeat.Elapsed.TotalSeconds -ge [double]$SilenceText) { $Reason = 'lost'; break }
       if ($Whole.Elapsed.TotalSeconds -ge [double]$TimeoutText) { $Reason = 'timeout'; break }
       Start-Sleep -Milliseconds 100
     }
