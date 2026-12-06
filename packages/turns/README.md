@@ -16,8 +16,10 @@ read the session's subagents, teammates and Codex background terminals; the list
 `waiting` that has sat an hour with nothing it owns writing reads `idle`. The judgment
 reads the session's transcript, which turns keeps across a plugin reload and otherwise
 finds by session id, and the list says `judged` false when it had none to read. A holder
-can be asked at each Stop before the turn ends, and a registered module can add context
-at a session's start or at a prompt. A prompt says whether the person typed it, which
+can be asked at each Stop before the turn ends. Before that handler, a registered module
+can answer the `stop` listener event with text that holds the Stop once for that reason;
+a listener cannot hold the second try again. Registered modules can also add context at a
+session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
@@ -435,7 +437,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `claude.endpoint`: the endpoint command the Claude plugin spawns. Empty means this
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
-  milliseconds. Default 2000.
+  milliseconds. Default 2000. A reporting child's check, `stop` listeners and the
+  handler share this bound, in that order.
 - `report.flight_s`: the most a child's accepted report may take, once announced, to
   reach the session that fired the child, in seconds. Default 10. Past it the report is
   undeliverable and the firing ends so.
@@ -449,9 +452,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory", "machines", "fleet"]`; setting it
-  replaces the whole list. Add `turns` to the list to give each session its own id at every start,
-  resume, clear and compaction.
+  Default `["launcher", "comms", "notes", "directories", "memory", "machines", "fleet"]`;
+  setting it replaces the whole list. Add `turns` to the list to give each session its
+  own id at every start, resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
   an entry with nothing to say for a session takes no room, and an answer shorter than

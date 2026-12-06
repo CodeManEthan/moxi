@@ -590,6 +590,7 @@ def answer_hook(harness, frame: dict) -> HookAnswer:
     if event == "Interrupt":
         return HookAnswer({"ok": True})
     facts = harness.stop_facts(frame)
+    # The endpoint orders the report check, stop listeners and stop handler.
     reason = endpoint.on_stop(facts)
     if reason:
         return HookAnswer({"ok": True, "block": reason})

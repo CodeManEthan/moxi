@@ -45,7 +45,9 @@ statusline = "moxi_statusline.compile"
 [dependency-groups]
 # moxi-ui's pytest plugin runs the page in a real shell; its testing extra brings the
 # browser. The browser test imports Playwright itself, so it is named too.
-dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# test_render.py's announced segments reach cache and usage.
+dev = ["pytest", "moxi-cache", "moxi-dev", "moxi-ui[testing]", "moxi-usage",
+       "playwright>=1.56,<2"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

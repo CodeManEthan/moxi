@@ -20,6 +20,8 @@
   It needs the moxi-turns release that ships `moxi-turns-claude-host`.
 - A headless adapter's exit watch, Codex's and Claude's alike, is one shared piece
   (`headless.HeadlessEnding`); the Codex wrapper's behaviour is unchanged.
+- `store.schema`'s `__all__` is kept one per line in sorted order, between
+  `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`
   and `api.check`): references for the new questions the message asks with `--ask`,
   handed to the module that records them. `--see` without `--ask` is refused, as is a

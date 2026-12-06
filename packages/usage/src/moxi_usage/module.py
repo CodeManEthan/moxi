@@ -10,10 +10,10 @@
 #: `LimitMark` and `RuleError`. Interface 7 is 6 plus `STATE_HOME_ENV`, the name that
 #: moves usage's state root. Interface 8 adds `session_roots` to `context`, `mark` and
 #: `session_restart_point`, so a caller can read a launch under its recorded transcript
-#: root. Interface 9 adds the queue stop's stamps and public fired-purpose reading. A
-#: caller that needs a name asks for the interface that adds it or a later one;
-#: one written against 1 still loads.
-#: Interface 9 adds the queue stop's stamps and the public fired-purpose reading.
+#: root. Interface 9 adds the queue stop's stamps and public fired-purpose reading.
+#: Interface 10 adds the `skills` report kind and `skills_answer`: each skill's loads in
+#: the last 30 days and whether every transcript was read. A caller that needs a name asks
+#: for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
     2,
@@ -24,12 +24,13 @@ INTERFACES = frozenset({
     7,
     8,
     9,
+    10,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
 SUMMARY = ("How much of each plan window is used, whether a harness has room under a "
-           "limit rule, how full a session's context is, and what the tokens cost, from "
-           "each harness's own records.")
+           "limit rule, how full a session's context is, what the tokens cost and how "
+           "often each skill is loaded, from each harness's own records.")
 OPTIONAL = {
     "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",

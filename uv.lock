@@ -13,6 +13,7 @@ members = [
     "moxi-comms",
     "moxi-connector",
     "moxi-dev",
+    "moxi-directories",
     "moxi-fleet",
     "moxi-launcher",
     "moxi-loadout",
@@ -756,7 +757,7 @@ wheels = [
 
 [[package]]
 name = "moxi"
-version = "0.1.13"
+version = "0.1.14"
 source = { editable = "packages/moxi" }
 dependencies = [
     { name = "psutil" },
@@ -1015,6 +1016,44 @@ dev = [
 ]
 
 [[package]]
+name = "moxi-directories"
+version = "0.1.0"
+source = { editable = "packages/directories" }
+dependencies = [
+    { name = "moxi" },
+    { name = "moxi-turns" },
+]
+
+[package.optional-dependencies]
+notes = [
+    { name = "moxi-notes" },
+]
+projects = [
+    { name = "moxi-projects" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
+    { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
+    { name = "moxi-turns", editable = "packages/turns" },
+]
+provides-extras = ["projects", "notes"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "pytest" },
+]
+
+[[package]]
 name = "moxi-fleet"
 version = "0.1.0"
 source = { editable = "packages/fleet" }
@@ -1210,6 +1249,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+comms = [
+    { name = "moxi-comms" },
+]
 turns = [
     { name = "moxi-turns" },
 ]
@@ -1224,9 +1266,10 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-comms", marker = "extra == 'comms'", editable = "packages/comms" },
     { name = "moxi-turns", marker = "extra == 'turns'", editable = "packages/turns" },
 ]
-provides-extras = ["turns"]
+provides-extras = ["comms", "turns"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1260,6 +1303,9 @@ launcher = [
 notes = [
     { name = "moxi-notes" },
 ]
+repo = [
+    { name = "moxi-repo" },
+]
 secrets = [
     { name = "moxi-secrets", extra = ["personal-data"] },
 ]
@@ -1267,6 +1313,7 @@ secrets = [
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -1277,17 +1324,19 @@ requires-dist = [
     { name = "moxi-connector", marker = "extra == 'connector'", editable = "packages/connector" },
     { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
     { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
+    { name = "moxi-repo", marker = "extra == 'repo'", editable = "packages/repo" },
     { name = "moxi-secrets", editable = "packages/secrets" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-sessions", editable = "packages/sessions" },
     { name = "moxi-turns", editable = "packages/turns" },
     { name = "python-stdnum", marker = "extra == 'connector'", specifier = ">=2.2" },
 ]
-provides-extras = ["comms", "launcher", "notes", "connector", "secrets"]
+provides-extras = ["comms", "launcher", "notes", "connector", "repo", "secrets"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "moxi-dev", editable = "packages/moxi-dev" },
+    { name = "packaging" },
     { name = "pytest" },
 ]
 
@@ -1743,8 +1792,10 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-cache" },
     { name = "moxi-dev" },
     { name = "moxi-ui", extra = ["testing"] },
+    { name = "moxi-usage" },
     { name = "playwright" },
     { name = "pytest" },
 ]
@@ -1758,8 +1809,10 @@ provides-extras = ["ui"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "moxi-cache", editable = "packages/cache" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
+    { name = "moxi-usage", editable = "packages/usage" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
 ]
