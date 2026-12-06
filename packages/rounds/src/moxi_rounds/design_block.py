@@ -19,6 +19,8 @@ id = "B1"
 repo = "proj-a"
 branch = "search-index"
 after = []
+files = 6                  # optional: the files it adds or changes, as the design counts them
+packages = ["search"]      # optional: the packages it changes, as the design names them
 
   [[stage.slice]]
   id = "1a"
@@ -48,6 +50,11 @@ names an item is checked when the design is frozen, against the config.
 
 An `[[expect]]` row names a build-throughput figure the work expects to move, and which
 way (`moxi rounds throughput --round`). Nothing requires one.
+
+A build stage may declare its size: `files`, how many files it adds or changes, and
+`packages`, the packages it changes. Both are the design's own count, by its own rule of
+what a file and a package are; rounds measures neither, and `fold` and `commission`
+warn of a stage over the project's `stage_files` or `stage_packages`.
 
 A question may also carry `[question.prepared]`, an answer prepared for it, with one
 `[[question.prepared.option]]` for each of its options.
@@ -169,6 +176,10 @@ class Stage(Entry):
     after: tuple[str, ...]
     why: str
     slices: tuple[Slice, ...]
+    #: The files it adds or changes, as the design counts them; None when not declared.
+    files: int | None = None
+    #: The packages it changes, as the design names them; None when not declared.
+    packages: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -278,6 +289,17 @@ def _token(name: str, says: str) -> datablock.Key:
 
 _STAGE_IDS = "the stages finished before this one starts; none when left out"
 
+
+def _packages(value: object) -> str | None:
+    if not isinstance(value, list):
+        return f"is {datablock.shown(value)}, not a list"
+    for one in value:
+        if not isinstance(one, str) or not _TOKEN.fullmatch(one):
+            return f"holds {datablock.shown(one)}, which is not a package's name"
+    twice = [one for one in dict.fromkeys(value) if value.count(one) > 1]
+    return f"names {twice[0]} twice" if twice else None
+
+
 PREPARED_OPTION = Table("option", "one for each option of the question", (
     ident("key", options.KEY, "a short key, as a", "the option's key"),
     line("text", "the option's line, only where the question has no options yet",
@@ -325,6 +347,11 @@ STAGE = Table("stage", "one for each planned build, or round in place of a build
     idents("after", questions.STAGE, "B<n>", _STAGE_IDS),
     line("why", "for a second stage in one repo: why it lands on its own",
          required=False),
+    count("files", "the files it adds or changes, as the design counts them",
+          required=False),
+    datablock.Key("packages", _packages, 'a list of names, as ["search"]',
+                  "the packages it changes, as the design names them", blank="[]",
+                  required=False),
 ), (SLICE,))
 
 TRACE = Table("trace", "one for each ruling or commitment the design follows", (
@@ -369,7 +396,7 @@ CHECKLIST = datablock.Key(
 SCHEMA = Table("", keys=(CHECKLIST,), tables=(QUESTION, STAGE, TRACE, COMMITMENT, EXPECT))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
-_BUILD = ("id", "repo", "branch", "after", "why", "slice")
+_BUILD = ("id", "repo", "branch", "after", "why", "files", "packages", "slice")
 _CHILD = ("id", "round", "after")
 
 
@@ -477,13 +504,15 @@ def _form(found: Found, at: tuple, stage: dict) -> list[Problem]:
     or is written as both."""
     line_of = found.line_of
     if "round" in stage:
-        extra = [name for name in ("repo", "branch", "why", "slice") if name in stage]
+        extra = [name for name in ("repo", "branch", "why", "files", "packages", "slice")
+                 if name in stage]
         if not extra:
             return []
         return [Problem(
             line_of(*at, extra[0]),
             f"the stage {stage['id']} names a round and has `{'`, `'.join(extra)}` "
-            "too: a round in place of a build has no repo, branch or slices of its own",
+            "too: a round in place of a build has no repo, branch, size or slices of its "
+            "own",
             f"keep id, round and after for a round in place of a build, or take "
             "`round` out for a build")]
     missing = [name for name in ("repo", "branch") if name not in stage]
@@ -551,7 +580,8 @@ def _stage(found: Found, number: int, one: dict) -> Stage:
     return Stage(
         id=one["id"], repo=one.get("repo"), branch=one.get("branch"),
         round=one.get("round"), after=tuple(one.get("after", ())),
-        why=one.get("why", ""),
+        why=one.get("why", ""), files=one.get("files"),
+        packages=None if "packages" not in one else tuple(one["packages"]),
         slices=tuple(Slice(id=part["id"], what=part["what"], minutes=part["minutes"],
                            **_placed(found, at + ("slice", index), part))
                      for index, part in enumerate(one.get("slice", ()))),
