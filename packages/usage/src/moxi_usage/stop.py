@@ -1038,11 +1038,12 @@ def stop_state(session_id: str, *, harness: str, stamps=None, record_path: str |
                env=None, session_roots=None) -> StopState:
     """Whether the run has passed its stop mark (`StopState`): its latch, else a request
     in its record at or past the notice mark `stamps` give, in tokens at the session's
-    own restart point as it stood when that request was read, as the listener reads it.
-    `threshold` is the mark's tokens after the newest request."""
+    own restart point as it stood when that request was read, bounded by its context
+    window as the listener reads it. `threshold` is the mark's tokens after the newest
+    request."""
     from collections.abc import Mapping
 
-    from .mark import selected
+    from .mark import bound_thresholds, carried_request, selected
 
     stamps = stamps if isinstance(stamps, Mapping) else {}
     is_latched = latched(harness, session_id, env) is not None
@@ -1057,19 +1058,37 @@ def stop_state(session_id: str, *, harness: str, stamps=None, record_path: str |
     from moxi_sessions import api as sessions
 
     from . import thresholds
-    from .marks import _reader_calls
-
+    calls = []
     try:
-        calls = _reader_calls(sessions, source, own_chain_only=True)
+        records = sessions.records(source, kinds=("request",))
+        fold, past, limit = thresholds.Fold(), False, None
+        why = "the record holds no request"
+        reported_window = provider = None
+        for record in records:
+            if record.sidechain is True or record.synthetic is True:
+                continue
+            if carried_request(record):
+                continue
+            one = thresholds.call_of(record)
+            if one is None:
+                continue
+            calls.append(one)
+            window = getattr(record, "context_window", None)
+            if _positive_int(window):
+                reported_window = window
+            found_provider = getattr(record, "provider", None)
+            if isinstance(found_provider, str) and found_provider:
+                provider = found_provider
+            fold.add(one)
+            point = thresholds.point(fold, marks=(wanted,), env=env)
+            bound_thresholds(point, hard_mark=None, reported_window=reported_window,
+                             provider=provider, env=env)
+            found = point.marks[wanted]
+            limit, why = found.tokens, found.reason
+            past = past or (limit is not None and one.context >= limit)
     except (sessions.Unreadable, OSError) as exc:
         return StopState(session_id, harness, latched=is_latched, past_mark=is_latched,
                          mark=wanted, reason=f"the record can't be read: {exc}")
-    fold, past, limit, why = thresholds.Fold(), False, None, "the record holds no request"
-    for one in calls:
-        fold.add(one)
-        found = thresholds.point(fold, marks=(wanted,), env=env).marks[wanted]
-        limit, why = found.tokens, found.reason
-        past = past or (limit is not None and one.context >= limit)
     return StopState(session_id, harness, latched=is_latched, past_mark=is_latched or past,
                      mark=wanted, context=calls[-1].context if calls else None,
                      threshold=limit, reason=None if limit is not None else why)

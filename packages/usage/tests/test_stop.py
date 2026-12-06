@@ -1039,6 +1039,31 @@ def test_stop_state_reads_the_latch_and_the_records_requests(where, tmp_path, mo
     assert held.latched is True and held.past_mark is True
 
 
+def test_stop_state_bounds_the_mark_by_the_records_context_window(where):
+    model = "codex-small-window"
+    write_config(f'''[[model]]
+id = "{model}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 200000
+''')
+    rollout = sessions.testing.CodexRollout(Path(sessions.root("codex")),
+                                            thread_id=SESSION)
+    rollout.turn(model, context_window=200_000)
+    for tokens in (*((40_000,) * 4), *((120_000,) * 9), 185_000):
+        rollout.user("go")
+        rollout.request(sessions.testing.token_usage(
+            input_tokens=tokens, cached=20_000), context_window=200_000)
+    rollout.flush()
+    env = {**stamps(where, "3x"), "MOXI_USAGE_WARN_AT": "2x"}
+
+    got = stop.stop_state(SESSION, harness="codex", stamps=env,
+                          record_path=str(rollout.path))
+
+    assert (got.context, got.threshold, got.past_mark) == (185_000, 180_000, True)
+
+
 def test_stop_state_with_no_mark_stamped_reads_only_the_latch(where):
     got = stop.stop_state(SESSION, harness="claude", stamps=stamps(where))
     assert (got.latched, got.past_mark, got.reason) == (False, False,
