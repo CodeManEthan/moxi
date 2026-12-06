@@ -77,11 +77,19 @@ config`.
   `More`, under its title and one line, and the foot names its file too. A row may carry
   the module's words for what its value meets, and a row the module can only remove shows
   its value with `Reset` alone. A file that can't be read locks only its own rows.
-- **Save.** Nothing is written until Save, which writes the shown module's changes, each
-  as its own `moxi config set` or `unset`, and says what was saved and when each change
-  applies. A change that can hurt is asked about first. A setting changed since the page
-  read it is not overwritten: the page says so, and Save again writes yours. Leaving with
-  changes not saved asks first.
+- **Install choices.** A module's pane opens with the questions `moxi install` asks once
+  per machine, each with its question and its value. One not answered yet shows the
+  suggested answer selected, On or Off, and `Confirm` answers it with `moxi config answer`,
+  after the confirm Save shows when the answer can hurt; an answered one is a toggle like
+  any setting. While any is unanswered, a line before the page says
+  `N install choices to review` and links to the first; it follows the pages band when the
+  band is shown. A page opened is drawn once that count is in, so the line never moves it.
+- **Save.** Nothing is written until Save, except an install choice's `Confirm`, which
+  answers it at once. Save writes the shown module's changes, each as its own
+  `moxi config set` or `unset`, and says what was saved and when each change applies. A
+  change that can hurt is asked about first. A setting changed since the page read it is
+  not overwritten: the page says so, and Save again writes yours. Leaving with changes not
+  saved asks first.
 - **Find**, above the list, searches every module's settings by name, key, description
   and value, and each result can be changed where it is.
 - **ui's Phone group**, while the gateway extra is installed: whether phones can reach the
@@ -655,6 +663,8 @@ layout are out, `client.js` marks the page root (the shell's `#moxi-panel`) with
 and each `readLater` read from when it is scheduled until its answer has been drawn.
 The press waits until the mark is gone, then clicks, so a late answer never moves a
 control under the click. A page that never settles fails the press with the mark's count.
+The two checks wait the same way before they place a component, so the shell's own draw of
+the panel never takes it out.
 
 The shell's pages allow no eval, so a `page.wait_for_function` predicate is a function,
 `"() => window.done"`, never a bare expression, `"window.done"`. Playwright evaluates a

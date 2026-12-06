@@ -6,6 +6,30 @@
   every job in its group that is not urgent, while `queue first` ranks still order the
   jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
   say `urgent`.
+- The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
+  and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
+  asked by `moxi install` under the core's rules, suggesting no, in place of the
+  launcher's own setup, which is gone. Each needs slots, so install asks them only with
+  slots installed. With no one at the keyboard, an agent's terminal included, install
+  now records nothing for them and they wait as install choices on the Settings page,
+  counted by the shell's review line; `moxi config answer launcher <key> on|off` answers
+  one. A key an earlier install wrote into the config file counts as answered and is not
+  asked again. The launcher needs moxi 0.1.12, whose install leaves a question whose
+  setting needs an absent module alone.
+- The Launcher page is gone: the launcher declares no `page` component, so the band has no
+  Launcher entry. Its parts live on Home: launching in the box, its Options and preset
+  sheet; the launch log in Home's Launches list; past sessions through `Resume` there (and
+  on the Sessions page with sessions); running sessions on Home's Sessions row and the
+  modules view's `sessions` block. The page server, every route, and every other
+  component stay.
+- Without sessions installed, Home's Sessions row's `Open` and the Seat palette's `Open`
+  go to the launch's row in Home's Launches list, opened (`#launch-<request id>`), read by
+  its id when it is older than the list's first page. `All sessions` goes to turns' Live
+  sessions, or with turns not installed either to Home's Launches list, at the new address
+  `#launches`; on the phone it is then left out.
+- The `sessions` block's heading is plain text, and with nothing running it says to start
+  a session from Home's box or with `moxi launcher run`.
+- The person-only refusal for Antigravity names Home's box where it named the page.
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
   work on another harness; a job only entries out of rotation take is added with a

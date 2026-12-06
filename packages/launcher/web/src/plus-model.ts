@@ -91,9 +91,9 @@ export function continueWords(past: Past): string {
 
 /** The body of the click's `POST /api/resume`: the session, and `brief`, the box's text, as
  * its brief, or `briefFile` in its place while one is set, as a launch sends them. Each goes
- * only when it holds more than spaces, as a past session's resume on the launcher page
- * sends them. With neither, `plain` goes: Home's continue resumes the session with no
- * first turn, where the page's resume refuses a `go` session with no brief. */
+ * only when it holds more than spaces. With neither, `plain` goes: Home's continue resumes
+ * the session with no first turn, where `/api/resume` refuses a `go` session's resume that
+ * carries no brief and is not `plain`. */
 export function resumeBody(past: Past, brief: string, briefFile: string): ContinueBody {
   const session = past.session_id ?? "";
   const body: ContinueBody = briefFile === "" ? pastResumeBody(session, brief, "")
