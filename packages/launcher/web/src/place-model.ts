@@ -16,11 +16,13 @@
 //
 // Every string here goes into the page as text.
 
+import type { TimeAt, Times } from "/m/ui/client.js";
+
 import {
-  DAY, folderFace, HOUR, INBOX_DIM, kindWord, pickOf, placeTime, ROW_MAX, samePick, SCRATCH, SCRATCH_SAYS, tilde,
+  folderFace, INBOX_DIM, kindWord, pickOf, placeTime, ROW_MAX, samePick, SCRATCH, SCRATCH_SAYS, tilde,
   typedFolder,
 } from "./prompt-model.ts";
-import type { Clock, InboxOne, Listed, Pick, Place } from "./prompt-model.ts";
+import type { InboxOne, Listed, Pick, Place } from "./prompt-model.ts";
 import { nameHolders, runningWords } from "./preset-model.ts";
 import type { RunningEntry } from "./running-model.ts";
 
@@ -139,7 +141,7 @@ function launchedAt(places: readonly Place[], projects: boolean, home: string): 
 }
 
 /** Every row of every tab, before a search: each tab's rows in its order. */
-export function menuRows(facts: MenuFacts, pick: Pick, now: Date, hour: Clock = HOUR, day: Clock = DAY): MenuRow[] {
+export function menuRows(facts: MenuFacts, pick: Pick, times: Times, now: TimeAt): MenuRow[] {
   const { home } = facts;
   const projects = facts.listed !== null;
   const at = launchedAt(facts.places, projects, home);
@@ -161,7 +163,7 @@ export function menuRows(facts: MenuFacts, pick: Pick, now: Date, hour: Clock = 
   for (const one of inbox) {
     kept.add(tilde(one.path, home));
     row({ id: `inbox:${one.slug}`, tab: "oneoff", pick: { kind: "folder", path: one.path }, dim: INBOX_DIM, name: one.slug,
-          detail: "", time: placeTime(one.modified, now, hour, day), hay: folded(`${INBOX_DIM}${one.slug}`, one.path) });
+          detail: "", time: placeTime(one.modified, times, now), hay: folded(`${INBOX_DIM}${one.slug}`, one.path) });
   }
   for (const place of facts.places) {
     const mine = pickOf(place, projects);
@@ -169,7 +171,7 @@ export function menuRows(facts: MenuFacts, pick: Pick, now: Date, hour: Clock = 
     if (mine.kind !== "folder" || kept.has(shown) || out.some((one) => one.id === `folder:${shown}`)) continue;
     const face = folderFace(place.cwd, home, ROW_MAX);
     row({ id: `folder:${shown}`, tab: "oneoff", pick: mine, ...face, detail: "",
-          time: placeTime(place.at, now, hour, day), hay: folded(shown, place.cwd) });
+          time: placeTime(place.at, times, now), hay: folded(shown, place.cwd) });
   }
   const listed = [...(facts.listed ?? [])].sort((a, b) => {
     const left = at.get(`project ${a.key}`) ?? "";
@@ -181,7 +183,7 @@ export function menuRows(facts: MenuFacts, pick: Pick, now: Date, hour: Clock = 
     const tab = tabOf(one.kind);
     const holder = tab === "agent" ? nameHolders(one.key, facts.running)[0] ?? null : null;
     row({ id: `key:${one.key}`, tab, pick: { kind: "project", key: one.key }, dim: "", name: one.key,
-          detail: tilde(one.root, home), time: placeTime(at.get(`project ${one.key}`) ?? "", now, hour, day), holder,
+          detail: tilde(one.root, home), time: placeTime(at.get(`project ${one.key}`) ?? "", times, now), holder,
           hay: folded(one.key, tilde(one.root, home), one.root) });
   }
   return out;
@@ -291,10 +293,9 @@ export const INBOX_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 /** The longest slug notes takes, in characters. */
 export const SLUG_MAX_CHARS = 63;
 
-/** A day as a slug starts with it: `2026-11-26`, by the browser's clock. */
-export function slugDate(at: Date): string {
-  const two = (value: number) => String(value).padStart(2, "0");
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+/** A day as a slug starts with it: `2026-11-26`, in the shown zone. */
+export function slugDate(times: Times, at: TimeAt): string {
+  return times.day(at);
 }
 
 /**

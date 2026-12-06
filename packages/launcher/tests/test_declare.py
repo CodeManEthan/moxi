@@ -349,8 +349,7 @@ def test_log_lists_declarations_newest_first(no_comms, capsys):
     second = declared("two-helper")
     code, out, _ = run(["log", "--table", "declarations"], capsys)
     lines = out.splitlines()
-    assert [line.split()[1] for line in lines] == [second.row.declaration_id,
-                                                  first.row.declaration_id]
+    assert second.row.declaration_id in lines[0] and first.row.declaration_id in lines[1]
     assert lines[0].endswith("unused") and "two-helper (one-off, new)" in lines[0]
     code, out, _ = run(["log", "--table", "declarations", "--json"], capsys)
     assert [json.loads(line)["name"] for line in out.splitlines()] == ["two-helper",

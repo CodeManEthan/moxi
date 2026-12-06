@@ -11,15 +11,14 @@ import { parseName } from "../src/name-model.ts";
 import { parsePresets } from "../src/panel.ts";
 import { parseRunning } from "../src/running-model.ts";
 
-const pad = (n) => String(n).padStart(2, "0");
-/** The tests' clocks: the hour and the day in this zone, written the same in every locale. */
-const HOUR = (at) => `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-const DAY = (at) => `${at.getMonth() + 1}/${at.getDate()}`;
-const NOW = new Date(2026, 10, 19, 20, 0);
-const WHEN = { now: NOW, hour: HOUR, day: DAY };
-/** A time of day as ui's `clock` writes it, for a session's `last active`. */
-const hhmm = (iso) => new Date(Date.parse(iso)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-const local = (h, m, dayOff = 0) => new Date(2026, 10, 19 + dayOff, h, m).toISOString();
+import { timesFor } from "../../../ui/web/src/times.ts";
+
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
+const NOW = Date.parse("2026-11-19T20:00:00Z") / 1000;
+const WHEN = { times: TIMES, now: NOW };
+/** A time of day as the shared `clock` writes it, for a session's `last active`. */
+const hhmm = (iso) => TIMES.clock(iso);
+const local = (h, m, dayOff = 0) => new Date(Date.UTC(2026, 10, 19 + dayOff, h, m)).toISOString();
 
 const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
 const ROLLOUT = "019a2b3c-4d5e-7f60-8192-a3b4c5d6e7f8";
@@ -123,13 +122,13 @@ test("a launch with no session id yet claims itself by its request", () => {
 test("a time that doesn't parse is absent", () => {
   assert.equal(epochOf("2026-11-19T18:52:00Z"), Date.parse("2026-11-19T18:52:00Z") / 1000);
   for (const bad of [null, "", "yesterday", "2026-13-45T99:99:99Z"]) assert.equal(epochOf(bad), null, bad);
-  const line = sessionLine(entry("a", "x", { activity: { at: "garbage", by: null, text: null } }));
+  const line = sessionLine(entry("a", "x", { activity: { at: "garbage", by: null, text: null } }), TIMES);
   assert.deepEqual(texts(line), ["a-name", "slot 3"]);
 });
 
 test("the last launch's clause says today's time, else the day and the time; none for no launch or a bad time", () => {
   assert.equal(lastClause(last(local(18, 45)), WHEN), "last launched today 18:45");
-  assert.equal(lastClause(last(local(9, 5, -1)), WHEN), "last launched 11/18 09:05");
+  assert.equal(lastClause(last(local(9, 5, -1)), WHEN), "last launched Nov 18 09:05");
   assert.equal(lastClause(last(null), WHEN), null);
   assert.equal(lastClause(last("not a time"), WHEN), null);
 });
@@ -147,7 +146,7 @@ test("where a running launch runs, in `agents`", () => {
 
 test("a running line says how it runs as its Home row does: `slot 3`, `slot`, `headless`, `terminal`", () => {
   const line = (target, slot) => texts(sessionLine(entry("a", "x", { where: { target, slot, project_key: "x", folder: "x" },
-                                                                     activity: null })));
+                                                                     activity: null }), TIMES));
   assert.deepEqual(line("slot", "3"), ["a-name", "slot 3"]);
   assert.deepEqual(line("slot", null), ["a-name", "slot"]);
   assert.deepEqual(line("headless", null), ["a-name", "headless"]);
@@ -213,11 +212,11 @@ test("the Sessions row: a line per running launch, newest first, each claiming i
 test("past six running launches the last line says how many more and claims them", () => {
   const list = Array.from({ length: 9 }, (_, n) => parseRunning({ state: "up", detail: null, count: 1,
                                                                     sessions: [entry(`s${n}`, "x")] }).sessions[0]);
-  const rows = sessionsSection(list);
+  const rows = sessionsSection(list, TIMES);
   assert.equal(rows.lines.length, LINES_MAX);
   assert.deepEqual(texts(rows.lines[5]), ["4 more"]);
   assert.deepEqual(rows.lines[5].claims, ["claude/s5-sid", "claude/s6-sid", "claude/s7-sid", "claude/s8-sid"]);
-  assert.equal(sessionsSection([]), null);
+  assert.equal(sessionsSection([], TIMES), null);
 });
 
 test("a running line says it runs, and its last-active part holds only while idle; the more line says neither", () => {
@@ -227,10 +226,10 @@ test("a running line says it runs, and its last-active part holds only while idl
   assert.deepEqual(rows.lines[1].parts.map((part) => part.idle_only), [undefined, undefined]);
   const list = Array.from({ length: 9 }, (_, n) => parseRunning({ state: "up", detail: null, count: 1,
                                                                     sessions: [entry(`s${n}`, "x")] }).sessions[0]);
-  const more = sessionsSection(list).lines[5];
+  const more = sessionsSection(list, TIMES).lines[5];
   assert.equal(more.runs, undefined);
   assert.deepEqual(more.parts.map((part) => part.idle_only), [undefined]);
-  const bare = sessionLine(entry("a", "x", { activity: null }));
+  const bare = sessionLine(entry("a", "x", { activity: null }), TIMES);
   assert.equal(bare.runs, true);
   assert.ok(bare.parts.every((part) => part.idle_only === undefined));
 });
@@ -359,6 +358,6 @@ test("text is cut to the contract's longest", () => {
   const cut = clip("é".repeat(250));
   assert.equal(Array.from(cut).length, TEXT_MAX_CHARS);
   assert.ok(cut.endsWith("…"));
-  const line = sessionLine(entry("a", "x", { name: "n".repeat(260), activity: null }));
+  const line = sessionLine(entry("a", "x", { name: "n".repeat(260), activity: null }), TIMES);
   assert.equal(line.parts[0].text.length, TEXT_MAX_CHARS);
 });

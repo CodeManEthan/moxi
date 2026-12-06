@@ -8,6 +8,9 @@
     moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME
                            [--slice ID=TEXT --minutes N]... [--record PTR] [--existing]
                            [--as NAME]
+    moxi rounds brief ROUND STAGE --role build|fix|merge|check [--slices FILE]
+                      [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]
+                      [--as NAME]
     moxi rounds claim [ROUND STAGE] [--role ROLE] [--as NAME]
     moxi rounds check [ROUND STAGE] [--step NAME | --full] [--timeout-s N] [--no-wait]
                       [--urgent | --lane NAME] [--as NAME]
@@ -178,6 +181,16 @@ skips, and the brief lines: `defaults.brief`'s, then the repo's own `brief`. The
 tells the lead which standing rulings name the repo in their scope and are cited by no
 row. `next` prints, with a stage whose
 build is open, each ruling recorded since its block that reaches the stage.
+`brief` writes, for a stage's open build, the briefs its workers are handed
+(`briefing`): one per slice of a build, in the order of the `--slices` file, after the
+stage's base brief; one per slice of a fix, the `--slices` file's groups of the
+`--report`'s open findings or one per open finding; one for a merge or a check. Each
+holds the data block, a fixed line naming the round, stage, role, lead and round
+folder, the commission block and the rulings changed since, the role's paragraph, the
+slice list with the brief's own marked (for a check, what `next` prints for the
+verification step), the stop line (not for a check), the repo's `role_brief` lines and
+the `--note`. Each worker's brief is sized as `mark --brief` sizes one, and no file is
+written over.
 `check` runs the repo's declared check for a build at its tip and records the run: in
 the build's worktree, which must be clean with the build's branch checked out, on a
 build that has work, with no shell, stdin closed, no `GIT_` variable, its output in
@@ -1578,6 +1591,59 @@ def _commission(args, out) -> int:
     return codes.OK
 
 
+# -- brief -------------------------------------------------------------------------------
+
+def _declare_brief(verbs) -> None:
+    from .settings import BRIEF_ROLES
+
+    said = ("Write the briefs a worker of an open build is handed: one per slice of a "
+            "build or a fix, in order, or one for a merge or a check; for a build, "
+            "the stage's base brief first. Each worker's brief is sized as mark --brief "
+            "sizes one. Prints the paths one a line, in order, the base brief first, "
+            "after 'base: '.")
+    parser = verbs.add_parser("brief", help=said, description=said)
+    parser.add_argument("round", metavar="ROUND",
+                        help="the round's name, <project>/<slug>")
+    parser.add_argument("stage", metavar="STAGE", help="the stage, B<n>, with an open build")
+    parser.add_argument("--role", required=True, choices=list(BRIEF_ROLES),
+                        help="whom the brief is for")
+    parser.add_argument("--slices", metavar="FILE",
+                        help="a build's slices, one a line, in the order they run; for a "
+                             "fix, the groups of the report's open findings, each line "
+                             "starting with their ids, then what they share; without "
+                             "it a fix has one slice per open finding")
+    parser.add_argument("--report", metavar="FILE",
+                        help="for a fix, the check or verification report whose open "
+                             "findings it fixes; for a check, the earlier report a "
+                             "re-check restates")
+    parser.add_argument("--base-read", metavar="PATH", action="append", default=[],
+                        dest="base_reads",
+                        help="for a build, what its stage base brief gives every slice: a "
+                             "file of the round folder, whose text it holds, or a path in "
+                             "the repo, read as it was at the build's base commit; repeat "
+                             "for more")
+    parser.add_argument("--note", metavar="TEXT", help="a lead note, last in the brief")
+    parser.add_argument("--out", metavar="FILE",
+                        help="for a merge or a check, the brief's file in the round folder "
+                             "(a relative path is read from the round folder)")
+    _writes(parser)
+
+
+def _brief(args, out) -> int:
+    from . import briefing
+
+    done = briefing.write(args.round, args.stage, role=args.role, by=_actor(args),
+                             slices=args.slices, report=args.report,
+                             base_reads=args.base_reads, note=args.note, out=args.out)
+    if done.base is not None:
+        print(f"base: {done.base}", file=out)
+    for path in done.briefs:
+        print(path, file=out)
+    for one in done.sized:
+        _warn_of(one.failed, args.prog, args.verb)
+    return codes.OK
+
+
 # -- claim -------------------------------------------------------------------------------
 
 def _declare_claim(verbs) -> None:
@@ -2765,7 +2831,8 @@ def _list_questions(args, out) -> int:
 
 #: The function that declares each verb's arguments, in the order `--help` lists them.
 _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict,
-                                  _declare_commission, _declare_claim, _declare_check,
+                                  _declare_commission, _declare_brief,
+                                  _declare_claim, _declare_check,
                                   _declare_precheck,
                                   _declare_finish, _declare_merge_target, _declare_ask,
                                   _declare_rule,
@@ -2778,6 +2845,7 @@ _DECLARE: tuple[Callable, ...] = (_declare_open, _declare_fold, _declare_verdict
 
 #: Each verb's name -> the function that runs it, as `fn(args, out) -> int`.
 _VERBS: dict[str, Callable] = {"open": _open, "fold": _fold, "verdict": _verdict,
+                               "brief": _brief,
                                "commission": _commission, "claim": _claim,
                                "check": _check,
                                "precheck": _precheck,

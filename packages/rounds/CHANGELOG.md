@@ -10,6 +10,18 @@
   interface 6 the alert passes a heads-up subject, so a cold lead's alert gets the
   heads-up name told. Without comms the lines go to the run's output only.
 
+- `moxi rounds brief ROUND B<n> --role build|fix|merge|check` writes the briefs a
+  worker of an open build is handed: one per slice of a build (`--slices FILE`) or of a
+  fix (the `--report`'s open findings, grouped by `--slices` or one each), one for a
+  merge or a check, each with the data block, a fixed line naming the round, stage,
+  role, lead and round folder, the commission block and the rulings changed since, the
+  role's paragraph, the slice list with its own slice marked, the stop line (not for a
+  check), the repo's lines for the role and a lead note. A build also gets its stage
+  base brief, which `--base-read` fills. Each worker's brief is sized in the same call,
+  and no file is written over. `next` prints the commands at a stage's build, check and
+  verification steps.
+- `defaults.role_brief` and a project's `role_brief` hold lines for each role's briefs,
+  the project's after the defaults'; both ship empty.
 - A queue project's scoped check can declare `check.pick`, a short package-list
   command run in the worktree before the check takes a ticket. It reuses `ci.reach`'s
   runner and failure words, records a successful pick in the ticket, holder and
