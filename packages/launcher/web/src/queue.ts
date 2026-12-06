@@ -12,7 +12,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, place, subscribe } from "./client.ts";
+import { api, gateway, installed, navigate, place, subscribe, times } from "./client.ts";
 
 import { Feed, parseQueue } from "./feed.ts";
 import type { QueueEntry, QueueJob, QueueJobs } from "./feed.ts";
@@ -388,8 +388,8 @@ export class LauncherQueue extends LitElement {
     }, sessions);
     const kind = job.harness !== "command" && job.run_harness
       ? job.run_harness : jobKindText(job);
-    const since = shortStamp(job.since ?? job.updated_at);
-    const boundLine = runBoundText(job);
+    const since = shortStamp(job.since ?? job.updated_at, times);
+    const boundLine = runBoundText(job, times);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
         data-harness=${job.harness} data-state=${job.state}>
       <button type="button" class="toggle" aria-expanded=${String(expanded)}
@@ -472,7 +472,7 @@ export class LauncherQueue extends LitElement {
   #endedRow(job: QueueJob, sessions: boolean) {
     const expanded = this.openSeq === job.seq;
     const kind = jobKindText(job);
-    const endedAt = shortStamp(job.ended_at);
+    const endedAt = shortStamp(job.ended_at, times);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
         data-harness=${job.harness} data-state=${job.state}>
       <button type="button" class="toggle" aria-expanded=${String(expanded)}
@@ -524,7 +524,7 @@ export class LauncherQueue extends LitElement {
           <div class="kv-row"><span class="kv-k">chain</span><span class="kv-v">${item.chain}</span></div>
           <div class="kv-row"><span class="kv-k">notify</span><span class="kv-v">${item.notify ?? "none"}</span></div>
           <div class="kv-row"><span class="kv-k">folder</span><span class="kv-v"><code>${item.cwd}</code></span></div>
-          <div class="kv-row"><span class="kv-k">added</span><span class="kv-v">${shortStamp(item.created_at)} by ${item.actor}</span></div>
+          <div class="kv-row"><span class="kv-k">added</span><span class="kv-v">${shortStamp(item.created_at, times)} by ${item.actor}</span></div>
           <div class="kv-row"><span class="kv-k">wall clock</span><span class="kv-v">${item.wall_clock_note}</span></div>
           ${item.argv ? html`<div class="kv-row"><span class="kv-k">argv</span><span class="kv-v"><code>${item.argv.join(" ")}</code></span></div>` : nothing}
           ${item.settings.map((row) => html`<div class="kv-row"><span class="kv-k">${row.name}</span><span class="kv-v">${row.value}</span></div>`)}

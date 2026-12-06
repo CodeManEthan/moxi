@@ -53,6 +53,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import store as core_store
+from moxi import times
 
 from . import store
 
@@ -783,7 +784,7 @@ def event_line(event: QueueEvent) -> str:
             f"{one.get('name') or '-'} {one.get('state') or 'not-sent'}"
             for one in copies) if copies else "")
         sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}"
-    return f"{event.at[:19]}Z  {job}  {event.kind}  {words}{sent}".rstrip()
+    return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
 
 
 def notice_resolved(event: QueueEvent) -> bool:

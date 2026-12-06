@@ -868,6 +868,16 @@ log and the process table as `running()` reads them, and None when no launch hol
 id or there is no launch log. It asks no other module and writes nothing but an older
 log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
 
+Interface 6 says where each fork began, for a caller that wants a fork's own turns without
+the ones it copied (memory's export). `fork_points(session_ids)` reads the launch log once
+and gives each id whose launch is a fork a `ForkPoint`: `parent`, the session id it copied,
+and `created_at`, when the launcher wrote the fork's first launch row (UTC ISO 8601 text,
+as the log stores it). A resume of a fork follows `resume_of` back to the launch that made
+the fork, so a resumed fork keeps its first time; a fork of a fork has its own. An id whose
+launch is no fork, one no launch holds, and a resume whose first launch the log no longer
+holds answer None, as does every id with no launch log. It writes nothing but an older
+log's schema update; a log held past `timeout_s` (1 second) raises `Busy`.
+
 ## Handoffs
 
 A handoff is a short file a session writes for the next session of its seat. Its key is
@@ -2541,10 +2551,13 @@ without the name and is still alive then, the name not its own, ends the row
 `started`.
 
 **A headless launch with an identity.** Where comms' wrapper for the harness takes
-`--headless` (comms' API lists the harnesses in `HEADLESS`; today Codex), `--target
-headless` with an identity runs `moxi comms codex --name N ... --headless --brief
-<first turn>` in turns' Codex host, detached as any headless launch is, its output in the
-run log. The session holds its name between turns, takes mail, and ends by its exit
+`--headless` (comms' API lists the harnesses in `HEADLESS`: Claude and Codex in a comms
+that takes both), `--target headless` with an identity runs `moxi comms claude --name N
+... --headless --brief <first turn>` in turns' Claude host, or `moxi comms codex` the same
+in turns' Codex host, detached as any headless launch is, its output in the run log. A
+headless Claude launch passes no `-p` (the host runs each turn as its own `claude -p`
+run), and a continued or forked one works as with a person: `--resume <id>`, or
+`--resume <id> --fork-session` beside the new session's id. The session holds its name between turns, takes mail, and ends by its exit
 rule: the `headless_exit` row, one `--exit` per value (`done`, `cold`, `idle=<D>`,
 `after=<D>`, D like `90m` or `2h`). Unset, comms' default applies: the session ends once
 its brief and the mail that reached it are done. The launcher checks the values with
@@ -2560,8 +2573,8 @@ keep-warm stops nudging (nothing at work, or a cap spent). The launch
 returns at once; the deliverer watches the bind and ends the row `failed` as above when
 the name can't be taken, and sends nothing more. When the deliverer can't be started, the
 launcher ends the wrapper (SIGTERM), and its session with it, and the row ends `failed`,
-`no-deliverer`. A harness comms doesn't list (Claude, for now) is refused headless with
-an identity.
+`no-deliverer`. A harness comms doesn't list (Claude, with a comms older than the one
+whose Claude wrapper takes `--headless`) is refused headless with an identity.
 `moxi comms exit-session NAME` ends such a session.
 
 ## What the launcher changes on your machine

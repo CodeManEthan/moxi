@@ -121,6 +121,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND --restamp --record PTR` | re-stamp the design's current version with the digest of its frozen copy, when an edit outside the round rewrote the copy and `design.md` alike; changes no standing, and an ended round takes it too |
 | `moxi rounds commission ROUND --repo KEY --branch NAME --builder NAME [--slice ID=TEXT --minutes N]...` | in a flow that does not verify its design: declare a stage under the lowest `B<n>` not used, and commission it as below |
 | `moxi rounds commission ROUND B<n> --builder NAME [--record PTR] [--existing]` | build a stage: cut its branch from the target, add its worktree under `worktree_dir` as `<repo>/<branch>` and its scratch folder in rounds' cache directory, each with a marker naming the build, copy the repo's `private_files` into the worktree (see Config), and record the build; `--existing` builds on a branch that is there, one strictly inside or around another open build's branch included, and refuses one that overlaps another open build's or that a recorded landing already brought onto the target. It prints the commission block, which goes first in the builder's brief and names `moxi rounds claim` as the builder's first command, then tells you which of the block's rulings the operator has not been shown. Where turns finds the session the command runs in (see Who works on a build), it records it as the build's `started_in` and prints the act's line last |
+| `moxi rounds brief ROUND B<n> --role build\|fix\|merge\|check [--slices FILE] [--report FILE] [--base-read PATH]... [--note TEXT] [--out FILE]` | write the briefs a worker of a stage's open build is handed, each sized as `mark --brief` sizes one, and print their paths one a line, in order (see Briefs) |
 | `moxi rounds claim [ROUND B<n>] [--role ROLE]` | record that you work on a stage's open build, in a role: run it first, from the build's worktree, where ROUND and B<n> may be left out. `--role` takes a role the round's flow gives one of a stage's steps from `build` on (`builder`, the default, or `checker` in the shipped flows; any `by` of a step of your own); another is refused, naming the roles there are. It records the session turns finds above the command and prints `claimed B<n> of ROUND as ROLE; act <id>` last; with no session found it says so and records the claim with none |
 | `moxi rounds check [ROUND B<n>] [--step NAME \| --full] [--timeout-s N] [--no-wait] [--urgent \| --lane NAME]` | run the repo's declared check for a build at its tip, in its worktree, and record the run: its commit, that commit's merge-base with the target, the argv, its exit code and duration. The worktree must be clean on the build's branch and the build must have work. Its output goes to `check-<n>.log` in the build's scratch folder; at the check's `timeout_s`, or `--timeout-s`, else 3600 s, its whole process group and every process carrying its tag get SIGINT and 30 s later SIGKILL, and an interrupt does the same. Each run holds a place of the machine's check lock while anything it started runs (see The machine's check lock): one run at a time by default, the runs taking places in the order they asked, a lander's first. A run that must wait takes a ticket in the lock's line (`check.line/` beside `check.lock` in rounds' folder of lock files) and says why, once for each reason: the places held and how many are ahead of it, memory short with the reading and the need, or a run with no `memory_mib`; then which place it got. A waiter that dies loses its place at the next poll, on every system. With `--no-wait` it is refused while no place can be taken now, naming each holder, how many wait and, when memory is short, the reading and the need. The run holding a place names its round, stage, step, repo, output file, the place, its `memory_mib`, and its command's tag and first process in the place's holder record (`check.holder.json` for the first place), which the doctor's `check lock` row reads; the run's record names the place it held (`check_lock`) and, for a run started beside others, the reading and the need it met (`available_mib`, `need_mib`), and the room it kept for the running checks to grow (`reserved_mib`) when `check_lock.reserve_growth` is on. Nothing is recorded when the tip or the worktree changed while it ran. With no round, in a build's worktree, it checks that build; it exits 1 when the check failed. With `--step NAME` it runs the command step `NAME` of the round's flow, a step of your own, the same way, and records the run under that name. In a repo that declares `ci` it checks by CI instead: it pushes the tip to `ci.remote` when set (forced, to the branch `ci.ref` gives, when that is set), runs the local part (recorded under `check.local`) unless it passed at the tip, and reads CI, recording the reading; `--full` runs the full check there. In a project that names lanes, a check that may go to one keeps polling every eligible lane it heads while it waits here; `--urgent` keeps it here and `--lane NAME` sends it to that lane (see Lanes) |
 | `moxi rounds precheck [ROUND B<n>] [--part ID \| --wait]` | in a project whose check table names `precheck_run` and `settings`: run one part of the build's pre-check at its tip, in its worktree, and record the part's result in the round's log as `precheck.ran` (see The pre-check, under Config). It takes no place of the machine's check lock. With no round, in a build's worktree, it runs a part of that build; it exits as the part's command did |
@@ -590,6 +591,47 @@ Once a round has stages, a question may hold up some of them (`ask --blocks B1,B
 `narrow:Q<n>=B2`), be parked until one is finished (`park:Q<n> --until B2`), and a
 ruling may apply to some (`rule --stages B1`). `next` gives each stage's steps with
 what each waits for, the questions that hold the stage among them.
+
+### Briefs
+
+`brief` writes the briefs a worker of a stage's open build is handed, so every worker
+of every build reads the same process, whether a queue job or a lead's subagent starts
+it. A worker gets one slice, in a session of its own, and commits it once.
+
+```text
+$ moxi rounds brief alpha/search B1 --role build --slices slices.txt --base-read extract-b1.md
+base: /home/you/notes/rounds/search/base-b1-1.md
+/home/you/notes/rounds/search/brief-b1-build-1-s1.md
+/home/you/notes/rounds/search/brief-b1-build-1-s2.md
+```
+
+- `--role build` writes one brief per line of `--slices FILE`, the slices in the order
+  they run, after the stage's base brief.
+- `--role fix --report FILE` writes one brief per slice of the report's open findings:
+  `--slices FILE` groups them, each line starting with the ids of the findings in it
+  (`<id> <id>: what they share`), every open finding in one line; without it each
+  open finding is a slice of its own.
+- `--role merge` and `--role check` write one brief, in the round folder as
+  `brief-<b>-<role>-<n>.md` or the file `--out` names there. A check's `--report` is the
+  earlier report a re-check restates.
+
+Each worker's brief holds, in order: the data block `stage = "B<n>"` (a check's adds
+`verify = "build"`); the line `Brief for round <round>, stage B<n>, role <role>; lead
+<lead>; round folder <path>.`; the commission block, then each ruling recorded since
+that reaches the stage; the role's paragraph; the numbered slice list with its own
+slice marked, and past the first slice the base commit the slices before it are
+committed on; for a check, in place of the list, what `next` prints for the stage's
+verification step; the stop line, for every role but check; the repo's `role_brief`
+lines for the role; and the `--note`. The stop line names no figure: a run's mark lives
+in its own settings, and its session says when it is passed. A build's base brief,
+`base-<b>-<n>.md`, holds the commission block, the text of each `--base-read` file of
+the round folder and, for each `--base-read` path in the repo, the ask to read it at
+the build's base commit; it hands out no task and is not sized.
+
+A stage that declared its slices at its commission takes check briefs only: each of
+its slices' briefs names its slice and is sized with `mark --brief`. Nothing is written
+over: each call takes the next free number. `next` prints the `brief` commands beside
+the build, check and verification steps of a stage with an open build.
 
 ### Verifying a build
 
@@ -1738,6 +1780,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.brief` | `[]` | lines every build's commission block carries, in every project, before the project's own `brief` lines; a project's `brief` adds to them, it doesn't replace them; shipped empty, and the config check refuses a value that is not a list of strings |
+| `defaults.role_brief` | `{}` | lines the briefs `moxi rounds brief` writes carry for each role, a table of `build`, `fix`, `merge` and `check`, each a list of strings, before the project's own `role_brief` lines for the role, which add to them; shipped empty |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), and `lanes`, the lanes it sends checks to (see Lanes) |
 | `watched_paths_guard.enabled` | `false` | run the watched-paths guard (see A project's checklist); the install asks |
 | `check_lock.at_once` | `1` | how many runs may hold the machine's check lock at once, across every repo; at least 1 (see The machine's check lock) |
@@ -1761,6 +1804,7 @@ you move them.
 The file also takes `worktree_dir`, where `commission` puts a build's worktree, and in
 a project's table `into`, the branch its builds land on, `brief`, lines added to every
 commission block for a build in it after the `defaults.brief` lines every build carries,
+`role_brief`, lines added to each role's briefs after the `defaults.role_brief` lines,
 and `check`, `{ command = "...", timeout_s = N }`,
 the command `moxi rounds check` runs at a build's tip. The command is split as a shell
 would split it and run with no shell; its words may hold `{round}`, `{stage}`,
