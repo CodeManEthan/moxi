@@ -1,0 +1,545 @@
+# Functions sent to a POSIX far shell by moxi remote run.
+
+remote_decode() {
+    if printf '' | base64 -d >/dev/null 2>&1; then
+        printf '%s' "$1" | base64 -d
+    else
+        printf '%s' "$1" | base64 -D
+    fi
+}
+
+remote_fail() {
+    printf 'moxi remote run: %s\n' "$*" >&2
+    return 125
+}
+
+remote_real_dir() {
+    (CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)
+}
+
+remote_guard() {
+    remote_raw=$1
+    remote_create=${2:-0}
+    case "$remote_raw" in
+        '~/'*) remote_path=$HOME/${remote_raw#\~/} ;;
+        /*) remote_path=$remote_raw ;;
+        *) remote_fail "work_dir is relative: $remote_raw"; return ;;
+    esac
+    case "/$remote_raw/" in
+        */./*|*/../*) remote_fail "work_dir contains . or ..: $remote_raw"; return ;;
+    esac
+    remote_last=${remote_path##*/}
+    remote_system=$(uname -s 2>/dev/null || printf unknown)
+    if [ "$remote_system" = Darwin ]; then
+        remote_fold=$(printf '%s' "$remote_last" | tr '[:upper:]' '[:lower:]')
+        [ "$remote_fold" = moxi-work ] || {
+            remote_fail "work_dir does not end in moxi-work: $remote_raw"; return; }
+    elif [ "$remote_last" != moxi-work ]; then
+        remote_fail "work_dir does not end in moxi-work: $remote_raw"; return
+    fi
+    [ -L "$remote_path" ] && {
+        remote_fail "work_dir is a link: $remote_raw"; return; }
+    if [ "$remote_create" = 1 ]; then
+        mkdir -p -- "$remote_path" 2>/dev/null || {
+            remote_fail "work_dir cannot be made: $remote_raw"; return; }
+    elif [ ! -d "$remote_path" ]; then
+        remote_fail "work_dir does not exist: $remote_raw"; return
+    fi
+    [ -L "$remote_path" ] && {
+        remote_fail "work_dir became a link: $remote_raw"; return; }
+    remote_real=$(remote_real_dir "$remote_path") || {
+        remote_fail "work_dir has no real path: $remote_raw"; return; }
+    remote_home=$(remote_real_dir "$HOME") || {
+        remote_fail "the far home has no real path"; return; }
+    case "$remote_real" in
+        /) remote_fail "work_dir is the filesystem root"; return ;;
+    esac
+    if [ "$remote_real" = "$remote_home" ]; then
+        remote_fail "work_dir is the home directory"; return
+    fi
+    case "$remote_home/" in
+        "$remote_real/"*) remote_fail "work_dir is an ancestor of the home directory";
+                            return ;;
+    esac
+    printf '%s\n' "$remote_real"
+}
+
+remote_marker_value() {
+    remote_marker=$1
+    remote_wanted=$2
+    [ -f "$remote_marker" ] && [ ! -L "$remote_marker" ] || return 1
+    while IFS= read -r remote_line || [ -n "$remote_line" ]; do
+        remote_line=${remote_line%"$(printf '\r')"}
+        remote_line=${remote_line#﻿}
+        remote_key=${remote_line%%=*}
+        if [ "$remote_key" = "$remote_wanted" ]; then
+            printf '%s\n' "${remote_line#*=}"
+            return 0
+        fi
+    done < "$remote_marker"
+    return 1
+}
+
+remote_is_marker() {
+    remote_tool=$(remote_marker_value "$1" tool 2>/dev/null) || return 1
+    remote_job=$(remote_marker_value "$1" job 2>/dev/null) || return 1
+    [ "$remote_tool" = 'moxi remote run' ] && [ -n "$remote_job" ]
+}
+
+remote_leap() {
+    remote_y=$1
+    [ $((remote_y % 4)) -eq 0 ] &&
+        { [ $((remote_y % 100)) -ne 0 ] || [ $((remote_y % 400)) -eq 0 ]; }
+}
+
+remote_decimal() {
+    remote_number=$(printf '%s' "$1" | sed 's/^0*//')
+    [ -n "$remote_number" ] || remote_number=0
+    printf '%s\n' "$remote_number"
+}
+
+remote_epoch() {
+    remote_parsed=$(printf '%s\n' "$1" | sed -n \
+        's/^\([0-9][0-9][0-9][0-9]\)-\([0-9][0-9]\)-\([0-9][0-9]\)T\([0-9][0-9]\):\([0-9][0-9]\):\([0-9][0-9]\)Z$/\1 \2 \3 \4 \5 \6/p')
+    [ -n "$remote_parsed" ] || return 1
+    set -- $remote_parsed
+    remote_year=$(remote_decimal "$1")
+    remote_month=$(remote_decimal "$2")
+    remote_day=$(remote_decimal "$3")
+    remote_hour=$(remote_decimal "$4")
+    remote_minute=$(remote_decimal "$5")
+    remote_second=$(remote_decimal "$6")
+    [ "$remote_month" -ge 1 ] && [ "$remote_month" -le 12 ] &&
+        [ "$remote_day" -ge 1 ] && [ "$remote_hour" -le 23 ] &&
+        [ "$remote_minute" -le 59 ] && [ "$remote_second" -le 60 ] || return 1
+    remote_days=0
+    remote_cursor=1970
+    if [ "$remote_year" -ge 1970 ]; then
+        while [ "$remote_cursor" -lt "$remote_year" ]; do
+            remote_days=$((remote_days + 365))
+            remote_leap "$remote_cursor" && remote_days=$((remote_days + 1))
+            remote_cursor=$((remote_cursor + 1))
+        done
+    else
+        remote_cursor=$remote_year
+        while [ "$remote_cursor" -lt 1970 ]; do
+            remote_days=$((remote_days - 365))
+            remote_leap "$remote_cursor" && remote_days=$((remote_days - 1))
+            remote_cursor=$((remote_cursor + 1))
+        done
+    fi
+    remote_cursor=1
+    while [ "$remote_cursor" -lt "$remote_month" ]; do
+        case "$remote_cursor" in
+            1|3|5|7|8|10|12) remote_md=31 ;;
+            4|6|9|11) remote_md=30 ;;
+            2) remote_md=28; remote_leap "$remote_year" && remote_md=29 ;;
+        esac
+        remote_days=$((remote_days + remote_md))
+        remote_cursor=$((remote_cursor + 1))
+    done
+    case "$remote_month" in
+        1|3|5|7|8|10|12) remote_md=31 ;;
+        4|6|9|11) remote_md=30 ;;
+        2) remote_md=28; remote_leap "$remote_year" && remote_md=29 ;;
+    esac
+    [ "$remote_day" -le "$remote_md" ] || return 1
+    remote_days=$((remote_days + remote_day - 1))
+    printf '%s\n' $((remote_days * 86400 + remote_hour * 3600 + remote_minute * 60 + remote_second))
+}
+
+remote_started() {
+    ps -p "$1" -o lstart= 2>/dev/null | sed 's/^ *//;s/  */ /g'
+}
+
+remote_pid_live() {
+    remote_pid=$1
+    remote_started_wanted=$2
+    case "$remote_pid" in *[!0-9]*|'') return 1 ;; esac
+    kill -0 "$remote_pid" 2>/dev/null || return 1
+    [ "$(remote_started "$remote_pid")" = "$remote_started_wanted" ]
+}
+
+remote_inside() {
+    case "$1/" in "$2/"*) return 0 ;; *) return 1 ;; esac
+}
+
+remote_linux_holders() {
+    remote_hold_dir=$1
+    {
+        find /proc/[0-9]* -maxdepth 2 -user "$(id -un)" -type l \
+            -lname "$remote_hold_dir*" -print 2>/dev/null |
+            sed -n 's#^/proc/\([0-9][0-9]*\)/.*#\1#p'
+        grep -l -F "$remote_hold_dir/" /proc/[0-9]*/maps 2>/dev/null |
+            sed -n 's#^/proc/\([0-9][0-9]*\)/maps$#\1#p'
+    } | grep -vx "$$" | sort -u
+}
+
+remote_macos_holders() {
+    remote_hold_dir=$1
+    command -v lsof >/dev/null 2>&1 || return 2
+    lsof -n -P -w -u "$(id -u)" -F pn 2>/dev/null | awk -v root="$remote_hold_dir/" '
+        /^p/ { pid=substr($0,2) }
+        /^n/ { path=substr($0,2); if (index(path "/", root)==1) print pid }
+    ' | sort -u
+}
+
+remote_holders() {
+    case "$(uname -s 2>/dev/null)" in
+        Linux) remote_linux_holders "$1" ;;
+        Darwin) remote_macos_holders "$1" ;;
+        *) return 2 ;;
+    esac
+}
+
+remote_is_live() {
+    remote_live_dir=$1
+    remote_marker=$remote_live_dir/moxi-work.marker
+    remote_pid=$(remote_marker_value "$remote_marker" pid 2>/dev/null || true)
+    remote_start=$(remote_marker_value "$remote_marker" started 2>/dev/null || true)
+    if [ -n "$remote_pid" ] && [ -n "$remote_start" ] &&
+            remote_pid_live "$remote_pid" "$remote_start"; then
+        return 0
+    fi
+    remote_found=$(remote_holders "$remote_live_dir")
+    remote_status=$?
+    [ "$remote_status" -eq 2 ] && return 0
+    [ -n "$remote_found" ]
+}
+
+remote_remove_tree() {
+    remote_remove_dir=$1
+    remote_marker=$remote_remove_dir/moxi-work.marker
+    find "$remote_remove_dir" -mindepth 1 -maxdepth 1 ! -name moxi-work.marker \
+        -exec rm -rf -- {} + || return 1
+    rm -f -- "$remote_marker" || return 1
+    rmdir -- "$remote_remove_dir"
+}
+
+remote_take() {
+    remote_child=$1
+    case "$remote_child" in
+        *.moxi-sweep) remote_taken=$remote_child ;;
+        *) remote_taken=$remote_child.moxi-sweep
+           [ ! -e "$remote_taken" ] && [ ! -L "$remote_taken" ] || return 1
+           mv -- "$remote_child" "$remote_taken" || return 1 ;;
+    esac
+    remote_remove_tree "$remote_taken"
+}
+
+remote_checksum() {
+    cksum "$1" 2>/dev/null | awk '{print $1 ":" $2}'
+}
+
+remote_seen_find() {
+    remote_seen_file=$1
+    remote_seen_name=$2
+    remote_seen_sum=$3
+    [ -f "$remote_seen_file" ] && [ ! -L "$remote_seen_file" ] || return 1
+    awk -F '\t' -v n="$remote_seen_name" -v s="$remote_seen_sum" \
+        '$1==n && $2==s { print $3; exit }' "$remote_seen_file"
+}
+
+remote_sweep() {
+    remote_work=$(remote_guard "$1" 0) || return 125
+    remote_age_hours=$2
+    remote_dry=$3
+    remote_now=$(date -u +%s) || return 125
+    remote_limit=$((remote_age_hours * 3600))
+    remote_seen=$remote_work/moxi-sweep.seen
+    remote_new=$remote_work/moxi-sweep.seen.new
+    remote_seen_output=
+    for remote_child in "$remote_work"/* "$remote_work"/.[!.]* "$remote_work"/..?*; do
+        [ -e "$remote_child" ] || [ -L "$remote_child" ] || continue
+        remote_name=${remote_child##*/}
+        case "$remote_name" in moxi-sweep.seen|moxi-sweep.seen.new) continue ;; esac
+        [ -d "$remote_child" ] && [ ! -L "$remote_child" ] || continue
+        remote_marker=$remote_child/moxi-work.marker
+        if ! remote_is_marker "$remote_marker"; then
+            if [ "$remote_dry" != 1 ]; then
+                case "$remote_name" in
+                    *.moxi-sweep) rmdir -- "$remote_child" 2>/dev/null || true ;;
+                esac
+            fi
+            continue
+        fi
+        remote_sum=$(remote_checksum "$remote_marker") || continue
+        remote_made=$(remote_marker_value "$remote_marker" made 2>/dev/null || true)
+        remote_then=$(remote_epoch "$remote_made" 2>/dev/null || true)
+        remote_unreadable=0
+        if [ -z "$remote_then" ] || [ "$remote_then" -gt $((remote_now + 600)) ]; then
+            remote_unreadable=1
+            remote_then=$(remote_seen_find "$remote_seen" "$remote_name" "$remote_sum" || true)
+            if [ -z "$remote_then" ]; then
+                remote_then=$remote_now
+            fi
+        fi
+        remote_old=0
+        [ $((remote_now - remote_then)) -ge "$remote_limit" ] && remote_old=1
+        case "$remote_name" in *.moxi-sweep) remote_old=1 ;; esac
+        if [ "$remote_old" -eq 1 ] && ! remote_is_live "$remote_child"; then
+            [ "$remote_dry" = 1 ] || remote_take "$remote_child" || true
+        fi
+        if [ "$remote_unreadable" -eq 1 ] && [ -d "$remote_child" ]; then
+            remote_seen_output=${remote_seen_output}${remote_name}$(printf '\t')${remote_sum}$(printf '\t')${remote_then}$(printf '\n')
+        fi
+    done
+    if [ "$remote_dry" != 1 ]; then
+        if [ -d "$remote_new" ] && [ ! -L "$remote_new" ]; then
+            printf 'moxi remote run: %s is a directory; first-seen state was not written\n' \
+                "$remote_new" >&2
+            return 0
+        fi
+        rm -f -- "$remote_new" 2>/dev/null || return 0
+        printf '%s' "$remote_seen_output" > "$remote_new" || return 0
+        if { [ -e "$remote_seen" ] || [ -L "$remote_seen" ]; } &&
+                { [ ! -f "$remote_seen" ] || [ -L "$remote_seen" ]; }; then
+            rm -f -- "$remote_new" 2>/dev/null || true
+            return 0
+        fi
+        mv -f -- "$remote_new" "$remote_seen" || return 0
+    fi
+}
+
+remote_random() {
+    remote_hex=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')
+    [ ${#remote_hex} -eq 8 ] || remote_hex=$(printf '%08x' $$)
+    printf '%s\n' "$remote_hex"
+}
+
+remote_prepare() {
+    remote_work_raw=$1
+    remote_job=$2
+    remote_from=$3
+    remote_age=$4
+    remote_tar_bytes=$5
+    remote_work=$(remote_guard "$remote_work_raw" 1) || return 125
+    remote_sweep "$remote_work" "$remote_age" 0 || return
+    remote_run_dir=$remote_work/$remote_job-$(remote_random)
+    (umask 077 && mkdir -- "$remote_run_dir") || remote_fail "work directory exists"
+    remote_marker=$remote_run_dir/moxi-work.marker
+    remote_ok=0
+    trap 'if [ "$remote_ok" != 1 ]; then remote_remove_tree "$remote_run_dir" >/dev/null 2>&1 || true; fi' 0 1 2 15
+    {
+        printf 'tool=moxi remote run\n'
+        printf 'job=%s\n' "$remote_job"
+        printf 'from=%s\n' "$remote_from"
+        printf 'made=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } > "$remote_marker" || return 125
+    mkdir -- "$remote_run_dir/tree" "$remote_run_dir/tmp" || return 125
+    if [ "$remote_tar_bytes" -gt 0 ]; then
+        remote_prepare_reason=$remote_run_dir/tmp/.prepare-reason
+        remote_controller=$$
+        (
+            remote_last=0; remote_still=0
+            while kill -0 "$remote_controller" 2>/dev/null; do
+                sleep 10
+                remote_size=$(wc -c < "$remote_run_dir/tree.tar" 2>/dev/null || printf 0)
+                if [ "$remote_size" = "$remote_last" ]; then
+                    remote_still=$((remote_still + 1))
+                else
+                    remote_still=0; remote_last=$remote_size
+                fi
+                if [ "$remote_still" -ge 6 ]; then
+                    printf 'stalled\n' > "$remote_prepare_reason"
+                    remote_jobs=$(remote_descendants "$remote_controller")
+                    for remote_job_pid in $remote_jobs; do
+                        kill -TERM "$remote_job_pid" 2>/dev/null || true
+                    done
+                    kill -TERM "$remote_controller" 2>/dev/null || true
+                    exit
+                fi
+            done
+        ) &
+        remote_prepare_watchdog=$!
+        dd bs=1 count="$remote_tar_bytes" of="$remote_run_dir/tree.tar" 2>/dev/null
+        remote_dd_code=$?
+        remote_prepare_jobs="$remote_prepare_watchdog $(remote_descendants "$remote_prepare_watchdog")"
+        for remote_job_pid in $remote_prepare_jobs; do
+            kill -TERM "$remote_job_pid" 2>/dev/null || true
+        done
+        wait "$remote_prepare_watchdog" 2>/dev/null || true
+        [ ! -f "$remote_prepare_reason" ] && [ "$remote_dd_code" -eq 0 ] || return 125
+        [ "$(wc -c < "$remote_run_dir/tree.tar" | tr -d ' ')" = "$remote_tar_bytes" ] ||
+            return 125
+        tar -xf "$remote_run_dir/tree.tar" -C "$remote_run_dir/tree" || return 125
+        rm -f -- "$remote_run_dir/tree.tar" || return 125
+    fi
+    remote_ok=1
+    trap - 0 1 2 15
+    printf '%s\n' "$remote_run_dir"
+}
+
+remote_descendants() {
+    remote_roots=" $* "
+    remote_all=
+    remote_changed=1
+    while [ "$remote_changed" -eq 1 ]; do
+        remote_changed=0
+        while read -r remote_pid remote_ppid; do
+            case "$remote_roots$remote_all" in
+                *" $remote_ppid "*)
+                    case " $remote_all " in *" $remote_pid "*) ;; *)
+                        remote_all="$remote_all $remote_pid"; remote_changed=1 ;;
+                    esac ;;
+            esac
+        done <<EOF
+$(ps -A -o pid= -o ppid= 2>/dev/null)
+EOF
+    done
+    printf '%s\n' "$remote_all"
+}
+
+remote_tagged() {
+    [ "$(uname -s 2>/dev/null)" = Linux ] || return 0
+    remote_tag=$1
+    grep -a -l -F "MOXI_WORK_RUN=$remote_tag" /proc/[0-9]*/environ 2>/dev/null |
+        sed -n 's#^/proc/\([0-9][0-9]*\)/environ$#\1#p'
+}
+
+remote_end_processes() {
+    remote_end_dir=$1
+    remote_root_pid=$2
+    remote_pids="$remote_root_pid $(remote_descendants "$remote_root_pid")"
+    remote_pids="$remote_pids $(remote_holders "$remote_end_dir" 2>/dev/null || true)"
+    remote_pids="$remote_pids $(remote_tagged "${remote_end_dir##*/}")"
+    remote_unique=$(printf '%s\n' $remote_pids 2>/dev/null | sort -u)
+    remote_any=0
+    for remote_pid in $remote_unique; do
+        if [ "$remote_pid" != "$$" ] && kill -TERM "$remote_pid" 2>/dev/null; then
+            remote_any=1
+        fi
+    done
+    [ "$remote_any" -eq 1 ] || return 0
+    sleep 5
+    for remote_pid in $remote_unique; do
+        [ "$remote_pid" = "$$" ] || kill -KILL "$remote_pid" 2>/dev/null || true
+    done
+}
+
+remote_run() {
+    remote_work_raw=$1; remote_run_dir=$2; remote_cwd=$3; remote_timeout=$4
+    remote_system_temp=$5; remote_mode=$6; remote_line=$7; remote_env_count=$8
+    remote_arg_count=$9
+    shift 9
+    remote_work=$(remote_guard "$remote_work_raw" 0) || return 125
+    case "$remote_run_dir/" in "$remote_work/"*) ;; *) remote_fail "run is outside work_dir"; return ;; esac
+    [ -d "$remote_run_dir" ] && [ ! -L "$remote_run_dir" ] &&
+        remote_is_marker "$remote_run_dir/moxi-work.marker" || {
+        remote_fail "run directory is not marked"; return; }
+    remote_tree=$remote_run_dir/tree
+    remote_here=$(remote_real_dir "$remote_tree/$remote_cwd") || {
+        remote_fail "command directory does not exist"; return; }
+    remote_inside "$remote_here" "$remote_tree" || {
+        remote_fail "command directory leaves the shipped tree"; return; }
+    remote_i=0
+    while [ "$remote_i" -lt "$remote_env_count" ]; do
+        eval "remote_env_$remote_i=\$1"
+        shift
+        remote_i=$((remote_i + 1))
+    done
+    [ "$#" -eq "$remote_arg_count" ] || { remote_fail "command argument count differs"; return; }
+    remote_i=$remote_env_count
+    while [ "$remote_i" -gt 0 ]; do
+        remote_i=$((remote_i - 1))
+        eval "remote_value=\$remote_env_$remote_i"
+        set -- "$remote_value" "$@"
+    done
+    set -- "MOXI_WORK_RUN=${remote_run_dir##*/}" "$@"
+    if [ "$remote_system_temp" != 1 ]; then
+        set -- "TMPDIR=$remote_run_dir/tmp" \
+               "PYTEST_DEBUG_TEMPROOT=$remote_run_dir/tmp" "$@"
+    fi
+    remote_gate=$remote_run_dir/tmp/.remote-heartbeats
+    remote_reason_file=$remote_run_dir/tmp/.remote-reason
+    : > "$remote_gate"
+    remote_command_pid=
+    remote_interrupted=0
+    trap 'remote_interrupted=1' 1 2 15
+    if [ "$remote_mode" = line ]; then
+        (cd "$remote_here" && env "$@" sh -c "$remote_line" </dev/null) &
+    else
+        (cd "$remote_here" && env "$@" </dev/null) &
+    fi
+    remote_command_pid=$!
+    remote_start=$(remote_started "$remote_command_pid")
+    {
+        printf 'pid=%s\n' "$remote_command_pid"
+        printf 'started=%s\n' "$remote_start"
+    } >> "$remote_run_dir/moxi-work.marker"
+    remote_controller=$$
+    (
+        remote_last=0; remote_still=0
+        while kill -0 "$remote_command_pid" 2>/dev/null; do
+            sleep 10
+            remote_size=$(wc -c < "$remote_gate" | tr -d ' ')
+            if [ "$remote_size" = "$remote_last" ]; then
+                remote_still=$((remote_still + 1))
+            else
+                remote_still=0; remote_last=$remote_size
+            fi
+            if [ "$remote_still" -ge 6 ]; then
+                printf 'lost\n' > "$remote_reason_file"
+                kill -TERM "$remote_controller" 2>/dev/null || true
+                exit
+            fi
+        done
+    ) &
+    remote_watchdog=$!
+    (
+        sleep "$remote_timeout"
+        if kill -0 "$remote_command_pid" 2>/dev/null; then
+            printf 'timeout\n' > "$remote_reason_file"
+            kill -TERM "$remote_controller" 2>/dev/null || true
+        fi
+    ) &
+    remote_timer=$!
+    while kill -0 "$remote_command_pid" 2>/dev/null; do
+        if IFS= read -r remote_heartbeat; then
+            printf . >> "$remote_gate"
+        else
+            [ -f "$remote_reason_file" ] || printf 'lost\n' > "$remote_reason_file"
+            break
+        fi
+    done
+    remote_reason=$(sed -n '1p' "$remote_reason_file" 2>/dev/null || true)
+    [ -z "$remote_reason" ] || remote_end_processes "$remote_run_dir" "$remote_command_pid"
+    wait "$remote_command_pid"
+    remote_code=$?
+    trap - 1 2 15
+    remote_monitors="$remote_watchdog $remote_timer \
+$(remote_descendants "$remote_watchdog" "$remote_timer")"
+    for remote_monitor in $remote_monitors; do
+        kill -TERM "$remote_monitor" 2>/dev/null || true
+    done
+    wait "$remote_watchdog" "$remote_timer" 2>/dev/null || true
+    remote_end_processes "$remote_run_dir" "$remote_command_pid"
+    remote_take "$remote_run_dir" || true
+    case "$remote_reason" in timeout) return 124 ;; lost) return 255 ;; esac
+    [ "$remote_interrupted" -eq 0 ] || return 255
+    return "$remote_code"
+}
+
+remote_remove() {
+    remote_work=$(remote_guard "$1" 0) || return 125
+    remote_run_dir=$2
+    case "$remote_run_dir/" in "$remote_work/"*) ;; *) remote_fail "run is outside work_dir"; return ;; esac
+    if [ ! -e "$remote_run_dir" ]; then
+        if [ -d "$remote_run_dir.moxi-sweep" ] && [ ! -L "$remote_run_dir.moxi-sweep" ]; then
+            remote_run_dir=$remote_run_dir.moxi-sweep
+            if [ ! -e "$remote_run_dir/moxi-work.marker" ]; then
+                rmdir -- "$remote_run_dir" 2>/dev/null ||
+                    remote_fail "half-removed folder is not empty and has no marker"
+                return
+            fi
+        else
+            return 0
+        fi
+    fi
+    [ -d "$remote_run_dir" ] && [ ! -L "$remote_run_dir" ] &&
+        remote_is_marker "$remote_run_dir/moxi-work.marker" || {
+        remote_fail "run directory is not marked"; return; }
+    remote_pid=$(remote_marker_value "$remote_run_dir/moxi-work.marker" pid 2>/dev/null || true)
+    [ -n "$remote_pid" ] && remote_end_processes "$remote_run_dir" "$remote_pid"
+    remote_take "$remote_run_dir" || remote_fail "folder is still in use or could not be removed"
+}

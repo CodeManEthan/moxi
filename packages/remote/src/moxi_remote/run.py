@@ -1,0 +1,338 @@
+"""The near side of `moxi remote run`."""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from moxi import config
+from moxi_machines import api as machines
+
+from . import far, settings
+
+KEEPALIVE = ("ServerAliveInterval=15", "ServerAliveCountMax=4")
+PREPARE_TIMEOUT_S = 120
+REMOVE_TIMEOUT_S = 90
+HEARTBEAT_S = 10
+END_GRACE_S = 60
+_SAFE_JOB = re.compile(r"[^A-Za-z0-9._-]")
+
+
+class RemoteError(Exception):
+    """A refusal or failure of remote itself."""
+
+    def __init__(self, reason: str, fix: str | None = None, *, exit_code: int = 125):
+        super().__init__(reason)
+        self.reason = reason
+        self.fix = fix
+        self.exit_code = exit_code
+
+
+@dataclass(frozen=True)
+class Request:
+    """One parsed remote run request."""
+
+    name: str
+    job: str | None
+    from_dir: str | None
+    no_tree: bool
+    env: tuple[tuple[str, str], ...]
+    system_temp: bool
+    timeout_s: float
+    command: tuple[str, ...]
+    line: str | None
+    cwd: str
+
+
+@dataclass(frozen=True)
+class Tree:
+    """The tree shipped to the far side and where its command starts."""
+
+    source_dir: Path | None
+    cwd: str
+    archive_fh: BinaryIO
+    size: int
+
+
+def _archive_fh() -> BinaryIO:
+    archive_fh = tempfile.SpooledTemporaryFile(max_size=1, mode="w+b")
+    archive_fh.rollover()
+    return archive_fh
+
+
+def _machine(name: str):
+    try:
+        found = machines.machine(name)
+    except config.ConfigError as exc:
+        raise RemoteError(f"{exc.file or 'machines config'}: {exc.problem}", exc.fix,
+                          exit_code=125) from None
+    if found is None:
+        raise RemoteError(f"there is no recorded machine {name!r}",
+                          f"moxi machines add {name}")
+    if not found.by_ssh:
+        raise RemoteError(f"machine {found.name} has reach none",
+                          f"moxi machines set {found.name} --reach ssh")
+    return found
+
+
+def _git(args: list[str], *, cwd: Path) -> bytes:
+    try:
+        done = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
+                              check=False)
+    except OSError as exc:
+        raise RemoteError(f"git could not start ({exc})", "install git, or use --no-tree") from None
+    if done.returncode:
+        said = done.stderr.decode(errors="replace").strip()
+        raise RemoteError(f"{cwd} is not in a git worktree" + (f": {said}" if said else ""),
+                          "give --from DIR in a git worktree, or use --no-tree",
+                          exit_code=125)
+    return done.stdout
+
+
+def _tree(request: Request) -> Tree:
+    if request.no_tree:
+        return Tree(None, ".", _archive_fh(), 0)
+    start = Path(request.from_dir or request.cwd).expanduser().resolve()
+    if not start.is_dir():
+        raise RemoteError(f"--from directory does not exist: {start}",
+                          "give a directory in a git worktree, or use --no-tree",
+                          exit_code=125)
+    root = Path(_git(["rev-parse", "--show-toplevel"], cwd=start).decode().strip()).resolve()
+    source = start if request.from_dir else root
+    try:
+        prefix = source.relative_to(root)
+    except ValueError:
+        raise RemoteError(f"{source} is outside its git worktree {root}",
+                          "give a directory inside the worktree", exit_code=125) from None
+    pathspec = "." if prefix == Path(".") else prefix.as_posix()
+    names = _git(["ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                  "--full-name", "--", pathspec], cwd=root).split(b"\0")
+    names = [name for name in names if name]
+    archive_fh = _archive_fh()
+    try:
+        with tarfile.TarFile(fileobj=archive_fh, mode="w", dereference=False) as archive:
+            for raw in names:
+                rel_root = Path(os.fsdecode(raw))
+                try:
+                    rel_source = rel_root.relative_to(prefix)
+                except ValueError:
+                    continue
+                archive.add(root / rel_root, arcname=rel_source.as_posix(), recursive=False)
+    except OSError as exc:
+        archive_fh.close()
+        raise RemoteError(f"the worktree changed while it was packed ({exc})",
+                          "try the run again", exit_code=125) from None
+    cwd = Path(request.cwd).resolve()
+    try:
+        far_cwd = cwd.relative_to(source).as_posix()
+    except ValueError:
+        far_cwd = "."
+    size = archive_fh.tell()
+    archive_fh.seek(0)
+    return Tree(source, far_cwd or ".", archive_fh, size)
+
+
+def _job(request: Request, tree: Tree) -> str:
+    raw = request.job
+    if raw is None:
+        raw = tree.source_dir.name if tree.source_dir is not None else "run"
+    safe = _SAFE_JOB.sub("_", raw)
+    return safe or "run"
+
+
+def _argv(machine) -> list[str]:
+    return machines.ssh_argv(machine, far.command(machine.os), options=KEEPALIVE)
+
+
+def _unreached(machine, stderr: bytes, error: OSError | None = None) -> RemoteError:
+    found = machines.unreached(machine, stderr=stderr.decode(errors="replace"), error=error)
+    return RemoteError(found.reason, found.fix, exit_code=125)
+
+
+def _prepare(machine, machine_settings: settings.MachineSettings, request: Request,
+             tree: Tree) -> str:
+    payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
+                         job=_job(request, tree), from_name=socket.gethostname(),
+                         age_hours=machine_settings.age_hours, tar_bytes=tree.size)
+    try:
+        child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        raise _unreached(machine, b"", exc) from None
+    try:
+        child.stdin.write(far.packet(payload))
+        while chunk := tree.archive_fh.read(64 * 1024):
+            child.stdin.write(chunk)
+        child.stdin.close()
+        try:
+            child.wait(timeout=PREPARE_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            child.terminate()
+            child.wait(timeout=5)
+            raise RemoteError(f"prepare gave no answer in {PREPARE_TIMEOUT_S} s",
+                              machines.unreached(machine).fix, exit_code=125) from exc
+        stdout = child.stdout.read()
+        stderr = child.stderr.read()
+        done = subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr)
+    except BrokenPipeError:
+        try:
+            child.wait(timeout=PREPARE_TIMEOUT_S)
+        except subprocess.TimeoutExpired as exc:
+            child.terminate()
+            child.wait(timeout=5)
+            raise RemoteError(f"prepare gave no answer in {PREPARE_TIMEOUT_S} s",
+                              machines.unreached(machine).fix, exit_code=125) from exc
+        stdout = child.stdout.read()
+        stderr = child.stderr.read()
+        done = subprocess.CompletedProcess(child.args, child.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired as exc:
+        raise RemoteError(f"prepare gave no answer in {PREPARE_TIMEOUT_S} s",
+                          machines.unreached(machine).fix, exit_code=125) from exc
+    if done.returncode == 255:
+        raise _unreached(machine, done.stderr)
+    if done.returncode:
+        said = done.stderr.decode(errors="replace").strip()
+        raise RemoteError(said or f"prepare failed with exit {done.returncode}",
+                          "correct the work directory or command", exit_code=125)
+    lines = done.stdout.decode("utf-8", errors="replace").splitlines()
+    if not lines or not lines[-1].strip():
+        raise RemoteError("prepare returned no work directory", machines.unreached(machine).fix,
+                          exit_code=125)
+    return lines[-1].strip()
+
+
+def _run_payload(machine, machine_settings, request: Request, tree: Tree,
+                 run_dir: str) -> bytes:
+    def replace(value: str) -> str:
+        return value.replace("{work}", run_dir)
+
+    values: dict[str, object] = {
+        "work_dir": machine_settings.work_dir,
+        "run_dir": run_dir,
+        "cwd": tree.cwd,
+        "timeout_s": request.timeout_s,
+        "system_temp": request.system_temp,
+        "mode": "line" if request.line is not None else "words",
+        "line": replace(request.line or ""),
+        "env_count": len(request.env),
+        "arg_count": len(request.command),
+    }
+    for index, (key, value) in enumerate(request.env):
+        values[f"env_{index}"] = f"{key}={replace(value)}"
+    for index, value in enumerate(request.command):
+        values[f"arg_{index}"] = replace(value)
+    return far.script(machine.os, "run", **values)
+
+
+def _heartbeat(child: subprocess.Popen, condition: threading.Condition) -> None:
+    while True:
+        with condition:
+            condition.wait(HEARTBEAT_S)
+        if child.poll() is not None:
+            return
+        try:
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            return
+
+
+def _session(machine, payload: bytes, timeout_s: float) -> int:
+    try:
+        child = subprocess.Popen(_argv(machine), stdin=subprocess.PIPE)
+    except OSError as exc:
+        raise _unreached(machine, b"", exc) from None
+    condition = threading.Condition()
+    thread = threading.Thread(target=_heartbeat, args=(child, condition),
+                              name="moxi-remote-heartbeat", daemon=True)
+    try:
+        child.stdin.write(far.packet(payload, b"\n"))
+        child.stdin.flush()
+        thread.start()
+        try:
+            return child.wait(timeout=timeout_s + END_GRACE_S)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+            return 255
+    except KeyboardInterrupt:
+        if child.stdin:
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
+        try:
+            child.wait(timeout=END_GRACE_S)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+        return 130
+    finally:
+        with condition:
+            condition.notify_all()
+        if child.stdin:
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
+        if thread.is_alive():
+            thread.join(timeout=1)
+
+
+def _remove(machine, work_dir: str, run_dir: str) -> tuple[bool, str]:
+    payload = far.script(machine.os, "remove", work_dir=work_dir, run_dir=run_dir)
+    try:
+        done = subprocess.run(_argv(machine), input=far.packet(payload),
+                              capture_output=True, timeout=REMOVE_TIMEOUT_S, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, str(exc)
+    if done.returncode == 0:
+        return True, ""
+    said = done.stderr.decode(errors="replace").strip()
+    return False, said or f"remove exited {done.returncode}"
+
+
+def run(request: Request) -> int:
+    """Run one request and return its public exit code."""
+    machine = _machine(request.name)
+    try:
+        machine_settings = settings.read(machine)
+    except config.ConfigError as exc:
+        raise RemoteError(f"{exc.file or 'remote config'}: {exc.problem}", exc.fix,
+                          exit_code=125) from None
+    tree = _tree(request)
+    try:
+        run_dir = _prepare(machine, machine_settings, request, tree)
+    finally:
+        tree.archive_fh.close()
+    print(f"moxi remote run: {run_dir}", file=sys.stderr)
+    code = 255
+    removed = False
+    why = "the run session ended without a result"
+    try:
+        payload = _run_payload(machine, machine_settings, request, tree, run_dir)
+        code = _session(machine, payload, request.timeout_s)
+    finally:
+        removed, why = _remove(machine, machine_settings.work_dir, run_dir)
+    if removed:
+        print(f"moxi remote run: exit {code}, folder removed", file=sys.stderr)
+    else:
+        print(f"moxi remote run: exit {code}, folder left: {why}; the sweep removes it "
+              f"after {machine_settings.age_hours} h", file=sys.stderr)
+    return code
+
+
+__all__ = ["END_GRACE_S", "HEARTBEAT_S", "KEEPALIVE", "RemoteError", "Request", "Tree",
+           "run"]
