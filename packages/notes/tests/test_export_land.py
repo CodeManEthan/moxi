@@ -4,6 +4,7 @@ folder on this machine, the waiting items it leaves, and the snapshot cycle's st
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -62,6 +63,61 @@ def landed(**kw):
     return land.land(row("api"), **kw)
 
 
+def crafted_push(s: Session, files: dict[str, str]) -> str:
+    """Push on the session's branch a commit of its `HEAD`'s tree with `files` added,
+    built with `git mktree`, which takes names (`..`, `.git`) git's own commands won't
+    write; the commit."""
+    d = s.dir
+    flat = {}
+    for line in sh(d, "ls-tree", "-r", "HEAD").stdout.splitlines():
+        meta, path = line.split("\t", 1)
+        mode, _, sha = meta.split()
+        flat[path] = (mode, sha)
+    for path, text in files.items():
+        sha = sh(d, "hash-object", "-w", "--stdin", stdin_data=text).stdout.strip()
+        flat[path] = ("100644", sha)
+
+    def build(entries: dict) -> str:
+        lines, groups = [], {}
+        for parts, (mode, sha) in entries.items():
+            if len(parts) == 1:
+                lines.append(f"{mode} blob {sha}\t{parts[0]}")
+            else:
+                groups.setdefault(parts[0], {})[parts[1:]] = (mode, sha)
+        for name, sub in groups.items():
+            lines.append(f"040000 tree {build(sub)}\t{name}")
+        return sh(d, "mktree", "-z", stdin_data="\0".join(lines) + "\0").stdout.strip()
+
+    top = build({tuple(p.split("/")): v for p, v in flat.items()})
+    commit = sh(d, "commit-tree", top, "-p", "HEAD", "-m", "a crafted tree").stdout.strip()
+    sh(d, "update-ref", f"refs/heads/{s.branch}", commit)
+    sh(d, "push", "-q", "origin", s.branch)
+    return commit
+
+
+def fetched_unchecked(s: Session) -> None:
+    """Fetch the session's branch into the row's clone where landing fetches it, without
+    git checking its objects, as a clone that already holds them is."""
+    sh(Path(row("api").clone), "fetch", "-q", "--refmap=", "origin",
+       f"+refs/heads/{s.branch}:{land.FETCH_PREFIX}{s.branch}")
+
+
+ESCAPES = {"notes/../escaped.md": "escaped\n",
+           "notes/../../.git/hooks/pre-commit": "#!/bin/sh\necho escaped\n",
+           "notes/.git/config": "[core]\n\tfsmonitor = echo\n",
+           "notes/sub/.GIT/config": "[core]\n",
+           "notes/git~1/config": "[core]\n",
+           "notes/sub/.git./x.md": "x\n"}
+
+
+def nothing_escaped(root: Path) -> None:
+    assert not (root / "work/escaped.md").exists()
+    assert not (root / ".git/hooks/pre-commit").exists()
+    assert not (root / "work/api/.git").exists()
+    assert not (root / "work/api/sub").exists()
+    assert not (root / "work/api/git~1").exists()
+
+
 # -- writes in place --------------------------------------------------------------------
 
 def test_a_new_and_a_changed_note_land_in_place_and_the_tip_is_marked(tmp_path):
@@ -106,6 +162,74 @@ def test_a_path_outside_notes_is_left_out_and_counted(tmp_path):
     assert result.lines[0].endswith("1 written, 0 deleted, 0 waiting, 1 left out")
     assert "  left out: stray.md (notes/outside-notes)" in result.lines
     assert not (root / "work/api/stray.md").exists()
+
+
+def test_a_session_path_with_a_dotdot_or_dotgit_part_is_left_out(tmp_path):
+    root, origin = exported_world(tmp_path)
+    s = Session(tmp_path, origin, "e1")
+    crafted_push(s, {**ESCAPES, "notes/plan.md": "edited\n"})
+    fetched_unchecked(s)
+    result = landed()
+    assert result.state == "done", result.lines
+    one = result.branches[0]
+    assert one.written == ["work/api/plan.md"]
+    assert sorted(one.left_out) == sorted((p, land.UNSAFE) for p in ESCAPES)
+    assert "  left out: notes/../escaped.md (notes/unsafe-path)" in result.lines
+    nothing_escaped(root)
+
+
+def test_git_refuses_to_fetch_a_branch_with_a_dotdot_part_and_the_others_still_land(
+        tmp_path):
+    root, origin = exported_world(tmp_path)
+    bad = Session(tmp_path, origin, "e2")
+    crafted_push(bad, ESCAPES)
+    good = Session(tmp_path, origin, "e3")
+    good.write("notes/plan.md", "from the good session\n")
+    good.push()
+    result = landed()
+    assert result.state == "failed"
+    failed = [b for b in result.branches if b.state == "failed"]
+    assert [b.branch for b in failed] == [bad.branch]
+    assert failed[0].line.startswith(f"land api: failed: {bad.branch}: git fetch: ")
+    assert (root / "work/api/plan.md").read_text() == "from the good session\n"
+    nothing_escaped(root)
+    assert records()["land.api"]["fix"] == "moxi notes export land api"
+    assert bad.branch not in export_state.read("api")["landed"]
+    sh(origin, "update-ref", "-d", f"refs/heads/{bad.branch}")
+    assert landed().state == "clean"
+    assert "land.api" not in records()
+
+
+def test_a_target_outside_the_rows_notes_fails_the_branch_and_writes_nothing(
+        tmp_path, monkeypatch):
+    root, origin = exported_world(tmp_path)
+    s = Session(tmp_path, origin, "e4")
+    crafted_push(s, {"notes/../escaped.md": "escaped\n"})
+    fetched_unchecked(s)
+    monkeypatch.setattr(land, "unsafe_path", lambda path: False)
+    result = landed(windows=False)
+    assert result.state == "failed"
+    assert result.branches[0].reason.endswith("escaped.md: outside the row's folder")
+    assert not (root / "work/escaped.md").exists()
+
+
+@pytest.mark.parametrize("name", [".git", ".GIT", ".Git", ".git.", ".git ", ".git. .",
+                                  "git~1", "GIT~1", ".git::$INDEX_ALLOCATION",
+                                  ".g\u200cit", "\ufeff.git"])
+def test_each_spelling_of_dotgit_is_unsafe(name):
+    assert land.is_dotgit(name)
+    assert land.unsafe_path(f"a/{name}/b")
+
+
+@pytest.mark.parametrize("path", ["a/.github/x.md", ".gitignore", "git/x", ".gitkeep",
+                                  "a/git~2/x", "..md", "a.b/c"])
+def test_names_like_dotgit_are_safe(path):
+    assert not land.unsafe_path(path)
+
+
+@pytest.mark.parametrize("path", ["a//b", "./a", "a/..", "a/./b", ""])
+def test_an_empty_dot_or_dotdot_part_is_unsafe(path):
+    assert land.unsafe_path(path)
 
 
 def test_a_later_push_on_the_same_branch_lands_only_what_is_new(tmp_path):
@@ -313,16 +437,53 @@ def test_a_windows_name_from_a_session_goes_under_cloud_id(tmp_path, monkeypatch
 
 # -- line endings and redaction ---------------------------------------------------------
 
+def bytes_world(tmp_path, data: bytes):
+    """`exported_world` with `work/api/plan.md` committed as `data`, byte for byte."""
+    root, origin, _ = world(tmp_path, {"work/api/log.md": "the log\n"})
+    (root / "work/api/plan.md").write_bytes(data)
+    commit_notes(root)
+    assert subprocess.run(["git", "cat-file", "blob", "HEAD:work/api/plan.md"], cwd=root,
+                          capture_output=True, check=True).stdout == data
+    ran = export.run(row("api"))
+    assert ran.state == "done", ran.reason
+    return root, origin
+
+
 def test_a_crlf_checkout_under_autocrlf_reads_unchanged_and_lands_in_crlf(tmp_path):
-    root, origin = exported_world(tmp_path)
+    root, origin = bytes_world(tmp_path, b"the plan\n")
     sh(root, "config", "core.autocrlf", "true")
     (root / "work/api/plan.md").write_bytes(b"the plan\r\n")
     s = Session(tmp_path, origin, "g1")
-    s.write("notes/plan.md", "the plan\nand more\n")
+    (s.dir / "notes/plan.md").write_bytes(b"the plan\nand more\n")
     s.push()
     result = landed()
     assert result.branches[0].written == ["work/api/plan.md"]
     assert (root / "work/api/plan.md").read_bytes() == b"the plan\r\nand more\r\n"
+
+
+def test_a_crlf_note_committed_before_autocrlf_was_set_reads_unchanged(tmp_path):
+    root, origin = bytes_world(tmp_path, b"the plan\r\n")
+    sh(root, "config", "core.autocrlf", "true")
+    s = Session(tmp_path, origin, "g2")
+    assert (s.dir / "notes/plan.md").read_bytes() == b"the plan\r\n"
+    (s.dir / "notes/plan.md").write_bytes(b"the plan\r\nand more\r\n")
+    s.push()
+    result = landed()
+    assert result.state == "done", result.lines
+    assert result.branches[0].written == ["work/api/plan.md"]
+    assert result.branches[0].waiting == []
+    assert (root / "work/api/plan.md").read_bytes() == b"the plan\r\nand more\r\n"
+
+
+def test_a_crlf_note_that_already_holds_the_sessions_copy_is_left(tmp_path):
+    root, origin = bytes_world(tmp_path, b"the plan\r\n")
+    sh(root, "config", "core.autocrlf", "true")
+    (root / "work/api/plan.md").write_bytes(b"the plan\r\nand more\r\n")
+    s = Session(tmp_path, origin, "g3")
+    (s.dir / "notes/plan.md").write_bytes(b"the plan\r\nand more\r\n")
+    s.push()
+    result = landed()
+    assert result.lines[0].endswith("0 written, 0 deleted, 0 waiting"), result.lines
 
 
 @posix
@@ -532,4 +693,18 @@ def test_the_doctor_warns_while_items_wait(tmp_path):
     assert found.state == "warn", found.detail
     assert "api: 1 waiting from cloud sessions (moxi notes export waiting api)" in found.detail
     assert "export.auto_land is on and snapshot.timer is off" in found.detail
-    assert found.fix == "moxi notes export waiting"
+    assert found.fix == ("moxi notes export waiting; "
+                         "moxi config set notes snapshot.timer true")
+
+
+def test_the_doctors_fix_for_a_failed_landing_is_landing_by_hand(tmp_path):
+    from moxi_notes import doctor
+
+    exported_world(tmp_path)
+    configure(snapshot__timer=True)
+    export_state.update("api", land={"at": "2026-12-06T10:00:00Z", "ok": False,
+                                     "line": "failed: origin can't be reached"})
+    found = {r.name: r for r in doctor.rows()}["exports"]
+    assert found.state == "warn", found.detail
+    assert "api: the last landing, at 2026-12-06T10:00:00Z, ended: failed" in found.detail
+    assert found.fix == "moxi notes export land api"

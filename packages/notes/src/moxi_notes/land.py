@@ -9,8 +9,9 @@ checks the clone out and commits nothing; its work in the clone is `git ls-remot
 fetches into `refs/moxi-land/`, which no export or push reads.
 
 1. It lists the remote's `notes-cloud/*` branches and fetches, without tags, each whose
-   tip is neither the tip last landed for it nor one skipped (step 3). Another branch
-   lands only when named.
+   tip is neither the tip last landed for it nor one skipped (step 3), with git checking
+   each object it receives (`fetch.fsckObjects`). Another branch lands only when named. A
+   branch git refuses to fetch fails alone; the others still land.
 2. Oldest first, by the commit time of each branch's oldest commit not yet landed, ties
    by name. A branch lands whole before the next starts.
 3. A branch's base is the landed tip, from any branch, that is an ancestor of its tip and
@@ -18,8 +19,10 @@ fetches into `refs/moxi-land/`, which no export or push reads.
    branch. A base without a readable marker naming the row is not from this export: the
    branch is skipped with a line until its tip moves.
 4. What the session changed is each path under `notes/` that differs between the base and
-   the tip, deletions included; a path outside `notes/`, a link and a submodule are left
-   out and counted.
+   the tip, deletions included; a path outside `notes/`, a link, a submodule and a path
+   with an empty, `.`, `..` or `.git` part (as git spells `.git` on any system) are left
+   out and counted. Every file landing reads, writes or deletes is checked to be inside
+   the row's folder.
 5. A machine file is unchanged since the export when it and the base's file are both
    absent, or when the blob id git would stage for its bytes in the notes repo (`git
    hash-object --path`, which runs the line-ending settings and attributes the snapshot's
@@ -88,6 +91,8 @@ KINDS = ("conflict", "moved", "deleted")
 OUTSIDE = "notes/outside-notes"
 #: The rule a deletion landing won't make in place is left out with.
 NOT_LANDED = "notes/not-landed"
+#: The rule a path with an empty, `.`, `..` or `.git` part is left out with.
+UNSAFE = "notes/unsafe-path"
 #: Seconds a `git ls-remote` or fetch of the export's remote may run.
 REMOTE_TIMEOUT_S = 300.0
 #: Landing keeps at most this many landed tips to look for a base among.
@@ -230,6 +235,25 @@ def numbered(name: str, n: int) -> str:
     return f"{stem}-{n}{ext}"
 
 
+#: The code points HFS+ ignores in a name, which git strips before it compares a name
+#: with `.git`.
+_HFS_IGNORED = re.compile("[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]")
+
+
+def is_dotgit(part: str) -> bool:
+    """True when `part` is `.git` to some system git runs on: in any case, with the code
+    points HFS+ ignores, with NTFS's trailing dots and spaces or `:` stream, or as its
+    short name `git~1`."""
+    folded = _HFS_IGNORED.sub("", part).casefold()
+    head = folded.split(":", 1)[0].rstrip(" .")
+    return folded == ".git" or head in (".git", "git~1")
+
+
+def unsafe_path(path: str) -> bool:
+    """True when `path` has an empty, `.` or `..` part, or a `.git` part (`is_dotgit`)."""
+    return any(part in ("", ".", "..") or is_dotgit(part) for part in path.split("/"))
+
+
 def safe_part(part: str, *, windows: bool) -> str:
     """One name made one this system holds: on Windows each refused character `_`, a
     trailing dot or space `_`, and a device name given a leading `_`."""
@@ -262,27 +286,44 @@ def remote_branches(clone_run) -> dict[str, str]:
     return out
 
 
-def fetch(clone_run, branches) -> dict[str, str]:
-    """Fetch each of `branches` into `refs/moxi-land/<branch>` without tags, and with no
-    remote-tracking branch updated (`--refmap=`), so the export's default-branch check
-    sees `origin` as it was; each one's fetched tip. Raises `Failed` with git's line."""
-    branches = list(branches)
-    if not branches:
-        return {}
+def _fetch_some(clone_run, branches):
     specs = [f"+refs/heads/{b}:{FETCH_PREFIX}{b}" for b in branches]
     try:
-        done = clone_run("fetch", "--no-tags", "--quiet", "--refmap=", "origin", *specs,
-                        timeout_s=REMOTE_TIMEOUT_S)
+        return clone_run("-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--quiet",
+                         "--refmap=", "origin", *specs, timeout_s=REMOTE_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Failed(f"git fetch: {exc}") from None
+
+
+def fetch(clone_run, branches) -> tuple[dict[str, str], dict[str, str]]:
+    """Fetch each of `branches` into `refs/moxi-land/<branch>` without tags, with git
+    checking every object it receives (`fetch.fsckObjects`), and with no remote-tracking
+    branch updated (`--refmap=`), so the export's default-branch check sees `origin` as it
+    was. When the fetch of them all fails, each is fetched alone. Returns each fetched
+    branch's tip, and git's line for each branch that failed alone while another was
+    fetched. Raises `Failed` with git's line when none was fetched."""
+    branches = list(branches)
+    if not branches:
+        return {}, {}
+    done = _fetch_some(clone_run, branches)
+    refused = {}
     if done.returncode != 0:
-        raise Failed(_remote_line(done))
+        if len(branches) == 1:
+            raise Failed(_remote_line(done))
+        for b in branches:
+            one = _fetch_some(clone_run, [b])
+            if one.returncode != 0:
+                refused[b] = _remote_line(one)
+        if len(refused) == len(branches):
+            raise Failed(_remote_line(done))
     out = {}
     for b in branches:
+        if b in refused:
+            continue
         tip = _try(clone_run, "rev-parse", "-q", "--verify", f"{FETCH_PREFIX}{b}^{{commit}}")
         if tip:
             out[b] = tip
-    return out
+    return out, refused
 
 
 def _default_ref(clone_run) -> str:
@@ -383,6 +424,9 @@ def changes(clone_run, base: str, tip: str) -> tuple[list[Change], list]:
         if not path.startswith(prefix):
             left.append((path, OUTSIDE))
             continue
+        if unsafe_path(path[len(prefix):]):
+            left.append((path, UNSAFE))
+            continue
         deleted = status.startswith("D") or not new_blob.strip("0")
         if not deleted and new_mode == "120000":
             left.append((path, export.SYMLINK))
@@ -433,7 +477,14 @@ class Machine:
         return f"{self.rel_dir}/{p}"
 
     def path(self, rel: str) -> Path:
-        return self.root.joinpath(*rel.split("/"))
+        """`rel`, a notes-repo path, on disk. Raises `OSError` when it is not inside the
+        row's folder once its `.` and `..` parts are resolved."""
+        full = self.root.joinpath(*rel.split("/"))
+        inside = os.path.normpath(full)
+        top = os.path.normpath(self.row_dir)
+        if os.path.commonpath([inside, top]) != top or inside == top:
+            raise OSError(0, "outside the row's folder", str(full))
+        return full
 
     def read(self, rel: str) -> bytes | None:
         """The file's bytes, or None when nothing is there. Raises `IsADirectoryError`
@@ -449,6 +500,21 @@ class Machine:
         """The blob id git would stage for `data` at `rel` in the notes repo."""
         return _text(self.notes_run, "hash-object", f"--path={rel}", "--stdin",
                      stdin_data=data).strip()
+
+    def stages_as(self, data: bytes, staged: str | None, blob: str | None) -> bool:
+        """True when `git add` would stage `blob` for `data`, whose `staged_blob` is
+        `staged`: it is `blob`, or `data` holds a CR and is `blob`'s bytes as they are.
+        `hash-object --path` converts line endings that `git add` keeps where the index's
+        copy holds a CR, so a CRLF note committed before `core.autocrlf` was set would
+        otherwise read as changed."""
+        if blob is None or staged is None:
+            return False
+        if staged == blob:
+            return True
+        if b"\r" not in data:
+            return False
+        return _text(self.notes_run, "hash-object", "--no-filters", "--stdin",
+                     stdin_data=data).strip() == blob
 
     def nothing_only_on_disk(self, rel: str, data: bytes) -> bool:
         if not self.redact:
@@ -717,10 +783,10 @@ def land_branch(machine: Machine, name: str, branch: Branch, change_list, *,
             continue
         staged = machine.staged_blob(rel, disk) if disk is not None else None
         if (change.blob is None and disk is None) or (
-                change.blob is not None and staged == change.blob):
+                disk is not None and machine.stages_as(disk, staged, change.blob)):
             continue
         unchanged = ((disk is None and change.old_blob is None)
-                     or (disk is not None and staged == change.old_blob
+                     or (disk is not None and machine.stages_as(disk, staged, change.old_blob)
                          and machine.nothing_only_on_disk(rel, disk)))
         if unchanged:
             if change.blob is None:
@@ -895,9 +961,19 @@ def _land(row, landing: Landing, *, branch, apply, places, rows, windows,
         wanted = [b for b, tip in sorted(remote.items())
                   if is_session_branch(b) and tip != state["landed"].get(b)
                   and tip != state["skipped"].get(b)]
-    tips = fetch(clone_run, wanted)
+    tips, refused_fetch = fetch(clone_run, wanted)
     if apply:
-        _clear_record(row.name)
+        if refused_fetch:
+            _leave_record(row.name, "; ".join(f"{b}: {why}"
+                                              for b, why in sorted(refused_fetch.items())))
+        else:
+            _clear_record(row.name)
+    for b, why in sorted(refused_fetch.items()):
+        one = Branch(branch=b, tip=remote[b], state="failed", reason=f"git fetch: {why}")
+        one.line = f"land {row.name}: failed: {b}: {one.reason}"
+        landing.branches.append(one)
+        landing.lines.append(one.line)
+        landing.state, landing.reason = "failed", one.reason
     if not tips:
         return
     nested = export.other_dirs(row, row_dir, places, rows)
@@ -1027,8 +1103,8 @@ def _clear_record(name: str) -> None:
 
 
 __all__ = ["BRANCH_PREFIX", "FETCH_PREFIX", "EVERY_S", "REMOTE_TIMEOUT_S", "RECORD_PREFIX", "TEMP_NAME",
-           "KINDS", "OUTSIDE", "NOT_LANDED", "WHAT_TO_DO", "Refused", "Failed", "Branch",
+           "KINDS", "OUTSIDE", "NOT_LANDED", "UNSAFE", "WHAT_TO_DO", "Refused", "Failed", "Branch",
            "Landing", "Change", "Machine", "branch_id", "is_session_branch", "beside_name",
-           "numbered", "safe_part", "remote_branches", "fetch",
+           "numbered", "is_dotgit", "unsafe_path", "safe_part", "remote_branches", "fetch",
            "find_base", "changes", "land_branch", "land", "exit_code", "after_snapshot",
            "item_open", "clear_closed", "waiting", "done", "remove_left_temps"]

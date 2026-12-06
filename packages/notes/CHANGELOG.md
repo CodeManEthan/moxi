@@ -12,8 +12,10 @@
   the redaction gives it back as it is. `moxi notes export land NAME [BRANCH] [--apply]
   [--json]` lands by hand, a dry run unless `--apply`; `moxi notes export waiting
   [NAME]... [--done PATH] [--json]` lists and clears the waiting items. The snapshot's
-  prepare step leaves out landing's temporary files. A failed fetch leaves the doctor
-  record `land.<name>`; the `exports` doctor row warns while items wait and when
+  prepare step leaves out landing's temporary files. A session path with an empty, `.`,
+  `..` or `.git` part is left out (`notes/unsafe-path`), nothing is written outside the
+  row's folder, and git checks each object landing fetches. A failed fetch leaves the
+  doctor record `land.<name>`; the `exports` doctor row warns while items wait and when
   `export.auto_land` is on with the snapshot timer off.
 - Per-project exports. A row of the new `exports` table (`moxi config set notes
   exports.NAME '{ folder = "...", clone = "..." }'`) names a notes folder and a clone of

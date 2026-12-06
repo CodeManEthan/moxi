@@ -568,7 +568,9 @@ notes reads, and what a session's tool must keep to:
 - **The branch.** `notes-cloud/<id>`, `<id>` made only of `a-z`, `0-9` and `-` (Moxi's
   cloud watcher uses the UTC minute and six hex digits, `20261127t0107-3fa2c1`), one per
   session, holding commits on top of the export's default branch. Only paths under
-  `notes/` land. Landing lists these branches on its own; a branch with any other name is
+  `notes/` land; one with an empty, `.`, `..` or `.git` part (`.git` in any case or in
+  the forms Windows and macOS read as `.git`) is left out with `notes/unsafe-path`, and
+  nothing landing writes or deletes is outside the row's folder. Landing lists these branches on its own; a branch with any other name is
   yours and lands only when you name it.
 - **When.** With `export.auto_land` on (the default), every snapshot pass, whether it
   committed or not, lands each row that has pushed, a row at most once every five
@@ -581,7 +583,9 @@ notes reads, and what a session's tool must keep to:
   from: when your file here is unchanged since that export, the session's copy is written
   over it (or the file deleted, when the session deleted it). Unchanged means git would
   stage exactly the export's blob for it in the notes repo, so a file checked out with
-  CRLF where git converts line endings still reads unchanged; under `action = redact` it
+  CRLF where git converts line endings still reads unchanged, and so does a file holding
+  CRLF that matches the export's blob byte for byte, which `git add` keeps as it is where
+  the committed copy holds CRLF; under `action = redact` it
   also means the redaction gives your file back as it is, so a secret that is only on
   your disk is never written over. What is written is the session's copy as git would
   check it out at that path, with your line endings.
@@ -619,7 +623,11 @@ using the branch name lower-cased with each character outside `a-z`, `0-9` and `
 Each landed branch prints `landed <name> from <branch>: <n> written, <d> deleted, <k>
 waiting`; the timer and `moxi notes snapshot` print it after the exports' lines. A fetch
 that fails prints `land <name>: failed: <git's line>` and leaves the doctor record
-`land.<name>`, which the row's next landing that reaches the remote clears. Landing
+`land.<name>`, which the row's next landing that reaches the remote clears. git checks
+each object it fetches (`fetch.fsckObjects`), so a branch whose tree git refuses fails to
+fetch; the row's other branches are fetched one at a time and still land, and the
+refused one prints `land <name>: failed: <branch>: git fetch: <git's line>` and keeps
+the record until it is fixed or deleted. Landing
 fetches into the clone's `refs/moxi-land/` and never checks the clone out or pushes.
 While it writes, a file goes first to `.<name>.moxi-land-<6 hex>.tmp` beside its target;
 a snapshot pass leaves such a file out, and the row's next landing removes one a cut-off
