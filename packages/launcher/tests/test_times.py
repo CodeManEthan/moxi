@@ -158,6 +158,31 @@ def test_bound_words_and_the_queue_listing_show_their_times_in_the_setting():
 
 
 @pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
+def test_queue_show_formats_its_wait_clock_settings(clock):
+    time_settings("Asia/Kolkata", clock)
+    conn = store.connect()
+    try:
+        queue_store.add(
+            conn, job_id="j1", by="ann", work="build", harness="codex", chain="j1",
+            notify=None, cwd="/work", brief="Fix it.",
+            settings={"effort": "high", "no_entry_since": AT, "waits_since": AT},
+        )
+    finally:
+        conn.close()
+
+    shown = queue.show("j1")
+    moment = KOLKATA[clock][1]
+    assert next(line for line in shown.lines if line.startswith("  settings:")) == (
+        f"  settings: effort high, no_entry_since {moment}, waits_since {moment}")
+    assert shown.data["shown_settings"] == [
+        {"name": "effort", "value": "high"},
+        {"name": "no_entry_since", "value": moment},
+        {"name": "waits_since", "value": moment},
+    ]
+    assert_no_raw_times("\n".join(shown.lines), clock)
+
+
+@pytest.mark.parametrize("clock", ["12-hour", "24-hour"])
 def test_the_every_machine_log_line_shows_its_time_in_the_setting(clock):
     time_settings("Asia/Kolkata", clock)
     item = {"machine": "box-a", "created_at": AT, "request_id": "r-1", "harness": "codex",

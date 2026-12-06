@@ -189,7 +189,8 @@ max_running = 1
             notify="lead", cwd=str(work_dir),
             brief="Verify every view detail.\nSecond brief line.",
             settings={"harness": ["claude"], "cwd": str(work_dir), "wall_clock_s": 3600,
-                      "effort": "high"},
+                      "effort": "high", "no_entry_since": "2026-11-08T13:42:30Z",
+                      "waits_since": "2026-11-08T13:42:30Z"},
         )
         queue_store.update(
             conn, ended.seq, expect=("waiting",), state="done", reason="done",
@@ -333,6 +334,11 @@ def test_full_install_queue_on_modules_view_and_panel_at_desk_and_390px(
     expect(added_row.locator(".kv-v")).to_have_text(f"{kit.moment_text(added, ui_times)} by ann")
     expect(detail.locator('[data-detail-part="settings"]')).to_contain_text("3600 s, the job's own")
     expect(detail.locator('[data-detail-part="settings"]')).to_contain_text("high")
+    for name in ("no_entry_since", "waits_since"):
+        row = detail.locator('[data-detail-part="settings"] .kv-row').filter(
+            has=done_row.page.locator(".kv-k", has_text=name))
+        expect(row.locator(".kv-v")).to_have_text(
+            kit.moment_seconds_text("2026-11-08T13:42:30Z", ui_times))
     expect(detail.locator('[data-detail-part="brief"]')).to_contain_text(
         "Verify every view detail.")
     expect(detail.locator('[data-detail-part="runs"]')).to_contain_text("state: done")

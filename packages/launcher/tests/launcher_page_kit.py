@@ -475,6 +475,17 @@ def moment_text(at: Any, times: Any) -> str:
     return f"{_local(at, times).date().isoformat()} {clock_text(at, times)}"
 
 
+def moment_seconds_text(at: Any, times: Any) -> str:
+    """`at` in full with seconds as ui's `moment` writes it: `2026-11-08 7:12:30 PM`."""
+    local = _local(at, times)
+    if times.clock == "12-hour":
+        clock = f"{local.hour % 12 or 12}:{local.minute:02d}:{local.second:02d} " \
+                f"{'AM' if local.hour < 12 else 'PM'}"
+    else:
+        clock = f"{local.hour:02d}:{local.minute:02d}:{local.second:02d}"
+    return f"{local.date().isoformat()} {clock}"
+
+
 def started_line(shell: Any, times: Any, lead: str) -> str:
     """The line under the box for the shell's newest launch under `times`: `lead`, then
     its time, as `Started in slot 2 · 7:12 PM`."""
