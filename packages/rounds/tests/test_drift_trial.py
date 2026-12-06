@@ -13,8 +13,9 @@ import subprocess
 import sys
 
 import pytest
+from moxi_dev.testing import time_settings
 
-from moxi import files
+from moxi import files, times
 from moxi_rounds import (api, builds, checking, commissioning, doctor, drift,
                          finishing, joining, listing, log, next_step, open_builds,
                          opening, pagehandlers, paths, showing, step_workers, trial,
@@ -374,6 +375,7 @@ def test_a_generated_path_with_a_tab_or_non_ascii_name_reads_generated(repo, nam
 
 def test_readers_that_only_read_never_run_the_trial_and_say_not_read_yet(
         repo, ready, round_dir, monkeypatch):
+    time_settings("Asia/Kolkata", "12-hour")
     tree = ready()
     repo.commit(STORY, story(last="six, main's"))
     real = trial.run
@@ -401,7 +403,8 @@ def test_readers_that_only_read_never_run_the_trial_and_say_not_read_yet(
     assert (row["drift"]["owed"], row["drift"]["trial"]["state"]) == (
         False, drift.TRIAL_CLEAN)
     assert row["drift"]["trial"]["at"] == rows()[-1]["at"]
-    assert (f"trial merge clean: left to the lander (read {rows()[-1]['at']})"
+    assert (f"trial merge clean: left to the lander "
+            f"(read {times.moment(rows()[-1]['at'])})"
             in showing.as_text(showing.show(ROUND)))
     seen = finishing.seen_now(view, ROUND, "B1", own.load(), tips={"B1": tree.rev()})
     assert not seen.drift.owed

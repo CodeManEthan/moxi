@@ -23,6 +23,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from moxi import times
+
 from . import queue_file
 from .errors import UnfencedTest
 
@@ -186,7 +188,8 @@ def handover(repo: str, *, comms: Any = LOAD, env=None) -> int:
         source = str(one.get("key") or "unknown")
         digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
         text = (f"Unresolved legacy notice in {repo}, queue line {line}, recorded "
-                f"{one.get('at') or 'at an unknown time'} for {one.get('to') or 'nobody'}: "
+                f"{times.moment(one['at']) if one.get('at') else 'at an unknown time'} "
+                f"for {one.get('to') or 'nobody'}: "
                 f"{one.get('about') or 'notice'}; delivery {one.get('delivery')}"
                 + (f" ({one.get('why')})" if one.get("why") else "")
                 + f". Full notice: {one.get('text') or ''} Inspect it with: "

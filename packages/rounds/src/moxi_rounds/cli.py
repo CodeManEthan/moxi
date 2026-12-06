@@ -2605,7 +2605,7 @@ def _throughput(args, out) -> int:
                     if args.repo is not None:
                         raise
             if not resolved:
-                raise BadArgument(f"no queue project has standing ruling {args.since}",
+                raise BadArgument(f"no queue project has standing ruling {args.since}",  # noqa: MX7 -- echoes a standing ruling id
                                   "give an ISO time, or name the ruling's project with "
                                   "--repo KEY")
         else:
@@ -2614,7 +2614,7 @@ def _throughput(args, out) -> int:
         for repo, at in resolved:
             records = throughput.load(repo, now=now, since=at - throughput.WEEK,
                                       settings=settings, on_reading=reading)
-            label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"
+            label = f"since {args.since}" + (f" ({at:%Y-%m-%d %H:%M} UTC)"  # noqa: MX7 -- throughput windows are UTC
                                              if throughput.STANDING.fullmatch(args.since)
                                              else "")
             found.append((repo, records, throughput.effects(

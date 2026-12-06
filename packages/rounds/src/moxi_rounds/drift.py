@@ -79,6 +79,8 @@ import fnmatch
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from moxi import times
+
 from moxi import files
 
 from . import builds, findings
@@ -420,7 +422,7 @@ def _trial_words(trial: dict | None) -> str:
              TRIAL_NOT_READ_YET: "trial not read yet"}.get(trial["state"])
     if words is None:
         words = f"trial merge conflicts on {_plural(len(trial['paths']), 'path')}"
-    return f"; {words}" + (f" (read {trial['at']})" if trial.get("at") else "")
+    return f"; {words}" + (f" (read {times.moment(trial['at'])})" if trial.get("at") else "")
 
 
 __all__ = ["LOCKFILES", "TRIAL_CLEAN", "TRIAL_GENERATED", "TRIAL_CONFLICT",
