@@ -340,9 +340,33 @@ TABLES = ("meta", "rooms", "messages", "queue", "digests", "cursors", "bindings"
           "identities", "operators", "reserved", "dropped", "principals", "denied",
           "mcp_tokens", "scoped", "spans", "grants", "grant_posts", "expiry_notices")
 
-__all__ = ["ID_BASE", "META_NEXT_ID", "META_MIGRATED_FROM", "META_AUTHOR_STAMPS",
-           "META_QUEUE_MIGRATED", "QUEUE_STATES", "BINDING_KINDS",
-           "IDENTITY_KINDS", "IDENTITY_STATUSES", "RESERVED_STATES", "RESERVED_HOLDERS",
-           "DROP_REASONS", "EXPIRY_NOTICE_STATES", "ROOM_KINDS", "REVOKED_WHY",
-           "SCOPED_STATES", "STEPS", "TABLES", "V1", "V2", "V3", "V4", "V5",
-           "V6", "V7", "V8"]
+__all__ = [
+    # keep-sorted start
+    "BINDING_KINDS",
+    "DROP_REASONS",
+    "EXPIRY_NOTICE_STATES",
+    "IDENTITY_KINDS",
+    "IDENTITY_STATUSES",
+    "ID_BASE",
+    "META_AUTHOR_STAMPS",
+    "META_MIGRATED_FROM",
+    "META_NEXT_ID",
+    "META_QUEUE_MIGRATED",
+    "QUEUE_STATES",
+    "RESERVED_HOLDERS",
+    "RESERVED_STATES",
+    "REVOKED_WHY",
+    "ROOM_KINDS",
+    "SCOPED_STATES",
+    "STEPS",
+    "TABLES",
+    "V1",
+    "V2",
+    "V3",
+    "V4",
+    "V5",
+    "V6",
+    "V7",
+    "V8",
+    # keep-sorted end
+]

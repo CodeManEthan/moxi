@@ -85,8 +85,8 @@ elsewhere in the file are.
 Every verb takes `--json`. Exit codes: 0 done; 1 an error (the record can't be read, or
 `check` found a machine that doesn't answer or differs from the record); 2 asked wrongly;
 3 refused (a name taken or unknown, or `add` with no `--os` for a machine that doesn't
-answer); 75 the config file stayed locked. A refusal prints its reason and the command
-that fixes it.
+answer); 75 the config file stayed locked, or another watch pass is running. A refusal
+prints its reason and the command that fixes it.
 
 | Command | Does |
 |---|---|
@@ -96,6 +96,7 @@ that fixes it.
 | `moxi machines set NAME [the same field flags] [--no-roles]` | change a machine's fields; a flag left out keeps the field; `--ssh` and `--role` replace the whole list; `--no-roles` empties it; `--reach none` drops the ssh keys, `--reach ssh` gives them their defaults unless flags give them |
 | `moxi machines remove NAME` | take a machine out of the record; prints it as it was |
 | `moxi machines check [NAME]...` | ask each named machine, or every machine, whether it answers; writes nothing |
+| `moxi machines watch [--dry-run]` | run one pass of the watch by hand; `--dry-run` asks the machines and prints what it would record and tell, writing nothing; `--json` prints one object per machine read: `name`, `answers`, `since`, `failures`, `reason`, `told` |
 
 **`add`** asks a machine reached by ssh as `check` does, unless `--no-check` is given, and
 fills `os` and `shell` from its answer where no flag gives them. A flag that differs from
@@ -145,6 +146,40 @@ Any other failure's fix is to check that `ssh <host>` works here with no prompt,
 ssh, and Moxi sets none of it. A key with a passphrase works only where that process can
 reach the agent holding it; machines reads no agent socket and writes no variable. That
 is your environment and your ssh config.
+
+## The watch
+
+The watch is a timer, `moxi-machines-watch`, every five minutes once you turn it on:
+
+```sh
+moxi config set machines watch.enabled true
+```
+
+Each pass asks every machine reached by ssh that holds a role of `watch.roles` (default
+`["test"]`) whether it answers, with the same bounded check `moxi machines check` runs. A
+machine with `reach = "none"` is never asked; a machine that answers with another system
+or shell than the record's is no stall here (`moxi machines check` reports it). If you run
+check lanes, give their machines a role of their own (`lane`) and add it to `watch.roles`,
+so a lane that stops answering is told whether or not a check waits on it.
+
+When a machine fails `watch.notice_after_failures` passes in a row (default 2, 1 to 20),
+the queue owner, comms' `[policy] queue_owner`, is told once for that drop, with the
+check's own reason and fix:
+
+```
+machines: win-test (Windows, test) hasn't answered since 10:35 (2 checks): ssh could not reach win-test: ssh: connect to host win-test port 22: Connection timed out. Fix: check that ssh win-test works here with no prompt, or moxi machines set win-test --host <host>.
+Check it: moxi machines check win-test
+```
+
+When it answers again, one more line: `machines: win-test answers again (down 40m).` Both
+go through comms' teller under machines' reserved send-only name `machines`, once per
+drop: a pass that stops after a send and before its record never sends twice. With the
+queue owner unset nothing is sent, and `moxi doctor comms` says the owner is unset.
+
+`STATE/machines/watch.json` keeps, per watched machine: `answers`, `since` (the first pass
+that saw this answer), `failures` (passes in a row it didn't answer), `reason` and `told`
+(the key of the drop's alert, once told). Losing it only starts the counts again. Without
+the `comms` extra the watch keeps the record and prints what it would tell.
 
 ## The start line
 
@@ -231,7 +266,8 @@ moxi install machines
 ```
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the second
-adds machines beside it and offers its optional extra, `turns` (the start line). The
+adds machines beside it and offers its optional extras, `turns` (the start line) and
+`comms` (the watch's tells to the queue owner). The
 repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
 the `moxi` command and lists the other modules.
 

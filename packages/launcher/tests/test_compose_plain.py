@@ -21,6 +21,8 @@ from moxi_launcher import api, catalog, cli, compose, presets, store, targets
 from moxi_launcher.api import LaunchRequest
 from moxi_launcher.compose import Composition, Context, common, plain
 
+from test_presets import NONE, write
+
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="the fake harness is a script run by its #! line")
 
@@ -304,3 +306,115 @@ def test_the_unset_field_is_checked(change, problem):
         return
     with pytest.raises(catalog.CatalogError, match=problem):
         kit.parse(rows=rows)
+
+
+# -- the per-launch rows of Muse, Grok and Antigravity --------------------------------
+
+CONFIG_ROW = """
+[config]
+type = "list"
+default = []
+repeatable = true
+doc = "A setting for this run, key=value."
+fork = "copy"
+flag = "-c"
+modes = ["interactive", "single"]
+"""
+
+
+def resolved_launch(work: Path, harness: str, *, off_posture: bool = False,
+                    brief: str | None = None, **typed) -> Composition:
+    found = presets.read(write(""))
+    resolved = presets.resolve(
+        presets.Request(typed={"harness": harness, **typed}, cwd=str(work),
+                        off_posture=off_posture),
+        presets=found, available=NONE)
+    return compose.compose(resolved.values, ctx(mode=resolved.mode, brief=brief,
+                                                chosen=frozenset(resolved.chosen)))
+
+
+def test_a_config_rows_items_compose_and_its_held_and_posture_keys_are_refused(
+        monkeypatch, work):
+    kit.install(monkeypatch, rows=CONFIG_ROW)
+    monkeypatch.setitem(catalog.POSTURE_KEYS, "toy",
+                        (("-c",), {"perm*": "permission_mode"}))
+    monkeypatch.setitem(catalog.HELD_KEYS, "toy", (("-c",), ("keep*",)))
+    monkeypatch.setitem(catalog.HELD_WORDS, "toy", ("held", "leave it out"))
+    got = compose.compose(values(work, target="terminal", config=["a=1", 'b="x"']), ctx())
+    assert got.argv[-4:] == ("-c", "a=1", "-c", 'b="x"')
+    with pytest.raises(catalog.PostureKey) as caught:
+        compose.compose(values(work, target="terminal", config=["a=1", "Perm.x=2"]), ctx())
+    assert caught.value.row == "permission_mode" and caught.value.code == "owned"
+    with pytest.raises(catalog.HeldValue):
+        compose.compose(values(work, target="headless", config=["keep_it=0"]),
+                        ctx(brief="go"))
+
+
+def test_a_muse_config_row_composes_in_both_modes(work):
+    got = resolved_launch(work, "muse", target="terminal", config=["model_verbosity=1"])
+    assert got.argv[-2:] == ("-c", "model_verbosity=1")
+    got = resolved_launch(work, "muse", target="headless", brief="go",
+                          config=["a=1", 'b="x"'])
+    assert got.mode == "exec" and got.argv[-4:] == ("-c", "a=1", "-c", 'b="x"')
+
+
+def test_muse_takes_its_long_config_flag_as_the_row_and_passes_short_c_on():
+    # As on Codex: the launcher's parser reads the long spelling, and -c passes on,
+    # checked by the passed-on fence.
+    parsed = catalog.parse(["--config", "a=1", "--config=b=2"], "muse")
+    assert list(parsed.values["config"]) == ["a=1", "b=2"] and parsed.extra == ()
+    parsed = catalog.parse(["-c", "a=1"], "muse")
+    assert parsed.values.get("config") is None and parsed.extra == ("-c", "a=1")
+
+
+@pytest.mark.parametrize(("items", "error", "row"), [
+    (["permissions.x=1"], catalog.PostureKey, "permission_profile"),
+    (["a=1", "Sandbox.x=1"], catalog.PostureKey, "disable_sandbox"),
+    (["contributor_mode=false"], catalog.HeldValue, None),
+])
+def test_a_muse_config_item_is_fenced_as_a_passed_on_one(work, items, error, row):
+    with pytest.raises(error) as caught:
+        resolved_launch(work, "muse", target="terminal", config=items)
+    assert caught.value.code == "owned"
+    if row is not None:
+        assert caught.value.row == row
+
+
+def test_grok_takes_disallowed_tools_memory_and_minimal(work):
+    got = resolved_launch(work, "grok", target="terminal",
+                          disallowed_tools=["bash", "edit"], memory=False, minimal=True)
+    argv = list(got.argv)
+    assert argv[argv.index("--disallowed-tools") + 1] == "bash,edit"
+    assert "--no-memory" in argv and "--minimal" in argv
+    # File order: the tools rows, then the rendering row.
+    assert argv.index("--disallowed-tools") < argv.index("--no-memory") < argv.index(
+        "--minimal")
+    headless = resolved_launch(work, "grok", target="headless", brief="go",
+                               disallowed_tools=["bash"], memory=False)
+    assert "--disallowed-tools" in headless.argv and "--no-memory" in headless.argv
+    unset = resolved_launch(work, "grok", target="terminal")
+    assert not {"--disallowed-tools", "--no-memory", "--minimal"} & set(unset.argv)
+
+
+@pytest.mark.parametrize(("argv", "value"), [
+    (["--no-memory"], False), (["--memory"], True), ([], None)])
+def test_the_launcher_parses_grok_memory_both_ways(argv, value):
+    parsed = catalog.parse(argv, "grok")
+    assert parsed.values.get("memory") is value and parsed.extra == ()
+
+
+def test_grok_takes_disallowed_tools_and_minimal_as_rows_not_passed_on_flags():
+    parsed = catalog.parse(["--disallowed-tools", "bash", "--minimal"], "grok")
+    assert list(parsed.values["disallowed_tools"]) == ["bash"]
+    assert parsed.values["minimal"] is True and parsed.extra == ()
+
+
+def test_an_antigravity_settings_row_is_posture_and_composes_with_off_posture(work):
+    settings = '{"theme": "dark"}'
+    with pytest.raises(presets.OffPosture):
+        resolved_launch(work, "antigravity", target="terminal", settings=settings)
+    got = resolved_launch(work, "antigravity", target="terminal", off_posture=True,
+                          settings=settings)
+    assert got.argv[-2:] == ("--settings", settings)
+    unset = resolved_launch(work, "antigravity", target="terminal")
+    assert "--settings" not in unset.argv

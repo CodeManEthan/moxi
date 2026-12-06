@@ -101,6 +101,17 @@ def test_a_composed_claude_launch_runs_on_the_users_configuration_dir():
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in composition.env
 
 
+def test_compaction_off_replaces_a_parent_sessions_claude_switch():
+    composition = claude.compose(
+        {"harness": "claude", "cwd": "/work"},
+        ctx(compaction_enabled=False))
+    child = common.child_env(
+        {"DISABLE_AUTO_COMPACT": "0", "CLAUDECODE": "1"},
+        composition, modules.session_env(), is_windows=False)
+    assert child[claude.DISABLE_AUTO_COMPACT_ENV] == "1"
+    assert "CLAUDECODE" not in child
+
+
 def test_on_windows_names_compare_without_case():
     got = common.scrub({"Claude_X": "1", "ai_agent": "x", "Path": "p",
                         "moxi_launcher_request": "r", "Claude_Config_Dir": "c"},
@@ -180,6 +191,34 @@ def test_the_stamps_with_turns_the_additions_usage_and_notes():
                          notes_dir="/notes") == {
         "MOXI_TURNS_COMMANDS": "exit", "MOXI_X": "1", "MOXI_USAGE_WARN_AT": "1.5x",
         "MOXI_NOTES_DIR": "/notes", "MOXI_LAUNCHER_REQUEST": "r1"}
+
+
+def test_a_fork_stamp_uses_the_new_turns_interface_and_skips_an_old_turns(monkeypatch):
+    asked = []
+    real = modules.load
+
+    def load(name, *, interface=None):
+        asked.append((name, interface))
+        if name == "turns" and interface == 3:
+            return SimpleNamespace(ok=False, api=SimpleNamespace())
+        return real(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", load)
+    assert common.stamps("r1", fork_of=SID) == {"MOXI_LAUNCHER_REQUEST": "r1"}
+    assert asked == [("turns", 3)]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_every_fork_harness_stamps_its_parent_session(harness):
+    if harness == "claude":
+        got = claude.compose({"harness": harness, "cwd": "/work"}, ctx(fork_of=SID))
+    else:
+        got = codex.compose(
+            {"harness": harness, "cwd": "/work"},
+            ctx(session_id=None, fork_of=SID, mode="host", host="/host",
+                modules=frozenset({"turns"})),
+        )
+    assert got.env["MOXI_TURNS_FORK_OF"] == SID
 
 
 def test_a_value_for_a_module_that_cannot_load_is_not_stamped_and_the_launch_goes_on(

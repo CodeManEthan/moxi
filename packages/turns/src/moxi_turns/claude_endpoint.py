@@ -320,6 +320,7 @@ class ClaudeHarness(Harness):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
+            # The endpoint orders the report check, stop listeners and stop handler.
             return {"reason": self.endpoint.on_stop(_stop_facts(body))}
         if path == leg.PATH_CONTEXT:
             if "wait_ms" in body or "ask" in body:

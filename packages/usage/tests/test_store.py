@@ -145,7 +145,7 @@ def test_version_4_keeps_every_row_and_marks_none_carried(tmp_path):
         with moxi.store.transaction(conn):
             conn.execute("INSERT INTO requests (file_id, key, seq, sidechain, synthetic,"
                          " won) VALUES (?, 1, 1, 0, 0, 1)", (file_id,))
-        result = store.migrate(conn)
+        result = store.migrate(conn, steps=store.STEPS[:4])
         assert (result.before, result.after) == (3, 4) and result.dropped == ()
         assert [tuple(row) for row in conn.execute(
             "SELECT key, carried FROM requests")] == [(1, 0)]

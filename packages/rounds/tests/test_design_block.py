@@ -67,6 +67,8 @@ repo = "proj-a"
 branch = "search-index"
 after = []
 why = ""
+files = 12
+packages = ["search", "index"]
 
   [[stage.slice]]
   id = "1a"
@@ -188,7 +190,9 @@ def test_every_key_of_a_design_block_is_read(design):
     assert (build.after, build.why) == ((), "")
     assert [(one.id, one.what, one.minutes) for one in build.slices] == [
         ("1a", "the index and its reader", 40), ("1b", "the search verb", 30)]
+    assert (build.files, build.packages) == (12, ("search", "index"))
     assert (later.after, later.slices) == (("B1",), ())
+    assert (later.files, later.packages) == (None, None)
     assert later.why == "links can wait for the index to be in use"
     assert (child.id, child.repo, child.branch, child.round) == (
         "B3", None, None, "proj-b/search-page")
@@ -297,6 +301,12 @@ WRONG_VALUES = [
     ("[[stage]]", STAGE, 'after = "B2"', '`after` is "B2", not a list'),
     ("[[stage]]", STAGE, 'after = ["1a"]', '`after` holds "1a", which is not B<n>'),
     ("[[stage]]", STAGE, "why = 1", "`why` is 1, not text"),
+    ("[[stage]]", STAGE, "files = 0", "`files` is 0, not a whole number from 1 up"),
+    ("[[stage]]", STAGE, 'files = "12"', '`files` is "12", not a whole number from 1 up'),
+    ("[[stage]]", STAGE, "files = true", "`files` is true, not a whole number from 1 up"),
+    ("[[stage]]", STAGE, 'packages = "rounds"', '`packages` is "rounds", not a list'),
+    ("[[stage]]", STAGE, 'packages = ["two words"]', "which is not a package's name"),
+    ("[[stage]]", STAGE, 'packages = ["rounds", "rounds"]', "`packages` names rounds twice"),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b"', '`round` is "proj-b", which is not a round\'s name'),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b/Not A Slug"', "which is not a round's name"),
     ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n> or R<n>'),
@@ -444,6 +454,13 @@ def test_a_stage_is_a_build_or_a_round_and_not_both(block):
     assert problem.line == line_with(path, "[[stage.slice]]")
     assert "names a round and has `slice` too" in problem.what
 
+    path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
+                       "files = 3"))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "files = 3")
+    assert "names a round and has `files` too" in problem.what
+    assert "no repo, branch, size or slices of its own" in problem.what
+
 
 @pytest.mark.parametrize(("left_out", "says"), [
     ("repo", "has no `repo`"), ("branch", "has no `branch`")])
@@ -524,6 +541,7 @@ FILL = {
     ("[[stage]]", "id"): ['"B1"', '"B2"'], ("[[stage]]", "repo"): '"proj-a"',
     ("[[stage]]", "branch"): '"search"', ("[[stage]]", "after"): ["[]", '["B1"]'],
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
+    ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',
     ("[[stage.slice]]", "minutes"): "40",
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',

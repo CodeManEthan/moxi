@@ -2,6 +2,14 @@
 
 ## 0.2.11 (unreleased)
 
+- The archive folders' answer test and the walk over them are the core's
+  (`moxi.archives`), so sessions requires moxi 0.1.14. On Linux and macOS nothing
+  changes. On Windows a drive or UNC archive folder (`E:\old`, `\\nas\old`), which
+  read as offline ("is not an absolute path"), is now tested and read by `find`, `corpus`,
+  `read` and the listings, and through them by memory and cache; a share that hangs adds
+  up to `archives.answer_wait_s` to a call. A folder with no drive (`/old`) or a
+  drive-relative one (`E:old`) stays offline untested. `archive_tests`' stand-in now
+  reaches setup, doctor and the CLI too.
 - With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
   plugin kept for the session as Hooks items, each after its call or by its time, read
   from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on

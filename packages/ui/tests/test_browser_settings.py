@@ -1688,14 +1688,21 @@ def test_the_zone_and_clock_saved_in_the_core_reach_the_root_a_page_the_gateway_
         ui_times.check(phone)
         # The worker keeps them from a document it passes on, for the offline page.
         assert phone.evaluate(CONTROLLED) == ORIGIN + "/sw.js"
+        before_last_request_ms = phone.evaluate("Date.now()")
         phone.goto("/m/ui/")
         assert phone.evaluate(OFFLINE_KEEPS, [ui_times.zone, ui_times.clock]) is True
         shell.stop()
-        answered = phone.evaluate(SEED_ANSWERED)
+        seeded_ms = phone.evaluate(SEED_ANSWERED)
         phone.goto("/m/ui/")
         offline = phone.locator("main#moxi-offline")
         expect(offline).to_contain_text(DOWN)
-        expect(offline).to_contain_text(f"Moxi last answered at {_shown_clock(ui_times, answered / 1000)}.")
+        expect(root).to_have_attribute("data-last-answered", re.compile(r"^\d+$"))
+        last_answered_text = root.get_attribute("data-last-answered")
+        assert last_answered_text is not None
+        last_answered_ms = int(last_answered_text)
+        assert before_last_request_ms <= last_answered_ms <= seeded_ms
+        expect(offline).to_contain_text(
+            f"Moxi last answered at {_shown_clock(ui_times, last_answered_ms / 1000)}.")
         ui_times.check(phone)
         expect(root).to_have_attribute("data-time-zone", ui_times.zone)
         expect(root).to_have_attribute("data-clock", ui_times.clock)

@@ -737,12 +737,18 @@ caller hangs up to stop watching.
 `stops.handle {}` makes this connection the session's one stop handler. Result `{}`, or the
 `stop-handler-taken` error when another connection handles stops. Needs `stop-handler`.
 
-While the connection lives, each Stop of the main loop sends the notification
+At each Stop the endpoint first checks a reporting child's report, then asks every
+registered `stop` listener. A listener gets a `SessionEvent` whose `turn_id` is the
+Stop's turn and may answer with text to hold the Stop for that reason. Only then, while
+the connection lives, the Stop sends the notification
 `stop.asked {ask, facts: <stop>}` on it. The handler answers with the request
 `stops.answer {ask, reason}`, where `reason` is a string or null: a string holds the turn
 open with that text, null lets it end. Result `{taken: bool}`. `taken` is false for a late
 answer, past `stop_handler.wait_ms` (turns config, default 2000), which let the turn end,
-or for an unknown `ask`. Closing the connection gives the handler up.
+or for an unknown `ask`. The report check, listeners and handler share that one bound.
+On a second Stop whose `stop_hook_active` is true, listeners are told but their answers
+are ignored, so a listener holds a Stop once; the report check and the handler act on
+it as on any Stop. Closing the connection gives the handler up.
 
 ### `environ`
 

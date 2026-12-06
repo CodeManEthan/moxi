@@ -91,11 +91,11 @@ class Session:
         request.text("ok", **fields)
         self.t.flush()                         # appended, as Claude Code writes
 
-    def settle(self, env=None):
+    def settle(self, env=None, *, model=MODEL):
         """Four calls at S with a warm read of P, read by one call (a catch-up) and
         then one more call with nothing new, which has caught up."""
         for _ in range(4):
-            self.context(S, read=P)
+            self.context(S, read=P, model=model)
         assert mark.on_tool(self.event(env=env)) is None
         assert mark.on_tool(self.event(env=env)) is None
 
@@ -267,9 +267,11 @@ def test_the_notice_and_the_crossing_each_fire_at_their_own_mark(monkeypatch):
 
 def test_a_model_the_table_does_not_know_fires_nothing():
     s = Session()
-    s.settle()
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    s.settle(env)
     s.context(900_000, model="claude-unpriced-1")
-    assert mark.on_tool(s.event()) is None
+    assert mark.on_tool(s.event(env=env)) is None
+    assert stop.latched("claude", SESSION) is None
 
 
 def test_the_newest_calls_model_gives_r():
@@ -367,14 +369,16 @@ class Codex(Settles):
     """A Codex thread, and a subagent it spawned, whose contexts the test sets. A
     thread's call reads half its context from cache, a subagent's none."""
 
-    def __init__(self):
+    def __init__(self, *, context_window=258_400):
         self.r = sessions.testing.CodexRollout(Path(sessions.root("codex")), thread_id=THREAD)
-        self.r.turn(MODEL)
+        self.context_window = context_window
+        self.r.turn(MODEL, context_window=context_window)
         self.child = None
 
     def context(self, tokens):
         self.r.user("go")
-        self.r.request(sessions.testing.token_usage(input_tokens=tokens, cached=tokens // 2))
+        self.r.request(sessions.testing.token_usage(input_tokens=tokens, cached=tokens // 2),
+                       context_window=self.context_window)
         self.r.flush()
 
     def agent_context(self, tokens):
@@ -1073,6 +1077,60 @@ def test_the_notice_and_the_stop_on_one_call_are_two_lines():
     s.context(stop_at())
     assert mark.on_tool(s.event(env=env)) == "\n".join(
         [notice(stop_at()), stop.stop_text(STOP)])
+
+
+@pytest.mark.parametrize("make", [Session, Codex], ids=["claude", "codex"])
+def test_one_x_warns_and_one_and_a_half_x_stops_at_the_sessions_own_marks(make):
+    h = make()
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    h.settle(env) if isinstance(h, Session) else h.settle()
+    h.context(ONE_HALF_X)
+    result = mark.on_tool(h.event(env=env))
+    assert result == "\n".join([notice(ONE_HALF_X), stop.stop_text(env)])
+    assert stop.latched(h.event().harness, h.event().session_id)["threshold"] == ONE_HALF_X
+
+
+@pytest.mark.parametrize("reported", [True, False], ids=["reported", "model-table"])
+def test_each_mark_is_bounded_at_ninety_percent_of_the_session_window(reported):
+    small = "model-small-window"
+    write_config(CONFIG + f'''
+[[model]]
+id = "{small}"
+input = 10.0
+output = 50.0
+cache_read = 0.5
+window = 80000
+''')
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    if reported:
+        h = Codex(context_window=80_000)
+        h.settle()
+    else:
+        h = Session()
+        h.settle(env, model=small)
+    h.context(72_000, **({"model": small} if isinstance(h, Session) else {}))
+    session_env = env if reported else {**os.environ, **env}
+    if not reported:
+        from moxi_usage import models
+
+        assert models.context_window(small, env=session_env) == 80_000
+    result = mark.on_tool(h.event(env=session_env))
+    assert result == "\n".join([
+        notice(72_000, model=small if not reported else MODEL), stop.stop_text(env)])
+    assert stop.latched(h.event().harness, h.event().session_id)["threshold"] == 72_000
+    shown = api.mark(h.event().session_id, harness=h.event().harness, live=False)
+    assert shown.purpose("notice").threshold == 72_000
+
+
+def test_no_restart_point_has_only_the_window_bound_as_its_hard_mark():
+    h = Codex(context_window=100_000)
+    env = {"MOXI_USAGE_WARN_AT": "1x", "MOXI_USAGE_STOP_AT": "1.5x"}
+    h.r.user("go")
+    h.r.request({"input_tokens": 90_000, "output_tokens": 50,
+                 "total_tokens": 90_050}, context_window=100_000)
+    h.r.flush()
+    assert mark.on_tool(h.event(env=env)) == stop.stop_text(env)
+    assert stop.latched("codex", THREAD)["threshold"] == 90_000
 
 
 def test_an_agent_has_no_stop():

@@ -1698,6 +1698,7 @@ launcher	packages/launcher/tests/test_catalog.py	-	name	test_launcher_rows_are_l
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_the_trust_override_names_the_launch_directory_as_a_toml_key	test_the_trust_override_names_the_launch_dir_as_a_toml_key
 launcher	packages/launcher/tests/test_catalog.py	FakeHarness.__init__	kwonly	fails	fails
 launcher	packages/launcher/tests/test_catalog.py	FakeHarness.__init__	kwonly	missing	missing
+launcher	packages/launcher/tests/test_catalog.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_cli.py	-	name	test_handoff_dir_prints_the_folder_of_this_sessions_key	test_handoff_dir_prints_the_dir_of_this_sessions_key
 launcher	packages/launcher/tests/test_cli.py	-	name	test_handoffs_of_a_key_read_the_folder_of_its_newest_launch	test_handoffs_of_a_key_read_the_dir_of_its_newest_launch
 launcher	packages/launcher/tests/test_cli.py	-	name	test_handoffs_of_a_key_with_no_launch_read_this_directorys_folder	test_handoffs_of_a_key_with_no_launch_read_this_directorys_dir
@@ -2368,6 +2369,15 @@ loadout	packages/loadout/tests/test_writes.py	test_remove_takes_the_item_out_of_
 loadout	packages/loadout/tests/test_writes.py	test_set_mode_writes_the_global_mode	name	folder	loadout_dir
 loadout	packages/loadout/tests/test_writes.py	test_writes_go_to_the_configured_folder	name	folder	loadout_dir
 loadout	packages/loadout/tests/test_writes.py	test_writes_hold_the_one_manifest_lock	name	folder	loadout_dir
+memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("export", help="write one project's past sessions to its export "	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	help="the project's root folder (default: the top of the git work tree "	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	help="the export folder (default: the root's in config export.dirs)")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	help="write the files only; commit and push nothing")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("import", help="build the index from a project's export",	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("export_dir", metavar="DIR", help="the export folder")	keep	help	help
+memory	packages/memory/src/moxi_memory/ingest.py	kind = link.api.launch_kind(session_id, timeout=KIND_WAIT)	use	timeout=	timeout_s=
+memory	packages/memory/src/moxi_memory/listener.py	self.done.set()	keep	set	set
+memory	packages/memory/tests/test_doctor.py	NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "links", "retention",	keep	folders	folders
 memory	packages/memory/src/moxi_memory/cli.py	"search", help="search past sessions",	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("words", metavar="WORDS", help="what to search for")	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("--project", metavar="P", help="only sessions of project label P")	keep	help	help
@@ -7127,7 +7137,7 @@ ui	packages/ui/src/moxi_ui/loopback/routes.py	Table.add	kwonly	stream	stream
 ui	packages/ui/src/moxi_ui/loopback/routes.py	Table.add	name	stream	streaming
 ui	packages/ui/src/moxi_ui/loopback/routes.py	_cut	kwonly	strict	strict
 ui	packages/ui/src/moxi_ui/loopback/routes.py	_cut	name	dropped	on_dropped
-ui	packages/ui/src/moxi_ui/loopback/routes.py	`kind` is `read`, `act`, `asset` or `builtin`. `stream` marks a read that answers	keep	stream	stream
+ui	packages/ui/src/moxi_ui/loopback/routes.py	`kind` is `read`, `act`, `upload`, `asset` or `builtin`. `stream` marks a read that answers	keep	stream	stream
 ui	packages/ui/src/moxi_ui/loopback/routes.py	build_table	name	err	exc
 ui	packages/ui/src/moxi_ui/loopback/routes.py	list_assets	name	err	exc
 ui	packages/ui/src/moxi_ui/loopback/routes.py	parse_body	name	err	exc
@@ -7410,6 +7420,8 @@ ui	packages/ui/tests/test_loopback_transport.py	listener	kwonly	listen	listen
 ui	packages/ui/tests/test_loopback_transport.py	test_bind_unix_refuses_a_dir_open_to_others	name	directory	runtime_dir
 ui	packages/ui/tests/test_loopback_transport.py	test_bind_unix_refuses_a_path_that_is_not_a_socket	name	directory	runtime_dir
 ui	packages/ui/tests/test_loopback_transport.py	test_windows_restart_on_the_same_fixed_port_is_recorded	name	err	exc
+ui	packages/ui/tests/test_loopback_upload.py	assert built.find("POST", f"/m/{MODULE}/api/upload") is None	keep	find	find
+ui	packages/ui/tests/test_loopback_upload.py	assert shapes.table({MODULE: data}).find("POST", f"/m/{MODULE}/api/upload") is None	keep	find	find
 ui	packages/ui/tests/test_loopback_wire.py	Wire.__init__.run	name	err	exc
 ui	packages/ui/tests/test_loopback_wire.py	answer	name	stream	streaming
 ui	packages/ui/tests/test_loopback_wire.py	wire	name	directory	socket_dir
@@ -7951,6 +7963,27 @@ loadout	packages/loadout/src/moxi_loadout/strays.py	kind_dir.mkdir(parents=True,
 loadout	packages/loadout/src/moxi_loadout/strays.py	__all__ = ["KIND_DIRS", "AGENT_SUFFIX", "Stray", "Refused", "place_dirs", "find", "stray_at",	keep	find	find
 memory	packages/memory/tests/test_delivered.py	session_id=f"0190b000-0000-7000-8000-{n:012d}", start=START)	keep	start	start
 memory	packages/memory/tests/test_delivered.py	assert set(writers()) == {"typed by the person"}	keep	set	set
+memory	packages/memory/src/moxi_memory/api.py	raises for a case it refuses: `Exported.ok` is false, `refused` says why, and `lines`	keep	refused	refused
+memory	packages/memory/src/moxi_memory/export.py	`ok` is false when it was refused (`refused` says why) or, once pushing, when its	keep	refused	refused
+memory	packages/memory/src/moxi_memory/export.py	if any(other != root and _inside(other, root) and _inside(place, other)	keep	any	any
+memory	packages/memory/src/moxi_memory/export.py	return any(column[1] == "main_cwd"	keep	any	any
+memory	packages/memory/src/moxi_memory/importer.py	raise bad("not an object")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad(f"tier {tier!r}")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad(f"no {name}")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad(f"{name} is not text")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad("time is not a number")	keep	bad	bad
+memory	packages/memory/tests/test_export.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+memory	packages/memory/tests/test_export.py	assert any("1 in a nested project" in line for line in done.lines)	keep	any	any
+memory	packages/memory/tests/test_export.py	assert any("1 with no folder recorded" in line for line in done.lines)	keep	any	any
+memory	packages/memory/tests/test_export.py	assert not any("acmecorp" in line for line in done.lines)	keep	any	any
+memory	packages/memory/tests/test_export.py	assert not done.ok and "nothing was written" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "export.dirs" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "clone" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "--root" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert "refused" in capsys.readouterr().out	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "top of a git clone" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and why in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "line" in done.refused and "no harness" in done.refused	keep	refused	refused
 projects	packages/projects/tests/test_questions.py	return site.contribution("fake", ASKS.format(preset=preset or {}, fail=fail))	keep	fail	fail
 projects	packages/projects/tests/test_questions.py	assert set(json.loads(out)) == set(api.get("web").as_dict())	keep	set	set
 projects	packages/projects/tests/test_questions.py	site.contribution("bad", source)	keep	bad	bad
@@ -8691,3 +8724,62 @@ memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", st
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
+directories	packages/directories/src/moxi_directories/backup.py	return moxi.paths.Layout(MODULE).runtime_dir(env, create=True) / f"backup-{name}.{which}"	keep	create	create
+directories	packages/directories/src/moxi_directories/backup.py	"""What one go-round did: `state` is `taken`, `failed`, `refused` (the root is not the	keep	refused	refused
+directories	packages/directories/src/moxi_directories/backup.py	return Outcome("refused", reason)	keep	refused	refused
+directories	packages/directories/src/moxi_directories/backup.py	work_dir.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/src/moxi_directories/backup.py	if outcome.state == "refused":	keep	refused	refused
+directories	packages/directories/src/moxi_directories/backup.py	help="the kind; none starts a pass for each kind that wants one")	keep	help	help
+directories	packages/directories/src/moxi_directories/backup.py	help="hold the wait lock a minute first, as a session event's pass "	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	verbs = parser.add_subparsers(dest="verb", required=True, metavar="VERB")	keep	required	required
+directories	packages/directories/src/moxi_directories/cli.py	listing = verbs.add_parser("list", help="every directory kind and its folder here")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	listing.add_argument("--path", metavar="DIR", help="the session folder to look up "	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	listing.add_argument("--json", action="store_true", help="print JSON")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	showing = verbs.add_parser("show", help="one directory kind in full")	keep	show	show
+directories	packages/directories/src/moxi_directories/cli.py	showing = verbs.add_parser("show", help="one directory kind in full")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	showing.add_argument("--path", metavar="DIR", help="the session folder to look up "	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	showing.add_argument("--json", action="store_true", help="print JSON")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	backing = verbs.add_parser("backup", help="run each kind's backup command now")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	help="one kind; none backs up every kind with a command")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	backing.add_argument("--json", action="store_true", help="print JSON")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	if states & {"failed", "refused"}:	keep	refused	refused
+directories	packages/directories/src/moxi_directories/cli.py	_VERBS = {"list": _list, "show": _show, "backup": _backup_verb}	keep	show	show
+directories	packages/directories/src/moxi_directories/coverage.py	"""The folders of a kind that its root doesn't hold: what `show` lists and doctor's	keep	show	show
+directories	packages/directories/src/moxi_directories/coverage.py	holds = any(entry.name != state.MARKER for entry in entries)	keep	any	any
+directories	packages/directories/src/moxi_directories/doctor.py	if not any(parts[:depth] in holding for depth in range(1, len(parts)))]	keep	any	any
+directories	packages/directories/src/moxi_directories/doctor.py	if not any(kind.enabled and kind.runs_command for kind in found):	keep	any	any
+directories	packages/directories/src/moxi_directories/kinds.py	if setting == "backup" and any(not v for v in value):	keep	any	any
+directories	packages/directories/src/moxi_directories/kinds.py	if op == "set":	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	if op == "set" and setting == "backed_up_elsewhere" and new is True:	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	if op != "set":	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	"refused": refused, "warning": None}	keep	refused	refused
+directories	packages/directories/src/moxi_directories/lookup.py	if under(anchor, root, flavour=flavour) or any(	keep	any	any
+directories	packages/directories/src/moxi_directories/lookup.py	if any(under(path, ex) for ex in kind.exclude):	keep	any	any
+directories	packages/directories/src/moxi_directories/state.py	`{name}` are replaced), and the marker the root held (see `MARKER`), or None.	keep	MARKER	MARKER
+directories	packages/directories/src/moxi_directories/state.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/src/moxi_directories/state.py	__all__ = ["MODULE", "MIB", "MARKER", "state_dir", "state_file", "log_file", "read",	keep	MARKER	MARKER
+directories	packages/directories/tests/dirs_kit.py	Every test runs inside the test kit's fence, which points `HOME` into the test's tmp, so	keep	HOME	HOME
+directories	packages/directories/tests/dirs_kit.py	return moxi.config.change_table("directories", f"kinds.{row}", "set", value,	keep	set	set
+directories	packages/directories/tests/dirs_kit.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/dirs_kit.py	path.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_backup.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_backup.py	proc.wait(timeout=20)	keep	timeout	timeout
+directories	packages/directories/tests/test_backup.py	assert outcome.state == "refused"	keep	refused	refused
+directories	packages/directories/tests/test_cli.py	code, doc = run_json("show", "media", "--path", str(home()))	keep	show	show
+directories	packages/directories/tests/test_cli.py	code, doc = run_json("show", "media")	keep	show	show
+directories	packages/directories/tests/test_cli.py	code, out, _ = moxi_cmd("directories", "show", "media")	keep	show	show
+directories	packages/directories/tests/test_cli.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_cli.py	code, _, err = moxi_cmd("directories", "show", "nope")	keep	show	show
+directories	packages/directories/tests/test_doctor.py	assert not any(r.state in ("warn", "fail") for r in found.values())	keep	any	any
+directories	packages/directories/tests/test_doctor.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_doctor.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_doctor.py	code, out, err = moxi_cmd("config", "set", "directories", "backup.session_end", "false")	keep	set	set
+directories	packages/directories/tests/test_kinds.py	code, out, err = moxi_cmd("config", "directories", "show", "--json")	keep	show	show
+directories	packages/directories/tests/test_kinds.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.datasets.root",	keep	set	set
+directories	packages/directories/tests/test_kinds.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.media.versioning",	keep	set	set
+directories	packages/directories/tests/test_kinds.py	assert set(records()) == {"backup.datasets"}	keep	set	set
+directories	packages/directories/tests/test_kinds.py	assert kinds.GIT_REFUSED in rows["media.versioning"]["refused"]	keep	refused	refused
+directories	packages/directories/tests/test_kinds.py	assert rows["media.root"]["refused"] is None	keep	refused	refused
+directories	packages/directories/tests/test_kinds.py	assert any("command is not run" in line for line in kinds.clashes(kinds.read()))	keep	any	any
+directories	packages/directories/tests/test_lookup.py	monkeypatch.setenv("HOME", str(linked_home))	keep	HOME	HOME
+directories	packages/directories/tests/test_lookup.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok

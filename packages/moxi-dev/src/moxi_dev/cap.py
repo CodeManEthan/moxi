@@ -28,8 +28,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping, Sequence
 
 from . import scope, temp
 from .check import CheckError, worker_args
@@ -52,7 +53,7 @@ def _swept() -> None:
         _say(f"moxi-dev cap: {removed}")
 
 
-def _plain(command: list[str], env: Mapping[str, str]) -> int:
+def _plain(command: Sequence[str], env: Mapping[str, str]) -> int:
     """Run the command in place, with no scope; its exit code (128 + N for signal N)."""
     try:
         code = subprocess.run(command, env=dict(env)).returncode
@@ -64,6 +65,60 @@ def _plain(command: list[str], env: Mapping[str, str]) -> int:
     return 128 - code if code < 0 else code
 
 
+@dataclass(frozen=True)
+class Capped:
+    """How one command ended in the cap sequence."""
+
+    code: int
+    memory: str
+    figures: scope.Figures | None
+    signum: int | None = None
+
+
+def memory_setting(env: Mapping[str, str], workers: int
+                   ) -> tuple[scope.Figures | None, str | None]:
+    """The cap figures and why no scope would be made, read as `cap` reads them."""
+    found = scope.figures(env, workers)
+    system = scope.System(env=env)
+    host = scope.find_host(system) if found is not None else None
+    return found, scope.skip_reason(found, host)
+
+
+def run(command: Sequence[str], env: Mapping[str, str], *, kind: str,
+        description: str, say: Callable[[str], None] = _say) -> Capped:
+    """Run `command` through cap's scope, temp and sweep sequence."""
+    workers = int(worker_args(env)[1])
+    found = scope.figures(env, workers)
+    checked_env, why_temp = temp.for_check(env)
+    if why_temp:
+        did = (f"gave the command {temp.TEMP_ENV}={temp.DISK}"
+               if checked_env != dict(env) else f"left {temp.TEMP_ENV} as it was")
+        say(f"moxi-dev {kind}: {did}: {why_temp}")
+    system = scope.System(env=checked_env)
+    host = scope.find_host(system) if found is not None else None
+    why = scope.skip_reason(found, host)
+    if why is not None:
+        code = _plain(command, checked_env)
+        removed = _sweep().line()
+        if removed:
+            say(f"moxi-dev {kind}: {removed}")
+        return Capped(code=code, memory=f"not capped ({why})", figures=found)
+    warning = scope.below_default(found)
+    if warning:
+        say(f"moxi-dev {kind}: {warning}")
+    outer = scope.Outer(kind="cap", command=list(command), found=found, host=host,
+                        system=system, description=description, say=say)
+    outcome = outer.run(checked_env)
+    if outcome.is_gone:
+        removed = _sweep().line()
+        if removed:
+            say(f"moxi-dev {kind}: {removed}")
+    return Capped(code=outcome.code,
+                  memory=outcome.memory or "unknown",
+                  figures=found,
+                  signum=outcome.signum)
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] in (["-h"], ["--help"]):
         print(USAGE + "\n\n" + (__doc__ or "").split("\n\n", 1)[1].strip())
@@ -73,32 +128,11 @@ def main(argv: list[str]) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     try:
-        found = scope.figures(os.environ, int(worker_args(os.environ)[1]))
-        env, why_temp = temp.for_check(os.environ)
+        outcome = run(command, os.environ, kind="cap",
+                      description=f"moxi-dev cap in {Path.cwd()}")
     except (CheckError, scope.ScopeError, temp.TempError) as exc:
         print(f"moxi-dev cap: {exc}", file=sys.stderr, flush=True)
         return 2
-    if why_temp:
-        did = (f"gave the command {temp.TEMP_ENV}={temp.DISK}"
-               if env != dict(os.environ)
-               else f"left {temp.TEMP_ENV} as it was")
-        _say(f"moxi-dev cap: {did}: {why_temp}")
-    system = scope.System(env=env)
-    host = scope.find_host(system) if found is not None else None
-    why = scope.skip_reason(found, host)
-    if why is not None:
-        code = _plain(command, env)
-        _swept()
-        _say(f"moxi-dev cap: memory not capped ({why})")
-        return code
-    warning = scope.below_default(found)
-    if warning:
-        _say(f"moxi-dev cap: {warning}")
-    outer = scope.Outer(kind="cap", command=command, found=found, host=host, system=system,
-                        description=f"moxi-dev cap in {Path.cwd()}", say=_say)
-    outcome = outer.run(env)
-    if outcome.is_gone:
-        _swept()
     if outcome.signum is not None:
         scope.die_by(outcome.signum)
         return outcome.code

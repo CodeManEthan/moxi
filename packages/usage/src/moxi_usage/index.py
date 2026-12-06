@@ -64,6 +64,17 @@ so the file is read once from no cursor and every older row is classified. A hel
 stays unsettled until it can be read; other harnesses settle at migration because they do
 not write Claude's marker.
 
+**Loads follow requests.** The pass asks sessions for `skill_load` records beside the
+requests and keeps them in `loads`: every path that writes, replaces, deletes or holds a
+source's requests does the same to its loads, in the same transaction, and their keys go
+through the same claim. A load handed again (its outcome or its folder came later)
+replaces its row, and two writings of one load in one file are one row. A row's
+`loads_read` is the version of `skill_load` its loads were read at; a row below the
+version sessions serves (`SKILL_LOAD_VERSION`) is read from no cursor and not reused, and
+that read sets it. So the first pass after an upgrade, or after sessions raises the
+version, reads every source again, in worker processes when there are more than
+`POOL_ABOVE`. A row left out as imported holds no loads and is never read for them.
+
 **Rebuild.** `rebuild=True` reads every listed source again from no cursor, keeps held
 rows as they are and every row's `project`, and ends with one claim over every key. A
 rebuild, or a pass with more than `POOL_ABOVE` sources to read from no cursor, reads them
@@ -72,7 +83,9 @@ pass whose schema step moves the index from version 1 runs as a rebuild, since e
 then still lacks its markers and windows.
 
 **Cancellation.** `cancel()` is asked between sources; a cancelled pass keeps what it
-wrote and deletes nothing it did not reach.
+wrote and deletes nothing it did not reach. A pass writes when it started into `meta`
+before it reads, and when it ended only once it ran to its end, so a reader can tell a
+pass that runs now, or one that stopped short, from the last whole one.
 
 projects is reached only here, inside the pass, through `moxi.modules.available` and
 `load`; nothing a hook imports reaches this module.
@@ -105,7 +118,7 @@ RANKS = {CLAUDE: 0, CODEX: 1, OPENCODE: 2}
 ARCHIVE_RANK = 3
 
 #: The record kinds a read asks sessions for.
-KINDS = frozenset({"request", "limits", "marker"})
+KINDS = frozenset({"request", "limits", "marker", "skill_load"})
 
 #: A pass with more sources than this to read from no cursor reads them in worker
 #: processes, as a rebuild does.
@@ -118,14 +131,21 @@ POLL = 0.05
 
 #: `files.excluded` for a Codex rollout an import mark says was imported.
 IMPORTED = "imported"
+#: How a held row's reason starts when a compressed rollout of its session replaced it.
+REPLACED_BY = "replaced by "
+#: How many days back a Codex lane's state keeps the times of the compressed rollouts the
+#: index holds no row for (`compressed_unread`): a day more than a 30-day window reaches.
+COMPRESSED_KEPT_DAYS = 31
 
 #: `meta` name for what the last pass learnt about each lane, as JSON (`store.META_LANES`).
 #: Each lane's entry: `harness`, `rank`, `root`, `state` (`online`, `offline`, `held`
 #: or `absent`), `reason`, `listed`, `held`, `compressed`, `unreadable` (up to
 #: `UNREADABLE_SHOWN` `[path, why]` pairs), `checked_at`; Codex adds `imports_path`,
 #: `imports_reason` (None, "imports file not found" or "imports file unreadable: ..."),
-#: `imported` and `originator_only` (rollouts whose only import mark is the desktop app's
-#: `originator`, counted).
+#: `imported`, `originator_only` (rollouts whose only import mark is the desktop app's
+#: `originator`, counted) and `compressed_unread` (the change times, in epoch seconds, of
+#: the compressed rollouts changed in the last `COMPRESSED_KEPT_DAYS` days whose session
+#: the index holds no row for).
 UNREADABLE_SHOWN = 20
 
 #: A lane's state: listed; not listed, its rows kept; listed empty, its rows kept; or
@@ -226,10 +246,12 @@ class Task(NamedTuple):
 class Got:
     """What reading one source gave: the request rows by key (a request that came twice
     is here once, as its last copy), the compaction marks by `(seq, kind)`, the prompt
-    ids, the limits records, the last title, the header facts, the new cursor, whether
-    sessions said to drop what the index holds, and the reason it could not be read."""
+    ids, the loads by key (each as it came last), the limits records, the last title,
+    the header facts, the new cursor, whether sessions said to drop what the index holds,
+    and the reason it could not be read."""
 
     rows: dict[int, store.RequestRow] = field(default_factory=dict)
+    loads: dict[int, store.LoadRow] = field(default_factory=dict)
     marks: dict[tuple[int, str], store.MarkRow] = field(default_factory=dict)
     prompts: set[str] = field(default_factory=set)
     limits: list[Any] = field(default_factory=list)
@@ -254,6 +276,7 @@ def read_source(task: Task) -> Got:
             if batch.reset:
                 got.reset = True
                 got.rows.clear()
+                got.loads.clear()
                 got.marks.clear()
                 got.prompts.clear()
                 got.limits.clear()
@@ -279,6 +302,10 @@ def _take(got: Got, records: Iterable[Any], *, lane: str, path: str) -> None:
             row = store.request_row(record, lane=lane, path=path)
             got.rows.pop(row.key, None)          # the later copy keeps the later place
             got.rows[row.key] = row
+        elif kind == "skill_load":
+            load = store.load_row(record, lane=lane, path=path)
+            got.loads.pop(load.key, None)
+            got.loads[load.key] = load
         elif kind == "limits":
             if record.harness == CODEX:
                 got.limits.append(record)
@@ -378,6 +405,8 @@ class _Pass:
         self.cancel = cancel
         self.result = result
         self.tasks: list[tuple[Lane, Any, dict | None, str | None]] = []
+        #: The version of `skill_load` sessions serves (`SKILL_LOAD_VERSION`).
+        self.loads_version = loads_version()
         #: The sessions with a live main transcript, worked out after the live lane ran
         #: and before the first archive lane.
         self.live_mains: set[str] | None = None
@@ -388,6 +417,14 @@ class _Pass:
         if self.cancel is not None and self.cancel():
             self.result.cancelled = True
         return self.result.cancelled
+
+
+def loads_version() -> int:
+    """The version of `skill_load` the installed sessions serves: a row whose
+    `loads_read` is below it is read again from no cursor."""
+    from moxi_sessions import api as sessions
+
+    return int(sessions.SKILL_LOAD_VERSION)
 
 
 def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
@@ -453,6 +490,10 @@ def pass_(*, lanes: Iterable[str] | None = None, rebuild: bool = False,
             # every row lacks its markers and windows: read them all, the rebuild's way
             rebuild = result.rebuild = True
         result.migration_dropped = migration.dropped
+        import moxi.store
+
+        with moxi.store.transaction(conn):
+            store.set_meta(conn, store.META_PASS_STARTED, str(started))
         run = _Pass(conn, now=started, rebuild=rebuild, readings=readings, env=env,
                     cancel=cancel, result=result)
         if wanted is None:
@@ -573,6 +614,7 @@ def _lane_state(lane: Lane, listing: Any, now: float) -> dict[str, Any]:
         state["imports_reason"] = getattr(imports, "reason", None)
         state["imported"] = 0
         state["originator_only"] = 0
+        state["compressed_unread"] = []
     return state
 
 
@@ -629,12 +671,18 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
     result.unreadable.extend(f"{lane.id}: {rel}: {why}" for rel, why in listing.unreadable)
     replaced: dict[str, str] = {}
     listed: dict[str, Any] = {}
+    held_sessions = {row["session_id"] for row in rows.values()}
+    recent = run.now - COMPRESSED_KEPT_DAYS * 86_400
     for entry in listing:
         path = str(entry.source.path)
         if entry.compressed:
             state["compressed"] += 1
             if entry.source.session_id is not None:
                 replaced[entry.source.session_id] = path
+            changed = entry.mtime_ns / 1e9 if entry.mtime_ns is not None else None
+            if (lane.harness == CODEX and entry.source.session_id not in held_sessions
+                    and (changed is None or changed >= recent)):
+                state["compressed_unread"].append(changed)
             continue
         listed[path] = entry
 
@@ -661,7 +709,8 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
                 result.excluded += 1
             elif _originator_only(entry.header):
                 state["originator_only"] += 1
-        if row is not None and _reusable(lane, row, entry, excluded) and not run.rebuild:
+        if (row is not None and _reusable(lane, row, entry, excluded, run.loads_version)
+                and not run.rebuild):
             change = {name: value for name, value in (
                 ("rank", lane.rank), ("excluded", excluded), ("held", None),
                 ("dev", entry.dev), ("ino", entry.ino)) if row[name] != value}
@@ -674,7 +723,8 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
             continue
         cursor = None
         if (row is not None and not run.rebuild and row["excluded"] is None
-                and row["marks_read"] and row["prompts_read"] and row["carried_read"]):
+                and row["marks_read"] and row["prompts_read"] and row["carried_read"]
+                and row["loads_read"] >= run.loads_version):
             cursor = row["cursor"]
         run.tasks.append((lane, entry, row, cursor))
 
@@ -683,8 +733,8 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
             continue
         why = _under(path, unreadable)
         if why is None and row["session_id"] in replaced:
-            why = (f"replaced by {replaced[row['session_id']]}, which sessions cannot read; "
-                   "kept as it was")
+            why = (f"{REPLACED_BY}{replaced[row['session_id']]}, which sessions cannot "
+                   "read; kept as it was")
         if why is not None:
             holds[row["id"]] = why
         else:
@@ -707,14 +757,16 @@ def _file_lane(run: _Pass, lane: Lane, listing: Any) -> None:
         store.claim(conn, touched)
 
 
-def _reusable(lane: Lane, row: dict, entry: Any, excluded: str | None) -> bool:
+def _reusable(lane: Lane, row: dict, entry: Any, excluded: str | None,
+              loads_version: int) -> bool:
     """The row stands for the file as it is now: its reuse keys match, it was read (or
-    skipped as imported), its import mark has not flipped and it holds its markers,
-    prompts and carried-parent facts."""
+    skipped as imported), its import mark has not flipped and it holds its markers, its
+    prompts, its carried-parent facts and its loads at the version sessions serves."""
     if row["excluded"] != excluded:
         return False
     if excluded is None and (row["cursor"] is None or not row["marks_read"]
-                             or not row["prompts_read"] or not row["carried_read"]):
+                             or not row["prompts_read"] or not row["carried_read"]
+                             or row["loads_read"] < loads_version):
         return False
     names = ("size", "mtime_ns") if lane.archive else ("dev", "ino", "size", "mtime_ns")
     return all(row[name] == getattr(entry, name) for name in names)
@@ -730,18 +782,20 @@ def _entry_fields(lane: Lane, entry: Any) -> dict[str, Any]:
 
 def _write_excluded(run: _Pass, lane: Lane, entry: Any, row: dict | None,
                     touched: set[int]) -> None:
-    """A rollout an import mark says was imported: its row, with no requests, marks or
-    prompts, which holds every marker, prompt and carried-parent fact it could."""
+    """A rollout an import mark says was imported: its row, with no requests, marks,
+    prompts or loads, which holds every marker, prompt, carried-parent fact and load it
+    could."""
     fields = _entry_fields(lane, entry)
     fields.update(header_facts(entry.header))
     fields.update(excluded=IMPORTED, held=None, cursor=None, read_at=run.now,
                   first_ts=None, last_ts=None, marks_read=1, prompts_read=1,
-                  carried_read=1)
+                  carried_read=1, loads_read=run.loads_version)
     file_id = store.upsert_file(run.conn, lane=lane.id, path=str(entry.source.path),
                                 touched=touched, **fields)
     store.delete_requests(run.conn, [file_id], touched=touched)
     store.delete_marks(run.conn, [file_id])
     store.delete_prompts(run.conn, [file_id])
+    store.delete_loads(run.conn, [file_id], touched=touched)
 
 
 # --- reads ------------------------------------------------------------------------------
@@ -861,19 +915,23 @@ def _write_read(run: _Pass, lane: Lane, entry: Any, row: dict | None, cursor: st
     if got.title is not None or whole:
         fields["title"] = got.title
     if whole:
-        # A read from the start holds every marker, prompt and carried-parent fact. One
-        # from a cursor keeps the 1s it has, since a row at 0 is never read from a cursor.
+        # A read from the start holds every marker, prompt, carried-parent fact and load.
+        # One from a cursor keeps what it has, since a row below them is never read from
+        # its cursor.
         fields["marks_read"] = 1
         fields["prompts_read"] = 1
         fields["carried_read"] = 1
+        fields["loads_read"] = run.loads_version
     file_id = store.upsert_file(conn, lane=lane.id, path=path, touched=touched, **fields)
     if row is not None and whole:
         store.delete_requests(conn, [file_id], touched=touched)
         store.delete_marks(conn, [file_id])
         store.delete_prompts(conn, [file_id])
+        store.delete_loads(conn, [file_id], touched=touched)
     store.upsert_requests(conn, file_id, got.rows.values(), touched=touched)
     store.upsert_marks(conn, file_id, got.marks.values())
     store.add_prompts(conn, file_id, got.prompts)
+    store.upsert_loads(conn, file_id, got.loads.values(), touched=touched)
     _settle_times(conn, [file_id], touched)
     _send_limits(run, got.limits)
 
@@ -902,11 +960,12 @@ def _send_limits(run: _Pass, records: list) -> None:
 # --- OpenCode ---------------------------------------------------------------------------
 
 def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
-    """The OpenCode database: one source with one cursor (kept in `meta`), its requests
-    and compaction marks filed under one row per session. A batch that says messages are
-    gone is followed by one read from no cursor, which replaces every request and mark of
-    the lane. So does a lane with a row whose `marks_read` is 0; that read ends with every
-    row of the lane at 1."""
+    """The OpenCode database: one source with one cursor (kept in `meta`), its requests,
+    compaction marks and loads filed under one row per session. A batch that says
+    messages are gone is followed by one read from no cursor, which replaces every
+    request, mark and load of the lane. So does a lane with a row whose `marks_read` is 0
+    or whose `loads_read` is below the version sessions serves; that read ends with every
+    row of the lane settled."""
     import moxi.store
 
     conn, result = run.conn, run.result
@@ -927,7 +986,8 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
         return
     db = listing.root
     meta_key = store.cursor_meta_key(lane.id, db)
-    unsettled = any(not row["marks_read"] for row in rows.values())
+    unsettled = any(not row["marks_read"] or row["loads_read"] < run.loads_version
+                    for row in rows.values())
     stored = None if run.rebuild or unsettled else store.get_meta(conn, meta_key)
     source = sessions.Source(OPENCODE, db, None)
     try:
@@ -942,8 +1002,8 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
         _hold_all(run, lane, rows.values(), why, state)
         return
 
-    by_session, marks = _opencode_records(batch.records, lane=lane.id, path=db)
-    found = set(by_session) | set(marks)
+    by_session, marks, loads = _opencode_records(batch.records, lane=lane.id, path=db)
+    found = set(by_session) | set(marks) | set(loads)
     entries = {entry.source.session_id: entry for entry in listing}
     touched: set[int] = set()
     changed = (batch.cursor != stored or found or whole
@@ -962,7 +1022,8 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
                 ids[part] = store.upsert_file(conn, lane=lane.id, path=db, part=part,
                                               touched=touched, read_at=run.now,
                                               marks_read=1, prompts_read=1, carried_read=1,
-                                              **_session_fields(lane, entry))
+                                              **_session_fields(lane, entry),
+                                              **_new_loads_read(run, rows.get(part)))
             else:
                 ids[part] = rows[part]["id"]
         for part in sorted(found):
@@ -970,15 +1031,19 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
                 ids[part] = (rows[part]["id"] if part in rows else store.upsert_file(
                     conn, lane=lane.id, path=db, part=part, touched=touched,
                     harness=OPENCODE, rank=lane.rank, kind="main", session_id=part,
-                    read_at=run.now, marks_read=1, prompts_read=1, carried_read=1))
+                    read_at=run.now, marks_read=1, prompts_read=1, carried_read=1,
+                    loads_read=run.loads_version))
         if whole:
             held = [row["id"] for row in rows.values()]
             store.delete_requests(conn, held, touched=touched)
             store.delete_marks(conn, held)
+            store.delete_loads(conn, held, touched=touched)
         for part, requests in by_session.items():
             store.upsert_requests(conn, ids[part], requests.values(), touched=touched)
         for part, kept in marks.items():
             store.upsert_marks(conn, ids[part], kept.values())
+        for part, found_loads in loads.items():
+            store.upsert_loads(conn, ids[part], found_loads.values(), touched=touched)
         gone = [row["id"] for part, row in rows.items()
                 if part not in entries and part not in found]
         if gone:
@@ -991,15 +1056,17 @@ def _opencode_lane(run: _Pass, lane: Lane, listing: Any, sessions: Any) -> None:
             result.read += len(by_session)
         if whole:
             store.settle_marks(conn, lane=lane.id)
+            store.settle_loads(conn, lane=lane.id, version=run.loads_version)
         store.set_meta(conn, meta_key, batch.cursor)
         store.claim(conn, touched)
 
 
 def _opencode_records(records: Iterable[Any], *, lane: str, path: str,
                       ) -> tuple[dict[str, dict[int, store.RequestRow]],
-                                 dict[str, dict[tuple[int, str], store.MarkRow]]]:
-    """The batch's requests by session and key, and its compaction marks by session and
-    `(seq, kind)`.
+                                 dict[str, dict[tuple[int, str], store.MarkRow]],
+                                 dict[str, dict[int, store.LoadRow]]]:
+    """The batch's requests by session and key, its compaction marks by session and
+    `(seq, kind)`, and its loads by session and key (each as it came last).
 
     A compaction marker comes last among its message's records, after that message's
     requests, and a message's records always come whole. So a mark takes the `seq` of the
@@ -1009,6 +1076,7 @@ def _opencode_records(records: Iterable[Any], *, lane: str, path: str,
     part, so a read from the cursor gives a mark the `seq` a whole read gives it."""
     by_session: dict[str, dict[int, store.RequestRow]] = {}
     marks: dict[str, dict[tuple[int, str], store.MarkRow]] = {}
+    loads: dict[str, dict[int, store.LoadRow]] = {}
     last: dict[str, tuple[Any, int]] = {}
     for record in records:
         session_id = record.session_id
@@ -1019,6 +1087,11 @@ def _opencode_records(records: Iterable[Any], *, lane: str, path: str,
             by_session.setdefault(session_id, {})[row.key] = row
             extra = record.extra if isinstance(record.extra, Mapping) else {}
             last[session_id] = (extra.get("message_time"), row.seq)
+        elif record.kind == "skill_load":
+            load = store.load_row(record, lane=lane, path=path)
+            held = loads.setdefault(session_id, {})
+            held.pop(load.key, None)
+            held[load.key] = load
         elif record.kind == "marker":
             if record.marker == store.COMPACTION:
                 mark = store.mark_row(record, seq=0)
@@ -1029,7 +1102,14 @@ def _opencode_records(records: Iterable[Any], *, lane: str, path: str,
                 elif mark.ts is not None:
                     mark = mark._replace(seq=int(round(mark.ts * 1000)))
                 marks.setdefault(session_id, {})[(mark.seq, mark.kind)] = mark
-    return by_session, marks
+    return by_session, marks, loads
+
+
+def _new_loads_read(run: _Pass, row: dict | None) -> dict[str, Any]:
+    """`loads_read` for a session row the lane writes: a new row holds its loads (on a
+    cursor read the lane is settled, and the cursor brings a new session's loads with
+    its requests); an existing row keeps its own until the lane settles."""
+    return {"loads_read": run.loads_version} if row is None else {}
 
 
 def _session_fields(lane: Lane, entry: Any) -> dict[str, Any]:
@@ -1132,5 +1212,6 @@ def _store_meta(run: _Pass, chosen: list[Lane]) -> None:
 
 
 __all__ = ["Lane", "PassResult", "Task", "Got", "configured_lanes", "pass_", "read_source",
-           "header_facts", "record_projects", "KINDS", "RANKS", "ARCHIVE_RANK",
-           "POOL_ABOVE", "IMPORTED", "LOOKUP"]
+           "header_facts", "record_projects", "loads_version", "KINDS", "RANKS",
+           "ARCHIVE_RANK", "POOL_ABOVE", "IMPORTED", "REPLACED_BY", "COMPRESSED_KEPT_DAYS",
+           "LOOKUP"]

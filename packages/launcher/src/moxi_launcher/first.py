@@ -358,7 +358,7 @@ def send(conn: sqlite3.Connection, request_id: str, *, pid: int | None = None,
         return Outcome(request_id, "not-claimed", detail=f"the launch is {row.state}")
     try:
         body = text(by=row.actor, brief=row.brief, handoff=row.handoff_path,
-                    handoff_to=row.values.get("handoff_to"),
+                    handoff_to=row.values.get("handoff_to") or None,
                     relaunched=bool(row.relaunch_of), note=relaunch_note(conn, row))
     except HandoffUnreadable as exc:
         return _fail(conn, row, HANDOFF_UNREADABLE, exc.why, leaving=_CLAIMABLE)

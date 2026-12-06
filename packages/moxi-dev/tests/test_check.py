@@ -781,6 +781,19 @@ def test_the_suites_drop_what_could_make_them_serial(repo):
         assert env["PYTEST_DEBUG_TEMPROOT"] == "/var/tmp"
 
 
+def test_the_suites_drop_every_selection_variable_the_kit_reads(repo):
+    runs = Runs()
+    given_env = {"PATH": "/usr/bin", **{name: "stray" for name in testing.SELECTION_ENV}}
+    run_check(repo, runs, full=True, env=given_env)
+    suites = [env for cmd, _, env in runs.calls if "pytest" in cmd]
+    assert suites
+    for env in suites:
+        assert testing.SHARD_ENV not in env
+        assert env[testing.TIERS_ENV] == "all" and env[testing.TIMED_ENV] == "hold"
+        assert all(env.get(name) != "stray" for name in testing.SELECTION_ENV)
+    assert set(testing.SELECTION_ENV) <= set(check.SUITE_DROPPED_ENV)
+
+
 def test_each_suite_and_nothing_else_runs_under_the_default_bound(repo):
     runs = Runs()
     run_check(repo, runs, full=True)
@@ -1846,6 +1859,8 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
         "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text"]
     assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
+    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
+                                  "release", "pronouns", "machine")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "

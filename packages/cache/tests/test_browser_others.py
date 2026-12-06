@@ -523,6 +523,9 @@ def test_the_contract_admits_launcher_and_usage_only_where_installed(
                                 (no_usage, ("launcher",), "/m/launcher/api/running")):
         page = ui_times.context(shell).pages[0]
         page.goto("/m/ui/")
+        # Home seats its row components after the modules subscription answers. Let
+        # comms' initial mail read finish before attributing requests to cache's page.
+        expect(page.locator("moxi-comms-mail")).to_have_count(1)
         check = ui_component_check(page, "cache", "page", allow=allow, keep=True)
         assert check.element == "moxi-cache-page"
         assert any(reads in url for url in check.requests), check.requests

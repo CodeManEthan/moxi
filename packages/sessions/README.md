@@ -441,6 +441,10 @@ sessions' config and sessions reads them after every live root:
     moxi config set sessions claude.archives '["/mnt/old/claude-projects"]'
     moxi config set sessions codex.archives '["/mnt/old/codex-sessions"]'
 
+A folder is named by an absolute path: one starting with `/` on Linux and macOS; on
+Windows a drive path (`E:\old`, `E:/old`) or a UNC path (`\\nas\old`). A folder with no
+drive (`/old`) or a drive-relative one (`E:old`) is offline without a test.
+
 Each folder is laid out as the harness lays out its root: Claude Code's
 `<project>/<session>.jsonl` (subagent files beside it as usual), Codex's
 `YYYY/MM/DD/rollout-...jsonl`. They are read in the order named, after the live roots, and a
@@ -459,7 +463,8 @@ of them at most once, however many don't answer. A folder that is absent, isn't 
 directory, fails, or doesn't answer in time is offline: a read skips it and says so, and it
 is never read as holding no session. A process keeps each folder's answer for a minute.
 Once a folder has answered, its listing and reads run in the calling process, and a mount
-that stops answering partway can hang that call; the wait doesn't bound that.
+that stops answering partway can hang that call; the wait doesn't bound that. The test is
+the core's (`moxi.archives`), which other modules use for their own archive folders.
 
 Only a caller that asks pays that wait:
 

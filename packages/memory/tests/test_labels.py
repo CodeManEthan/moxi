@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from moxi_memory.labels import cwd_exists, project_label
+from moxi_memory.labels import cwd_exists, main_tree_cwd, project_label
 
 
 def test_the_nearest_dir_holding_git_names_the_project(tmp_path):
@@ -107,3 +107,28 @@ def test_a_cwd_that_is_gone_still_gets_a_label_from_what_is_left(tmp_path):
 @pytest.mark.parametrize("cwd", [None, "", "relative/path", "/"])
 def test_no_label_for_an_empty_relative_or_root_cwd(cwd):
     assert project_label(cwd) is None
+
+
+def test_a_worktree_cwd_maps_to_the_same_place_in_its_main_work_tree(tmp_path):
+    main = tmp_path / "beta"
+    gitdir = main / ".git" / "worktrees" / "feature"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    tree = tmp_path / "elsewhere" / "beta-feature"
+    (tree / "pkg").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    assert main_tree_cwd(tree) == str(main)
+    assert main_tree_cwd(tree / "pkg") == str(main / "pkg")
+    # The main work tree itself, a plain folder and a bare repository's worktree map to
+    # nothing.
+    assert main_tree_cwd(main) is None
+    assert main_tree_cwd(tmp_path) is None
+    bare = tmp_path / "delta.git"
+    bare_gitdir = bare / "worktrees" / "main"
+    bare_gitdir.mkdir(parents=True)
+    (bare_gitdir / "commondir").write_text("../..\n")
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {bare_gitdir}\n")
+    assert main_tree_cwd(checkout) is None
+    assert main_tree_cwd("") is None and main_tree_cwd("relative/dir") is None

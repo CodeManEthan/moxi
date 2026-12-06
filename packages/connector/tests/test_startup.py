@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import hashlib
+import json
 import threading
 import time
 
@@ -320,13 +321,85 @@ def test_instruction_failures_name_only_the_safe_target_reason_and_format_repair
     assert bad_format.structured["reason"] == "bad-format"
     assert "UTF-8 text with LF line endings and no BOM" in bad_format.text
 
-    def missing_global(_identifier=None):
-        raise instructions.InstructionMissing()
+
+def test_a_missing_global_file_leaves_the_specific_layer_and_says_so(monkeypatch):
+    specific = _snapshot("specific body\n", 2)
+    monkeypatch.setattr(startup.settings, "instructions_enabled", lambda: True)
+    monkeypatch.setattr(startup.instructions, "scan_display", lambda _text: None)
+
+    def missing_global(identifier=None):
+        if identifier is None:
+            raise instructions.InstructionMissing()
+        return specific
 
     monkeypatch.setattr(startup.instructions, "read_target", missing_global)
-    missing = ask(registry({"work": section("work", "Work", reading("hidden"))}))
-    assert missing.structured["target"] == "global"
-    assert missing.structured["reason"] == "missing"
+    ctx = Log()
+    result = ask(registry({"work": section("work", "Work", reading("ordinary"))}), ctx)
+    assert not result.is_error
+    assert result.text.startswith(
+        f"Instructions\n{startup.INSTRUCTIONS_ONE}\n\n{startup.GLOBAL_MISSING}\n\n"
+        f"Instructions for alpha\nVersion: {specific.version}; ")
+    assert "specific body\n" in result.text and "Global instructions\n" not in result.text
+    assert startup.SPECIFIC_MISSING not in result.text
+    assert result.text.index("specific body") < result.text.index("Handoff for alpha") \
+        < result.text.index("Start-up context")
+    assert startup.NO_HANDOFF in result.text and "Work\nordinary" in result.text
+    assert ctx.fields["instructions"] == "enabled" and ctx.fields["instruction_files"] == 1
+    assert ctx.fields["specific_version"] == specific.version
+    assert "global_version" not in ctx.fields and "refusal" not in ctx.fields
+
+
+def test_both_files_missing_say_so_in_one_line_and_keep_the_handoff_and_context(monkeypatch):
+    monkeypatch.setattr(startup.settings, "instructions_enabled", lambda: True)
+    monkeypatch.setattr(startup.instructions, "scan_display", lambda _text: None)
+
+    def missing(_identifier=None):
+        raise instructions.InstructionMissing()
+
+    monkeypatch.setattr(startup.instructions, "read_target", missing)
+    ctx = Log()
+    result = ask(registry({"work": section("work", "Work", reading("ordinary"))}), ctx)
+    assert not result.is_error
+    assert result.text.startswith(
+        f"Instructions\n{startup.NO_INSTRUCTIONS}\n\nHandoff for alpha\n"
+        f"{startup.HANDOFF_SOURCE}\n{startup.NO_HANDOFF}\n\nStart-up context\n")
+    assert "Work\nordinary" in result.text
+    assert startup.GLOBAL_MISSING not in result.text
+    assert startup.SPECIFIC_MISSING not in result.text
+    assert ctx.fields["instructions"] == "enabled" and ctx.fields["instruction_files"] == 0
+
+
+def test_real_files_a_missing_global_is_no_layer_and_an_empty_one_refuses(
+        monkeypatch, config_file, tmp_path):
+    root = tmp_path / "instructions"
+    config_file(f"""
+        [startup.instructions]
+        enabled = true
+        directory = "{json.dumps(str(root))[1:-1]}"
+    """)
+    monkeypatch.setattr(instructions, "_scan_exact", lambda _text: None)
+    work = {"work": section("work", "Work", reading("ordinary"))}
+
+    nothing = ask(registry(work))
+    assert not nothing.is_error and startup.NO_INSTRUCTIONS in nothing.text
+
+    specific = instructions.target_path("alpha")
+    specific.parent.mkdir(parents=True)
+    specific.write_bytes(b"specific body\n")
+    only_specific = ask(registry(work))
+    assert not only_specific.is_error
+    assert startup.GLOBAL_MISSING in only_specific.text
+    assert "Instructions for alpha\n" in only_specific.text
+    assert "specific body\n" in only_specific.text
+
+    instructions.target_path().write_bytes(b"")
+    ctx = Log()
+    empty = ask(registry(work), ctx)
+    assert empty.refusal == "instructions-unavailable"
+    assert empty.structured["target"] == "global"
+    assert empty.structured["reason"] == "bad-format"
+    assert "specific body" not in empty.text and "ordinary" not in empty.text
+    assert ctx.fields["instructions"] == "refused"
 
 
 def test_the_live_switch_changes_serving_and_description_without_a_restart(monkeypatch):

@@ -72,6 +72,13 @@ them, and says which of the block's slices are given more minutes than the round
 project allows one (`slice_minutes`, read at the freezing): `Frozen.oversized`. That is
 a warning and refuses nothing: whether each slice is one piece is the design pass's
 judgment, and a brief for a slice over the limit is refused when it is sized.
+
+**Stages over the cap.** A build stage may declare its `files` and `packages`, the
+design's own count of what it changes. A freezing says which stages declare more than
+the round's project caps one stage at (`stage_files`, `stage_packages`, read at the
+freezing; 0 is no cap), and, while a cap is set, which declare no count for it:
+`Frozen.over_cap`. That too is a warning and refuses nothing: rounds measures no diff,
+so the cap is applied by the design pass, which checks each count against the design.
 """
 
 from __future__ import annotations
@@ -167,6 +174,11 @@ class Frozen:
     oversized: tuple[dict, ...] = ()
     #: The limit of one slice's minutes, as the freezing read it.
     slice_minutes: int | None = None
+    #: Each stage of the block over a cap, or with no count while one is set, as
+    #: `over_cap` gives it.
+    over_cap: tuple[dict, ...] = ()
+    #: The caps of one stage, as the freezing read them: `stage_caps` gives them.
+    caps: dict | None = None
 
 
 def oversized(declared: dict, limit: int) -> tuple[dict, ...]:
@@ -177,6 +189,47 @@ def oversized(declared: dict, limit: int) -> tuple[dict, ...]:
                  for stage in declared.get("stage") or ()
                  for piece in stage.get("slices") or ()
                  if isinstance(piece.get("minutes"), int) and piece["minutes"] > limit)
+
+
+def stage_caps(settings, project: str) -> dict[str, int]:
+    """The caps of one stage for a round whose home is `project`, each of
+    `settings.STAGE_CAPS` with its value, 0 for no cap."""
+    return {cap: own.round_setting(settings, project, cap) for cap in own.STAGE_CAPS}
+
+
+#: What each cap counts in a stage as an event declares it.
+_COUNTED = {
+    "stage_files": "files",
+    "stage_packages": "packages",
+}
+
+
+def over_cap(declared: dict, caps: dict[str, int]) -> tuple[dict, ...]:
+    """Each build stage of a block as an event declares it that declares more than a
+    cap of `caps` allows, or declares no count for a cap that is set, in the block's
+    order, as `{"stage", "over", "missing"}`: `over` maps each cap it is over to the
+    count it declares, `missing` lists each cap set that it declares no count for. A
+    cap of 0 is no cap, and a round in place of a build is counted by its own design."""
+    found = []
+    for stage in declared.get("stage") or ():
+        # Only a build declares a repo; a round in place of one is not counted here.
+        if not isinstance(stage, dict) or "repo" not in stage:
+            continue
+        over: dict[str, int] = {}
+        missing: list[str] = []
+        for cap, limit in caps.items():
+            if not limit:
+                continue
+            value = stage.get(_COUNTED[cap])
+            if value is None:
+                missing.append(cap)
+                continue
+            counted = len(value) if isinstance(value, list) else value
+            if isinstance(counted, int) and counted > limit:
+                over[cap] = counted
+        if over or missing:
+            found.append({"stage": stage.get("id"), "over": over, "missing": missing})
+    return tuple(found)
 
 
 # -- what a block declares ---------------------------------------------------------------
@@ -202,6 +255,10 @@ def _declared(block: design_block.DesignBlock) -> dict:
                                   "minutes": piece.minutes} for piece in stage.slices])
             if stage.why:
                 entry["why"] = stage.why
+            if stage.files is not None:
+                entry["files"] = stage.files
+            if stage.packages is not None:
+                entry["packages"] = list(stage.packages)
         planned.append(entry)
     traced = []
     for row in block.traces:
@@ -655,6 +712,7 @@ def freeze(name: str, *, by: str, records_only: bool = False,
     number, target = written.result
     after = states.fold(written.round_events)
     limit = own.round_setting(settings, home.project, "slice_minutes")
+    caps = stage_caps(settings, home.project)
     return Frozen(name=name, version=number, file=target,
                   digest=written.events[0]["digest"], plan=planned(written.view),
                   event=written.events[0],
@@ -662,8 +720,21 @@ def freeze(name: str, *, by: str, records_only: bool = False,
                   trace=tracing.shown(after, written.view.project_state),
                   failed=written.failed,
                   oversized=oversized(written.events[0].get("declared") or {}, limit),
-                  slice_minutes=limit)
+                  slice_minutes=limit,
+                  over_cap=over_cap(written.events[0].get("declared") or {}, caps),
+                  caps=caps)
 
 
-__all__ = ["DESIGN", "CHECKS", "KeptOff", "Plan", "Frozen", "oversized", "plan",
-           "mark_problems", "freeze"]
+__all__ = [
+    "CHECKS",
+    "DESIGN",
+    "Frozen",
+    "KeptOff",
+    "Plan",
+    "freeze",
+    "mark_problems",
+    "over_cap",
+    "oversized",
+    "plan",
+    "stage_caps",
+]

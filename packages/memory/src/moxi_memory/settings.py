@@ -7,8 +7,9 @@ again whenever it changed, so an edit takes effect at the next read.
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `harnesses`
 names only harnesses memory reads, `index.tail_chars` is at least 1, `redact.sets`
-names at least one set, the counts in `FLOORS` are at least their floor, and the chat
-recall's counts lie in their ranges (`RANGES`).
+and `export.sets` each name at least one set, `export.dirs` maps each project folder to
+an export folder, both absolute or starting with `~`, the counts in `FLOORS` are at
+least their floor, and the chat recall's counts lie in their ranges (`RANGES`).
 
 memory reads no environment variable of its own. Its folders move with the core's root
 variables like every module's (`moxi.paths.Layout`): `state_dir()` holds the session table,
@@ -80,6 +81,18 @@ def _check(settings, file) -> None:
     if not sets or any(not s.strip() for s in sets):
         raise ConfigError(file, "redact.sets", "names no set, or an empty one",
                           "name at least one secrets set, such as credentials")
+    sets = settings["export.sets"]
+    if not sets or any(not s.strip() for s in sets):
+        raise ConfigError(file, "export.sets", "names no set, or an empty one",
+                          "name at least one secrets set, such as credentials")
+    for root, out_dir in settings["export.dirs"].items():
+        for what in (root, out_dir):
+            if not _absolute(what):
+                raise ConfigError(file, "export.dirs",
+                                  f"entry {root!r} names {what!r}, which is not an "
+                                  "absolute folder",
+                                  "give each project folder and export folder as an "
+                                  "absolute path, or one starting with ~")
     for key, floor in FLOORS.items():
         if settings[key] < floor:
             raise ConfigError(file, key, f"is {settings[key]}, below {floor}",
@@ -88,6 +101,12 @@ def _check(settings, file) -> None:
         if not low <= settings[key] <= high:
             raise ConfigError(file, key, f"is {settings[key]}, outside {low} to {high}",
                               f"give a whole number from {low} to {high}")
+
+
+def _absolute(text: str) -> bool:
+    import os
+
+    return bool(text.strip()) and (text.startswith("~") or os.path.isabs(text))
 
 
 def layout():
