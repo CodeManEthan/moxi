@@ -300,6 +300,35 @@ def test_a_held_shared_lock_makes_a_no_wait_run_busy(lane, work, tmp_path, holde
 
 # -- a lane that can't be reached --------------------------------------------------------
 
+def test_an_unreachable_poll_waits_for_the_exit_reached_after_input_closes():
+    class Popen:
+        def __init__(self):
+            self.waited = []
+
+        def wait(self, timeout):
+            self.waited.append(timeout)
+            return sending.SSH_FAILED if timeout >= sending._EXIT_WAIT_S else None
+
+    class Session:
+        def __init__(self):
+            self.popen = Popen()
+            self.input_shut = False
+
+        def close_stdin(self):
+            self.input_shut = True
+
+        def stderr_words(self):
+            return "no route to host"
+
+    session = Session()
+    lane = {"host": "far-test", "moxi": "moxi"}
+
+    found = sending._unreachable(session, "far", lane, "no answer", wait_s=0)
+
+    assert session.input_shut and session.popen.waited == [sending._EXIT_WAIT_S]
+    assert "ssh could not reach far-test" in found.reason
+
+
 @pytest.mark.parametrize("code, err, words", [
     (255, "ssh: connect to host far-test port 22: Connection refused",
      "ssh could not reach far-test"),

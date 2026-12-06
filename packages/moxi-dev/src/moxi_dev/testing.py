@@ -1204,12 +1204,9 @@ def _child_env(given: Mapping[Any, Any]) -> dict[str, str]:
         # An empty uv variable reads as unset to uv; an empty byte-code one turns it on.
         if current is None or (not current and key != NO_BYTE_CODE_ENV):
             _put(env, key, value)
-    marked_temp = _inside_marked_work(current_env)
     for key in _TEMP_KEYS if WINDOWS else _TEMP_KEYS[:1]:
-        if marked_temp and current_env.get(key):
-            env[key] = current_env[key]
-        elif not _holds(env, key) and current_env.get(key):
-            env[key] = current_env[key]
+        if not _holds(env, key) and current_env.get(key):
+            _put(env, key, current_env[key])
     if WINDOWS:
         own = _value(env, "USERPROFILE") or _value(env, "HOME")
         for key, rel in WINDOWS_HOMES.items():

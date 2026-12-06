@@ -194,13 +194,13 @@ def test_a_lane_that_can_t_be_reached_is_passed_over_with_a_line(build, lanes, h
     lanes.configure(ssh=UNREACHABLE)
     held = holder(checking.lock_file())
     said: list[str] = []
-    say = release_after_line(held, said, "ssh could not reach far-test")
+    say = free_when(held, WAITING_HERE, said)
 
     done = checking.check(ROUND, "B1", by="coder", say=say)
 
     assert done.passed and done.lane is None
     assert any("ssh could not reach far-test" in line and "no route to host" in line
-               for line in said)
+               for line in said), said
 
 
 def test_with_no_wait_and_nothing_free_the_check_is_refused_with_nothing_sent(

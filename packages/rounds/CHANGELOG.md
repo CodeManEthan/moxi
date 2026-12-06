@@ -2,6 +2,9 @@
 
 ## 0.1.6 (unreleased)
 
+- A lane session that closes its output before it exits now has its input closed before
+  Moxi reads the exit status, so an unreachable ssh client is reported by its status
+  instead of as a failed start on Windows.
 - The git reader keeps, for the life of the process, the answers only the commit
   graph decides (a commit's tree, parents and date; ranges, ancestries and merge
   bases): commits are immutable, so a kept answer cannot go stale, and the

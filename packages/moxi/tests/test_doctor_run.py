@@ -133,14 +133,6 @@ def states(rows):
     return {key: row.state for key, row in rows.items()}
 
 
-def _optional_module(name):
-    found = modules.load(name)
-    if found.state == modules.ABSENT:
-        pytest.skip(f"{name} is not installed")
-    assert found.ok, found.reason
-    return found
-
-
 # -- 1. modules --------------------------------------------------------------------------------
 
 def test_present_broken_and_missing_required_modules(d):
@@ -162,24 +154,6 @@ def test_a_named_module_that_is_not_installed_fails(d):
     got = d.rows("nothere")
     assert got[("nothere", "module")].state == "fail"
     assert got[("nothere", "module")].fix == "moxi install nothere"
-
-
-def test_optional_modules_skip_only_when_absent(site, monkeypatch):
-    def skipped(reason):
-        raise RuntimeError(reason)
-
-    monkeypatch.setattr(pytest, "skip", skipped)
-    with pytest.raises(RuntimeError, match="nothere is not installed"):
-        _optional_module("nothere")
-
-    site.module("broken", ANNOUNCES="4")
-    modules.reset()
-    with pytest.raises(AssertionError, match="announces schema 4"):
-        _optional_module("broken")
-
-    site.module("present")
-    modules.reset()
-    assert _optional_module("present").state == modules.PRESENT
 
 
 # -- 2. settings -------------------------------------------------------------------------------
@@ -1164,7 +1138,8 @@ def test_the_core_s_stores_in_a_module_s_state_dir(d):
 def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path):
     """comms' own STORES line: a record others can read is a warn row with its fix."""
     monkeypatch.setenv("MOXI_COMMS_STATE_HOME", str(tmp_path / "state"))
-    found = _optional_module("comms")
+    found = modules.load("comms")
+    assert found.ok
     record = tmp_path / "state" / "comms" / "comms.db"
     record.parent.mkdir(parents=True)
     record.write_bytes(b"")
@@ -1174,8 +1149,8 @@ def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path)
 
 
 def test_cache_s_doctor_runs_through_the_runner_with_no_fail_row():
-    found = _optional_module("cache")
-    assert found.doctor
+    found = modules.load("cache")
+    assert found.ok and found.doctor
     assert not [r for r in _run.doctor_rows(found) if r.state == "fail"]
 
 

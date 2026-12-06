@@ -312,28 +312,45 @@ def matrix_values(block: str, key: str) -> list[str]:
     return [one.strip() for one in line.group(1).split(",")]
 
 
-def group_rows() -> dict[str, dict[str, object]]:
+def matrix_include(block: str) -> list[dict[str, object]]:
+    """A matrix's plain `include` rows, independent of the keys' order."""
+    found: list[dict[str, object]] = []
+    inside = False
+    for line in block.splitlines():
+        if line == "        include:":
+            inside = True
+            continue
+        if not inside:
+            continue
+        first = re.fullmatch(r"          - ([a-z]+): (.+)", line)
+        more = re.fullmatch(r"            ([a-z]+): (.+)", line)
+        if first:
+            found.append({first.group(1): first.group(2)})
+        elif more and found:
+            found[-1][more.group(1)] = more.group(2)
+        elif line and not line.startswith("            "):
+            break
+    for row in found:
+        for key, value in list(row.items()):
+            listed = re.fullmatch(r"\[([^]]*)\]", str(value))
+            if listed:
+                row[key] = [one.strip() for one in listed.group(1).split(",")]
+            elif key == "bound":
+                row[key] = int(str(value).strip("\"'"))
+    return found
+
+
+def group_rows(block: str | None = None) -> dict[str, dict[str, object]]:
     """The other matrix's include rows by group, with their package lists and bounds."""
+    block = jobs("ci.yml")["other"] if block is None else block
     found: dict[str, dict[str, object]] = {}
-    current = None
-    for line in jobs("ci.yml")["other"].splitlines():
-        group = re.fullmatch(r"          - group: (\S+)", line)
-        if group:
-            current = group.group(1)
-            found[current] = {}
+    for row in matrix_include(block):
+        if "packages" not in row:
             continue
-        if current is None:
-            continue
-        packages = re.fullmatch(r"            packages: \[([^\]]+)\]", line)
-        bound = re.fullmatch(r"            bound: [\"']?(\d+)[\"']?", line)
-        if packages:
-            found[current]["packages"] = [
-                one.strip() for one in packages.group(1).split(",")]
-        elif bound:
-            found[current]["bound"] = int(bound.group(1))
-        elif not line.startswith("            "):
-            current = None
-    assert list(found) == matrix_values(jobs("ci.yml")["other"], "group")
+        group = str(row.get("group") or "")
+        assert group and group not in found, row
+        found[group] = row
+    assert list(found) == matrix_values(block, "group")
     assert all("packages" in row for row in found.values())
     return found
 
@@ -343,10 +360,35 @@ def group_packages() -> dict[str, list[str]]:
     return {group: row["packages"] for group, row in group_rows().items()}
 
 
-def group_bounds() -> dict[str, int]:
-    """The bounds matrix include entries set for groups; absent groups use the default."""
-    return {group: row["bound"] for group, row in group_rows().items()
-            if "bound" in row}
+def group_bounds(block: str | None = None) -> dict[tuple[str | None, str], int]:
+    """The bounds set for a group or one system/group pair; others use the default."""
+    block = jobs("ci.yml")["other"] if block is None else block
+    found: dict[tuple[str | None, str], int] = {}
+    for row in matrix_include(block):
+        if "bound" not in row:
+            continue
+        key = (None if "os" not in row else str(row["os"]), str(row.get("group") or ""))
+        assert key[1] and key not in found, row
+        found[key] = int(row["bound"])
+    return found
+
+
+def test_include_rows_read_an_os_first_bound_without_losing_the_group_packages():
+    block = """      matrix:
+        os: [windows-latest, macos-latest]
+        group: [group-1, group-2]
+        include:
+          - group: group-1
+            packages: [moxi, cache]
+          - group: group-2
+            packages: [turns]
+          - os: windows-latest
+            group: group-2
+            bound: 1800
+    """
+    assert group_packages()  # the repository's rows remain readable too
+    assert group_rows(block)["group-2"]["packages"] == ["turns"]
+    assert group_bounds(block) == {("windows-latest", "group-2"): 1800}
 
 
 def rounds_args(job: str) -> dict[str, list[str]]:
@@ -408,8 +450,12 @@ def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs
         assert rest == ["--full", "--package", "rounds",
                         *(one for name in left_out
                           for one in ("--leave-out-test-file", name))]
-        assert named <= all_files
-        assert named | (all_files - named) == all_files
+        assert named < all_files
+
+
+def test_other_runs_every_os_group_pair_without_an_exclude():
+    other = jobs("ci.yml")["other"]
+    assert not re.search(r"^        exclude:", other, re.MULTILINE)
 
 
 def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
@@ -442,9 +488,15 @@ def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
     other = ci["other"]
     other_max = int(setting(other, "timeout-minutes")) * 60 - OUTSIDE_TESTS_S
     bounds = group_bounds()
-    assert set(bounds) <= set(group_packages())
-    for group in group_packages():
-        assert bounds.get(group, check.SUITE_BOUND_S) <= other_max
+    systems = matrix_values(other, "os")
+    groups = group_packages()
+    assert all(system is None or system in systems for system, _group in bounds)
+    assert all(group in groups for _system, group in bounds)
+    for system in systems:
+        for group in groups:
+            bound = bounds.get((system, group), bounds.get((None, group),
+                                                           check.SUITE_BOUND_S))
+            assert bound <= other_max
     for job in ("rounds-windows", "rounds-macos"):
         limit = int(setting(ci[job], "timeout-minutes")) * 60 - OUTSIDE_TESTS_S
         for step in steps(ci[job]):

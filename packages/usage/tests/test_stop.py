@@ -332,8 +332,9 @@ def test_queue_mode_uses_the_run_dir_words_and_no_self_relaunch(where):
         "file_path": os.path.join(os.path.dirname(handoff), "notes.md"), "content": "done"},
         env=env)) is None
     assert stop.decide(bash(where, "moxi repo rules", env=env)) is None
+    bash_handoff = handoff.replace("\\", "/")
     for command in ("moxi launcher handoff dir",
-                    f"moxi launcher relaunch --self --handoff {handoff}"):
+                    f"moxi launcher relaunch --self --handoff {bash_handoff}"):
         reason = stop.decide(bash(where, command, env=env))
         assert reason.startswith("This queue run is past its stop mark (1.5x).")
         assert reason.endswith("(moxi is not a wrap-up command)")

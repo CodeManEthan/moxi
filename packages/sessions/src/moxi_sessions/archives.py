@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterable
+
 from moxi import archives as _core
 from moxi.archives import KEEP_S, NO_ANSWER, ArchiveAnswer, forget
 
@@ -74,7 +75,7 @@ def configured_wait_s() -> float:
 
 
 def archive_answers(paths: Iterable[str], *, fresh: bool = False,
-                     wait_s: float | None = None) -> dict[str, ArchiveAnswer]:
+                    wait_s: float | None = None) -> dict[str, ArchiveAnswer]:
     """Each folder's answer, keyed by the folder as given, by the core's test
     (`moxi.archives.archive_answers`), waiting at most `wait_s` seconds for all of them
     together (config `archives.answer_wait_s` when None). Never raises for what a folder

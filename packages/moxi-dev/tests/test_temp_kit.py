@@ -258,26 +258,34 @@ def fresh_system_temp():
         tempfile.tempdir = saved
 
 @pytest.fixture(scope="session")
-def ui_browser():
+def run_start():
+    return {"env": {name: os.environ.get(name) for name in NAMES},
+            "tempfile": tempfile.gettempdir()}
+
+@pytest.fixture(scope="session")
+def ui_browser(run_start):
     seen = snapshot()
     Path(seen[PRIMARY], "browser-left").write_text("left")
     yield seen
 
 @pytest.fixture(scope="session")
-def another_fixture(ui_browser):
+def another_fixture(ui_browser, run_start):
     return {"child": snapshot(), "process": {name: os.environ.get(name) for name in NAMES},
             "system_temp": fresh_system_temp(), "tempfile": tempfile.gettempdir()}
 
-def test_only_the_browser_fixture_moves(ui_browser, another_fixture, fence):
+def test_only_the_browser_fixture_moves(ui_browser, another_fixture, run_start, fence):
     browser_dir = Path(ui_browser[PRIMARY])
     print("BROWSER_DIR", browser_dir)
     if EXPECT_MOVE:
         assert browser_dir.name.startswith("mx-")
         assert another_fixture["tempfile"] != str(browser_dir)
-    assert another_fixture["child"] == another_fixture["process"]
+    else:
+        assert another_fixture["tempfile"] == str(browser_dir)
+    assert another_fixture["child"] == run_start["env"]
+    assert another_fixture["process"] == run_start["env"]
     assert snapshot() == {name: os.environ.get(name) for name in NAMES}
-    assert another_fixture["tempfile"] == another_fixture["process"][PRIMARY]
-    assert another_fixture["system_temp"] == another_fixture["tempfile"]
+    assert another_fixture["tempfile"] == run_start["tempfile"]
+    assert another_fixture["system_temp"] == run_start["tempfile"]
 '''
 
 

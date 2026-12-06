@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A child environment keeps a temp folder it was given even when the test run itself is
+  inside a marked remote-work folder; on Windows its case spelling is kept without a
+  second copy of the same environment variable.
 - On Windows every pytest process of a run refuses `platform`'s WMI query, and
   `moxi-dev timed` reads the host, system and processor through `moxi.paths.uname`.
   xdist's workers

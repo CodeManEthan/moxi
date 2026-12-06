@@ -80,6 +80,9 @@ BACKSTOP_S = 60.0
 #: How long past `checking.GRACE_S` an interrupted session's ssh is waited for, in
 #: seconds, before it is killed.
 END_WAIT_S = 15.0
+#: How long an unreachable session gets to report the status it reaches after its input
+#: closes, even where its caller was polling and asked for no prior wait.
+_EXIT_WAIT_S = 1.0
 #: How many of the last lines ssh wrote to stderr a refusal gives.
 STDERR_LINES = 20
 #: How long the bundle may take to make, in seconds.
@@ -412,8 +415,12 @@ def _unreachable(session: _Session, lane_name: str, lane: Mapping, why: str, *,
     """Why the far side gave no answer, told from how the session ended: ssh could not
     reach the host, `serve` is missing there, or it failed to start, with the last lines
     ssh wrote to stderr."""
+    # No more protocol can follow once a session is unreachable. Closing its input lets
+    # an ssh client that has already closed output finish instead of waiting on our open
+    # pipe, which otherwise hides its exit status until this wait expires on Windows.
+    session.close_stdin()
     try:
-        code = session.popen.wait(timeout=wait_s)
+        code = session.popen.wait(timeout=max(wait_s, _EXIT_WAIT_S))
     except subprocess.TimeoutExpired:
         code = None
     err = session.stderr_words()

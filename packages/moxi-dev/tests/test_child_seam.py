@@ -69,6 +69,23 @@ def test_what_an_env_sets_is_kept(tmp_path):
     assert {key: env[key] for key in own} == own
 
 
+def test_a_given_temp_is_kept_once_inside_a_marked_run(monkeypatch, tmp_path):
+    run_temp = tmp_path / "run-temp"
+    own_temp = tmp_path / "own-temp"
+    run_temp.mkdir()
+    own_temp.mkdir()
+    monkeypatch.setattr(testing, "WINDOWS", True)
+    monkeypatch.setattr(testing, "_inside_marked_work", lambda _env: True)
+    for key in testing._TEMP_KEYS:
+        monkeypatch.setenv(key, str(run_temp))
+
+    env = testing._child_env({"Temp": str(own_temp)})
+
+    temp_keys = [key for key in env if key.upper() == "TEMP"]
+    assert temp_keys == ["Temp"]
+    assert env["Temp"] == str(own_temp)
+
+
 def test_an_empty_uv_value_is_filled_and_an_empty_byte_code_one_is_judged(tmp_path):
     env = testing._child_env({"UV_CACHE_DIR": "", "PYTHONDONTWRITEBYTECODE": "1"})
     assert env["UV_CACHE_DIR"] == testing._RUN.child["UV_CACHE_DIR"]

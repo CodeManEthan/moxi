@@ -128,6 +128,7 @@ def test_stop_blocks_only_after_the_ping_prints_the_reason(monkeypatch, turns_en
         end_endpoint(endpoint)
 
 
+@needs_unix_sockets
 def test_a_stop_listener_holds_codex_once_and_the_handler_answers_the_second_try(
         monkeypatch, turns_env):
     listener_calls = []
