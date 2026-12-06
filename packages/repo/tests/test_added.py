@@ -307,6 +307,62 @@ def test_a_merge_keeps_only_its_own_lines_and_new_paths_with_numbering_gaps(repo
     assert sum(path == "z-merge.md" for path, _ in batch.files) == 2
 
 
+def test_paths_without_lines_keep_full_blob_ids_and_whole_repo_paths(repo):
+    base = oid(repo)
+    (repo / "sub").mkdir()
+    (repo / "sub" / "x").write_bytes(b"x\n")
+    commit(repo, "sub", {})
+    plain = commit(repo, "plain", {"b-new": b"b\n", "sub/new": b"n\n", "z-new": b"z\n"})
+    branch(repo, "side", base)
+    side = commit(repo, "side", {"s-side": b"s\n"})
+    branch(repo, "main", plain)
+    raw_git(repo, "merge", "-q", "--no-ff", side, "-m", "merge", check=True)
+    merge = oid(repo)
+    (repo / "order").write_bytes(b"z-new\n*\n")
+    raw_git(repo, "config", "diff.relative", "true", check=True)
+    raw_git(repo, "config", "diff.orderFile", str(repo / "order"), check=True)
+    for cwd in (repo, repo / "sub"):
+        whole = added.read_added(
+            reader(cwd), commits=(plain, merge), want=("lines", "paths", "files")
+        )
+        names = added.read_added(
+            reader(cwd), commits=(plain, merge), want=("paths", "files")
+        )
+        assert [batch.paths for batch in names] == [batch.paths for batch in whole]
+        assert [batch.files for batch in names] == [batch.files for batch in whole]
+    assert names[0].paths == ((1, "z-new"), (2, "b-new"), (3, "sub/new"))
+    assert sorted(path for path, _ in names[1].files) == [
+        "b-new",
+        "s-side",
+        "sub/new",
+        "sub/x",
+        "z-new",
+    ]
+    full = len(oid(repo))
+    assert {len(blob) for batch in names for _, blob in batch.files} == {full}
+
+
+def test_root_and_index_paths_without_lines_follow_the_patch_order(tmp_path):
+    work = tmp_path / "work"
+    raw_git(tmp_path, "init", "-q", "-b", "main", str(work), check=True)
+    raw_git(work, "config", "user.name", "operator", check=True)
+    raw_git(work, "config", "user.email", "operator@example.test", check=True)
+    (work / ".git" / "order").write_bytes(b"z*\n*\n")
+    raw_git(work, "config", "diff.orderFile", str(work / ".git" / "order"), check=True)
+    root = commit(work, "root", {"a": b"a\n", "z": b"z\n"})
+    (work / "b").write_bytes(b"b\n")
+    (work / "zz").write_bytes(b"zz\n")
+    raw_git(work, "add", "b", "zz", check=True)
+    [root_patch] = added.read_added(
+        reader(work), commits=(root,), want=("lines", "paths")
+    )
+    [root_names] = added.read_added(reader(work), commits=(root,), want=("paths",))
+    assert root_names.paths == root_patch.paths == ((1, "z"), (2, "a"))
+    [index_patch] = added.read_added(reader(work), index=True, want=("lines", "paths"))
+    [index_names] = added.read_added(reader(work), index=True, want=("paths",))
+    assert index_names.paths == index_patch.paths == ((1, "zz"), (2, "b"))
+
+
 def test_an_octopus_is_compared_with_every_parent(repo):
     base = oid(repo)
     branch(repo, "one", base)
@@ -521,6 +577,44 @@ def test_git_encoding_fallback_keeps_the_whole_commit_stored(
     assert (
         added.identity(author, encoding, "UTF-8", converts=batch.converts) == expected
     )
+
+
+@pytest.mark.parametrize(
+    ("encoding", "name"),
+    [
+        ("unicode-escape", b"Andr\xe9"),
+        ("raw-unicode-escape", b"Andr\xe9"),
+        ("mac-roman", b"Andr\x8e"),
+        ("Shift_JIS", "\u3042".encode("shift_jis")),
+        ("SHIFT_JIS", "\u3042".encode("shift_jis")),
+        ("ISO_8859-1", b"Andr\xe9"),
+        ("ISO_8859-15", b"Andr\xe9"),
+    ],
+)
+def test_git_decides_whether_a_declared_encoding_converts(repo, encoding, name):
+    tree = oid(repo, "HEAD^{tree}")
+    headers = [
+        f"tree {tree}".encode(),
+        b"author " + name + b" <raw@example.test> 1700000000 +0000",
+        b"committer " + name + b" <raw@example.test> 1700000000 +0000",
+        f"encoding {encoding}".encode(),
+    ]
+    commit_id = object_commit(repo, headers, b"message\n")
+    [batch] = added.read_added(reader(repo), commits=(commit_id,), want=("headers",))
+    shown = raw_git(
+        repo,
+        "log",
+        "-1",
+        "--encoding=UTF-8",
+        "--format=%an <%ae>",
+        commit_id,
+        check=True,
+    ).stdout.rstrip(b"\n")
+    assert batch.converts is (shown != name + b" <raw@example.test>")
+    author = dict(batch.headers)["author"]
+    assert added.identity(
+        author, encoding, "UTF-8", converts=batch.converts
+    ) == shown.decode("utf-8", "surrogateescape")
 
 
 def test_empty_commits_and_no_change_merges_have_empty_patches(repo):

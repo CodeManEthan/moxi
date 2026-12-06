@@ -33,10 +33,11 @@ The reader applies no secrets sets, allowances or refusal policy. It reads the o
 push sends, with replacement refs, renames, text conversions and external diff drivers
 off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
 only when they are added against every parent. Headers and messages keep their stored bytes
-as UTF-8 with surrogate escapes. Each batch says whether Git can convert the whole commit;
-`identity()` uses that value and the commit's encoding to map an author or committer header
-to Git's `name <email>` form. An unknown encoding or any byte that cannot be converted
-leaves every field stored as-is instead of breaking a scan. `FileChange`, `parse_patch`,
+as UTF-8 with surrogate escapes. Each batch says whether Git converts the whole commit
+from its declared encoding, which the reader asks Git itself; `identity()` uses that value
+and the commit's encoding to map an author or committer header to Git's `name <email>`
+form. An encoding Git doesn't know or any byte that cannot be converted leaves every
+field stored as-is instead of breaking a scan. `FileChange`, `parse_patch`,
 `ReadError` and its compatibility name `ScanError` are part of the same interface.
 
 ```sh
