@@ -1739,8 +1739,10 @@ ui = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "moxi-cache" },
     { name = "moxi-dev" },
     { name = "moxi-ui", extra = ["testing"] },
+    { name = "moxi-usage" },
     { name = "playwright" },
     { name = "pytest" },
 ]
@@ -1754,8 +1756,10 @@ provides-extras = ["ui"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "moxi-cache", editable = "packages/cache" },
     { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
+    { name = "moxi-usage", editable = "packages/usage" },
     { name = "playwright", specifier = ">=1.56,<2" },
     { name = "pytest" },
 ]
