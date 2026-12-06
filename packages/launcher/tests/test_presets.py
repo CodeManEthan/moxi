@@ -248,6 +248,25 @@ def test_each_later_layer_wins():
     assert got.chosen == {"model", "effort"}
 
 
+def test_claude_launch_config_rows_follow_the_normal_layers():
+    text = ('[defaults]\nsettings = "/config/default.json"\n'
+            '[seat.builder]\nsettings = "/config/builder.json"\n'
+            'strict_mcp_config = true\n')
+    got = resolve(text, seat="builder")
+    assert got.values["settings"] == "/config/builder.json"
+    assert got.values["strict_mcp_config"] is True
+    assert got.sources["settings"] == presets.PRESET
+    assert got.sources["strict_mcp_config"] == presets.PRESET
+
+
+def test_a_settings_row_with_a_posture_entry_is_refused_in_a_preset():
+    with pytest.raises(presets.BadPreset) as caught:
+        resolve('[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n',
+                seat="s")
+    assert caught.value.found.key == "settings"
+    assert caught.value.found.code == "owned"
+
+
 def test_typed_flags_win_over_the_preset_through_the_parser():
     found = presets.read(write('[seat.planner]\nmodel = "opus"\neffort = "high"\n'))
     parsed = catalog.parse(["--model", "sonnet", "--weird", "--", "x"], "claude",

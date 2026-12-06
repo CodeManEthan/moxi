@@ -250,6 +250,15 @@ owner, keeps any named copies, de-duplicates an identity in both roles, and give
 owner's copy no expiry. `moxi comms doctor` says whether the setting is empty, invalid,
 not provisioned or ready.
 
+Comms API interface 6 adds the heads-up for an alert its recipient hasn't read. A teller
+call given `heads_up`, the alert's one-line subject, sends one more line for each name in
+`to` whose delivery reads `held-cold`, `unbound` or `waiting`: to `[policy]
+heads_up_to`, or to the queue owner when that is empty, naming the recipient, the
+module, the subject, when it was sent and why comms holds it, never the alert itself.
+Each goes once, under the alert's key plus `heads-up` and the recipient's name, and
+none goes to the recipient itself or to a name the alert already reached. Both
+settings ship empty, so out of the box no heads-up is sent.
+
 When one recipient's copy of a message expires undelivered, comms keeps a durable
 obligation for that copy and tries a non-expiring, owner-only notice under
 `comms-notices`. An empty owner leaves it pending; an owner attempt records `pending`,

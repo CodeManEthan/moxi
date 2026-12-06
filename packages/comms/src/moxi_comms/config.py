@@ -23,6 +23,8 @@ line of doc and, for a few, the one variable that overrides it for one process:
     cache_callers = ["operator"]            # the identities `moxi comms cache` answers
     labels = { "notifier@proj" = "the notifier, which only sends" }
     queue_owner = "ops"                     # owns queue notices; empty sends no copy
+    heads_up_to = "watcher"                 # gets a cold lead's heads-up; empty: the
+                                            # queue owner
     directors = ["fleet-lead"]              # direct every session that doesn't opt out
 
     [provision]
@@ -149,13 +151,15 @@ class CredentialsConfig:
 @dataclass
 class PolicyConfig:
     """`[policy]`: the identities `moxi comms cache` answers, each send-only
-    identity's refusal words, by qualified name, the queue notice owner, and the policy
+    identity's refusal words, by qualified name, the queue notice owner, the name a
+    teller's heads-up goes to (`heads_up_to`, empty for the queue owner), and the policy
     directors: the names that direct every comms session on this box that doesn't opt
     out, qualified as `--director` is (`directors.declare`)."""
 
     cache_callers: tuple = tuple(_default("policy.cache_callers"))
     labels: dict = field(default_factory=dict)
     queue_owner: str = _default("policy.queue_owner")
+    heads_up_to: str = _default("policy.heads_up_to")
     directors: tuple = tuple(_default("policy.directors"))
 
 
@@ -499,6 +503,8 @@ def _typed(settings, path: Path | None) -> CommsConfig:
                                                  v["policy.cache_callers"]),
                             labels=_labels(bad, v["policy.labels"]),
                             queue_owner=_queue_owner(bad, v["policy.queue_owner"]),
+                            heads_up_to=_one_name(bad, "policy.heads_up_to",
+                                                  v["policy.heads_up_to"]),
                             directors=_policy_directors(bad, v["policy.directors"])),
         provision=ProvisionConfig(operator=operator),
         cache=CacheConfig(required=v["cache.required"]),
@@ -589,6 +595,12 @@ def _policy_directors(bad, value) -> tuple:
 
 def _queue_owner(bad, value) -> str:
     """`[policy] queue_owner`: empty, or one name qualified as a director is."""
+    return _one_name(bad, "policy.queue_owner", value)
+
+
+def _one_name(bad, key: str, value) -> str:
+    """A `[policy]` key holding one name: empty, or the name qualified as a director
+    is."""
     from .directors import BadDirector, declare
 
     text = str(value).strip()
@@ -597,7 +609,7 @@ def _queue_owner(bad, value) -> str:
     try:
         return declare([text])[0]
     except (BadDirector, IndexError) as exc:
-        raise bad("policy.queue_owner", f"holds a bad name: {exc}",
+        raise bad(key, f"holds a bad name: {exc}",
                   "write one name or name@scope (letters, digits, dots, dashes and "
                   "underscores), or leave it empty") from None
 
