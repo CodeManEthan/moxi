@@ -47,10 +47,11 @@ sent and the outcome is still returned and said.
 from __future__ import annotations
 
 import hashlib
-import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from moxi import files
 
 from . import (acts, commissioning, ending, flows, folders, leads, needs, places, questions,
                showing, sizing, stages, step_workers, steps, telling, verdicts, write)
@@ -431,10 +432,7 @@ def _stored(recorded: str, made: commissioning.Commissioned, ctx: _Context) -> P
 
 
 def _write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(text, encoding="utf-8")
-    os.replace(temp, path)
+    files.atomic_write(path, text)
 
 
 def _taken(ctx: _Context) -> bool:
