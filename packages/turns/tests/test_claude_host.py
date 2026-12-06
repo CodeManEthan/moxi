@@ -32,6 +32,10 @@ from moxi_turns.results import Ended, Lost, Refused, Started
 
 needs_endpoint = pytest.mark.skipif(sys.platform == "win32",
                                     reason="moxi.ipc's named pipe server comes later")
+#: The host refuses to start on Windows (`claude_host.WINDOWS_LINE`) before it checks
+#: Claude Code, and a run's stdin is a FIFO, which Windows has none of.
+posix_host = pytest.mark.skipif(sys.platform == "win32", reason=(
+    "Windows: the host refuses to start there, and a run's stdin is a FIFO"))
 #: How long a test waits for a turn or a run's end, in seconds.
 WAIT_S = 30.0
 SID = "0b6a3c34-6f8e-4a8e-9a43-2f7f6f0c1a11"
@@ -149,6 +153,7 @@ def test_the_version_is_read_from_its_first_number(text, version):
 @pytest.mark.parametrize(("printed", "ok"), [
     ("2.1.332", True), ("2.2.0", True), ("2.1.331", False), ("garbled", False),
 ])
+@posix_host
 def test_a_claude_code_older_than_the_floor_cannot_start(tmp_path, monkeypatch, printed,
                                                          ok):
     fake_claude_stream.install(tmp_path / "bin")
@@ -1292,6 +1297,7 @@ class _Exiting(_Proc):
 
 
 @pytest.mark.parametrize("hangs", [False, True])
+@posix_host
 def test_the_hosts_end_clears_the_runs_endpoint_once_it_exits_and_not_before(
         stream, tmp_path, caplog, hangs):
     harness, run, _ep, _written, _clock = stream

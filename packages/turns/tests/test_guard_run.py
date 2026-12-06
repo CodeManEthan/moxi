@@ -1289,6 +1289,7 @@ def guards_only(turns_env):
         w.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
                                                                      guards_only):
     from moxi_turns.guards import seen
@@ -1328,6 +1329,7 @@ def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
         runner.lines.get(timeout=0.2)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     from moxi_turns import run_limit
 
@@ -1352,6 +1354,7 @@ def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
     assert runner.post(leg.PATH_GUARD, body)["deny"] == run_limit.NO_TURN
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows: the Claude leg's mod.sock is a Unix socket, which Python can't serve there")
 def test_a_hosts_run_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
         turns_env, guards_only):
     from moxi_turns.guards import seen

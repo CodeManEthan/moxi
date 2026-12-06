@@ -1031,7 +1031,8 @@ def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))
     implicit = real_usage.account_home("claude")
     assert implicit.usage_account_id == "claude"
-    assert implicit.source_root == str(backup / "projects")
+    # usage folds a root's case where the system does (Windows).
+    assert implicit.source_root == os.path.normcase(backup / "projects")
     assert implicit.value is None
 
     class InstalledUsage(Usage):

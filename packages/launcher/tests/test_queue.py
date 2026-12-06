@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 from moxi import exit as codes
@@ -174,13 +175,25 @@ def test_an_id_that_cant_name_a_path_everywhere_is_refused(brief, capsys, job_id
 
 
 def test_a_minted_id_is_safe_as_a_path_name(tmp_path, capsys):
-    for name in ("con.md", "nul.x.md", "trail..md"):
+    names = ("con.md", "nul.x.md", "trail..md")
+    # Windows opens a file named for a device as that device, so no brief file can carry
+    # such a name there; the id is minted from the brief's name alone.
+    held = [name for name in names if sys.platform != "win32"
+            or name.split(".", 1)[0].upper() not in queue.DEVICE_NAMES]
+    for name in held:
         path = tmp_path / name
         path.write_text("Do it.\n")
         job = added(capsys, "--brief-file", str(path))
         assert not job["job_id"].endswith(".")
         assert job["job_id"].split(".", 1)[0].upper() not in queue.DEVICE_NAMES
-    assert [j.job_id for j in jobs()] == ["job-con-1", "job-nul.x-1", "trail-1"]
+    conn = store.connect()
+    try:
+        minted = [queue._default_id(conn, str(tmp_path / name), None)
+                  for name in names if name not in held]
+    finally:
+        conn.close()
+    assert sorted([j.job_id for j in jobs()] + minted) == [
+        "job-con-1", "job-nul.x-1", "trail-1"]
 
 
 def test_an_id_held_by_a_job_not_yet_ended_is_refused(brief, capsys):

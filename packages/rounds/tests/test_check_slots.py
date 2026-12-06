@@ -573,7 +573,7 @@ def test_a_raised_at_once_opens_a_place_to_a_waiting_run(fenced, holder, monkeyp
         waiter.polls(5)
         assert waiter.taken is None and waiter.failed is None
         assert waiter.said == [f"waiting for the machine's check lock, held by pid "
-                               f"{other.pid} (proj-a/other B1, for 0 min); 0 ahead of you"]
+                               f"{other.own_pid} (proj-a/other B1, for 0 min); 0 ahead of you"]
 
         reader.set(at_once=2)
         wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")

@@ -79,7 +79,10 @@ def poke(sessions: Path) -> None:
     poke.n = getattr(poke, "n", 0) + 1
     path = sessions / "1.json"
     path.write_text(json.dumps({"n": poke.n}))
-    os.utime(path, ns=(poke.n, poke.n))
+    # A whole second apart: Windows keeps a file's time in 100 ns steps, so a step of a
+    # few nanoseconds would leave the time it reads unchanged.
+    at_ns = poke.n * 1_000_000_000
+    os.utime(path, ns=(at_ns, at_ns))
 
 
 def rec(session) -> dict | None:

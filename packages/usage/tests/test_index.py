@@ -15,7 +15,7 @@ from moxi_dev.testing import toml_string
 
 import moxi.files
 from moxi_sessions import api as sessions
-from moxi_usage import cli, index, store
+from moxi_usage import accounts, cli, harnesses, index, store
 
 from conftest import write_config
 
@@ -95,6 +95,17 @@ def run(readings, **kw):
     return result
 
 
+def stored(path) -> str:
+    """`path` as the index stores it: its lane's root in `accounts.normalize`'s spelling
+    (on Windows, in folded case), and the rest as the folder lists it."""
+    text = os.fspath(path)
+    for name in harnesses.SESSIONS:
+        root = os.fspath(sessions.root(name))
+        if text == root or text.startswith(root.rstrip(os.sep) + os.sep):
+            return accounts.normalize(root) + text[len(root):]
+    return accounts.normalize(text)
+
+
 def rows(sql, *args):
     conn = store.connect()
     try:
@@ -114,7 +125,7 @@ def requests(path=None):
            "r.cache_read, r.cache_write, r.output, r.won FROM requests r "
            "JOIN files f ON f.id = r.file_id")
     if path is not None:
-        return rows(sql + " WHERE f.path = ? ORDER BY r.seq, r.key", str(path))
+        return rows(sql + " WHERE f.path = ? ORDER BY r.seq, r.key", stored(path))
     return rows(sql + " ORDER BY f.lane, f.path, f.part, r.seq, r.key")
 
 
@@ -170,16 +181,16 @@ def test_a_configured_account_lane_stamps_its_source_root_and_owner(readings, tm
     home = tmp_path / "alternate"
     root = home / "projects"
     write_config(f'[[usage_account]]\nid = "max"\nname = "Max"\n'
-                 f'harness = "claude"\nhome = "{home}"\ndefault = true\n')
+                 f'harness = "claude"\nhome = {toml_string(home)}\ndefault = true\n')
     transcript(root, SESSION_A).write()
     run(readings, lanes=["account:max"])
     [row] = files("account:max")
-    assert row["source_root"] == str(root) and row["usage_account_id"] == "max"
+    assert row["source_root"] == stored(root) and row["usage_account_id"] == "max"
     conn = store.connect()
     try:
         inherited = conn.execute(
             "SELECT DISTINCT source_root, usage_account_id FROM claimed").fetchall()
-        assert [tuple(item) for item in inherited] == [(str(root), "max")]
+        assert [tuple(item) for item in inherited] == [(stored(root), "max")]
     finally:
         conn.close()
 
@@ -397,7 +408,7 @@ def test_a_rollout_replaced_by_a_compressed_copy_keeps_its_row(readings, roots):
     result = run(readings)
 
     [row] = files("codex")
-    assert row["path"] == str(path) and "which sessions cannot read" in row["held"]
+    assert row["path"] == stored(path) and "which sessions cannot read" in row["held"]
     assert result.lanes["codex"]["compressed"] == 1
     assert [r["output"] for r in won()] == [40]
 
@@ -592,7 +603,7 @@ def test_opencode_requests_are_filed_under_one_row_per_session(readings, roots):
     assert by_part[parent.id]["kind"] == "main" and by_part[parent.id]["title"] == "fix it"
     assert by_part[child.id]["kind"] == "subagent"
     assert by_part[child.id]["parent_session"] == parent.id
-    assert {row["path"] for row in by_part.values()} == {str(roots["opencode"])}
+    assert {row["path"] for row in by_part.values()} == {stored(roots["opencode"])}
     assert {row["cursor"] for row in by_part.values()} == {None}
     cursor = rows("SELECT value FROM meta WHERE key LIKE 'cursor:opencode:%'")
     assert len(cursor) == 1
@@ -969,12 +980,12 @@ def test_the_index_verb_names_a_file_that_wholly_repeats_another(roots, capsys):
     out = capsys.readouterr().out
     assert "index: 3 files, 6 requests, 3 duplicates" in out
     [line] = [line for line in out.splitlines() if "duplicate:" in line]
-    assert line == f"  duplicate: claude {again} repeats claude {first}"
+    assert line == f"  duplicate: claude {stored(again)} repeats claude {stored(first)}"
     assert cli.main(["index", "--json"]) == 0
     total = index.json.loads(capsys.readouterr().out)["status"]["total"]
     assert total["duplicate_files"] == 1
     assert [(d["path"], d["of_path"], d["requests"]) for d in total["duplicate_rows"]] == [
-        (str(again), str(first), 2)]
+        (stored(again), stored(first), 2)]
 
 
 def test_status_with_no_index_yet_is_empty_and_says_so():
@@ -1065,7 +1076,7 @@ def marks(path=None):
     sql = ("SELECT f.lane, f.path, f.part, m.seq, m.ts, m.trigger, m.pre_tokens FROM marks m"
            " JOIN files f ON f.id = m.file_id")
     if path is not None:
-        return rows(sql + " WHERE f.path = ? ORDER BY m.seq", str(path))
+        return rows(sql + " WHERE f.path = ? ORDER BY m.seq", stored(path))
     return rows(sql + " ORDER BY f.lane, f.path, f.part, m.seq")
 
 
@@ -1379,7 +1390,7 @@ def to_version_2():
 def prompts(path):
     return [row["turn_id"] for row in rows(
         "SELECT p.turn_id FROM prompts p JOIN files f ON f.id = p.file_id"
-        " WHERE f.path = ? ORDER BY p.turn_id", str(path))]
+        " WHERE f.path = ? ORDER BY p.turn_id", stored(path))]
 
 
 def session_turns(session):

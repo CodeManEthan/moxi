@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import time
 
 import pytest
@@ -187,6 +188,8 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
     grok_root = str(env / ".grok" / "sessions")
+    grok_from = ("%USERPROFILE%" if sys.platform == "win32" else "~") \
+        + "/.grok/sessions (GROK_HOME is unset)"
     assert data["codex"] == {
         "root": codex_root,
         "source": "environment", "detail": "CODEX_HOME/sessions",
@@ -204,10 +207,9 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     assert data["grok"] == {
         "root": grok_root,
         "source": "default",
-        "detail": "~/.grok/sessions (GROK_HOME is unset)",
+        "detail": grok_from,
         "archives": [],
-        "roots": [{"root": grok_root, "held_in": "live",
-                   "from": "~/.grok/sessions (GROK_HOME is unset)"}],
+        "roots": [{"root": grok_root, "held_in": "live", "from": grok_from}],
     }
 
 
