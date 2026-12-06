@@ -7,6 +7,15 @@
   runner and failure words, records a successful pick in the ticket, holder and
   `check.ran`, and never fails the check when the pick cannot be read. Full checks,
   command steps and `ci.local` runs do not run it; no project declares one by default.
+- `moxi rounds throughput` prints a queue project's build throughput per UTC day and
+  over 7 days, from its queue's records, its rounds' logs and its CI runs' job times
+  (kept in the new `ci_times` cache store): stages landed, check-to-land time, the batch
+  red rate and each red's cause, runner wait and run length. The lander compares the
+  last 24 hours with the 7 days before at most once an hour and tells the project's
+  director when a figure worsened, naming the standing rulings and landings of the 48
+  hours before. A design's `[[expect]]` rows name the figure it expects to move; seven
+  days after the round lands, `--round` and one message to the director say whether it
+  did, and `--since S<n>` checks a ruling the same way.
 - A `ci.workflows` entry's `stands_for` key may be a matrix pattern
   (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
   to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of

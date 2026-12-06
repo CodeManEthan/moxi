@@ -68,12 +68,16 @@ DOCTOR = "moxi_rounds.doctor:rows"
 SKILLS = "skills"
 SETUP = None
 SEGMENT = None
-#: The stores: the index, a cache of what the rounds' logs say, made by the first write and
-#: built again from the logs whenever it is missing; and the sweep's log, its account of
-#: each folder it removed, which nothing else holds, kept to a size. The logs themselves
+#: The stores: the CI run timings of each queue project, a cache of what GitHub says of
+#: its runs' jobs, read again when missing; the index, a cache of what the rounds' logs
+#: say, made by the first write and built again from the logs whenever it is missing; and
+#: the sweep's log, its account of each folder it removed, which nothing else holds, kept
+#: to a size. The logs themselves
 #: are the user's files, in the folders the user chose, and the lock files hold nothing,
 #: so neither is a store.
-STORES = {"index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
+STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "private": True,
+                       "retention": "keep", "rebuildable": True, "lazy": True},
+          "index": {"root": "data", "path": "index.db", "kind": "sqlite", "private": True,
                     "retention": "keep", "rebuildable": True, "lazy": True},
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
