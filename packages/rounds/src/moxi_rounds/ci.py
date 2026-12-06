@@ -69,6 +69,13 @@ The command prints one JSON object whose `packages` is a list of strings: every 
 whose own checks the change could alter, dependents included. A project that leaves
 `reach` out does not carry a batch onto a moved target.
 
+`retest`, when the project sets it, names the focused command the lander runs for the
+pytest ids from a red candidate. Its standalone `{tests}` word expands to one argument
+per id; `{report}` is the JUnit file it writes. `timeout_s` bounds each run,
+`memory_mib` admits it to the machine's check line, and `jobs` limits which failed CI
+jobs the command can retest. A project that leaves `retest` out keeps the full-run red
+path.
+
 **CI's form of the gate** (`why_not`), apart from the target: the newest `ci.read` of
 the build at the tip reads `green` and named the workflows the setting names now, each
 with the jobs it names now; and,
@@ -158,6 +165,17 @@ class Workflow:
 
 
 @dataclass(frozen=True)
+class Retest:
+    """A focused red-batch retest: its command words, one run's bounds and the CI job
+    name patterns it accepts."""
+
+    command: tuple[str, ...]
+    timeout_s: float
+    memory_mib: int | None = None
+    jobs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Declared:
     """A repo's `ci` setting: the `workflows`, the words of the `local` command as
     written with `{memory_mib}` filled from its table (None for `none`), its
@@ -166,7 +184,8 @@ class Declared:
     `ref` template (None where the tip goes to the build's own branch name), the
     `full_ref` template (None for none), the `status`, `ids` and `jobs` commands,
     `status_timeout_s`, the words of the `reach` command with `{base}` still unfilled
-    (None when the project declares none), and `reach_timeout_s` (None then too)."""
+    (None when the project declares none), `reach_timeout_s` (None then too), and the
+    focused red-batch `retest` (None when absent)."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -181,6 +200,7 @@ class Declared:
     local_memory_mib: int | None = None
     reach: tuple[str, ...] | None = None
     reach_timeout_s: float | None = None
+    retest: Retest | None = None
 
     @property
     def templates(self) -> tuple[str, ...]:
@@ -224,6 +244,7 @@ def declared(settings, repo: str) -> Declared | None:
     local = found.get("local")
     is_command = isinstance(local, Mapping)
     reach, reach_timeout_s = _reach_of(found)
+    retest = _retest_of(found)
     return Declared(
         workflows=tuple(_workflow(one) for one in found.get("workflows") or ()),
         local=(tuple(own.fill_memory(shlex.split(local["command"]), local)) if is_command
@@ -238,7 +259,25 @@ def declared(settings, repo: str) -> Declared | None:
         jobs=tuple(found.get("jobs") or JOBS),
         full_ref=found.get("full_ref"),
         reach=reach,
-        reach_timeout_s=reach_timeout_s)
+        reach_timeout_s=reach_timeout_s,
+        retest=retest)
+
+
+def _retest_of(found: Mapping) -> Retest | None:
+    """The checked `ci.retest` table as a ``Retest``, or None when absent."""
+    table = found.get("retest")
+    if not isinstance(table, Mapping) or not isinstance(table.get("command"), str):
+        return None
+    try:
+        words = tuple(own.fill_memory(shlex.split(table["command"]), table))
+    except ValueError:
+        return None
+    timeout_s = table.get("timeout_s")
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        return None
+    return Retest(words, float(timeout_s), own.memory_mib(table),
+                  tuple(str(one) for one in table.get("jobs") or ()))
 
 
 def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:
@@ -780,6 +819,7 @@ __all__ = [
     "RUN",
     "ReadFailed",
     "Reading",
+    "Retest",
     "SERVER_ERROR",
     "SKIPPED",
     "STATUS",

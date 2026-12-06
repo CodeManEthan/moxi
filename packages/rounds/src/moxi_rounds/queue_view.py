@@ -8,6 +8,7 @@ is out of it (ejected or left, as `still_urgent` reads its round), the target's 
 candidate's run (a carried landing names the head it was carried onto), a running
 batch that has been carried and not yet landed (`carrying onto` that head), a full
 run still running at the newest head read, and the messages the lander could not send.
+After the target's last full run it names each test on the rolling flake list.
 
 Everything said is read from the queue file (`queue_file.read`); nothing is written.
 """
@@ -18,7 +19,7 @@ from collections.abc import Callable
 
 from moxi import times
 
-from . import queue_file, queue_log, telling
+from . import queue_file, queue_log, retesting, telling
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
@@ -26,11 +27,17 @@ UNDELIVERED_SHOWN = 5
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
           started: str | None = None, batches_at_once: int = 1,
+          now_s: float | None = None,
           still_urgent: Callable[[str, str], bool] | None = None) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
-    and `started` how one was started by this command, None when none was.
+    `started` how one was started by this command, None when none was, and `now_s` the
+    clock used for the seven-day flake list. None reads the clock now.
     `still_urgent(name, stage)` says whether a build out of the queue is still marked
     urgent; with none, an ejected or left member that joined urgent is."""
+    if now_s is None:
+        import time
+
+        now_s = time.time()
     said = [f"queue of {queue.repo}"]
     if started is not None:
         said.append(f"lander: started ({started}), since a member waits and none ran")  # noqa: MX7 -- started is the service action's words
@@ -94,6 +101,11 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
         said.append(f"main's last full run: {last['event']} at "
                     f"{str(last.get('head'))[:12]}, run {last.get('run')}"
                     + candidates_run(queue, last))
+    for flaky in retesting.flake_list(queue.events, now_s):
+        said.append(f"flaky at main: {flaky['key']}, excused {flaky['count']} times in "
+                    f"the last seven days, newest {times.moment(flaky['newest'])} "
+                    f"(batch {flaky['batch']}); off the list {times.moment(flaky['off_s'])} "
+                    "unless excused again")
     landing = landing_line(queue)
     if landing is not None:
         said.append(landing)

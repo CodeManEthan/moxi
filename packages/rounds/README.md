@@ -1403,6 +1403,24 @@ and a failed `ci.local` is run again; green then lands. Still red, the lander li
 failures: each test a failed job's log names in pytest's `FAILED` lines, or the job
 alone. A job with no test id, such as a setup failure or timeout, names no member.
 
+When the project's `ci` table has a `retest` table, the lander judges those named tests
+locally before it ranks the batch or waits for main's full run. It resolves each pytest
+id to one tracked path, groups ids by CI job and run directory, and runs the configured
+command twice at the batch's base. Tests that pass both times run once more at the
+candidate. A test that fails at the base, once or twice, is main's failure and excuses
+the batch for that test. One that passes twice at the base and fails at the candidate
+is new. A new test file is new without a run. If a run cannot produce every result, or
+the test passes at both commits, the lander records why and takes the full-run path in
+the same pass. With no `retest` table this step is off.
+
+Each focused run holds the machine's check line, first in line, and ends at the table's
+`timeout_s`. A batch waits for the line at most ten minutes in all, counted from its
+first wait; then the lander records that the line stayed busy and takes the full-run
+path. A test that fails only one of the two base runs is also recorded as flaky
+at main when its batch is excused. Its second excuse in seven days puts it on the flake
+list and tells the director once. `moxi rounds queue --repo KEY` prints that list; seven
+days with no new excuse take a test off it.
+
 For two or more members, the lander ranks test failures against each member's exact
 changed paths and the units its recorded `ci.reach` reached. A unique rank pulls that
 member out: the rest are built together first, then the likely cause is built alone.
@@ -1413,8 +1431,9 @@ the two halves, so each holds about half the suspects. The first half is built f
 lands first when both pass. A half is an ordinary candidate: a green one lands, a red one
 of two or more is ranked again and pulled apart or halved again, and a red one of one
 goes on to the comparison below. The lander never tests every member of a red batch
-alone. Every group runs on the target's current head and requests that head's full run
-when built. Each member's lead hears of the halving once, at the first; a deeper
+alone. Every group runs on the target's current head. It requests that head's full run
+when built unless the project declares `ci.retest`; then it pushes the head only if the
+focused retest falls back. Each member's lead hears of the halving once, at the first; a deeper
 halving tells nobody.
 
 Each failed job is compared with the job of the target's full run that its workflow's
@@ -1442,8 +1461,8 @@ base is now the target. If the lower batch lands carried, the red stacked batch 
 moved and pushes nothing.
 
 **Main afterwards.** The target's full run is pushed only when something needs it: a red
-candidate needs the target's own failures at its base (**A red candidate**), or main is
-known red (the newest full run read on it is red) and the target's head is a landing never
+candidate needs the target's own failures at its base (**A red candidate**), a focused
+retest found a test failing twice at the base, or main is known red and the target's head is a landing never
 pushed, so the fix's landing gets a run whose green read ends the spell. A green landing
 pushes nothing, and nothing in rounds gives a full run after every landing: the queue
 never pushes the target, so a project that wants one pushes its target after each landing
@@ -1501,7 +1520,7 @@ runs, a pause and its reason, each running batch and its CI reading (a run still
 running is named; a stacked batch says `on` and the lower batch's id; a batch carried
 and not yet landed says `carrying onto` the head), the stack's count against
 `batches_at_once` when members wait at the cap,
-the members still in the queue in the order they are taken, the
+the members still in the queue in the order they are taken, the active flake list, the
 target's last full run (with the ref of the candidate whose run it was, where it was
 one; it is only as new as the last run something needed, and a red spell's line says how
 many landings came after it unread), the last landing with its candidate's run (one
@@ -1987,6 +2006,25 @@ prints one JSON object whose `packages` is a list of strings. That list holds ev
 unit whose own checks the change could alter, dependents included, and a change to a
 file every unit's checks read names every unit. A path no unit's checks read may name
 no unit. With no `reach`, a moved target ends the batch and it is built again.
+`retest`, also left out by default, is the focused red-batch command described under
+The merge queue. Its `command` is one string split with no shell. One word must be
+exactly `{tests}`, which expands to one argument per pytest id, and the command must use
+`{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`
+and `{memory_mib}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
+run to the machine's check line, and with the core setting `memory_cap.checks` on the run
+is capped at that figure, as `ci.local` is. A retest the cap refuses (no cap backend, or no
+`memory_mib` while `memory_cap.required` is on) runs nothing and takes no place, and the
+lander takes the full-run path. Optional `jobs` limits retesting to matching CI job
+names, with `*` standing for any text:
+
+```toml
+[projects.alpha.ci.retest]
+command = "pytest --junitxml {report} {tests}"
+timeout_s = 600
+memory_mib = 2048
+jobs = ["scoped"]
+```
+
 `remote`, when set, is where `check` pushes the tip before it reads, as a plain push to
 the build's own branch name; where `git ls-remote` shows the branch already at the tip
 at every push URL of the remote (`git remote get-url --push --all`), it pushes nothing,

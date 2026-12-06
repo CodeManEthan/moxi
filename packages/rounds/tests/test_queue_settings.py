@@ -169,6 +169,70 @@ def test_ci_local_takes_no_scoped_command():
     assert error.key == "projects.proj-a.ci.local.scoped"
 
 
+def ci_with_retest(retest: str) -> str:
+    return ('check = { command = "make" }\n'
+            'ci = { workflows = ["ci.yml"], local = "none", '
+            f'retest = {retest} }}')
+
+
+@pytest.mark.parametrize("retest, key, words", [
+    ('"pytest"', "projects.proj-a.ci.retest", "not a table"),
+    ("{ timeout_s = 30 }", "projects.proj-a.ci.retest.command", "is missing"),
+    ("{ command = 3, timeout_s = 30 }", "projects.proj-a.ci.retest.command",
+     "is not a string"),
+    ('{ command = "", timeout_s = 30 }', "projects.proj-a.ci.retest.command",
+     "no words"),
+    ("{ command = \"pytest 'x\", timeout_s = 30 }",
+     "projects.proj-a.ci.retest.command", "does not split"),
+    ('{ command = "pytest --xml {report}", timeout_s = 30 }',
+     "projects.proj-a.ci.retest.command", "no standalone {tests}"),
+    ('{ command = "pytest prefix-{tests} --xml {report}", timeout_s = 30 }',
+     "projects.proj-a.ci.retest.command", "inside a longer word"),
+    ('{ command = "pytest {tests}", timeout_s = 30 }',
+     "projects.proj-a.ci.retest.command", "no {report}"),
+    ('{ command = "pytest {tests} --xml {report}" }',
+     "projects.proj-a.ci.retest.timeout_s", "is missing"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = true }',
+     "projects.proj-a.ci.retest.timeout_s", "above 0"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 0 }',
+     "projects.proj-a.ci.retest.timeout_s", "above 0"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, memory_mib = 1 }',
+     "projects.proj-a.ci.retest.memory_mib", "whole number"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, jobs = "scoped" }',
+     "projects.proj-a.ci.retest.jobs", "not a list"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, jobs = [""] }',
+     "projects.proj-a.ci.retest.jobs", "non-empty"),
+    ('{ command = "pytest {tests} --xml {report}", timeout_s = 30, extra = 1 }',
+     "projects.proj-a.ci.retest.extra", "is not a key"),
+])
+def test_a_retest_refusal_names_its_key_and_fix(retest, key, words):
+    error = refusal(project(ci_with_retest(retest)))
+    assert error.key == key and words in error.problem
+
+
+def test_retest_left_out_declares_none(write_config):
+    write_config(project('check = { command = "make" }\n'
+                         'ci = { workflows = ["ci.yml"], local = "none" }'))
+    found = ci.declared(settings.load(), "proj-a")
+    assert found is not None and found.retest is None
+
+
+def test_retest_keeps_every_key_and_fills_its_memory_placeholder(write_config):
+    table = ('{ command = "runner --memory {memory_mib} {tests} --xml={report} '
+             '--job={job} --dir={dir} --root={root}", timeout_s = 12.5, '
+             'memory_mib = 512, jobs = ["scoped", "browser *"] }')
+    write_config(project(ci_with_retest(table)))
+
+    found = ci.declared(settings.load(), "proj-a")
+
+    assert found is not None and found.retest is not None
+    assert found.retest.command == (
+        "runner", "--memory", "512", "{tests}", "--xml={report}", "--job={job}",
+        "--dir={dir}", "--root={root}")
+    assert (found.retest.timeout_s, found.retest.memory_mib, found.retest.jobs) == (
+        12.5, 512, ("scoped", "browser *"))
+
+
 def test_the_module_names_no_director(write_config):
     assert settings.build_setting(settings.load(), "proj-a", "director") == ""
 

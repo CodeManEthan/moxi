@@ -1402,10 +1402,28 @@ def _unclosed(part: str) -> bool:
 
 
 #: The keys of `ci`.
-_CI_KEYS = ("workflows", "local", "remote", "ref", "full_ref", "status", "ids", "jobs",
-            "status_timeout_s", "reach")
+_CI_KEYS = (
+    "full_ref",
+    "ids",
+    "jobs",
+    "local",
+    "reach",
+    "ref",
+    "remote",
+    "retest",
+    "status",
+    "status_timeout_s",
+    "workflows",
+)
 #: The keys of `ci.reach`.
 _REACH_KEYS = ("command", "timeout_s")
+#: The keys of `ci.retest`.
+_RETEST_KEYS = (
+    "command",
+    "jobs",
+    "memory_mib",
+    "timeout_s",
+)
 #: How long a `reach` command may run when its table leaves `timeout_s` out, in seconds.
 REACH_TIMEOUT_S = 300
 #: The keys of a `ci.workflows` entry written as a table.
@@ -1466,6 +1484,64 @@ def _check_ci(file, where, value) -> None:
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
     if "reach" in value:
         _check_reach(file, f"{where}.reach", value["reach"])
+    if "retest" in value:
+        _check_retest(file, f"{where}.retest", value["retest"])
+
+
+def _check_retest(file, where, value) -> None:
+    """`ci.retest`: a bounded command with standalone `{tests}` and a JUnit report."""
+    import shlex
+
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { command = "tool {tests} --junit {report}", '
+                          'timeout_s = 600 }')
+    for other in value:
+        if other not in _RETEST_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of retest",
+                              "remove it; retest takes " + ", ".join(_RETEST_KEYS))
+    command = value.get("command")
+    if command is None:
+        raise ConfigError(file, f"{where}.command", "is missing",
+                          "give the command as one string with {tests} and {report}")
+    if not isinstance(command, str):
+        raise ConfigError(file, f"{where}.command", "is not a string",
+                          "give the command as one string")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise ConfigError(file, f"{where}.command",
+                          f"does not split into words ({exc})",
+                          "close every quote, as you would in a shell") from None
+    if not words:
+        raise ConfigError(file, f"{where}.command", "splits into no words",
+                          "name the command to run")
+    if "{tests}" not in words:
+        problem = ("has {tests} inside a longer word" if any("{tests}" in word
+                                                              for word in words)
+                   else "has no standalone {tests} word")
+        raise ConfigError(file, f"{where}.command", problem,
+                          "put {tests} by itself, so each test becomes one argument")
+    if not any("{report}" in word for word in words):
+        raise ConfigError(file, f"{where}.command", "has no {report}",
+                          "give the command the JUnit report path as {report}")
+    timeout_s = value.get("timeout_s")
+    if timeout_s is None:
+        raise ConfigError(file, f"{where}.timeout_s", "is missing",
+                          "give how long one run may take, in seconds: timeout_s = 600")
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        raise ConfigError(file, f"{where}.timeout_s",
+                          "is not a number of seconds above 0",
+                          "give how long one run may take, in seconds: timeout_s = 600")
+    if "memory_mib" in value:
+        _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
+    if "jobs" in value and (not isinstance(value["jobs"], list)
+                            or not all(isinstance(one, str) and one.strip()
+                                       for one in value["jobs"])):
+        raise ConfigError(file, f"{where}.jobs",
+                          "is not a list of non-empty job name patterns",
+                          'give job names or patterns, as jobs = ["scoped", "browser *"]')
 
 
 def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
