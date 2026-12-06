@@ -214,6 +214,7 @@ export const LINE_STYLES = css`
   .phrase { padding-left: 6px; }
   .phrase .code { white-space: nowrap; }
   .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px; white-space: nowrap; }
+  .line .age { margin-right: 2px; }
   /* A long name or branch on two lines: two 13 px lines inside the line's height. */
   .two { display: inline-flex; flex-direction: column; font-size: 13px; line-height: 16px; text-align: left; }
   /* A board line is at least 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over
