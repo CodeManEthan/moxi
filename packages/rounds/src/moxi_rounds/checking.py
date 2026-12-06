@@ -180,6 +180,10 @@ _WINDOWS_NO_MEMORY = 0xC0000017
 _WATCH_MEMORY_END = re.compile(rb"^moxi capwatch: ended the run \(pid [0-9]+\) for memory:",
                                re.MULTILINE)
 _WATCH_TAIL_BYTES = 64 * 1024
+#: The clock and the sleep the waits in the check line use. A test that fakes them
+#: patches these, never the `time` module every thread in the process shares.
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
 # -- what a gate compares ----------------------------------------------------------------
@@ -1187,18 +1191,18 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
 def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
     """Retry a refused restore for one stale-ticket interval."""
-    deadline = time.monotonic() + check_line.TICKET_STALE_S
+    deadline = _monotonic() + check_line.TICKET_STALE_S
     while True:
         restored = check_line.restore(lock_path, away, lane)
         if restored is not None:
             return restored
-        if time.monotonic() >= deadline:
+        if _monotonic() >= deadline:
             check_line.leave(lock_path, away)
             raise Refused([Unmet(
                 f"the check ticket {away} could not be restored after "
                 f"{check_line.TICKET_STALE_S:g} s, so nothing ran",
                 again)])
-        time.sleep(check_line.LINE_POLL_S)
+        _sleep(check_line.LINE_POLL_S)
 
 
 def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
@@ -1212,7 +1216,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     ticket = check_line.take(lock_path, _coordinated_fields(found, held))
     output: Path | None = None
     why = list(initial_why)
-    wait_started = time.monotonic()
+    wait_started = _monotonic()
     local_reason: list[tuple | None] = [None]
     figures = check_line.FiguresSaid()
 
@@ -1225,7 +1229,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     def on_local_taken(taken: check_line.Taken) -> None:
         if not one_cycle and local_reason[0] is not None:
-            say(check_line._got_words(taken, time.monotonic() - wait_started))
+            say(check_line._got_words(taken, _monotonic() - wait_started))
 
     if one_cycle:
         try:
@@ -1243,7 +1247,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     reconnect = {lane: 0.0 for lane in found.lanes}
     last_reason: dict[str, str] = {}
     unreached: dict[str, str] = {}
-    last_progress = time.monotonic()
+    last_progress = _monotonic()
     previous_state: tuple | None = None
 
     def lane_failed(lane: str, exc: Exception) -> None:
@@ -1274,7 +1278,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             for lane in tuple(polls):
                 if lane not in owned:
                     polls.pop(lane).close()
-            now = time.monotonic()
+            now = _monotonic()
             for lane in found.lanes:
                 if lane not in owned:
                     continue
@@ -1297,7 +1301,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
                         lane_failed(lane, exc)
-            tick = time.monotonic() + check_line.LINE_POLL_S
+            tick = _monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
             for lane, poll in tuple(polls.items()):
                 try:
@@ -1305,7 +1309,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 except sending.LaneError as exc:
                     polls.pop(lane, None)
                     poll.close()
-                    reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
+                    reconnect[lane] = _monotonic() + LANE_RECONNECT_S
                     lane_failed(lane, exc)
                     continue
                 if answer is None:
@@ -1328,7 +1332,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
                          tuple(sorted(last_reason.items())))
-                now = time.monotonic()
+                now = _monotonic()
                 if previous_state is not None and state != previous_state:
                     last_progress = now
                 previous_state = state
@@ -1340,9 +1344,9 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if held.on_poll is not None:
                     held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
                                           if lane in unreached})
-                remaining = tick - time.monotonic()
+                remaining = tick - _monotonic()
                 if remaining > 0:
-                    time.sleep(remaining)
+                    _sleep(remaining)
                 continue
             lane, poll = placed
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
@@ -1413,7 +1417,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             continue
         try:
             while True:
-                tick = time.monotonic() + check_line.LINE_POLL_S
+                tick = _monotonic() + check_line.LINE_POLL_S
                 try:
                     answer = poll.read(tick)
                 except sending.LaneError as exc:
