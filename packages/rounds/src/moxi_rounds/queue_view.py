@@ -186,11 +186,8 @@ def _landed_after(queue: queue_file.Queue, read: dict) -> int:
 
 
 def told_lines(queue: queue_file.Queue) -> list[str]:
-    """The messages the lander sent that no name received (`telling.undelivered`): the
-    newest `UNDELIVERED_SHOWN`, each with every name tried, what became of each send,
-    and a fix by its cause; and a director not set said once. A round with no lead is
-    said by `next`, not here."""
-    found = telling.undelivered(queue)
+    """The full unresolved notice source set, newest entries bounded for display."""
+    found = telling.unresolved(queue)
     nobody = [one for one in found if one.get("delivery") == telling.NOBODY
               and not one.get("member")]
     messages: dict[tuple, list[dict]] = {}
@@ -202,7 +199,7 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said.append(f"director: {nobody[-1].get('why')}; {len(nobody)} notice(s) about "
                     "the queue went to nobody")
     if messages:
-        said.append(f"messages not delivered: {len(messages)}")
+        said.append(f"unresolved notices: {len(messages)}")
     for sends in list(messages.values())[-UNDELIVERED_SHOWN:]:
         said.append(f"  {sends[0].get('about')}: " + "; ".join(map(_send, sends)))
         said += [f"    fix: {fix}" for fix in dict.fromkeys(

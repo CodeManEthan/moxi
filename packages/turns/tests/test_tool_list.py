@@ -35,7 +35,7 @@ def shell_refusal(entries=LISTED) -> str:
         elif entry == "search":
             forms.append("search (grep, ls)")
         elif entry.startswith("command:"):
-            forms.append(entry)
+            forms.append(entry.removeprefix("command:"))
     rule = ("plain pipelines only: start each command with the bare words shown, not "
             "an executable path; use only '|' between commands, never ';', with no "
             "redirection, substitution, comment, or background operator")
@@ -151,6 +151,13 @@ def test_a_shell_refusal_names_every_admitted_command_form():
     assert "plain pipelines only" in reason and "not an executable path" in reason
     assert "no redirection" in reason and "use only '|'" in reason
     assert "never ';'" in reason
+
+
+def test_the_admitted_forms_expand_each_kind_in_list_order_as_bare_words():
+    entries = ["edit", "command:moxi turns report", "read", "search", "command:git  log"]
+    assert tl.admitted_forms(entries) == ("moxi turns report; read (cat, head, tail, wc, "
+                                          "cut); search (grep, ls); git log")
+    assert tl.admitted_forms(["edit"]) == tl.admitted_forms([]) == "none"
 
 
 def test_a_shell_refusal_with_no_shell_entry_says_none_are_admitted():

@@ -2,6 +2,34 @@
 
 ## 0.1.6 (unreleased)
 
+- Every merge-queue notice now goes to comms' configured queue owner while retaining
+  de-duplicated lead, live-builder and director copies. Per-recipient results remain in
+  the queue log, sender errors retry under their original shared teller key, and an
+  absent comms module leaves a visible durable record.
+- A shipped 15-minute notice timer records independent semantic clocks for unchanged
+  round and stage obligations. `defaults.stall_notice_minutes` defaults to 60 and is
+  project-overridable from 10 through 1440. One owner notice, with a current-lead copy,
+  is sent per stalled revision; list, next and the Rounds page show open stalls.
+- Upgrades hand unresolved old-format lander failures to the first configured owner once
+  without acknowledging them. Queue output selects unresolved sources from the full
+  append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
+- A lane is now a machine of the machines record (`moxi machines`, the new `machines`
+  extra), named by the machine's name. The record keeps how to reach it, how Moxi runs
+  there and how long reaching it may take; `[lanes.<name>]` holds only `shared_lock` and
+  is optional, and a project's `[projects.<key>.lanes.<name>]` needs no `[lanes]` table.
+  A `[lanes.<name>]` that still holds `host`, `moxi`, `ssh` or `connect_timeout_s` is
+  refused with the commands that move them into the record, quoted for this system's
+  shell. rounds reads no role of a machine.
+- machines builds a lane's ssh session, to which rounds adds its two `ServerAlive`
+  settings, now after `ControlPath=none`, and says why ssh couldn't start or reach the
+  machine. Each fix about reaching a lane's machine names the `moxi machines` command that
+  changes it; serve missing there names `moxi machines set <name> --moxi`.
+- A lane whose machine can't be used (machines not installed, the record lacking it, its
+  `reach` none, or the record unreadable) is passed over by a plain check with one line
+  and its fix, refuses `--lane` before anything is sent, and gets a `warn` doctor row;
+  `moxi config rounds check` notes it and never refuses it. With machines absent and
+  lanes named, one `lanes` doctor row warns. The doctor's lane rows cover the lanes the
+  projects name.
 - The holder of a check-lock place now learns each picked package's memory: when its
   run names a pick, each sample places every process in the package whose folder holds
   its working directory (else its parent's, else the run's own part), and each part's
@@ -74,6 +102,17 @@
   to one build that goes through the confirmation. A batch of 18 costs about 11 candidate
   runs, two at a time, rather than 18 at once. Each member's lead is told once, at the
   first halving. Groups recorded as `each-alone` still finish as before.
+- `check.precheck` turns on the pre-check's gate: `moxi rounds check` runs that command
+  in the worktree, with the parts `moxi rounds precheck` recorded at the tip under the
+  settings fingerprint read now on stdin, before the run takes a place in the check
+  lock, goes to a lane or pushes to CI, and refuses unless it says the tip passed. The
+  run's record keeps how the gate let it go (`precheck`). `precheck`, `precheck_run`
+  and `settings` now come together; `check.precheck_timeout_s` bounds the gate and the
+  settings command (120 s by default); a build whose merge-base is before
+  `check.precheck_from` runs no gate. The operator's `skip-precheck:B<n>` ruling lets
+  one stage's check past it. With no `precheck` key nothing changes.
+- No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
+  environment of every command rounds runs, drops it beside every `GIT_` variable.
 - `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
   pre-check through the command a project's check table names in `precheck_run`,
   and records its result in the round's log as `precheck.ran` (or a detached part
@@ -361,12 +400,12 @@
   line in order with a lander's first, and the reading and the need when the first in
   line waits for memory. It warns for each place as before, and for an orphan's run
   still running, naming its pid.
-- Lanes: other machines a check can run on, reached over ssh. `[lanes.<name>]` names
-  one (`host`, `moxi`, `ssh`, `connect_timeout_s`, `shared_lock`), and a project sends
-  checks only to the lanes its `[projects.<key>.lanes.<name>]` tables name, each with its
-  own `command`, `scoped`, `timeout_s`, `memory_mib` and `preflight` if it gives them.
-  `moxi config rounds check` refuses a bad lane table, and prints a project's words and
-  a lane's under each other where the lane gives its own.
+- Lanes: other machines a check can run on, reached over ssh, each a machine of the
+  machines record (above), and a project sends checks only to the lanes its
+  `[projects.<key>.lanes.<name>]` tables name, each with its own `command`, `scoped`,
+  `timeout_s`, `memory_mib` and `preflight` if it gives them. `moxi config rounds check`
+  refuses a bad lane table, and prints a project's words and a lane's under each other
+  where the lane gives its own.
 - A check that can't take a place here now runs on the first lane its project names
   that is free now, else waits here as before. `check --urgent` keeps it here, and
   `check --lane NAME` sends it to that lane, waiting in its line. Only the repo's

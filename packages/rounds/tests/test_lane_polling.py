@@ -38,18 +38,19 @@ def read_answer(poll: sending.PollSession):
     raise AssertionError("the polling answer did not arrive")
 
 
-def machine_table(lane: Lane, host: str) -> str:
-    return (f"host = {json.dumps(host)}\n"
-            f"ssh = {json.dumps(lane.table['ssh'])}\n")
+def record(lane: Lane, name: str, host: str) -> None:
+    """Record `lane`'s stand-in as the machine `name`, reached at `host`."""
+    lane.name, lane.host = name, host
+    assert lane.table["machine"].name == name
 
 
 def two_lane_config(write_config, lanes: Lanes, second: Lane, *, first_preflight=""):
     command = shlex.join([*lanes.words, "lane", "{root}", "{tip}"])
     preflight = ("" if not first_preflight else
                  f"preflight = [{json.dumps(first_preflight)}]\n")
+    record(lanes.lane, "first", "first-test")
+    record(second, "second", "second-test")
     write_config(
-        f"[lanes.first]\n{machine_table(lanes.lane, 'first-test')}"
-        f"[lanes.second]\n{machine_table(second, 'second-test')}"
         f"[projects.proj-a]\ncheck = {{ command = {json.dumps(command)} }}\n"
         f"[projects.proj-a.lanes.first]\ncommand = {json.dumps(command)}\n{preflight}"
         f"[projects.proj-a.lanes.second]\ncommand = {json.dumps(command)}\n")
@@ -328,16 +329,18 @@ def test_preparation_errors_after_placement_remove_the_away_record_and_close_the
         monkeypatch.setattr(checking, "_output_file", lambda *_args: (_ for _ in ()).throw(
             KeyboardInterrupt()))
     else:
-        real_request = checking._lane_request
+        # The lane's words are filled once for the poll's request, then again once the
+        # lane has placed the run.
+        real_argv = checking._lane_argv
         calls = [0]
 
-        def request_again(*args, **kwargs):
+        def argv_again(*args, **kwargs):
             calls[0] += 1
             if calls[0] == 2:
                 raise KeyboardInterrupt
-            return real_request(*args, **kwargs)
+            return real_argv(*args, **kwargs)
 
-        monkeypatch.setattr(checking, "_lane_request", request_again)
+        monkeypatch.setattr(checking, "_lane_argv", argv_again)
 
     with pytest.raises(KeyboardInterrupt):
         checking.check(ROUND, "B1", by="coder")
@@ -416,8 +419,8 @@ def coordinator_clock(monkeypatch, tmp_path, *, fail_first: bool) -> tuple[list,
     ticket = tmp_path / "ticket.json"
     stop_at = 30.5 if fail_first else 10.5
     result = (0, 0.0, tmp_path / "out", object())
-    monkeypatch.setattr(checking.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(checking.time, "sleep", lambda wait_s: clock.__setitem__(
+    monkeypatch.setattr(checking, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(checking, "_sleep", lambda wait_s: clock.__setitem__(
         0, clock[0] + wait_s))
     monkeypatch.setattr(sending, "PollSession", Poll)
     monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
@@ -492,8 +495,8 @@ def test_a_plain_wait_gives_its_alert_each_unreachable_lane_at_each_poll(
     ticket = tmp_path / "ticket.json"
     result = (0, 0.0, tmp_path / "out", object())
     polled: list[tuple[float, Path, dict]] = []
-    monkeypatch.setattr(checking.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(checking.time, "sleep", lambda wait_s: clock.__setitem__(
+    monkeypatch.setattr(checking, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(checking, "_sleep", lambda wait_s: clock.__setitem__(
         0, clock[0] + wait_s))
     monkeypatch.setattr(sending, "PollSession", Poll)
     monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (

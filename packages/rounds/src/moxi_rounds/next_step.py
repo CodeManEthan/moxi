@@ -78,10 +78,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 
+from moxi import times
+
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
-               commission_block, drift, flows, leads, log, model_tiers, places, queue_file,
-               queue_view, rendering, report_block, showing, sizing, stages, steps,
-               tracing, versions)
+               commission_block, decisions, drift, finish_gates, flows, holds, leads, log,
+               model_tiers, notices, places, questions, queue_file, queue_view, rendering,
+               report_block, showing, sizing, stages, steps, tracing, versions,
+               waits as waiting_items)
 from . import numbers as counted
 from . import settings as own
 from . import state as states
@@ -396,6 +399,65 @@ def _waits(step: steps.Step) -> list[dict]:
     return [{"reason": one.reason, "fix": one.fix} for one in step.waits]
 
 
+def _causes(found: showing.Shown, step: steps.Step, seen) -> list[dict]:
+    """The typed records that actively cause `step`.
+
+    Identities come from the same folds that produced the step: question holds and
+    finish gates, the ready ratification set, and the close's recorded waiting items.
+    Rendered wait text is deliberately not used to recover ownership.
+    """
+    causes: list[dict] = []
+    internal = len(step.waits)
+    question_ids = list(step.questions)
+    if step.stage is not None:
+        held = holds.on_stage(found.state, step.stage, on_closed=found.on_closed)
+        active_holds = ()
+        if step.step == steps.COMMISSION:
+            active_holds = held
+        elif step.step == steps.FINISH:
+            build = builds.current(found.state, step.stage)
+            if build is None:
+                active_holds = held
+            elif len(step.waits) >= len(step.gates):
+                active_holds = held[:step.gates.count(finish_gates.QUESTIONS)]
+        question_ids.extend(str(question.id) for question in active_holds)
+        internal -= len(active_holds)
+    for question_id in dict.fromkeys(question_ids):
+        question = questions.find(found.state, question_id)
+        newest = max((int(event.get("n", 0)) for event in found.state.history
+                      if event.get("id") == question_id
+                      and str(event.get("type", "")).startswith("question.")), default=0)
+        causes.append({"kind": "question", "id": question_id,
+                       "state": (None if question is None else
+                                 questions.current(question, found.state)),
+                       "event": newest})
+    if step.step == steps.RATIFY and step.state == steps.READY:
+        ratify = (seen or {}).get(None)
+        setting = getattr(ratify, "ratify", "majors")
+        ready = decisions.to_rule(found.state, setting)
+        for decision in ready:
+            causes.append({"kind": "decision", "id": decision.key,
+                           "state": getattr(decision, "state", None),
+                           "raised": decision.raised,
+                           "ruled": getattr(decision, "ruled", None),
+                           "ratify": setting})
+        internal -= len(ready)
+    if step.step == steps.RETRO and step.state == steps.NOT_DUE:
+        ratify = (seen or {}).get(None)
+        setting = getattr(ratify, "ratify", closing.RATIFY_DEFAULT)
+        open_waits = tuple(one for one in waiting_items.open_of(found.state)
+                           if ".W" in one.key)
+        close_waits = closing.waits_before_retro(found.state, ratify=setting)
+        for wait in open_waits:
+            causes.append({"kind": "wait", "id": wait.key, "state": wait.state,
+                           "raised": wait.raised, "set_by": wait.set_by})
+        if len(close_waits) > len(open_waits):
+            internal += 1
+    causes.extend({"kind": "internal", "slot": slot}
+                  for slot in range(max(0, internal)))
+    return causes
+
+
 def _told(group: dict) -> dict | None:
     """The wait of a group that its `pass` and `instead` already say line by line:
     what the brake says to do in place of a pass. None where it has none."""
@@ -443,6 +505,7 @@ def group(found: showing.Shown, step: steps.Step, models, seen=None, *,
              "by": OPERATOR if step.step in _OPERATOR_STEPS else entry.get("by"),
              "tier": entry.get("model"), "model": None, "reads": [], "write": None,
              "then": [], "questions": list(step.questions), "waits": _waits(step)}
+    group["causes"] = _causes(found, step, seen)
     if step.owes:
         group["owes"] = list(step.owes)
     lines = LINES.get(step.step)
@@ -595,7 +658,7 @@ def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
                       else {"waits": list(closing.waits(
                           found.state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
-            "warnings": _warnings(found)}
+            "warnings": _warnings(found), "stalls": notices.stalled_rows(found.name)}
 
 
 # -- as lines ----------------------------------------------------------------------------
@@ -743,6 +806,12 @@ def as_text(said: dict) -> str:
         lines.append(f"warning: {warning['text']}")
         if warning["fix"] is not None:
             lines.append(f"  fix: {warning['fix']}")
+    for stall in said.get("stalls", ()):
+        delivery = ", ".join(
+            f"{one.get('to') or 'nobody'} {one.get('delivery')}"
+            for one in stall.get("delivery") or ()) or "delivery pending"
+        lines.append(f"stalled: {stall.get('scope')} step {stall.get('step')} since "
+                     f"{times.moment(stall.get('since'))}; {delivery}")
     if said["notice"] is not None:
         lines.append(said["notice"])
     return "\n".join(lines) + "\n"
