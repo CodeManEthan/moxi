@@ -23,8 +23,8 @@ every setting before it writes anything:
   differ from `[defaults]` only as a rotation entry's own preset with `off_posture`
   (`off-posture-preset`);
 - the folder: one that exists (`no-cwd`);
-- who is told: where comms is installed, `--notify` or `queue.notify_default`
-  (`no-notify`);
+- who is told: where comms is installed, a configured comms queue owner, `--notify` or
+  `queue.notify_default` (`no-notify`);
 - the declaration: one the launcher's declaration check takes;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
@@ -94,7 +94,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import exit as codes
-from moxi import proc
+from moxi import proc, times
 
 from . import catalog, queue_store, rotation, run_limit, store
 
@@ -116,6 +116,8 @@ COMMAND_TAKES_NO = {
 NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from",
               "no_entry_since", "waits_since",
               "base")
+#: Stored wait clocks that `queue show` and the queue page show as settings.
+SHOWN_TIME_SETTINGS = frozenset({"no_entry_since", "waits_since"})
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The names Windows keeps for devices: no file or folder may be one of them, with or
 #: without an extension, in any case.
@@ -254,11 +256,12 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         notify = asked.notify or (base.notify if base else None) or notify_default
         if notify is None:
             notify = _notify_default()
-        if not notify and _comms_installed(comms):
+        if not notify and _comms_installed(comms) and not _queue_owner(comms):
             raise QueueRefused("no-notify", "every queued job names someone to tell of its "
-                               "end, and this one names nobody",
-                               "give --notify NAME, or set queue.notify_default with moxi "
-                               "config set launcher queue.notify_default NAME")
+                               "end, and this one has no queue owner or named recipient",
+                               "give --notify NAME, set queue.notify_default with moxi "
+                               "config set launcher queue.notify_default NAME, or set "
+                               "comms policy.queue_owner")
         if asked.declaration is not None:
             _declaration_ok(asked.declaration, preset, here, env)
             settings["declaration"] = asked.declaration
@@ -321,11 +324,12 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     notify = asked.notify or (base.notify if base else None) or notify_default
     if notify is None:
         notify = _notify_default()
-    if not notify and _comms_installed(comms):
+    if not notify and _comms_installed(comms) and not _queue_owner(comms):
         raise QueueRefused("no-notify", "every queued job names someone to tell of its "
-                           "end, and this one names nobody",
-                           "give --notify NAME, or set queue.notify_default with moxi "
-                           "config set launcher queue.notify_default NAME")
+                           "end, and this one has no queue owner or named recipient",
+                           "give --notify NAME, set queue.notify_default with moxi "
+                           "config set launcher queue.notify_default NAME, or set comms "
+                           "policy.queue_owner")
     work = asked.work or (base.work if base and base.is_command else "command")
     _name_ok("work", work)
     if base is not None:
@@ -683,6 +687,25 @@ def _comms_installed(comms: Any) -> bool:
     return bool(comms)
 
 
+def _queue_owner(comms: Any) -> str:
+    """The configured comms queue owner, or empty when comms or its owner interface is
+    absent or unreadable."""
+    if comms is ...:
+        from moxi import modules
+
+        if not modules.available("comms"):
+            return ""
+        found = modules.load("comms", interface=5)
+        comms = found.api if found.ok else None
+    read = getattr(comms, "queue_owner", None)
+    if read is None:
+        return ""
+    try:
+        return str(read() or "")
+    except Exception:  # noqa: BLE001 -- unreadable policy supplies no owner
+        return ""
+
+
 def _declaration_ok(declaration: str, preset: str | None, here: str,
                     env: Mapping[str, str] | None) -> None:
     """The launcher's declaration check, now: the declaration is there and unused, and,
@@ -831,7 +854,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     lines = [f"{job.job_id}  {job.state}" + (f"  ({reason})" if reason else ""),
              f"  work {job.work}, {kind}, chain {job.chain}, "
              f"notify {job.notify or '-'}",
-             f"  folder {job.cwd}, added {job.created_at[:19]}Z by {job.actor}"]
+             f"  folder {job.cwd}, added {times.moment(job.created_at, show_seconds=True)} by {job.actor}"]
     position = walked.get(job.seq)
     if job.state in queue_store.PICKABLE:
         order = f"  order: position {position} of {len(walked)}"
@@ -850,9 +873,9 @@ def show(job_id: str | None = None, *, seq: int | None = None,
                                                       "first_rank", "wall_clock_s",
                                                       "command", "argv",
                                                       "target", "cwd")}
-    if shown:
-        lines.append("  settings: " + ", ".join(f"{k} {_word(v)}"
-                                                for k, v in sorted(shown.items())))
+    shown_settings = [(k, _shown_setting(k, v)) for k, v in sorted(shown.items())]
+    if shown_settings:
+        lines.append("  settings: " + ", ".join(f"{k} {v}" for k, v in shown_settings))
     own = job.settings.get("wall_clock_s")
     wall_clock_note = (f"{own} s, the job's own" if own is not None else
                        "queue.command_wall_clock_s" if job.is_command else
@@ -928,8 +951,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     data = {"outcome": "shown", "job": job.as_json(), "position": position,
             "walked": len(walked), "moved_first": job.first_rank is not None,
             "reason": reason, "wall_clock_note": wall_clock_note,
-            "shown_settings": [{"name": k, "value": _word(v)}
-                               for k, v in sorted(shown.items())],
+            "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
             "events": [{**event.as_json(), "line": line}
                        for event, line in zip(events, event_lines)],
@@ -968,7 +990,8 @@ def bound_words(run: Mapping[str, Any]) -> str:
     """A run's wall-clock bound as `queue show` prints it."""
     end = run.get("end") or {}
     words = (f"wall clock {run['bound_s']} s from its {run.get('bound_from') or 'entry'}"
-             + (f", ends by {str(run['ends_by'])[:19]}Z" if run.get("ends_by") else ""))
+             + (f", ends by {times.moment(run['ends_by'], show_seconds=True)}"
+                if run.get("ends_by") else ""))
     if end.get("reason") == "wall-clock":
         words += "; cut-off (wall-clock)"
     return words
@@ -983,9 +1006,17 @@ def _word(value: object) -> str:
     return str(value)
 
 
+def _shown_setting(name: str, value: object) -> str:
+    if name in SHOWN_TIME_SETTINGS:
+        return times.moment(value, show_seconds=True)
+    return _word(value)
+
+
 def hold(job_id: str, *, reason: str | None = None,
-         env: Mapping[str, str] | None = None) -> Said:
+         env: Mapping[str, str] | None = None, teller: Any = ...) -> Said:
     """Hold a waiting or continuing job by hand."""
+    from . import tick
+
     conn = store.connect(env=env)
     try:
         job = _found(conn, job_id)
@@ -994,10 +1025,18 @@ def hold(job_id: str, *, reason: str | None = None,
                                "waiting or continuing job is held",
                                "moxi launcher queue show " + job_id)
         why = reason or "held by hand"
+        hold_number = 1 + sum(event.kind == "held"
+                              for event in queue_store.events(conn, job.seq))
+        text = f"queue: {job.chain}: {job.job_id} held by hand: {why}."
         new = queue_store.update(
             conn, job.seq, expect=queue_store.PICKABLE, state="held", reason=why,
             settings={**job.settings, "held_from": job.state},
-            events=[queue_store.NewEvent("held", {"reason": why, "from": job.state})])
+            events=[queue_store.NewEvent("held", {"reason": why, "from": job.state,
+                                                   "hold": hold_number}),
+                    *tick.notices(conn, job, text,
+                                  f"held:{job.seq}:{hold_number}")])
+        if new is not None:
+            tick.tell_notices(conn, tick._teller(teller), retry=False, seq=new.seq)
     finally:
         conn.close()
     if new is None:

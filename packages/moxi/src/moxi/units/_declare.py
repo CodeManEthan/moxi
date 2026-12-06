@@ -82,8 +82,10 @@ def merge(found) -> Declarations:
                 except modules._Bad as exc:
                     rejected[(kind, name)] = f"UNITS_FROM ({found.units_from}) {exc}"
                     continue
-                problem = modules.start_schema_problem(f"{key}[{name!r}]", entry,
-                                                       found.announces)
+                problem = (modules.start_schema_problem(f"{key}[{name!r}]", entry,
+                                                        found.announces)
+                           or modules.daemon_slice_schema_problem(f"{key}[{name!r}]",
+                                                                  entry, found.announces))
                 if kind == "timer":
                     problem = modules.timer_stop_schema_problem(f"{key}[{name!r}]", entry,
                                                                 found.announces)

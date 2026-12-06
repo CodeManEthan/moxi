@@ -1,4 +1,4 @@
-"""The handlers of the launcher's page.
+"""The handlers of the launcher's page server.
 
 The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s rows, as
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
@@ -176,7 +176,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -199,7 +199,7 @@ from .resume import sessions as past_sessions
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The detail of a read that failed in a way it did not expect.
@@ -389,7 +389,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 def read_catalog(call: Any) -> dict[str, Any]:
     """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
-    preset takes, which the page types a child's table by whatever harness it runs on."""
+    preset takes, which Home's preset sheet types a child's table by whatever harness it
+    runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name
@@ -1474,7 +1475,20 @@ def _queue_summary(raw: Mapping[str, Any]) -> str | None:
     return queue.command_line(argv[:3])
 
 
-def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
+def _queue_notices(notices: Sequence[queue_store.QueueEvent]) -> list[dict[str, Any]]:
+    """Each terminal and hold notice of one queued job: its kind, told state, whether it
+    is resolved, and its owner and copy outcomes."""
+    return [{"kind": str(event.detail.get("kind") or "notice"),
+             "state": str((event.told or {}).get("state") or "not-yet-told"),
+             "resolved": queue_store.notice_resolved(event),
+             "owner": dict((event.told or {}).get("owner")
+                           or {"name": None, "state": None}),
+             "copies": [dict(one) for one in (event.told or {}).get("copies") or ()]}
+            for event in notices]
+
+
+def _queue_job_row(raw: Mapping[str, Any], group: str,
+                   notices: Sequence[queue_store.QueueEvent] = ()) -> dict[str, Any]:
     """One queued job from `tick.listing()`'s data, shaped for `/api/queue` and the
     `queue` topic. Keeps `queue list`'s order without sorting."""
     pos = raw.get("position")
@@ -1506,6 +1520,7 @@ def _queue_job_row(raw: Mapping[str, Any], group: str) -> dict[str, Any]:
         "created_at": str(raw["created_at"]),
         "updated_at": str(raw["updated_at"]),
         "ended_at": str(raw["ended_at"]) if raw.get("ended_at") is not None else None,
+        "notices": _queue_notices(notices),
     }
 
 
@@ -1515,11 +1530,14 @@ def gather_queue() -> dict[str, Any]:
     try:
         listed = tick.listing().data
         entries = [_queue_rotation(item) for item in listed.get("entries") or ()]
-        jobs = [
-            *(_queue_job_row(item, "running") for item in listed.get("running") or ()),
-            *(_queue_job_row(item, "waiting") for item in listed.get("waiting") or ()),
-            *(_queue_job_row(item, "ended") for item in listed.get("ended") or ()),
-        ]
+        grouped = [(group, item) for group in ("running", "waiting", "ended")
+                   for item in listed.get(group) or ()]
+        with _store() as conn:
+            notice_rows = ({} if conn is None else {
+                int(item["seq"]): [event for event in queue_store.events(conn, int(item["seq"]))
+                                   if event.kind == "notice"] for _, item in grouped})
+        jobs = [_queue_job_row(item, group, notice_rows.get(int(item["seq"]), ()))
+                for group, item in grouped]
         return _up(entries=entries, presets_error=listed.get("presets_error"),
                    walked=int(listed.get("walked") or 0), jobs=jobs)
     except Exception as exc:

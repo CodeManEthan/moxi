@@ -6,6 +6,21 @@ is disabled:
 
     pytest_plugins = ["moxi_dev.testing"]
 
+Before configure changes the run environment, a top-level controller whose
+`memory_cap.tests` setting is true re-runs its own command under a core run cap at the
+figures for its xdist worker count: `sys.orig_argv` with this interpreter
+(`sys.executable`) in its first place, so a venv's run stays in the venv. Only a process
+started as pytest itself (`python -m pytest` or a pytest console script, read from
+`sys.orig_argv`) re-runs; a program that calls `pytest.main` in-process runs it in place,
+uncapped, and its header says it was not re-run. A run already under a run cap, an xdist
+worker and a nested or fenced run never re-run; a job cap alone is not a run cap. The
+child keeps the same directory, environment and terminal, including `MOXI_TEST_TEMP`. A
+cap that cannot start returns exit 2 and runs no test. The setting ships false. With
+`memory_cap.required`, a top-level run with the test cap off, or with
+`MOXI_TEST_MEMORY_MAX_MIB=none`, is refused. A core config that can't be read counts as
+every setting off, and says so. Under any run cap, the controller's header names that
+cap and its figures (`moxi-dev memory:`), read before configure clears the environment.
+
 The fence, around every test (the autouse fixture `_moxi_dev_fence`; the plain `fence`
 fixture returns its value):
 
@@ -48,8 +63,14 @@ fixture returns its value):
   Windows the test's `LOCALAPPDATA`), so the core's anchor, and the record of the
   terminal's environment kept there, are the test's own and never the real account's.
   The `terminal_record` fixture writes such a record.
-- Byte code. `sys.dont_write_bytecode` is set for the test, so a module first imported
-  inside it is compiled in memory and nothing is written next to its source.
+- Byte code. `sys.dont_write_bytecode` is set by the first test's fence and stays set to
+  the run's end, which gives the run back its own value. So a module first imported
+  inside a test is compiled in memory and nothing is written next to its source, and the
+  same holds for a module that a thread the test left running imports between tests or
+  during a later test (a listener thread outlives the wait it was asked in). The import
+  system reads the switch before it writes a module's byte code; turned back on between
+  tests, it would let such a thread start that write and finish it after the next
+  test's fence is up, a refusal no test made.
 - Writes. An audit hook (`sys.addaudithook`) refuses, with `FenceError`, a write whose
   path resolves outside the test's own tmp: the run's pytest temp root (`--basetemp`,
   else the `pytest-of-<user>/pytest-<n>` directory, or under xdist the worker's own
@@ -376,14 +397,14 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 import pytest
-from moxi import _harness_rows, modules, names, writes
+from moxi import _harness_rows, modules, names, proc, writes
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
                         publish_real_places, register_fence)
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
 from moxi.terminal import STARTED_BY_ENV
 
-from moxi_dev import temp
+from moxi_dev import scope, temp
 from moxi_dev.temp import FENCED_ENV as FENCED_ENV
 from moxi_dev.temp import TEMP_ENV as TEMP_ENV
 
@@ -789,6 +810,16 @@ def _install() -> None:
 
 _SESSION: dict[str, Any] = {}
 
+#: `sys.dont_write_bytecode` as the run had it before its first fence, under `"run"`.
+_BYTECODE: dict[str, bool] = {}
+
+
+def _stop_bytecode() -> None:
+    """Turn byte-code writes off for this test and the rest of the run (module doc, Byte
+    code)."""
+    _BYTECODE.setdefault("run", sys.dont_write_bytecode)
+    sys.dont_write_bytecode = True
+
 
 #: This process's short root outside a fence, under `"root"`: its short process dir, or
 #: in a nested run's child process the outer test's short directory.
@@ -1043,6 +1074,14 @@ def pytest_configure(config: pytest.Config) -> None:
     if not hasattr(config, "workerinput"):
         watch_parent(os.environ)
     _install()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    # The run ends: it gets back the byte-code switch it had before its first fence. A
+    # pytest run inside a fenced test (pytester's in-process run) ends inside the outer
+    # test's fence, so the switch stays off for the outer run.
+    if not _GUARD.active and "run" in _BYTECODE:
+        sys.dont_write_bytecode = _BYTECODE.pop("run")
 
 
 # This process's armed dump (`arm_stacks`): the thread that writes it.
@@ -1550,6 +1589,118 @@ def _workers(config: pytest.Config) -> int:
     return 1
 
 
+def _memory_header(held: proc.HeldCap | None) -> str | None:
+    """The one pytest header line naming the run cap `held`, if it is one. Inside a job
+    scope whose figure is the smaller, the line says the job scope bounds the run."""
+    if held is None or held.kind != "run":
+        return None
+    figures = [f"max {held.max_mib} MiB"]
+    if held.high_mib is not None:
+        figures.append(f"high {held.high_mib} MiB")
+    where = held.unit or held.where
+    line = f"moxi-dev memory: {held.backend} {where} ({', '.join(figures)})"
+    if held.above is not None:
+        above = held.above
+        line += f", inside {above.unit or above.where} ({above.max_mib} MiB)"
+        if above.kind == "job" and above.max_mib < held.max_mib:
+            line += ("; the job scope's smaller figure bounds this run, and its kernel "
+                     "kill may take the agent")
+    return line
+
+
+#: The names pytest's console scripts are installed under.
+PYTEST_SCRIPTS = ("py.test", "pytest")
+#: Python's options that take the next word as their value.
+_VALUE_OPTIONS = ("W", "X")
+
+
+def started_as_pytest(orig_argv: Sequence[str]) -> bool:
+    """Whether the interpreter's own command line, `orig_argv`, started pytest itself:
+    `python [options] -m pytest`, or a pytest console script (its path, with or without
+    `.exe`). Anything else, `-c` and a program that calls `pytest.main`, reads False."""
+    words = list(orig_argv[1:])
+    while words:
+        word = words.pop(0)
+        if word == "--" or not word.startswith("-") or word == "-":
+            if word == "--":
+                word = words.pop(0) if words else ""
+            name = PurePath(word.replace("\\", "/")).name.lower().removesuffix(".exe")
+            return name in PYTEST_SCRIPTS
+        if word.startswith("--"):
+            if word == "--check-hash-based-pycs" and words:
+                words.pop(0)
+            continue
+        letters = word[1:]
+        for position, letter in enumerate(letters):
+            rest = letters[position + 1:]
+            if letter in _VALUE_OPTIONS:
+                if not rest and words:
+                    words.pop(0)
+                break
+            if letter == "c":
+                return False
+            if letter == "m":
+                module = rest or (words[0] if words else "")
+                return module == "pytest"
+    return False
+
+
+_MEMORY_LINE = pytest.StashKey[str]()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> int | None:
+    """Re-run a top-level controller under its configured run cap before configure."""
+    if hasattr(config, "workerinput"):
+        return None
+    held = proc.capped_here()
+    line = _memory_header(held)
+    if line is not None:
+        config.stash[_MEMORY_LINE] = line
+    if not temp.top_level(os.environ):
+        return None
+    policy = scope.read_policy()
+    if held is not None and held.kind == "run":
+        return None
+    if not policy.tests:
+        if policy.required:
+            print("moxi-dev memory: this machine requires a memory cap "
+                  "(memory_cap.required); set memory_cap.tests = true",
+                  file=sys.stderr, flush=True)
+            return 2
+        return None
+    try:
+        found = scope.figures(os.environ, _workers(config))
+    except scope.ScopeError as exc:
+        print(f"moxi-dev memory: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if found is None:
+        if policy.required:
+            print("moxi-dev memory: this machine requires a memory cap "
+                  f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none is not allowed",
+                  file=sys.stderr, flush=True)
+            return 2
+        return None
+    if not started_as_pytest(sys.orig_argv):
+        config.stash[_MEMORY_LINE] = (
+            "moxi-dev memory: not capped; pytest was called in-process by another "
+            "program, so it was not re-run under its cap")
+        return None
+    try:
+        child = proc.spawn([sys.executable, *sys.orig_argv[1:]], lifeline="watch",
+                           env=os.environ,
+                           cwd=Path.cwd(), cap=scope.core_cap(found, name="test", held=held))
+    except (OSError, ValueError) as exc:
+        print(f"moxi-dev memory: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if isinstance(child, int):
+        print("moxi-dev memory: the capped pytest start returned no child",
+              file=sys.stderr, flush=True)
+        return 2
+    code = child.wait()
+    return 128 - code if code < 0 else code
+
+
 class _TempRun:
     """Where one pytest process keeps its temp, and its cleanup (module doc, Temp
     files)."""
@@ -1613,6 +1764,9 @@ class _TempRun:
 
     def pytest_report_header(self, config: pytest.Config) -> list[str]:
         lines = [f"moxi-dev temp: {self.choice.header()}"]
+        memory = config.stash.get(_MEMORY_LINE, None)
+        if memory is not None:
+            lines.insert(0, memory)
         removed = self.swept.line() if self.swept is not None else None
         if removed:
             lines.append(f"moxi-dev temp: {removed}")
@@ -2266,7 +2420,7 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
         for key, value in env.items():
             patcher.setenv(key, value)
         patcher.setattr(tempfile, "tempdir", str(short))
-        patcher.setattr(sys, "dont_write_bytecode", True)
+        _stop_bytecode()
         if not request.node.get_closest_marker("honest_fsync"):
             patcher.setattr(os, "fsync", _quiet_fsync)
             if _REAL_FDATASYNC is not None:

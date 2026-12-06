@@ -13,7 +13,8 @@ the seats, the project presets and `[defaults]`:
     marks = [{ window = "5h", percent = 90 }, { window = "7d", percent = 97 }]
     wrap_marks = [{ window = "5h", percent = 92 }]
 
-The keys (`KEYS`): `harness` (default the entry's name), `in_rotation` (true), `preset`
+The keys (`KEYS`): `harness` (default the entry's name), `usage_account` (an optional
+usage account id of that harness), `in_rotation` (true), `preset`
 (`seat.NAME` or `project.NAME`), `off_posture` (false), `max_running` (1 to 20, default
 1), `accepts` (the work names it is given; every work when absent), `target` (`headless`
 or `slot`, default `headless`), `wall_clock_s` (how long one run on the entry may last
@@ -65,8 +66,8 @@ from .presets import ERROR, WARNING, Problem
 #: The work names Moxi ships; any other name is the person's own.
 WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command")
 #: A rotation entry's keys.
-KEYS = ("harness", "in_rotation", "preset", "off_posture", "max_running", "accepts",
-        "target", "wall_clock_s", "limit", "fork_base")
+KEYS = ("harness", "usage_account", "in_rotation", "preset", "off_posture",
+        "max_running", "accepts", "target", "wall_clock_s", "limit", "fork_base")
 #: A fork-base table's keys.
 FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "max_age_s", "min_jobs",
                   "builds_per_day")
@@ -140,6 +141,7 @@ class Entry:
 
     name: str
     harness: str
+    usage_account: str | None
     in_rotation: bool
     preset: str | None
     off_posture: bool
@@ -173,7 +175,8 @@ class Entry:
         return tuple(b for b in self.fork_bases if b.work == work)
 
     def as_json(self) -> dict:
-        return {"name": self.name, "harness": self.harness, "in_rotation": self.in_rotation,
+        return {"name": self.name, "harness": self.harness,
+                "usage_account": self.usage_account, "in_rotation": self.in_rotation,
                 "preset": self.preset, "off_posture": self.off_posture,
                 "max_running": self.max_running,
                 "accepts": list(self.accepts) if self.accepts is not None else None,
@@ -190,6 +193,8 @@ def entry(name: str, values: Mapping[str, object]) -> Entry:
     limit = get("limit")
     bases = get("fork_base")
     return Entry(name=name, harness=str(get("harness") or name),
+                 usage_account=(get("usage_account")
+                                if isinstance(get("usage_account"), str) else None),
                  in_rotation=get("in_rotation", True) is not False,
                  preset=get("preset") if isinstance(get("preset"), str) else None,
                  off_posture=get("off_posture") is True,
@@ -251,22 +256,26 @@ class PersonOnly(Refused):
 
 
 Checker = Callable[[str, Mapping[str, object]], list[str]]
+AccountChecker = Callable[[str, str | None], list[str]]
 
 
 def check(found: presets.Presets | None = None, *, env: Mapping[str, str] | None = None,
           check_rule: Checker | None = None,
+          check_account: AccountChecker | None = None,
           available: Callable[[str], bool] | None = None) -> list[Problem]:
     """Every entry's problems, in file order. `check_rule` is usage's check of a limit
     rule, `check_rule(harness, rule) -> list[str]`; None leaves the rule unchecked."""
     found = found if found is not None else presets.read(env=env)
     out: list[Problem] = []
     for item in entries(found):
-        out += check_entry(item, found, check_rule=check_rule, available=available)
+        out += check_entry(item, found, check_rule=check_rule,
+                           check_account=check_account, available=available)
     return out
 
 
 def check_entry(item: Entry, found: presets.Presets, *,
                 check_rule: Checker | None = None,
+                check_account: AccountChecker | None = None,
                 available: Callable[[str], bool] | None = None) -> list[Problem]:
     """One entry's problems: an unknown key, a harness the catalog lacks
     (`unknown-harness`), a person-only harness (`person-only`), a preset that is missing
@@ -301,6 +310,25 @@ def check_entry(item: Entry, found: presets.Presets, *,
             PERSON_ONLY_WORDS.format(harness=harness),
             "take the entry out with moxi launcher presets remove rotation " + item.name,
             PERSON_ONLY)
+    if "usage_account" in values and (
+            not isinstance(values["usage_account"], str)
+            or not values["usage_account"].strip()):
+        bad("usage_account", f"usage_account is {values['usage_account']!r}, not an "
+            "account id", "write a non-empty usage account id")
+    elif harness is not None and check_account is not None:
+        try:
+            account_problems = check_account(harness, item.usage_account)
+        except LookupError as exc:
+            bad("usage_account", f"the usage account can't be read: {exc}",
+                "install moxi-usage or remove usage_account", "usage-missing")
+            account_problems = []
+        except Exception as exc:  # noqa: BLE001 -- usage's failure, said
+            bad("usage_account", f"usage could not check the account: {exc}",
+                "correct usage's account configuration", "usage-account")
+            account_problems = []
+        for problem in account_problems:
+            bad("usage_account", problem, "correct the entry's usage_account",
+                "usage-account")
     for key in ("in_rotation", "off_posture"):
         if key in values and not isinstance(values[key], bool):
             bad(key, f"{key} is {values[key]!r}, not true or false", f"write {key} = true")
@@ -663,6 +691,7 @@ class Saved:
 
 def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *,
          env: Mapping[str, str] | None = None, check_rule: Checker | None = None,
+         check_account: AccountChecker | None = None,
          available: Callable[[str], bool] | None = None) -> Saved:
     """Write `[rotation.NAME]`: the keys in `values` set (a `limit.KEY` sets that key of
     the limit rule), those in `cleared` removed, every other byte of the file kept; the
@@ -707,7 +736,8 @@ def save(name: str, values: Mapping[str, object], cleared: Sequence[str] = (), *
             for key in gone:
                 new.pop(key, None)
             item = entry(name, MappingProxyType(new))
-            problems = check_entry(item, found, check_rule=check_rule, available=available)
+            problems = check_entry(item, found, check_rule=check_rule,
+                                   check_account=check_account, available=available)
             if any(p.level == ERROR for p in problems):
                 raise presets.Unsaved(problems)
             kept[:] = [item, problems, held is None]
