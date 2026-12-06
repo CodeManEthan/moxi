@@ -1941,6 +1941,7 @@ __all__ = [
     "settable_rows",
     "slots_here",
     "turn_result_path",
+    "usage_state_home",
     "wait_report",
     # keep-sorted end
 ]
