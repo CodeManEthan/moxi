@@ -191,14 +191,15 @@ class QueueCi:
                              on_poll=None if self.new_alert is None else self.new_alert(),
                              available=check_line.available_mib,
                              limit_s=limit_s) as taken:
-            check_line.update_holder(taken.path, output=str(output))
+            check_line.update_holder(taken.path, output=str(output), cwd=str(place))
             began = time.monotonic()
             try:
                 output_start = output.stat().st_size
             except OSError:
                 output_start = 0
             try:
-                with check_line.sampling(taken.path):
+                with check_line.sampling(taken.path,
+                                         peak_runs=taken.limits.peak_runs):
                     done = proc.run(list(argv), timeout_s=timeout_s,
                                     env=gitreads.git_env(), cwd=place, output=output,
                                     tag=taken.tag,
