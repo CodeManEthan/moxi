@@ -562,15 +562,25 @@ class Policy:
 
 def cap_policy(env: Mapping[str, str] | None = None) -> Policy:
     """The `memory_cap.*` and `memory_gate.*` keys read from the core's config file now,
-    so a change shows at the next call. A figure below 0 raises
-    `moxi.config.ConfigError`, as a file that can't be read does."""
+    so a change shows at the next call. A cap figure below 0 raises
+    `moxi.config.ConfigError`, as a file that can't be read does. Gate figures are
+    validated when the gate reads them, so a bad gate figure cannot stop a capped run."""
+    return _read_policy(env, validate_gate=False)
+
+
+def _gate_policy(env: Mapping[str, str] | None = None) -> Policy:
+    """The core's cap and gate settings, with both sets of figures validated."""
+    return _read_policy(env, validate_gate=True)
+
+
+def _read_policy(env: Mapping[str, str] | None, *, validate_gate: bool) -> Policy:
     from . import config
 
     settings = config.load("moxi", config._core_schema(), env=env)
     values = {}
     for key in (*POLICY_KEYS, *GATE_KEYS):
         value = settings[key]
-        if not isinstance(value, bool) and value < 0:
+        if (key in POLICY_KEYS or validate_gate) and not isinstance(value, bool) and value < 0:
             fix = "set it to 0 or more MiB" if key.endswith("_mib") else "set it to 0 or more"
             raise config.ConfigError(settings.file, key, f"is {value}, below 0", fix)
         values[key.partition(".")[2]] = value

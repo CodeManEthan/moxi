@@ -118,6 +118,16 @@ def test_with_no_pressure_figure_it_reads_no_pressure(host):
     assert found.admitted and found.pressure is None
 
 
+def test_without_a_kernel_pressure_file_it_uses_room_and_the_doctor_warns(host):
+    gate_on(1000, psi=10.0)
+    host.pressure.unlink()
+    found = memgate.admit(100, machine=host.machine)
+    assert (found.admitted, found.reason, found.pressure) == (True, "room", None)
+    [row] = memgate.doctor_rows(machine=host.machine)
+    assert row.state == "warn"
+    assert "pressure unavailable on this kernel; the room check stays active" in row.detail
+
+
 def test_a_gate_that_cannot_read_memory_holds_the_launch_and_says_why(host):
     gate_on(1000, psi=10.0)
     host.pressure.write_text("nothing here\n")
@@ -260,6 +270,13 @@ def test_the_lock_is_freed_after_its_time_with_no_scope(host):
     assert memgate.admit(100, wait_s=0, machine=host.machine).admitted
 
 
+def test_the_lock_is_freed_when_the_wall_clock_moves_behind_its_admission(host):
+    gate_on(1000)
+    memgate.admit(100, machine=host.machine)
+    host.clock.at -= 1
+    assert memgate.admit(100, wait_s=0, machine=host.machine).admitted
+
+
 def test_a_launch_that_takes_no_room_neither_waits_for_nor_takes_the_lock(host):
     gate_on(1000)
     memgate.admit(100, machine=host.machine)
@@ -326,8 +343,16 @@ def test_the_gate_settings_ship_off_and_are_read_at_each_call():
 def test_a_gate_figure_below_zero_is_refused(key, value, fix):
     config.set_value("moxi", key, value, by="test")
     with pytest.raises(config.ConfigError) as caught:
-        _cap.cap_policy()
+        memgate.admit(100)
     assert (caught.value.key, caught.value.fix) == (key, fix)
+
+
+def test_a_bad_gate_figure_does_not_break_caps_or_their_doctor_row(host):
+    config.set_value("moxi", "memory_gate.reserve_mib", -5, by="test")
+    assert _cap.cap_policy().reserve_mib == -5
+    cap_rows = _cap.doctor_rows(system=host.machine.system)
+    assert cap_rows[0].name == "memory cap"
+    assert cap_rows[0].state == "ok"
 
 
 # -- the doctor --------------------------------------------------------------------------

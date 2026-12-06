@@ -204,7 +204,7 @@ def admit(need_mib: int | None, *, unit: str = "", wait_s: float = RELEASE_S,
                                  or need_mib < 0):
         raise ValueError(f"need_mib is a whole number of MiB, 0 or more, or None, "
                          f"not {need_mib!r}")
-    policy = _cap.cap_policy(env)
+    policy = _cap._gate_policy(env)
     if policy.reserve_mib <= 0:
         return Admission(admitted=True, reason="off",
                          words="memory gate off (memory_gate.reserve_mib 0)")
@@ -276,11 +276,14 @@ def _read(machine: Machine, policy: _cap.Policy, need_mib: int | None,
     if machine.linux and policy.psi_some_avg60_max > 0:
         try:
             found_pressure = pressure(machine)
+        except FileNotFoundError:
+            pass
         except (OSError, ValueError) as exc:
             return Admission(admitted=False, reason="unread",
                              words=f"memory: the pressure can't be read ({exc})",
                              need_mib=need_mib, reserve_mib=reserve)
-        if found_pressure > policy.psi_some_avg60_max:
+        if (found_pressure is not None
+                and found_pressure > policy.psi_some_avg60_max):
             return Admission(admitted=False, reason="pressure",
                              words=f"memory: pressure {found_pressure:g} > "
                                    f"{policy.psi_some_avg60_max:g}",
@@ -320,7 +323,8 @@ def _with_lease(found: Admission, lease: str) -> Admission:
 def _freed(holder: Mapping, machine: Machine) -> bool:
     """Whether a held lock is free: its time is up, or the scope it named shows."""
     at = holder.get("at")
-    if not isinstance(at, (int, float)) or machine.now() - at >= RELEASE_S:
+    age_s = machine.now() - at if isinstance(at, (int, float)) else None
+    if age_s is None or age_s < 0 or age_s >= RELEASE_S:
         return True
     unit = holder.get("unit")
     return bool(unit) and _shows(str(unit), machine)
@@ -381,7 +385,7 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
     machine = machine or _machine(env)
     rows = []
     try:
-        policy = _cap.cap_policy(env)
+        policy = _cap._gate_policy(env)
     except config.ConfigError as exc:
         policy = None
         rows.append(Row("moxi", "memory gate", "fail",
@@ -391,8 +395,18 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
                         "off (memory_gate.reserve_mib 0): every queue launch starts as it "
                         "comes"))
     elif policy is not None:
+        state = "ok"
         psi = (f"pressure at most {policy.psi_some_avg60_max:g}"
                if policy.psi_some_avg60_max > 0 else "no pressure figure")
+        if machine.linux and policy.psi_some_avg60_max > 0:
+            try:
+                pressure(machine)
+            except FileNotFoundError:
+                state = "warn"
+                psi = "pressure unavailable on this kernel; the room check stays active"
+            except (OSError, ValueError) as exc:
+                state = "warn"
+                psi = f"pressure can't be read ({exc})"
         detail = (f"reserve {policy.reserve_mib} MiB, {psi}, a job's need "
                   f"{policy.job_need_mib} MiB")
         if not machine.linux:
@@ -405,7 +419,7 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
             detail += f"; last reading {when}: {verdict}, {last.get('words', '')}"
         else:
             detail += "; no reading yet"
-        rows.append(Row("moxi", "memory gate", "ok", detail))
+        rows.append(Row("moxi", "memory gate", state, detail))
     sliced = []
     for found in present:
         for name, entry in sorted((getattr(found, "daemons", None) or {}).items()):
