@@ -1536,6 +1536,39 @@ on any system, and Codex's shell tool, which runs PowerShell on Windows, is read
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
 
+## The scope-leave guard
+
+Where Moxi runs an agent under a memory cap, the agent can still take work out of that
+cap on purpose: start it in a user unit of its own with `systemd-run --user`, start a user
+service with `systemctl --user start`, or `ssh` back into the same machine. The
+scope-leave guard, `launcher.scope-leave`, is a turns guard that refuses those calls when
+it can read them. Before an agent's shell call runs (Claude Code's `Bash` and `PowerShell`
+tools, Codex's `Bash`, in a main session or a subagent), it reads the call through turns'
+shell reader, as the wake guard does, and refuses:
+
+- `systemd-run --user` whose slice (`--slice`, or `--property Slice=`) isn't a
+  `moxi-*.slice`, or that names none;
+- `systemctl --user start` of a unit whose name doesn't start with `moxi-`;
+- `ssh` to this machine: `localhost` and other loopback names and addresses, this
+  machine's host name, or one of its own addresses.
+
+Each refusal says why and how to run the work under its cap instead. `systemd-run` or
+`systemctl` sent to another machine with `--host`, and `ssh` to another machine, pass.
+It reads the text inside `bash -c`, a heredoc, a substitution, the command `uv run`,
+`xargs` or `tmux new-window` hands on, and a script file the call runs by a shell's name
+(`bash x.sh`, `source x`, `pwsh -File x.ps1`) or by a path ending in `.sh` or `.ps1`,
+three levels deep. It can't read a script past that depth, one the same call writes, or
+one found on `PATH`; a PowerShell script dot-sourced with `. .\script.ps1`;
+`Start-Process` commands assembled with `-FilePath` or `-ArgumentList`; `python -c`,
+`node -e` or any program that starts processes itself; a command built at run time
+(`eval`, a variable, an alias or a function); a compiled program; or anything run
+outside a tool call, such as a git hook. Those run. So it turns away the plain cases,
+not an agent set on leaving its cap.
+
+It ships off; turn it on with `moxi config set launcher scope_guard.enabled true`, which
+takes effect from each session's next start, or name `launcher.scope-leave` on turns'
+`guards.run`.
+
 ## Declaring a launch
 
 Before an agent launches another agent, it can run one step that says why:
@@ -2734,6 +2767,8 @@ Set with `moxi config set launcher <key> <value>`:
   "Declaring a launch").
 - `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
   launch").
+- `scope_guard.enabled` (off): whether the scope-leave guard runs (see "The scope-leave
+  guard").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
