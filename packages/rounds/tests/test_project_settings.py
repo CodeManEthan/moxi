@@ -409,7 +409,7 @@ WORKERS_TABLES = {
 
 def workers_text(key: str, value: str) -> str:
     """A config whose project `proj-a` declares `workers = value` at `key`."""
-    return '[lanes.far]\nhost = "far"\n\n' + project(WORKERS_TABLES[key].format(value=value))
+    return '[lanes.far]\nshared_lock = "/var/lock/far.lock"\n\n' + project(WORKERS_TABLES[key].format(value=value))
 
 
 @pytest.mark.parametrize("key", list(WORKERS_TABLES))
