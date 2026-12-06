@@ -32,11 +32,12 @@ path filters are supported.
 The reader applies no secrets sets, allowances or refusal policy. It reads the objects a
 push sends, with replacement refs, renames, text conversions and external diff drivers
 off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
-only when they are added against every parent. `identity()` maps an author or committer
-header to Git's `name <email>` form. Unknown commit encodings, and bytes that cannot be
-converted from a declared encoding, are kept with replacement characters for a scan
-instead of raising. `FileChange`, `parse_patch`, `ReadError` and its compatibility name
-`ScanError` are part of the same interface.
+only when they are added against every parent. Headers and messages keep their stored bytes
+as UTF-8 with surrogate escapes. Each batch says whether Git can convert the whole commit;
+`identity()` uses that value and the commit's encoding to map an author or committer header
+to Git's `name <email>` form. An unknown encoding or any byte that cannot be converted
+leaves every field stored as-is instead of breaking a scan. `FileChange`, `parse_patch`,
+`ReadError` and its compatibility name `ScanError` are part of the same interface.
 
 ```sh
 moxi repo git-hooks available                    # the pieces installed modules declare

@@ -72,14 +72,17 @@ class FileChange:
 class Added:
     """One commit's additions, or the index's when ``commit`` is ``None``.
 
-    Parts outside the reader's ``want`` are empty.  ``paths`` pairs a new path's place in
-    the first patch with its name; a merge can therefore leave gaps.  ``files`` pairs a
-    changed path with its new blob id, once for each parent against which it changed.
+    Parts outside the reader's ``want`` are empty.  ``converts`` says whether Git can
+    convert the whole commit from its declared encoding, and is set when ``headers`` are
+    wanted.  ``paths`` pairs a new path's place in the first diff with its name; a merge
+    can therefore leave gaps.  ``files`` pairs a changed path with its new blob id, once
+    for each parent against which it changed.
     """
 
     commit: str | None
     headers: tuple[tuple[str, str], ...] = ()
     message: str = ""
+    converts: bool | None = None
     lines: tuple[tuple[str, int, str], ...] = ()
     paths: tuple[tuple[int, str], ...] = ()
     files: tuple[tuple[str, str], ...] = ()
@@ -202,15 +205,6 @@ def _known(git, oid: str) -> bool:
     done = git(
         NO_REPLACE, "cat-file", "-e", f"{oid}^{{commit}}", stdin_data=None, binary=True
     )
-    if done.returncode not in (0, 1):
-        lines = [
-            line.strip()
-            for line in _error_text(done.stderr).splitlines()
-            if line.strip()
-        ]
-        raise ReadError(
-            f"git cat-file failed: {lines[-1] if lines else done.returncode}"
-        )
     return done.returncode == 0
 
 
@@ -264,9 +258,7 @@ def _patches(git, commits: list[str]) -> dict[str, tuple[list[str], list[FileCha
     for chunk in re.split(rb"(?m)^\x00", out):
         if not chunk.strip():
             continue
-        first, separator, patch = chunk.partition(b"\n")
-        if not separator:
-            raise ReadError("git log returned a commit marker without a patch body")
+        first, _, patch = chunk.partition(b"\n")
         oid, *parents = first.decode("ascii").split()
         found[oid] = (parents, parse_patch(patch))
     missing = [oid for oid in commits if oid not in found]
@@ -291,10 +283,10 @@ def _intersect_patch(
     )
 
 
-def _raw_files(data: bytes) -> tuple[tuple[str, str], ...]:
-    """Changed path and new blob id pairs from one raw ``-z`` diff."""
+def _raw_changes(data: bytes) -> tuple[tuple[str, str, str], ...]:
+    """Status, path and new blob id triples from one raw ``-z`` diff."""
     records = data.split(b"\0")
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, str]] = []
     i = 0
     while i < len(records):
         meta = records[i]
@@ -314,9 +306,106 @@ def _raw_files(data: bytes) -> tuple[tuple[str, str], ...]:
             raise ReadError("git's raw diff has no path for an entry")
         path = records[i + names].decode("utf-8", "surrogateescape")
         i += names + 1
-        if status != "D" and blob.strip("0"):
-            out.append((path, blob))
+        out.append((status, path, blob))
     return tuple(out)
+
+
+def _raw_new_paths(
+    groups: list[tuple[tuple[str, str, str], ...]],
+) -> tuple[tuple[int, str], ...]:
+    """New paths common to each parent diff, numbered in the first diff."""
+    if not groups:
+        return ()
+    first: list[tuple[int, str]] = []
+    position = 1
+    for status, path, _ in groups[0]:
+        if status == "A":
+            first.append((position, path))
+        elif status == "T":
+            # With renames disabled, a typechange is one deletion and one addition.
+            first.append((position + 1, path))
+            position += 1
+        position += 1
+    keep = {path for _, path in first}
+    for group in groups[1:]:
+        keep &= {path for status, path, _ in group if status in ("A", "T")}
+    return tuple((number, path) for number, path in first if path in keep)
+
+
+def _commit_parents(git, commits: list[str]) -> dict[str, list[str]]:
+    if not commits:
+        return {}
+    data = _checked(
+        git,
+        "rev-list",
+        "--parents",
+        "--no-walk=unsorted",
+        "--stdin",
+        stdin_data="\n".join(commits) + "\n",
+    )
+    found: dict[str, list[str]] = {}
+    for line in data.decode("ascii").splitlines():
+        oid, *parents = line.split()
+        found[oid] = parents
+    missing = [oid for oid in commits if oid not in found]
+    if missing:
+        raise ReadError(f"git rev-list returned no parents for {missing[0][:12]}")
+    return found
+
+
+def _commit_raw_parts(
+    git, commits: list[str]
+) -> tuple[
+    dict[str, tuple[tuple[str, str], ...]],
+    dict[str, tuple[tuple[int, str], ...]],
+]:
+    """Files and new paths from raw diffs that print no file content."""
+    parents_by_oid = _commit_parents(git, commits)
+    all_files: dict[str, tuple[tuple[str, str], ...]] = {}
+    all_paths: dict[str, tuple[tuple[int, str], ...]] = {}
+    for oid in commits:
+        parents = parents_by_oid[oid]
+        groups: list[tuple[tuple[str, str, str], ...]] = []
+        if parents:
+            for parent in parents:
+                groups.append(
+                    _raw_changes(
+                        _checked(
+                            git,
+                            "diff",
+                            "--raw",
+                            "-z",
+                            "--no-renames",
+                            parent,
+                            oid,
+                            "--",
+                        )
+                    )
+                )
+        else:
+            groups.append(
+                _raw_changes(
+                    _checked(
+                        git,
+                        "diff-tree",
+                        "-r",
+                        "-z",
+                        "--raw",
+                        "--root",
+                        "--no-renames",
+                        "--no-commit-id",
+                        oid,
+                    )
+                )
+            )
+        all_files[oid] = tuple(
+            (path, blob)
+            for group in groups
+            for status, path, blob in group
+            if status != "D" and blob.strip("0")
+        )
+        all_paths[oid] = _raw_new_paths(groups)
+    return all_files, all_paths
 
 
 def _commit_files(git, commits: list[str]) -> dict[str, tuple[tuple[str, str], ...]]:
@@ -422,50 +511,64 @@ def _encoding(headers: list[tuple[bytes, bytes]]) -> str:
     return "UTF-8"
 
 
-def _decode_git(data: bytes, encoding: str) -> str:
-    """Decode commit text as Git does, keeping raw bytes on a failed conversion."""
+def _decodes(data: bytes, encoding: str) -> bool:
+    """Whether Git's iconv-style encoding name can decode the whole commit."""
+    # Python-only codec spellings are not names Git's iconv accepts.
+    if "_" in encoding:
+        return False
     try:
         codecs.lookup(encoding)
-        return data.decode(encoding)
+        data.decode(encoding)
     except (LookupError, UnicodeError):
-        return data.decode("utf-8", "replace")
+        return False
+    return True
 
 
-def _commit_text(git, commits: list[str]) -> dict[str, tuple[tuple, str]]:
+def _commit_text(git, commits: list[str]) -> dict[str, tuple[tuple, str, bool]]:
     if not commits:
         return {}
     raw = _checked(git, "cat-file", "--batch", stdin_data="\n".join(commits) + "\n")
     objects = _batch_objects(raw, commits)
     out = {}
     for oid in commits:
-        headers, message = _split_object(objects[oid])
-        encoding = _encoding(headers)
+        body = objects[oid]
+        headers, message = _split_object(body)
         shown = tuple(
-            (name.decode("ascii", "replace"), _decode_git(value, encoding))
+            (
+                name.decode("ascii", "replace"),
+                value.decode("utf-8", "surrogateescape"),
+            )
             for name, value in headers
             if name not in (b"tree", b"parent")
         )
-        out[oid] = (shown, _decode_git(message, encoding))
+        out[oid] = (
+            shown,
+            message.decode("utf-8", "surrogateescape"),
+            _decodes(body, _encoding(headers)),
+        )
     return out
 
 
-def identity(value: str, encoding: str = "UTF-8", to: str = "UTF-8") -> str:
+def identity(
+    value: str, encoding: str = "UTF-8", to: str = "UTF-8", *, converts: bool
+) -> str:
     """An author or committer header as Git's ``name <email>`` output.
 
-    ``value`` is a header returned by ``read_added``.  The reader has already applied the
-    commit's ``encoding`` conversion; that argument remains explicit so callers take it
-    from the same commit.  ``to`` is Git's log output encoding.  Unknown encodings and
-    values that cannot be converted keep their bytes and are decoded with replacement,
-    rather than making a scan fail.
+    ``value`` is a header returned by ``read_added``.  ``encoding`` is the commit's
+    declared encoding, ``to`` is Git's log output encoding, and ``converts`` comes from
+    the same ``Added`` batch.  When the whole commit cannot be converted, every field
+    stays as stored, as it does in Git.
     """
-    del encoding
     match = _IDENT.match(value)
     text = f"{match.group(1)} <{match.group(2)}>" if match else value
+    raw = text.encode("utf-8", "surrogateescape")
+    if encoding.casefold() == to.casefold() or not converts:
+        return raw.decode("utf-8", "surrogateescape")
     try:
-        codecs.lookup(to)
-        return text.encode(to).decode("utf-8", "surrogateescape")
+        converted = raw.decode(encoding).encode(to)
     except (LookupError, UnicodeError):
-        return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        return raw.decode("utf-8", "surrogateescape")
+    return converted.decode("utf-8", "surrogateescape")
 
 
 def _head_base(git) -> str:
@@ -507,7 +610,8 @@ def _read_index(
     filters = _literal_paths(paths)
     lines: tuple[tuple[str, int, str], ...] = ()
     new_paths: tuple[tuple[int, str], ...] = ()
-    if want & {"lines", "paths"}:
+    raw_groups: list[tuple[tuple[str, str, str], ...]] = []
+    if "lines" in want:
         first = parse_patch(
             _checked(git, "diff", "--cached", *DIFF_FLAGS, all_bases[0], "--", *filters)
         )
@@ -521,12 +625,9 @@ def _read_index(
             lines = tuple(line for line in lines if (line[0], line[1]) in added)
             keep &= {file.path for file in other if file.new}
         new_paths = tuple((number, path) for number, path in new_paths if path in keep)
-    files: tuple[tuple[str, str], ...] = ()
-    if "files" in want:
-        files = tuple(
-            pair
-            for base in all_bases
-            for pair in _raw_files(
+    elif "paths" in want:
+        raw_groups = [
+            _raw_changes(
                 _checked(
                     git,
                     "diff-index",
@@ -539,6 +640,33 @@ def _read_index(
                     *filters,
                 )
             )
+            for base in all_bases
+        ]
+        new_paths = _raw_new_paths(raw_groups)
+    files: tuple[tuple[str, str], ...] = ()
+    if "files" in want:
+        if not raw_groups:
+            raw_groups = [
+                _raw_changes(
+                    _checked(
+                        git,
+                        "diff-index",
+                        "--cached",
+                        "--raw",
+                        "-z",
+                        "--no-renames",
+                        base,
+                        "--",
+                        *filters,
+                    )
+                )
+                for base in all_bases
+            ]
+        files = tuple(
+            (path, blob)
+            for group in raw_groups
+            for status, path, blob in group
+            if status != "D" and blob.strip("0")
         )
     return Added(
         None,
@@ -568,7 +696,9 @@ def read_added(
     an unborn branch, and every further ``base``; ``paths`` are literal path filters.
 
     ``want`` selects ``headers``, ``message``, ``lines``, ``paths`` and ``files``.  A
-    part outside it is not read.  Every git failure raises ``ReadError``.
+    part outside it is not read.  Paths use raw diff metadata when lines are not wanted,
+    so reading names alone never reads file content.  Every git failure raises
+    ``ReadError``.
     """
     wanted = frozenset(want)
     unknown = wanted - PARTS
@@ -591,9 +721,14 @@ def read_added(
     ordered = _source_commits(
         git, revisions=revisions, commits=commits, remote=remote, updates=updates
     )
-    patches = _patches(git, ordered) if wanted & {"lines", "paths"} else {}
+    patches = _patches(git, ordered) if "lines" in wanted else {}
     text = _commit_text(git, ordered) if wanted & {"headers", "message"} else {}
-    files = _commit_files(git, ordered) if "files" in wanted else {}
+    raw_paths: dict[str, tuple[tuple[int, str], ...]] = {}
+    if "paths" in wanted and "lines" not in wanted:
+        raw_files, raw_paths = _commit_raw_parts(git, ordered)
+        files = raw_files if "files" in wanted else {}
+    else:
+        files = _commit_files(git, ordered) if "files" in wanted else {}
     batches: list[Added] = []
     for oid in ordered:
         lines: tuple[tuple[str, int, str], ...] = ()
@@ -601,12 +736,15 @@ def read_added(
         if patches:
             parents, patch = patches[oid]
             lines, new_paths = _intersect_patch(git, oid, parents, patch)
-        headers, message = text.get(oid, ((), ""))
+        headers, message, converts = text.get(oid, ((), "", False))
+        if raw_paths:
+            new_paths = raw_paths[oid]
         batches.append(
             Added(
                 oid,
                 headers=headers if "headers" in wanted else (),
                 message=message if "message" in wanted else "",
+                converts=converts if "headers" in wanted else None,
                 lines=lines if "lines" in wanted else (),
                 paths=new_paths if "paths" in wanted else (),
                 files=files.get(oid, ()),

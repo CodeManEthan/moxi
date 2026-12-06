@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from moxi_dev.testing import need_symlinks
 from moxi_repo import added
 
 
@@ -77,6 +78,21 @@ def object_commit(repo: Path, headers: list[bytes], message: bytes) -> str:
         .stdout.decode("ascii")
         .strip()
     )
+
+
+def publishing_headers(raw: bytes) -> tuple[list[tuple[str, str]], str]:
+    """Publishing's existing commit-object split, kept here as an equivalence proof."""
+    text = raw.decode("utf-8", "surrogateescape")
+    head, _, message = text.partition("\n\n")
+    headers: list[tuple[str, str]] = []
+    for line in head.split("\n"):
+        if line.startswith(" ") and headers:
+            name, value = headers[-1]
+            headers[-1] = (name, value + "\n" + line[1:])
+        elif line:
+            name, _, value = line.partition(" ")
+            headers.append((name, value))
+    return headers, message
 
 
 @pytest.fixture
@@ -171,8 +187,19 @@ def test_want_headers_runs_no_patch_and_want_files_runs_no_patch(repo):
         command for command in file_commands if "diff-tree" in command
     )
 
+    path_commands: list[tuple[str, ...]] = []
+    [paths] = added.read_added(
+        reader(repo, path_commands), commits=(commit_id,), want=("paths",)
+    )
+    assert paths.paths == ((1, "note.md"),)
+    assert any("--raw" in command for command in path_commands)
+    assert not any(
+        command[1] == "log" or "--text" in command for command in path_commands
+    )
+
 
 def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
+    need_symlinks()
     first = commit(
         repo,
         "files",
@@ -196,6 +223,10 @@ def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
     assert ("renamed.md", 1, "one") in batch.lines
     assert ("renamed.md", 2, "two") in batch.lines
     assert batch.paths == ((1, "empty.md"), (4, "renamed.md"), (6, "type"))
+    [metadata] = added.read_added(
+        reader(repo), commits=(oid(repo),), want=("paths",)
+    )
+    assert metadata.paths == batch.paths
     paths = [path for path, _ in batch.files]
     assert "remove.md" in paths and "type" in paths and "renamed.md" in paths
     assert not any(path == "remove.md" for path, _, _ in batch.lines)
@@ -269,6 +300,10 @@ def test_a_merge_keeps_only_its_own_lines_and_new_paths_with_numbering_gaps(repo
     )
     # a-side.md is first in the first-parent patch but already exists in the other parent.
     assert batch.paths == ((3, "z-merge.md"),)
+    [metadata] = added.read_added(
+        reader(repo), commits=(merge,), want=("paths",)
+    )
+    assert metadata.paths == batch.paths
     assert sum(path == "z-merge.md" for path, _ in batch.files) == 2
 
 
@@ -321,6 +356,26 @@ def test_ref_updates_union_several_tips_in_first_seen_order_and_skip_a_delete(re
         if commit_id not in expected:
             expected.append(commit_id)
     assert [batch.commit for batch in batches] == expected
+
+
+def test_updates_use_the_remote_and_fall_back_from_an_unknown_tip(repo):
+    base = oid(repo)
+    raw_git(repo, "update-ref", "refs/remotes/origin/main", base, check=True)
+    first = commit(repo, "first", {"first.md": b"first\n"})
+    raw_git(repo, "commit", "-q", "--allow-empty", "-m", "empty", check=True)
+    empty = oid(repo)
+    unknown = "1" * 40
+    updates = (SimpleNamespace(local_sha=empty, remote_sha=unknown),)
+    batches = added.read_added(
+        reader(repo), remote="origin", updates=updates, want=("message",)
+    )
+    assert [batch.commit for batch in batches] == [empty, first]
+
+    known = (SimpleNamespace(local_sha=empty, remote_sha=first),)
+    [batch] = added.read_added(
+        reader(repo), remote="origin", updates=known, want=("message",)
+    )
+    assert batch.commit == empty and batch.message == "empty\n"
 
 
 def test_an_unborn_index_and_literal_path_filter_return_lines_paths_and_files(tmp_path):
@@ -381,6 +436,13 @@ def test_headers_match_commit_object_order_and_message_round_trips(repo):
     [batch] = added.read_added(
         reader(repo), commits=(commit_id,), want=("headers", "message")
     )
+    raw = raw_git(repo, "cat-file", "commit", commit_id, check=True).stdout
+    expected_headers, expected_message = publishing_headers(raw)
+    expected_headers = [
+        pair for pair in expected_headers if pair[0] not in ("tree", "parent")
+    ]
+    assert batch.headers == tuple(expected_headers)
+    assert batch.message == expected_message
     names = [name for name, _ in batch.headers]
     assert names == [
         "author",
@@ -396,7 +458,8 @@ def test_headers_match_commit_object_order_and_message_round_trips(repo):
         "object 1111111111111111111111111111111111111111\ntype commit",
         "object 2222222222222222222222222222222222222222\ntype commit",
     ]
-    assert batch.message == "café\r\ntrailing\r\n"
+    assert batch.message == "caf\udce9\r\ntrailing\r\n"
+    assert batch.converts is True
     author = dict(batch.headers)["author"]
     expected = (
         raw_git(
@@ -408,37 +471,100 @@ def test_headers_match_commit_object_order_and_message_round_trips(repo):
             commit_id,
             check=True,
         )
-        .stdout.decode("utf-8")
+        .stdout.decode("utf-8", "surrogateescape")
         .strip()
     )
-    assert added.identity(author, "ISO-8859-1", "UTF-8") == expected
+    assert (
+        added.identity(author, "ISO-8859-1", "UTF-8", converts=batch.converts)
+        == expected
+    )
 
 
-@pytest.mark.parametrize("encoding", ["not-an-encoding", "US-ASCII"])
-def test_unknown_or_wrong_commit_encoding_keeps_bytes_with_replacement(repo, encoding):
+@pytest.mark.parametrize(
+    ("encoding", "name", "message"),
+    [
+        ("not-an-encoding", b"Andr\xe9", b"message\n"),
+        ("EUC-JP", "\u3042".encode("euc-jp"), b"message \xff\xff\n"),
+        ("unicode_escape", b"Andr\xe9", b"message\n"),
+        ("latin_1", b"Andr\xe9", b"message\n"),
+    ],
+)
+def test_git_encoding_fallback_keeps_the_whole_commit_stored(
+    repo, encoding, name, message
+):
     tree = oid(repo, "HEAD^{tree}")
     headers = [
         f"tree {tree}".encode(),
-        b"author raw\xff <raw@example.test> 1700000000 +0000",
-        b"committer raw\xff <raw@example.test> 1700000000 +0000",
+        b"author " + name + b" <raw@example.test> 1700000000 +0000",
+        b"committer " + name + b" <raw@example.test> 1700000000 +0000",
         f"encoding {encoding}".encode(),
     ]
-    commit_id = object_commit(repo, headers, b"message \xff\n")
+    commit_id = object_commit(repo, headers, message)
     [batch] = added.read_added(
         reader(repo), commits=(commit_id,), want=("headers", "message")
     )
+    assert batch.converts is False
     author = dict(batch.headers)["author"]
-    assert "\ufffd" in author and "\ufffd" in batch.message
-    assert "\ufffd" in added.identity(author, encoding, "UTF-8")
+    expected = (
+        raw_git(
+            repo,
+            "log",
+            "-1",
+            "--encoding=UTF-8",
+            "--format=%an <%ae>",
+            commit_id,
+            check=True,
+        )
+        .stdout.rstrip(b"\n")
+        .decode("utf-8", "surrogateescape")
+    )
+    assert (
+        added.identity(author, encoding, "UTF-8", converts=batch.converts) == expected
+    )
 
 
-def test_every_git_failure_raises_the_readers_error():
+def test_empty_commits_and_no_change_merges_have_empty_patches(repo):
+    raw_git(repo, "commit", "-q", "--allow-empty", "-m", "empty", check=True)
+    empty = oid(repo)
+    [batch] = added.read_added(reader(repo), commits=(empty,), want=("lines", "paths"))
+    assert batch.lines == () and batch.paths == ()
+    assert (
+        added.read_added(
+            reader(repo), revisions=("--reverse", "HEAD"), want=("lines",)
+        )[-1].commit
+        == empty
+    )
+
+    base = oid(repo)
+    branch(repo, "side", base)
+    side = commit(repo, "side", {"side.md": b"side\n"})
+    branch(repo, "main", base)
+    raw_git(
+        repo, "merge", "-q", "-s", "ours", "--no-ff", side, "-m", "ours", check=True
+    )
+    [merge] = added.read_added(
+        reader(repo), commits=(oid(repo),), want=("lines", "paths")
+    )
+    assert merge.lines == () and merge.paths == ()
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "command"),
+    [
+        ({"revisions": ("HEAD",), "want": ()}, "rev-list"),
+        ({"commits": ("a" * 40,), "want": ("headers",)}, "cat-file"),
+        ({"commits": ("a" * 40,), "want": ("lines",)}, "log"),
+        ({"commits": ("a" * 40,), "want": ("files",)}, "diff-tree"),
+        ({"index": True, "want": ("lines",)}, "rev-parse"),
+    ],
+)
+def test_every_git_failure_raises_the_readers_error(kwargs, command):
     def broken(*args, stdin_data=None, binary=True):
         del stdin_data, binary
         return subprocess.CompletedProcess(args, 23, b"", b"fatal: broke\n")
 
-    with pytest.raises(added.ReadError, match="git rev-list failed: fatal: broke"):
-        added.read_added(broken, revisions=("HEAD",), want=())
+    with pytest.raises(added.ReadError, match=f"git {command} failed: fatal: broke"):
+        added.read_added(broken, **kwargs)
 
 
 def test_the_source_and_want_are_checked_before_a_read(repo):
