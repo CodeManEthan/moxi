@@ -109,6 +109,9 @@ CODEX_KEEP = frozenset({
 #: The two classes of the keep-lists' names and the provider names, for a replay.
 RECORDED, CREDENTIAL = "recorded", "credential"
 
+#: The turns interface that exports its fork-parent session stamp.
+_TURNS_FORK_INTERFACE = 3
+
 
 def _stamp(env: dict[str, str], module: str, interface: int, name: str, value: str) -> None:
     """Stamp `value` under the environment name an optional module exports as `name`.
@@ -844,6 +847,7 @@ def limit_mark(values: Mapping[str, object]) -> str:
 
 
 def stamps(request_id: str, *, turns: bool = False, additions: Additions | None = None,
+           fork_of: str | None = None,
            warn_at: str | None = None, notes_dir: str | None = None,
            granted: Sequence[str] = COMMANDS,
            options: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -856,6 +860,8 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
         _stamp(env, "turns", 2, "COMMANDS_ENV", ",".join(granted))
     if additions is not None:
         env.update(additions.env)
+    if fork_of:
+        _stamp(env, "turns", _TURNS_FORK_INTERFACE, "FORK_OF_ENV", fork_of)
     if warn_at:
         _stamp(env, "usage", 1, "WARN_AT_ENV", str(warn_at))
     if notes_dir:

@@ -40,6 +40,11 @@
   contains a Muse-held or posture key is left out of the Muse launch in full, with a
   warning; other shared `config` values still reach Muse.
 
+- A Claude or Codex fork launch, fresh or replayed, carries its parent's session id in
+  turns' `FORK_OF_ENV` stamp. A turns without interface 3 gets no stamp, and a resume of
+  a fork's row is not stamped again.
+- A fork with no hand-off target no longer gets a hand-off paragraph in its first turn:
+  the empty `handoff_to` its row stores now reads as no target.
 - The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
   TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
   headless, with the first turn as its message. Its rows are `model`, `agent`,

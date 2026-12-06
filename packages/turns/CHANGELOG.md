@@ -10,6 +10,9 @@
   `__all__` of `page` and `pagehandlers` and the test's route-path list are kept one per
   line in sorted order, between `keep-sorted` marks; `tests/test_keep_sorted.py` checks
   them. The routes answer as before.
+- turns offers interface 3, which exports `FORK_OF_ENV` (`MOXI_TURNS_FORK_OF`): the
+  session id a fork launch copies, stamped by the launcher for that one launch and never
+  passed on to a launch made from inside the fork. Interface 2 is unchanged.
 - A run-limit call count advances only after every guard admits the call, so a tool-list
   refusal leaves the child's call budget unchanged. A listed report command accepts a
   safe double-quoted argument, so a report may contain an apostrophe; the single-quoted
