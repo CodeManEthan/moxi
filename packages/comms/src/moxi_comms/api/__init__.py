@@ -198,10 +198,10 @@ every other refusal and comms' `unknown` end the send.
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"codex"}`: the harnesses whose comms
-  wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session with
-  no window that holds its name and ends by its exit rule. A comms without it has no
-  headless launch.
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex"}`: the harnesses whose
+  comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
+  with no window that holds its name and ends by its exit rule. A comms without it has
+  no headless launch; a comms whose set lacks a harness has none for that harness.
 * `parse_exit(values, *, harness)`: the one parser of a headless launch's exit rule (the
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
@@ -253,8 +253,8 @@ from ..ring import RINGING_STATES, Ringing
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 5).
-INTERFACE = 5
+#: The newest interface this module is (it offers 2 through 6).
+INTERFACE = 6
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -458,7 +458,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
          split: bool = False, expires=None,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
-         why_nobody: str = "", dry_run: bool = False) -> Told:
+         why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False) -> Told:
     """Send `text` under `name`, the send-only name reserved for `module`, once per
     `key`, as that module's own code outside every session (`send_as`), and return the
     key's record.
@@ -475,6 +475,15 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
     and sends nothing: comms' check of each send, in state `would-send`.
 
+    `heads_up` (interface 6) is the alert's subject, one line with no counts or
+    commands in it. With it, each name in `to` whose delivery reads `held-cold`,
+    `unbound` or `waiting` gets one heads-up sent to
+    `[policy] heads_up_to`, else the queue owner, under `key` plus `("heads-up",
+    <name>)`: one line naming that recipient, `module`, the subject, the time it was
+    sent and why comms holds it, never `text`. None goes while
+    neither name is set, to the recipient itself, or to a name this tell already sent
+    to. A send posted by a later `retry_told` gets its heads-up there.
+
     Raises `ValueError` for an argument it refuses, and, before the key is recorded,
     `OSError` when the record can't be written or `moxi.files.LockTimeout` when another
     process holds it; nothing is then written or sent. Once the key is recorded it
@@ -484,7 +493,8 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
                         split=split, expires=expires,
                         interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
-                        fields=fields, why_nobody=why_nobody, dry_run=dry_run)
+                        fields=fields, why_nobody=why_nobody, heads_up=heads_up,
+                        dry_run=dry_run)
 
 
 def queue_owner() -> str:
@@ -499,7 +509,9 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
     `recheck(told, fields)` runs before a key's try with the record's lock free and may
     call `tell`: it returns why the message is no longer owed (the send ends `unsent`
     with that reason) or None to try it, and may change `fields`, which the try records.
-    `hold_s` keeps trying that long. Returns the record of each key it wrote to; raises
+    `hold_s` keeps trying that long. Then it sends each heads-up the keys it selects owe
+    (`tell`'s `heads_up`); a heads-up's own key is tried with no `recheck` and left out
+    of what it returns. Returns the record of each key it wrote to; raises
     `OSError` or `moxi.files.LockTimeout` when the record fails it."""
     return _teller.retry_told(module, prefix=prefix, recheck=recheck, hold_s=hold_s)
 

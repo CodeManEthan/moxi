@@ -8,8 +8,9 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: rings (`api.ring_chat` and its answer, `Ringing`); interface 4 is interface 3 plus
 #: granted senders (`api.grant_sender`) and the teller (`api.tell`, `api.retry_told`,
 #: `api.told_records`); interface 5 adds the queue owner route (`api.queue_owner`,
-#: `api.tell(to_queue_owner=True)`).
-INTERFACES = frozenset({2, 3, 4, 5})
+#: `api.tell(to_queue_owner=True)`); interface 6 adds the heads-up for an alert its
+#: recipient hasn't read (`api.tell(heads_up=...)`) and `[policy] heads_up_to`.
+INTERFACES = frozenset({2, 3, 4, 5, 6})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

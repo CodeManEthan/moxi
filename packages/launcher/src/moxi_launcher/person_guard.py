@@ -26,7 +26,7 @@ REFUSAL = (
     "This call would start Antigravity (agy), so it did not run. Google's consumer "
     "terms forbid an agent starting or driving agy, and Moxi lets only the person "
     "start it. Ask the person to run moxi launcher run --harness antigravity in their "
-    "own terminal, or to launch it from the launcher page."
+    "own terminal, or to launch it from Home's box."
 )
 
 # Checked against Codex 0.153.0 and OpenCode 1.18.34.  A tool belongs here only when

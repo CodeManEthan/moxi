@@ -12,6 +12,26 @@
   application/octet-stream`, and an upload route is never reached through the gateway.
   The shell's proxy sends it as an act, its body streamed. The export carries
   `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
+- The Settings page opens each module's pane with its install choices, the questions
+  `moxi install` asks once per machine (`install` on a key of `moxi config <module> show
+  --json`), under `Install choices`: each with its question; an answered one is the key's
+  own row, saved like any key; an unanswered one shows On and Off with the module's
+  suggested answer selected and `Confirm`, which runs `moxi config answer --by ui` through
+  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm, and
+  an answer that can hurt asks first with the confirm Save shows for the same change. The
+  choices leave the pane's other rows. A key set in the config file by hand counts as
+  answered.
+- The shell shows one line before the page at the desk while any module has an unanswered
+  install choice: `N install choices to review`, linking to the Settings page's first
+  module holding one. The line follows the pages band when it is shown. The new
+  `GET /api/settings/review` counts again after an answer or a save on the Settings page,
+  when the modules change and when the
+  browser signs in again, and goes when none is left. A page opened or drawn anew while
+  a count is out, from a link, Back or Forward too, waits for that count, so the line's
+  arrival never moves it.
+- `check_component` and `check_width` place a component only once the page has settled
+  (`settled`): the shell draws a page opened anew only once the install choices' count is
+  in, and that draw would take a host placed before it out of the panel.
 - The band of pages is shown by default wider than a phone (above 720 px), and stays
   shown across a pick, Escape, a click on the page and a focus moving away. The page's
   name in the top line hides it and shows it again, and the browser keeps that choice

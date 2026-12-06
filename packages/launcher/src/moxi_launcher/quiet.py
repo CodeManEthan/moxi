@@ -65,6 +65,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from moxi import times
+
 from . import slots
 
 log = logging.getLogger("moxi.launcher.quiet")
@@ -301,7 +303,7 @@ def _entry_words(entry: Any, now: float, stale_after_s: float | None) -> str:
     if wrote is not None:
         said += f", last wrote {_span(now - wrote)} ago"
         if stale_after_s is not None:
-            said += f", reads stale at {_utc(wrote + float(stale_after_s))}"
+            said += f", reads stale at {_shown(wrote + float(stale_after_s))}"
     return said + ")"
 
 
@@ -342,6 +344,10 @@ def _span(seconds: float) -> str:
 
 def _utc(at: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
+
+
+def _shown(at: float) -> str:
+    return times.moment(at, show_seconds=True)
 
 
 def _person(pane: Any | None, turn_at: float | None, now: float, person_s: float, *,

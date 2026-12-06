@@ -257,6 +257,7 @@ class _Planner:
                     upgrade=entry.get("upgrade", "restart"),
                     memory_high=entry.get("memory_high"),
                     memory_swap_max=entry.get("memory_swap_max"),
+                    slice_name=entry.get("slice"),
                     schedule=_schedule(entry) if kind == "timer" else None, socket=socket,
                     env=self._env_for(kind, name))
         try:

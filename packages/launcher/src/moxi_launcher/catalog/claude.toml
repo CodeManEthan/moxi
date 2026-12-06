@@ -139,6 +139,28 @@ label = "MCP servers for this launch"
 flag = "--mcp-config"
 modes = ["interactive", "print"]
 
+[settings]
+type = "string"
+default = ""
+doc = "A settings JSON file or object for this launch."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Settings file or JSON"
+flag = "--settings"
+modes = ["interactive", "print"]
+
+[strict_mcp_config]
+type = "bool"
+default = false
+doc = "Load only the MCP servers named by this launch's MCP configs."
+fork = "copy"
+group = "tools"
+sub = "MCP"
+label = "Only launch MCP servers"
+flag = "--strict-mcp-config"
+modes = ["interactive", "print"]
+
 [session_id]
 type = "string"
 default = ""
