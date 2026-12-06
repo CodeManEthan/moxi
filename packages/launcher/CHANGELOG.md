@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- `moxi launcher queue add --urgent` marks a job urgent: the pick takes it ahead of
+  every job in its group that is not urgent, while `queue first` ranks still order the
+  jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
+  say `urgent`.
 - Rotation entries may select a usage account. Queued launches apply only that harness's
   account home, stamp the account id, use it for room checks, and bracket each run with
   usage's passive job observation. Launcher config refuses the usage state-home locator

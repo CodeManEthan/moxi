@@ -237,7 +237,7 @@ class QueueCi:
                     *gh_repo(self.found)]
             log = _said(argv, cwd=place, timeout_s=PUSH_TIMEOUT_S)
             if log.code != 0:
-                raise ci.ReadFailed(argv, f"exited {log.code}")
+                raise ci.ReadFailed(argv, f"exited {log.code}", said=log.said)
             found.extend(failing.of_run(failed, failing.tests_of_log(log.said),
                                         stands_for))
         return found

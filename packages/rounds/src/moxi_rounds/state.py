@@ -1150,6 +1150,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "repair": _repair,
     "round.closed": _round_closed,
     "queue.join": _kept,
+    "queue.urgent": _kept,
     "queue.left": _kept,
     "queue.batch": _kept,
     "queue.landed": _kept,
