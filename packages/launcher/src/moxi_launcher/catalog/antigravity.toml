@@ -74,6 +74,18 @@ label = "Extra folders"
 flag = "--add-dir"
 modes = ["interactive"]
 
+[settings]
+type = "string"
+default = ""
+posture = true
+doc = "Settings for this session only, never saved: a JSON object of Antigravity's settings.json keys, inline or as a file path. Moxi can't see which keys it sets, so it is a posture row."
+fork = "copy"
+group = "config"
+sub = "Layers"
+label = "Settings file or JSON"
+flag = "--settings"
+modes = ["interactive"]
+
 [catalog]
 harness = "antigravity"
 checked = "1.5.20"
@@ -96,5 +108,5 @@ others = [
   "--agent", "--continue", "--conversation", "--disable-slash-commands",
   "--input-format", "--json-schema", "--log-file", "--new-project", "--output-format",
   "--print", "--print-timeout", "--project", "--prompt", "--prompt-interactive",
-  "--remote-agent", "--remote-control", "--resume", "--settings", "-c", "-i", "-p", "-r",
+  "--remote-agent", "--remote-control", "--resume", "-c", "-i", "-p", "-r",
 ]
