@@ -533,6 +533,19 @@ def test_a_root_members_paths_are_the_repo_less_its_tests_and_other_members(
         assert requirements(run_ws, "top")[0] == ["core>=0.2.0,<0.3"]
 
 
+def test_a_root_members_paths_leave_out_the_workspace_lock(run_ws, uv):
+    root_workspace(run_ws)
+    write(run_ws, "uv.lock", "version = 1\n")
+    commit(run_ws, "Lock")
+    git(run_ws, "tag", "-d", "core-v0.2.0")
+    git(run_ws, "tag", "-a", "-m", "core 0.2.0", "core-v0.2.0", "HEAD~1")
+    write(run_ws, "uv.lock", "version = 1\n# top released\n")
+    commit(run_ws, "Lock again")
+    result = release.bump(str(run_ws), ["top"], today="2026-02-03")
+    assert result.code == 0, result.lines
+    assert requirements(run_ws, "top")[0] == ["core>=0.2.0,<0.3"]
+
+
 @pytest.mark.parametrize("part, flag", [("patch", ""), ("minor", " --part minor")])
 def test_a_closure_two_deep_is_refused_with_the_whole_run_in_its_command(run_ws, uv, part,
                                                                         flag):
@@ -686,6 +699,21 @@ def test_a_ceiling_the_new_floor_breaks_is_refused(run_ws, uv):
         "packages/top/pyproject.toml: 'core>=0.1,<0.2' would not admit core 0.2.0; change "
         "it in the same commit", "nothing was changed"]
     unchanged(run_ws, uv)
+
+
+@pytest.mark.parametrize("written", ["\"core>=0.1,<0.3; sys_platform == 'win32'\"",
+                                     "'core>=0.1,<0.3 ;sys_platform==\"win32\"'"])
+def test_a_floor_keeps_its_marker_as_written(run_ws, uv, written):
+    member(run_ws, "core")
+    write(run_ws, "packages/top/pyproject.toml",
+          f'[project]\nname = "top"\nversion = "0.2.0"\ndependencies = [{written}]\n')
+    write(run_ws, "packages/top/CHANGELOG.md", "## Unreleased\n\n- Work.\n")
+    commit(run_ws)
+    released(run_ws, "core")
+    assert release.bump(str(run_ws), ["top"], today="2026-02-03").code == 0, written
+    floored = written.replace("0.1,", "0.2.0,", 1)
+    assert (run_ws / "packages/top/pyproject.toml").read_text() == (
+        f'[project]\nname = "top"\nversion = "0.2.0"\ndependencies = [{floored}]\n')
 
 
 def test_floors_keep_the_pyprojects_other_lines(run_ws, uv):

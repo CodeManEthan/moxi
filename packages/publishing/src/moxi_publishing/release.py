@@ -229,14 +229,16 @@ def _sibling_requirements(ws, member, requirements) -> list:
 
 def _member_paths(ws, member) -> list[str]:
     """The git pathspecs of `member`'s folder: its path in the workspace (the whole repo
-    for a root member), less its top-level `tests` folder and every other member's
-    folder inside it."""
+    for a root member, less the workspace's `uv.lock`), less its top-level `tests` folder
+    and every other member's folder inside it."""
     import posixpath
 
     base = posixpath.normpath(member.path)
     base = "" if base == "." else base
     specs = [f":(top,literal){base}" if base else ":(top)",
              f":(top,literal,exclude){posixpath.join(base, 'tests')}"]
+    if not base:
+        specs.append(":(top,literal,exclude)uv.lock")
     for other in ws.members.values():
         path = posixpath.normpath(other.path)
         if other.dist != member.dist and path != "." and (
@@ -396,7 +398,7 @@ def _floors(git, ws, member, plan: dict[str, str], named: set[str]) -> _Floors:
                                     "sets the floor of a requirement written with >= and < "
                                     f"only: write it so, or set its floor to {target} by hand")
                 continue
-            new = _with_floor(req, target)
+            new = _with_floor(req, text, target)
             if not Requirement(new).specifier.contains(target, prereleases=True):
                 out.problems.append(f"{pyproject}: {text!r} would not admit {name} {target}; "
                                     "change it in the same commit")
@@ -406,12 +408,15 @@ def _floors(git, ws, member, plan: dict[str, str], named: set[str]) -> _Floors:
     return out
 
 
-def _with_floor(req, floor: str) -> str:
-    """`req`, written with `>=` and `<` only, with the floor `>=floor` first and then its
-    ceilings, its extras and its marker kept."""
+def _with_floor(req, text: str, floor: str) -> str:
+    """`req`, written as `text` with `>=` and `<` only, with the floor `>=floor` first and
+    then its ceilings, its extras kept and its marker kept as written."""
+    import re
+
     extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
     kept = sorted(str(c) for c in req.specifier if c.operator == "<")
-    marker = f"; {req.marker}" if req.marker else ""
+    written = re.search(r"\s*;.*\Z", text, re.S) if req.marker else None
+    marker = written.group(0) if written else ""
     return f"{req.name}{extras}{','.join([f'>={floor}'] + kept)}{marker}"
 
 

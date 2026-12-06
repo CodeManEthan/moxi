@@ -510,8 +510,8 @@ A release takes along what it depends on. A package the run's packages require i
 hold: the repo has its release tag at its `project.version`; its `## Unreleased` section
 has no line; and no file in its folder differs between that tag's commit and the work
 tree, untracked files included. Its folder is its path in the workspace (the whole repo
-for a root package), less its top-level `tests` folder and any other package's folder
-inside it. A run that leaves out such a package is refused, with the command that names
+less the workspace's `uv.lock` for a root package), less its top-level `tests` folder and
+any other package's folder inside it. A run that leaves out such a package is refused, with the command that names
 it too (`moxi publishing bump top mid core`). A version a CHANGELOG dates with no release
 tag here counts as unreleased: if it was released, fetch its tag (`git fetch --tags`); if
 its release commit waits for its tag, tag it first. An extra never adds a package to the
