@@ -44,7 +44,7 @@ notes = ["moxi-notes>=0.1,<0.2"]
 cache = ["moxi-cache>=0.1.7,<0.2"]
 # usage's context warning and stop, plus queue usage-account selection and passive job
 # observations.
-usage = ["moxi-usage>=0.2.2,<0.3"]
+usage = ["moxi-usage>=0.2,<0.3"]
 # The latest thing said in each running session, on Home's Sessions row.
 sessions = ["moxi-sessions>=0.2.8,<0.3"]
 # The `work` section of the connector's `startup` tool in the Claude apps: the host's
