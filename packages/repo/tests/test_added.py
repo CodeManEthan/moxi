@@ -168,7 +168,8 @@ def test_roots_and_ordinary_commits_keep_revision_order_and_select_reads(repo):
     assert batches[0].lines == (("README.md", 1, "hello"),)
     assert batches[1].message == "second\n\nbody\n"
     assert batches[1].lines == (("a.md", 1, "one"), ("a.md", 2, "two"))
-    assert batches[2].paths == ((2, "empty"),)
+    # A new path is numbered among the new files alone, not the changed a.md before it.
+    assert batches[2].paths == ((1, "empty"),)
     assert all(batch.files == () for batch in batches)
     assert any(command[1] == "rev-list" for command in commands)
     assert not any("diff-tree" in command for command in commands)
@@ -234,7 +235,7 @@ def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
     )
     assert ("renamed.md", 1, "one") in batch.lines
     assert ("renamed.md", 2, "two") in batch.lines
-    assert batch.paths == ((1, "empty.md"), (4, "renamed.md"), (6, "type"))
+    assert batch.paths == ((1, "empty.md"), (2, "renamed.md"), (3, "type"))
     [metadata] = added.read_added(
         reader(repo), commits=(oid(repo),), want=("paths",)
     )
@@ -310,8 +311,12 @@ def test_a_merge_keeps_only_its_own_lines_and_new_paths_with_numbering_gaps(repo
         ("conflict.md", 1, "resolved"),
         ("z-merge.md", 1, "merge only"),
     )
-    # a-side.md is first in the first-parent patch but already exists in the other parent.
-    assert batch.paths == ((3, "z-merge.md"),)
+    # a-side.md is the first new file in the first-parent patch but already exists in the
+    # other parent; conflict.md changes between them and is not counted.
+    assert batch.paths == ((2, "z-merge.md"),)
+    show = ("show", "--diff-merges=first-parent", "--no-renames", "--diff-filter=A")
+    listed = raw_git(repo, *show, "--name-only", "--format=", merge, check=True).stdout
+    assert listed.decode().split() == ["a-side.md", "z-merge.md"]
     [metadata] = added.read_added(
         reader(repo), commits=(merge,), want=("paths",)
     )
