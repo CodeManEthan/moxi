@@ -297,10 +297,10 @@ def test_the_child_palette_copies_a_shipped_child_under_a_new_name_and_removes_i
     # The copy's base is the shipped child: its rows say where they come from.
     expect(sheet.get_by_label("Start from", exact=True)).to_have_value(CHILD)
     expect(sheet.locator('[data-source="lifetime"]')).to_have_text(f"from {CHILD}")
-    # A value this launcher can't run yet is offered, marked and can't be picked.
+    # Every lifetime runs: a child that lives with its parent is offered unmarked.
     later = sheet.get_by_label("Lifetime", exact=True).locator('option[value="with-parent"]')
-    expect(later).to_have_text("with-parent (not yet)")
-    expect(later).to_have_js_property("disabled", value=True)
+    expect(later).to_have_text("with-parent")
+    expect(later).to_have_js_property("disabled", value=False)
     sheet.get_by_label("Preset name").fill("mine")
     sheet.get_by_label("Lifetime", exact=True).select_option("until-report")
     sheet.get_by_role("button", name="Create child preset").click()
@@ -378,11 +378,29 @@ def test_a_save_the_checker_refuses_shows_its_problem_at_the_top_of_the_child_sh
     piece.locator('[data-menu="children"]').get_by_role("button", name="+ New child preset").click()
     sheet = piece.locator('[data-sheet="child"]')
     sheet.get_by_label("Preset name").fill("helper")
-    sheet.locator('[data-row="context_turns"] input').fill("99")
-    sheet.locator('[data-row="context_turns"] input').press("Tab")
+    sheet.locator('[data-row="hold_s"] input').fill("999")
+    sheet.locator('[data-row="hold_s"] input').press("Tab")
     before = preset_file.read_text()
     sheet.get_by_role("button", name="Create child preset").click()
-    expect(sheet.locator('[data-problem="child"]').first).to_contain_text("context_turns")
+    expect(sheet.locator('[data-problem="child"]').first).to_contain_text("hold_s")
     expect(sheet).to_be_visible()
     assert preset_file.read_text() == before
     assert re.search(r"\bhelper\b", preset_file.read_text()) is None
+
+
+def test_a_fork_child_shows_its_context_rows_off_and_a_fresh_child_takes_them(ui_page, preset_file):
+    piece = kit.open_home(ui_page)
+    piece.get_by_role("button", name="Child presets").click()
+    piece.locator('[data-menu="children"]').get_by_role("button", name="+ New child preset").click()
+    sheet = piece.locator('[data-sheet="child"]')
+    context = sheet.get_by_label("Context", exact=True)
+    turns = sheet.locator('[data-row="context_turns"] input')
+    expect(context).to_be_disabled()
+    expect(sheet.locator('[data-off-note="context"]')).to_have_text("unused for a fork")
+    expect(turns).to_be_disabled()
+    expect(sheet.locator('[data-row="context_turns"] .off-line')).to_have_text("unused for a fork")
+    sheet.get_by_label("Start", exact=True).select_option("fresh")
+    expect(context).to_be_enabled()
+    expect(turns).to_be_enabled()
+    expect(sheet.locator('[data-off-note="context"]')).to_have_count(0)
+    expect(sheet.locator('[data-row="context_turns"] .off-line')).to_have_count(0)

@@ -43,6 +43,30 @@ shell.` when `MOXI_UI_LOCKED_SETTINGS` locks it, with the control off. A key who
 not its default shows `default <value>`, and `· Reset` after it when a write would change
 the value read: the file holds it, it is not locked and it is not changed at the terminal.
 
+## Install choices
+
+A module's pane opens with its install choices, the questions `moxi install` asks once per
+machine, under `Install choices`, in schema order; its other rows leave them out, and Find
+and the changed view reach them as any key. Each shows its question. One answered, by an
+install or because the config file sets it, is the key's own row under its question, changed
+through Save like any key. One no one has answered shows On and Off with the suggested
+answer selected (on for the module's suggested-yes questions, off for every other), the
+value now and `Not answered yet`, and `Confirm`, which answers it at once with `moxi config
+answer` and reads the module again. Picking On or Off writes nothing. An answer that is a
+change the key's `hurts` names asks first, in the Save line's place, with the confirm Save
+shows for the same change; `Go back` writes nothing.
+
+While any module has an unanswered choice, the shell shows one line before every page at
+the desk: `N install choices to review`, linking to the Settings page's first module
+holding one. The line follows the pages band when it is shown. It counts again after an
+answer or a save on the page, when the modules change and when the browser signs in again,
+and goes when none is left. A page opened
+while a count is out (at the start, from a link, Back or Forward), or drawn again at
+sign-in or because the modules changed, is drawn once that count is in, with the line or
+without it, so the line's arrival never moves the page. A
+key set in the config file by hand counts as answered, so it never shows a suggestion and
+isn't counted.
+
 ## A module's table
 
 A module may keep a table of rows in a file of its own (its announcement's
@@ -74,10 +98,11 @@ read-only, and the block stays editable.
 
 ## Changing and saving
 
-Nothing is written until Save. A changed row says `not saved · was <value> · Undo`, and the
-page holds each module's changes while you move between modules or search. Save sends the
-shown module's changes, and only those, in schema order. Each runs as one `moxi config set`
-or `unset` in its own process; one refused does not stop the next, and nothing is rolled
+Nothing is written until Save, except `Confirm` on an unanswered install choice, which
+answers it at once. A changed row says `not saved · was <value> · Undo`, and the page
+holds each module's changes while you move between modules or search. Save sends the shown
+module's changes, and only those, in schema order. Each runs as one `moxi config set` or
+`unset` in its own process; one refused does not stop the next, and nothing is rolled
 back. The Save line then says what was saved and when each change applies, or `<k> of <n>
 saved`, with each change that was not saved saying why beside its row.
 
@@ -130,10 +155,23 @@ fields as `show --json` prints them, and:
 - `json` and `default_json`: its value and its default as JSON text, so a page never reads
   TOML;
 - `changed`: true when the value is not the default (a switch table: when any entry is on).
+- `install`: on a key that is one of the module's install questions, `{question, answered,
+  suggested}` as `show --json` gives it; null on every other key.
 
 When the module's config file can't be read, the section holds `error`, `fix` and
 `readonly` true, and its `keys` are the tables' rows alone; a save or write of one of them
 runs, and of any other key is `failed` (a 422 on `set` and `unset`) with the error.
+
+**`POST /api/settings/answer`** answers one install question: its body is `module`, `key`
+and `answer` (`on` or `off`), and it runs `moxi config answer` with `--by ui`, answering as
+`set` does. A locked key, a key the module's read doesn't mark as an install question and
+one changed at the terminal are a 422 before any command; a key the read marks answered is
+a 409, so an answer given elsewhere since the page read it is never overwritten.
+
+**`GET /api/settings/review`** answers `{count, module}`: how many drawn install choices are
+unanswered across the listed modules that declare install questions, read from those
+modules alone, and the first module in the list's order holding one (null when none does).
+The shell reads it for its line.
 
 **`POST /api/settings/save`** writes one module's changes. Its body is `module` and four
 lists of equal length, at most 64 items each: `keys`; `values`, each new value as JSON text

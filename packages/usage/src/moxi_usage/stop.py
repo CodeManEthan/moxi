@@ -2,8 +2,11 @@
 session to wrap-up.
 
 A launch with a stop mark stamps `MOXI_USAGE_STOP_AT`, the mark (a multiple `<k>x`,
-`moxi_usage.thresholds.cost_multiple`), and `MOXI_USAGE_STOP_HANDOFFS`, the launch's
-handoff folder. usage's warn-at listener (`moxi_usage.mark`) measures the main session
+`moxi_usage.thresholds.cost_multiple`). A self-relaunch stop stamps
+`MOXI_USAGE_STOP_HANDOFFS`, the launch's handoff folder. A queue stop stamps
+`MOXI_USAGE_STOP_WAY_OUT=queue` and `MOXI_USAGE_STOP_HANDOFF`, its exact run hand-off
+file; that file's parent is its sole hand-off root. usage's warn-at listener
+(`moxi_usage.mark`) measures the main session
 against the mark's threshold, and the first reading at or above it fires the stop: it
 writes the latch, `STATE/usage/stop/<harness>-<session_id>.json`, and adds one line for
 the model, the stop text. A fired stop never re-arms: a compaction that shrinks the context
@@ -13,8 +16,10 @@ session stays stopped, and only the doctor's `marks` sweep removes it, after
 
 **The guard** `usage.stop` covers every tool call of the main loop on Claude, and runs
 only in a session whose launch stamped a stop mark (`on_for`), so it costs nothing on any
-other. Its judge reads the latch: one `stat` per call until the file is there, then held
-in memory. With no latch it allows. Latched, it allows only:
+other. Before judging each call it reads what the session's record gained since the last
+call. A request at the hard mark, or a compaction after the warn mark, writes the latch;
+the after-tool listener remains a second writer. With no latch it allows. Latched, it
+allows only:
 
 * what the allowlist (`moxi_usage.allowlist`) allows with the stamped handoff folder as
   its one hand-off root and no work root: git's wrap-up forms in the session's working
@@ -31,8 +36,10 @@ in memory. With no latch it allows. Latched, it allows only:
   and none of whose files forks. A skill with no file found (Claude Code's own bundled
   skills, a managed or `--add-dir` one) can't be told, and is refused.
 
-Everything else is refused with `stop.deny_text`, its `{mark}` and `{folder}` filled in,
-and the allowlist's reason in brackets. A subagent's calls are not the guard's: the stop
+Everything else is refused with the mode's words and the allowlist's reason in brackets.
+Self-relaunch keeps `stop.deny_text`, its `{mark}` and `{folder}` filled in. Queue mode
+tells the model to return for a new queue run and omits self-relaunch from its command
+allowlist. A subagent's calls are not the guard's: the stop
 measures the main context, which only the main loop's calls grow.
 
 **Fail open.** A latch that can't be read is no latch, and the guard's breaks let the call
@@ -47,7 +54,8 @@ from __future__ import annotations
 import _thread
 import os
 
-from .mark import STOP_AT_ENV, STOP_HANDOFFS_ENV, safe_id
+from .mark import (QUEUE_STOP_WAY_OUT, STOP_AT_ENV, STOP_HANDOFF_ENV, STOP_HANDOFFS_ENV,
+                   STOP_WAY_OUT_ENV, safe_id, stop_selected)
 
 #: The guard's id and its name in usage's `GUARDS`.
 GUARD_ID = "usage.stop"
@@ -73,6 +81,11 @@ COMMANDS = (
     ("moxi", "launcher", "relaunch", "--self", "--handoff", "<handoff>"),
     ("moxi", "repo", "rules"),
 )
+#: The commands a queue-stopped session may run. The queue owns the next run, so it has
+#: no self-relaunch command and already knows the exact hand-off file.
+QUEUE_COMMANDS = (("moxi", "repo", "rules"),)
+#: Stop purposes stamped by the launcher.
+QUEUE, RELAUNCH = QUEUE_STOP_WAY_OUT, "relaunch"
 #: What the stop text names as the handoff folder when the launch stamped none.
 NO_HANDOFF_DIR = "the folder `moxi launcher handoff dir` names"
 #: The logger a problem goes to.
@@ -115,6 +128,27 @@ _latched: dict[tuple[str, str], dict] = {}
 _lock = _thread.allocate_lock()
 
 
+class _RecordReader:
+    """The forward read of one marked run's record."""
+
+    __slots__ = ("source", "cursor", "fold", "open_ids", "context_window", "provider",
+                 "lock")
+
+    def __init__(self):
+        from .thresholds import Fold
+
+        self.source = None
+        self.cursor: str | None = None
+        self.fold = Fold()
+        self.open_ids: set[str] = set()
+        self.context_window: int | None = None
+        self.provider: str | None = None
+        self.lock = _thread.allocate_lock()
+
+
+_record_readers: dict[tuple[str, str], _RecordReader] = {}
+
+
 def latched(harness: str, session_id: str, env=None) -> dict | None:
     """The session's latch, or None when it has none: held in memory once found, else one
     `stat` of its file. A file that is there and can't be read is no latch (logged
@@ -141,7 +175,7 @@ def latched(harness: str, session_id: str, env=None) -> dict | None:
 
 
 def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: int,
-          model: str | None, at: float, env=None) -> bool:
+          model: str | None, at: float, purpose: str = RELAUNCH, env=None) -> bool:
     """Write the session's latch unless a readable one is there; True only for the call
     that wrote it. The latch is held in memory either way."""
     path = latch_file(harness, session_id, env)
@@ -152,7 +186,8 @@ def latch(harness: str, session_id: str, *, mark: str, tokens: int, threshold: i
     from moxi.files import update
 
     body = {"schema": SCHEMA, "harness": harness, "session_id": session_id, "mark": mark,
-            "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at}
+            "tokens": tokens, "threshold": threshold, "model": model, "fired_at": at,
+            "purpose": purpose if purpose in (QUEUE, RELAUNCH) else RELAUNCH}
     made: list[bool] = []
 
     def create(old: bytes | None) -> bytes:
@@ -204,6 +239,7 @@ def reset() -> None:
     """Forget the latches held in memory and the cached text (tests)."""
     with _lock:
         _latched.clear()
+        _record_readers.clear()
     _text_cache[:] = [None, None]
     _said.clear()
 
@@ -240,8 +276,31 @@ def deny_text(env=None) -> str:
 def stop_text(session_env, env=None) -> str:
     """The stop text for a session with the stamps `session_env`: `stop.deny_text` with
     the mark and the handoff folder filled in."""
-    return fill(deny_text(env), mark=session_env.get(STOP_AT_ENV) or "unknown",
+    mark = session_env.get(STOP_AT_ENV) or "unknown"
+    if way_out(session_env) == QUEUE:
+        handoff = session_env.get(STOP_HANDOFF_ENV) or "the queue run's hand-off file"
+        return (f"This queue run is past its stop mark ({mark}). Only wrap-up works now: "
+                "finish allowed wrap-up, commit when the slice rule permits it, write "
+                f"the queue hand-off at {handoff}, send what you owe on comms, then "
+                "return. The queue starts a fresh run for work that remains.")
+    return fill(deny_text(env), mark=mark,
                 handoff_dir=session_env.get(STOP_HANDOFFS_ENV) or NO_HANDOFF_DIR)
+
+
+def way_out(session_env) -> str:
+    """The stop's purpose: `queue` only when stamped, else the existing `relaunch`."""
+    return QUEUE if session_env.get(STOP_WAY_OUT_ENV) == QUEUE else RELAUNCH
+
+
+def handoff_roots(session_env) -> tuple[str, ...]:
+    """The stop mode's sole hand-off root, or none when its stamp cannot name one."""
+    if way_out(session_env) == QUEUE:
+        handoff = session_env.get(STOP_HANDOFF_ENV)
+        if isinstance(handoff, str) and os.path.isabs(handoff) and handoff.endswith(".md"):
+            return (os.path.dirname(handoff),)
+        return ()
+    handoff_dir = session_env.get(STOP_HANDOFFS_ENV)
+    return (handoff_dir,) if isinstance(handoff_dir, str) and os.path.isabs(handoff_dir) else ()
 
 
 def fill(text: str, *, mark: str, handoff_dir: str) -> str:
@@ -283,7 +342,22 @@ def decide(call, *, env=None) -> str | None:
     harness, session_id = getattr(call, "harness", None), getattr(call, "session_id", None)
     if not isinstance(harness, str) or not isinstance(session_id, str):
         return None
-    if latched(harness, session_id, env) is None:
+    held = latched(harness, session_id, env)
+    if held is None:
+        session_env = getattr(call, "env", None)
+        from collections.abc import Mapping
+
+        session_env = session_env if isinstance(session_env, Mapping) else {}
+        hard_mark = stop_selected(session_env)
+        if hard_mark is not None:
+            cause = _read_cause(call, hard_mark, session_env, env)
+            if cause is not None:
+                mark_name, tokens, threshold, model, at = cause
+                latch(harness, session_id, mark=mark_name, tokens=tokens,
+                      threshold=threshold, model=model, at=at,
+                      purpose=way_out(session_env), env=env)
+                held = latched(harness, session_id, env)
+    if held is None:
         return None
     tool = getattr(call, "tool", None)
     from collections.abc import Mapping
@@ -297,14 +371,14 @@ def decide(call, *, env=None) -> str | None:
     if isinstance(tool, str) and (tool.startswith(COMMS_TOOL_PREFIX)
                                   or tool in WRAP_UP_TOOLS):
         return None
-    handoff_dir = session_env.get(STOP_HANDOFFS_ENV) or ""
     home = session_env.get("HOME")
     tool_input = getattr(call, "input", None)
     from .allowlist import allowed
 
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
-                      handoff_roots=(handoff_dir,) if os.path.isabs(handoff_dir) else (),
-                      work_roots=(), commands=COMMANDS, home=home)
+                      handoff_roots=handoff_roots(session_env), work_roots=(),
+                      commands=QUEUE_COMMANDS if way_out(session_env) == QUEUE else COMMANDS,
+                      home=home)
     if ok:
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
@@ -312,6 +386,122 @@ def decide(call, *, env=None) -> str | None:
         return None
     text = stop_text(session_env, env)
     return f"{text} ({why})" if why else text
+
+
+def _read_cause(call, hard_mark: str, session_env, env) -> tuple | None:
+    """The first hard request or post-warn compaction in the record gained by `call`."""
+    harness = call.harness
+    session_id = call.session_id
+    key = (harness, session_id)
+    with _lock:
+        reader = _record_readers.get(key)
+        if reader is None:
+            reader = _record_readers[key] = _RecordReader()
+    with reader.lock:
+        return _read_cause_locked(reader, call, hard_mark, session_env, env)
+
+
+def _read_cause_locked(reader: _RecordReader, call, hard_mark: str, session_env,
+                       env) -> tuple | None:
+    """`_read_cause` with the run's reader held."""
+    source = _record_source(reader, call)
+    if source is None:
+        return None
+    from moxi_sessions import api as sessions
+
+    from . import thresholds
+    from .mark import bound_thresholds, carried_request, selected
+
+    batch = sessions.records_since(source, reader.cursor, kinds=("marker", "request"))
+    if batch.reset:
+        reader.cursor = None
+        reader.fold = thresholds.Fold()
+        reader.open_ids.clear()
+        reader.context_window = reader.provider = None
+    warn_mark = selected(session_env)[0]
+    cause = None
+    for record in batch.records:
+        if record.kind == "request":
+            if record.sidechain is True or record.synthetic is True:
+                continue
+            if carried_request(record):
+                continue
+            request_id = record.request_id
+            final = record.final is not False
+            if request_id in reader.open_ids:
+                if final:
+                    reader.open_ids.discard(request_id)
+                continue
+            folded = thresholds.call_of(record)
+            if folded is None or (folded.cache_read is None and not final):
+                continue
+            reader.fold.add(folded)
+            if not final:
+                reader.open_ids.add(request_id)
+            _record_facts(reader, record)
+            point = thresholds.point(reader.fold, marks=(hard_mark,), env=env)
+            bound_thresholds(point, hard_mark=hard_mark,
+                             reported_window=reader.context_window,
+                             provider=reader.provider, env=env)
+            limit = point.marks[hard_mark].tokens
+            if cause is None and limit is not None and folded.context >= limit:
+                cause = (hard_mark, folded.context, limit, point.model,
+                         _record_time(record))
+            continue
+        if record.kind == "marker" and record.marker == "compaction" and warn_mark:
+            point = thresholds.point(reader.fold, marks=(warn_mark,), env=env)
+            bound_thresholds(point, hard_mark=None, reported_window=reader.context_window,
+                             provider=reader.provider, env=env)
+            limit = point.marks[warn_mark].tokens
+            before = getattr(record, "pre_tokens", None)
+            if not _positive_int(before):
+                before = reader.fold.last_context or None
+            if cause is None and limit is not None and before is not None and before >= limit:
+                cause = (warn_mark, before, limit, point.model, _record_time(record))
+    for request_id in batch.closed:
+        reader.open_ids.discard(request_id)
+    reader.cursor = batch.cursor
+    return cause
+
+
+def _record_source(reader: _RecordReader, call):
+    if reader.source is not None:
+        return reader.source
+    path = getattr(call, "record_path", None)
+    if isinstance(path, str) and path:
+        from moxi_sessions.api import Source
+
+        reader.source = Source(call.harness, path, call.session_id)
+        return reader.source
+    from moxi_sessions import api as sessions
+
+    from .context import _source
+
+    found, _held_by, _why = _source(sessions, call.session_id, call.harness)
+    reader.source = found
+    return found
+
+
+def _record_facts(reader: _RecordReader, record) -> None:
+    window = getattr(record, "context_window", None)
+    if _positive_int(window):
+        reader.context_window = window
+    provider = getattr(record, "provider", None)
+    if isinstance(provider, str) and provider:
+        reader.provider = provider
+
+
+def _positive_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _record_time(record) -> float:
+    value = getattr(record, "time", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    import time
+
+    return time.time()
 
 
 def comms_verb(command: object, home: str | None = None) -> bool:
@@ -472,9 +662,40 @@ def _warn(kind: str, message: str, *, exc_info: bool = False) -> None:
     logging.getLogger(LOGGER).warning(message, exc_info=exc_info)
 
 
-__all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TOOL_PREFIX",
-           "WRAP_UP_TOOLS", "SKILL_TOOL", "CONTEXT_KEY", "FORK", "PROJECT_DEPTH",
-           "COMMS_VERBS", "COMMANDS", "NO_HANDOFF_DIR", "state_dir", "latch_file",
-           "read_latch", "latched", "latch", "sweep", "reset", "deny_text", "stop_text",
-           "fill", "on_for", "judge", "decide", "comms_verb", "skill_refusal",
-           "skill_files", "skill_forks"]
+__all__ = [
+    "COMMANDS",
+    "COMMS_TOOL_PREFIX",
+    "COMMS_VERBS",
+    "CONTEXT_KEY",
+    "DENY_TEXT_KEY",
+    "FORK",
+    "GUARD_ID",
+    "NO_HANDOFF_DIR",
+    "PROJECT_DEPTH",
+    "QUEUE",
+    "QUEUE_COMMANDS",
+    "RELAUNCH",
+    "SCHEMA",
+    "SKILL_TOOL",
+    "STATE_DIR",
+    "WRAP_UP_TOOLS",
+    "comms_verb",
+    "decide",
+    "deny_text",
+    "fill",
+    "handoff_roots",
+    "judge",
+    "latch",
+    "latch_file",
+    "latched",
+    "on_for",
+    "read_latch",
+    "reset",
+    "skill_files",
+    "skill_forks",
+    "skill_refusal",
+    "state_dir",
+    "stop_text",
+    "sweep",
+    "way_out",
+]

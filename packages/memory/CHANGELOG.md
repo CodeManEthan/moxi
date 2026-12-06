@@ -2,6 +2,51 @@
 
 ## 0.1.1 (unreleased)
 
+- `moxi memory export` writes one project's past sessions to a folder you keep as a clone
+  of a private repo (config `export.dirs`): the sessions whose working folder was inside
+  the project's root, never picked by label, one JSON-lines file per session and an
+  `export.json`. A session in a nested project goes to the nearest root; a session with
+  no folder recorded, or launched as scratch, fork or child, is left out and counted. Every text
+  and name it writes is redacted again with `export.sets` (by default `credentials`,
+  `broad` and `private-names`): a hit is redacted and counted, and a set that can't run
+  stops the export before it writes anything. It refuses a folder that is the project's
+  own checkout, holds it, or is in a work tree of its repo (a linked worktree, of a
+  bare repo too). With the new `repo` extra (moxi-repo 0.1.2 or later) it commits and
+  pushes the folder through repo's committer; `--no-push` writes the files only. The API gains `export(root)` as interface 3, which
+  is interface 2 and `export`.
+- `moxi memory import DIR` builds the index from an export instead of from transcripts,
+  refusing an export format or a `redact` version it can't read, and sets the new
+  `import.from`; while that is set the ingest child does nothing, and `moxi memory ingest`
+  and `reindex` say why and exit 1. `moxi memory status` and the new doctor row `export`
+  show it.
+- The session table records each session's working folder (`cwd`) when memory reads the
+  session, and, for a session in a linked worktree, the same place in its main work tree,
+  which a later read keeps once the worktree is gone. A session read before has none
+  until `moxi memory reindex`.
+- The subconscious is only the `subconscious` child preset: memory runs no recall of its
+  own. Gone: the subagent route, the detached recall starter and child, the stream, take,
+  discard and guard pieces, memory's turns guards, its own check of whether a session
+  still runs, the `subconscious` and `subconscious_gone` listener rows, the on-demand
+  start line, the `moxi memory subconscious` commands (and exit code 3) and the
+  `moxi-memory-subconscious` script. An agent asks a recall on a topic with
+  `moxi launcher child subconscious "TOPIC"`. The old recall log is only read now, so
+  those recalls' forks stay out of search. The recall brief builder reads the firing
+  session's notes directory override (notes' `MOXI_NOTES_DIR`, set by the launcher's
+  `notes_dir` row) from the environment the launcher runs it in, as the old route did.
+- `subconscious.chat.enabled`, `.running_max` and `.drop_after_s` are renamed
+  `recall.chat.*`. `subconscious.trigger`, `.limit_s`, `.max_tools`, `.max_rounds`,
+  `.on_demand_per_prompt`, `.fork_commands` and `.chat.model` are retired; a config that
+  sets one is refused with what to set instead (the preset's run and tool limits, among
+  them).
+- A chat recall counts against its caps until the launcher's `alive` answers that its
+  child's session ended, so a conversation no call comes back to frees its places. A
+  launcher without `alive`, or one that can't answer, leaves the launch counted.
+- memory's API is interface 2: the three `MOXI_MEMORY_SUBCONSCIOUS` variable names are
+  gone, and memory reads no environment variable of its own. The doctor's
+  `subconscious` row is now `recall`, the chat recall's, and the store is named
+  `recall` (its folder, `subconscious/`, stays). Installing memory offers the launcher
+  as what runs the subconscious and chat recall.
+
 - A chat recall is the launcher's `chat-recall` child preset, which memory now ships
   beside the subconscious: the recall tool launches it with the launcher's
   `launch_child` (interface 5) and reads its checked report back with `wait_report`,
@@ -53,8 +98,9 @@
 - Setup names harnesses from the core harness table, including names added or changed in
   Moxi's settings.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
-- The recall brief tells a child to send its multi-line report as one single-quoted
-  argument and to leave apostrophes out of the report text.
+- The recall brief tells a child to send its multi-line report as one double-quoted
+  argument. Apostrophes need no escape; backslashes, dollar signs, backticks and
+  double quotes inside the report must be backslash-escaped.
 - memory no longer owns the `subconscious` scoped sender or runs recalls through its
   old slot route. The `subconscious` child preset owns that work now. A session that
   still carries a `slot` route stamp records `slot route moved to the subconscious

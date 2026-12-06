@@ -2,6 +2,23 @@
 
 ## 0.2.11 (unreleased)
 
+- The archive folders' answer test and the walk over them are the core's
+  (`moxi.archives`), so sessions requires moxi 0.1.14. On Linux and macOS nothing
+  changes. On Windows a drive or UNC archive folder (`E:\old`, `\\nas\old`), which
+  read as offline ("is not an absolute path"), is now tested and read by `find`, `corpus`,
+  `read` and the listings, and through them by memory and cache; a share that hangs adds
+  up to `archives.answer_wait_s` to a call. A folder with no drive (`/old`) or a
+  drive-relative one (`E:old`) stays offline untested. `archive_tests`' stand-in now
+  reaches setup, doctor and the CLI too.
+- With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
+  plugin kept for the session as Hooks items, each after its call or by its time, read
+  from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on
+  `Earlier turns`. Without turns, or where its read fails, none is drawn.
+- `claude.account_dirs` names every Claude Code account folder on the machine. Reads,
+  listings, memory's corpus walk and the transcript-read guard use the reading process's
+  own account first, then the other accounts in configured order, before archive folders.
+  An earlier account wins when two hold the same session; empty keeps the prior one-account
+  behaviour.
 - Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
   `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
   listings, list/opened/facts/connector rows and `read --json` headers, no resume command

@@ -687,3 +687,64 @@ def test_doctor_is_ok_when_delivery_is_ready(monkeypatch):
                              {"state": "sent", "outcomes": ["sent"]}]}})
     found = doctor_row(monkeypatch)
     assert found.state == "ok" and "1 row" in found.detail and "1 firing" in found.detail
+
+
+OWNER_ONLY = GOOD.replace("tell_live_agents = true", "tell_queue_owner = true")
+
+
+def test_a_row_naming_only_the_queue_owner_passes_the_check():
+    settings.check(OWNER_ONLY)
+    (row,) = parsed(OWNER_ONLY)
+    assert row.tell_queue_owner and not row.to and not row.tell_live_agents
+    (plain,) = parsed()
+    assert plain.tell_queue_owner is False
+
+
+def test_the_queue_owner_row_reaches_the_teller_as_to_queue_owner(monkeypatch):
+    configured(OWNER_ONLY)
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    api.queue_owner = lambda: "owner"
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    [(_, _, call)] = api.calls
+    assert call["to_queue_owner"] is True and tuple(call["to"]) == ()
+
+
+def test_a_row_without_the_queue_owner_does_not_pass_it(monkeypatch):
+    configured(GOOD.replace("tell_live_agents = true", 'to = ["one"]'))
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    api.queue_owner = lambda: "owner"
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    [(_, _, call)] = api.calls
+    assert "to_queue_owner" not in call
+
+
+def test_a_queue_owner_row_against_a_comms_without_the_route_is_recorded(monkeypatch):
+    configured(OWNER_ONLY)
+    put(reading(99, 10_080, NOW + DAY, NOW - 10))
+    api = Teller()
+    monkeypatch.setattr(notices, "_comms", lambda: api)
+    notices.run(now=NOW)
+    assert api.calls == []
+    assert notices.read_record()["firings"][0]["delivery"]["state"] == "comms-absent"
+
+
+_LOAD_COMMS = notices._comms
+
+
+def test_the_teller_is_loaded_at_the_queue_owner_interface_first(monkeypatch):
+    from moxi import modules
+
+    asked = []
+    api = Teller()
+
+    def load(name, *, interface):
+        asked.append((name, interface))
+        return SimpleNamespace(ok=interface == 4, api=api if interface == 4 else None)
+
+    monkeypatch.setattr(modules, "load", load)
+    assert _LOAD_COMMS() is api
+    assert asked == [("comms", 5), ("comms", 4)]

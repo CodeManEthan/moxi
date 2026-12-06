@@ -29,8 +29,8 @@ def test_the_launcher_loads_present(found):
 
 def test_it_declares_its_optional_links_as_extras(found):
     assert set(found.optional) == {"turns", "comms", "slots", "projects", "ui", "notes",
-                                   "cache", "usage", "sessions", "memory", "connector",
-                                   "secrets", "fleet", "loadout"}
+                                   "cache", "usage", "sessions", "connector", "secrets",
+                                   "fleet", "loadout", "rounds", "machines"}
     extras = set(metadata.distribution("moxi-launcher").metadata.get_all("Provides-Extra"))
     assert set(found.optional) == extras
 
@@ -54,6 +54,8 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("catalog.grok", "off"),
                                                        ("catalog.muse", "off"),
                                                        ("catalog.antigravity", "off"),
+                                                       ("catalog.opencode", "off"),
+                                                       ("queue", "off"),
                                                        ("queue.path", "off")]
 
 
@@ -74,7 +76,7 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
-    assert set(stores) == {"launches", "runs", "handoffs"}
+    assert set(stores) == {"launches", "runs", "handoffs", "queue-tick", "watch"}
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],
@@ -84,6 +86,11 @@ def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     assert all(entry["private"] for entry in stores.values())
     assert stores["runs"]["rebuildable"] is True
     assert stores["launches"]["rebuildable"] is stores["handoffs"]["rebuildable"] is False
+    assert (stores["queue-tick"]["root"], stores["queue-tick"]["path"],
+            stores["queue-tick"]["kind"]) == ("state", "queue-tick.json", "file")
+    assert (stores["watch"]["root"], stores["watch"]["path"],
+            stores["watch"]["kind"]) == ("state", "watch.json", "file")
+    assert stores["queue-tick"]["rebuildable"] is stores["watch"]["rebuildable"] is True
 
 
 def test_the_store_roots_sit_under_the_launchers_own_layout():

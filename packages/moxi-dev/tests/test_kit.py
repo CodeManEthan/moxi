@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import json
 import os
 import socket
 import socketserver
@@ -19,8 +20,126 @@ from pathlib import Path
 import pytest
 
 import moxi_dev.contract
+from moxi import proc
 from moxi_dev import testing
 from moxi_dev.testing import param_id, served, short_dir, wait_for, write_sqlite
+
+
+# --- shard selection -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("n", [1, 2, 4, 8])
+def test_shards_are_disjoint_cover_the_suite_and_record_their_selection(
+        pytester, monkeypatch, n):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_shards="\n".join(
+        ["import os", *[f"def test_{number:03d}():\n"
+                        f"    assert {testing.SHARD_ENV!r} not in os.environ"
+                        for number in range(256)]]))
+    every: list[set[str]] = []
+    for k in range(1, n + 1):
+        out = pytester.path / f"durations-{k}.json"
+        monkeypatch.setenv(testing.SHARD_ENV, f"{k}/{n}")
+        monkeypatch.setenv(testing.DURATIONS_ENV, str(out))
+        result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q")
+        assert result.ret == pytest.ExitCode.OK
+        body = json.loads(out.read_text())
+        assert body["shard"] == f"{k}/{n}" and body["selected"] == len(body["tests"])
+        every.append(set(body["tests"]))
+    assert set.union(*every) == {f"test_shards.py::test_{number:03d}"
+                                 for number in range(256)}
+    assert all(not left & right for at, left in enumerate(every) for right in every[at + 1:])
+
+
+def test_a_shard_counts_the_tests_it_runs_after_every_selection(pytester, monkeypatch):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_some="\n".join([
+        "import pytest",
+        "def test_one(): pass",
+        "def test_two(): pass",
+        "@pytest.mark.slow\ndef test_slow(): pass",
+        "@pytest.mark.timed\ndef test_timed(): pass",
+    ]))
+    out = pytester.path / "durations.json"
+    monkeypatch.setenv(testing.SHARD_ENV, "1/1")
+    monkeypatch.setenv(testing.DURATIONS_ENV, str(out))
+    monkeypatch.setenv(testing.TIMED_ENV, "hold")
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider", "-q", "-m", "not slow")
+    assert result.ret == pytest.ExitCode.OK
+    body = json.loads(out.read_text())
+    assert body["selected"] == 2 and sorted(body["tests"]) == [
+        "test_some.py::test_one", "test_some.py::test_two"]
+
+
+@pytest.mark.parametrize("workers", [None, "1"])
+def test_a_shard_run_ended_early_still_says_how_many_tests_it_held(pytester, workers):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_hang="\n".join([
+        "import time",
+        "def test_quick(): pass",
+        "def test_hang(): time.sleep(600)",
+    ]))
+    out = pytester.path / "durations.json"
+    env = {**os.environ, testing.SHARD_ENV: "1/1", testing.DURATIONS_ENV: str(out)}
+    argv = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q"]
+    if workers:
+        argv += ["-n", workers]
+    child = subprocess.Popen(argv, cwd=pytester.path, env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=os.name != "nt")
+    try:
+        wait_for(out.exists, timeout=120, what="the shard's early count")
+    finally:
+        found = proc.identity(child.pid)
+        if found is not None:
+            proc.end_tree(found)
+        child.wait()
+    assert json.loads(out.read_text()) == {"format": 1, "selected": 2, "shard": "1/1"}
+
+
+def test_every_selection_variable_the_kit_reads_is_in_selection_env(tmp_path):
+    class Recording(dict):
+        def __init__(self, given):
+            super().__init__(given)
+            self.read: set[str] = set()
+
+        def get(self, key, default=None):
+            self.read.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            self.read.add(key)
+            return super().__getitem__(key)
+
+        def __contains__(self, key):
+            self.read.add(key)
+            return super().__contains__(key)
+
+    changed = tmp_path / "changed"
+    changed.write_text("packages/x/a.py\0", encoding="utf-8")
+    env = Recording({testing.TIERS_ENV: "all", testing.CHANGED_ENV: str(changed),
+                     testing.TIMED_ENV: "hold",
+                     testing.LEAVE_OUT_ENV: "browser", testing.SHARD_ENV: "1/2"})
+    testing.selection(env)
+    # Each variable is read whether or not it is set, a finding's name included.
+    read = {name for name in env.read if name.startswith("MOXI_TEST_")}
+    assert read == set(testing.SELECTION_ENV)
+
+
+@pytest.mark.parametrize("value", ["3/6", "0/4", "5/4"])
+def test_a_bad_shard_is_a_usage_error(value):
+    with pytest.raises(pytest.UsageError, match="power of two"):
+        testing.selection({testing.SHARD_ENV: value})
+
+
+def test_selection_env_names_every_collection_choice():
+    assert testing.SELECTION_ENV == tuple(sorted((
+        testing.CHANGED_ENV,
+        testing.FINDING_ENV,
+        testing.LEAVE_OUT_ENV,
+        testing.SHARD_ENV,
+        testing.TIERS_ENV,
+        testing.TIMED_ENV,
+    )))
 
 
 # --- served and wait_for ---------------------------------------------------------------
@@ -529,7 +648,11 @@ def test_a_process_still_running_at_the_stacks_time_writes_every_threads_stack(t
         assert path == stacks_dir / f"gw3-{child.pid}.txt"
         wait_for(lambda: "most recent call first" in path.read_text(), testing.PROC_WAIT_S,
                  what="the armed process to write its stacks")
-        assert 'File "<string>", line 6 in <module>' in path.read_text()
+        text = path.read_text()
+        assert 'File "<string>", line 6 in <module>' in text
+        # Written by a Python thread holding the GIL, not faulthandler's own timer thread,
+        # whose read of running frames crashes CPython 3.12: that one has no current thread.
+        assert "Current thread" in text and "in _write_stacks" in text
         assert child.poll() is None
     finally:
         child.kill()

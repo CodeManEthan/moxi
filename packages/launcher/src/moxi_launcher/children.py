@@ -34,7 +34,8 @@ over the saved preset. Named in a preset's nested table or with `--child`, it is
 **The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general; a child
 preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
 the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
-(`child-fork-row`). A fresh child takes any row.
+(`child-fork-row`). A fresh child takes any row. A fork leaves the context keys
+(`FORK_UNUSED`) unused: setting one on a fork is refused (`child-key`).
 
 **Refusals**, each a `ChildRefused` with its code: `unknown-child`, `child-conflict`,
 `child-key` (a key no child takes, a key of the wrong type or out of range, a `from`
@@ -61,7 +62,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
+# keep-sorted start
 from .catalog import Refused
+# keep-sorted end
 
 #: The entry point group a module ships its child presets in.
 GROUP = "moxi.launcher.presets"
@@ -151,16 +154,18 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
 #: run limits, which the child may make narrower than the copied parent rows.
 FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
                        "run_limit_calls"})
+#: The child keys a fork leaves unused: it carries the session's own conversation, so
+#: the context a fresh child copies means nothing to it. A fork setting one is refused
+#: (`child-key`); `show` and the page mark them unused for a fork.
+FORK_UNUSED = frozenset({"context", "context_turns"})
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
 #: the page's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
-#: `not-yet`, naming the value.
-NOT_YET: Mapping[str, frozenset] = MappingProxyType({
-    "lifetime": frozenset({"with-parent"}),
-})
+#: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
+NOT_YET: Mapping[str, frozenset] = MappingProxyType({})
 #: A child's name, as comms' sender form takes a word: lower-case letters and digits,
 #: starting with a letter.
 NAME_FORM = re.compile(r"[a-z][a-z0-9]*")
@@ -545,10 +550,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
             and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
         refuse("child-key", f"brief_from {settings['brief_from']!r} must be "
                "<module>.<name>", "name a module's brief builder")
-    if not reads_refused("start") \
-            and settings["start"] == "fork" and "context" in values:
-        refuse("child-key", "a fork takes no context: it carries the session's own",
-               "drop context, or set start = \"fresh\"")
+    if not reads_refused("start") and settings["start"] == "fork":
+        for key in sorted(FORK_UNUSED):
+            if key in values and not reads_refused(key):
+                refuse("child-key", f"a fork takes no {key}: it carries the session's "
+                       "own conversation", f"drop {key}, or set start = \"fresh\"")
     if not reads_refused("start") and settings["start"] == "fork":
         for row_name in rows:
             found = catalog.row(harness, row_name)
@@ -587,6 +593,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
         if settings[key] in values_not_yet:
             refuse("not-yet", f"{key} = {settings[key]!r} is not built yet",
                    _hint_leave_out(name))
+    if not reads_refused("route", "lifetime") and settings["route"] == "subagent" \
+            and settings["lifetime"] == "with-parent":
+        refuse("not-yet", "lifetime = 'with-parent' is not built yet on the subagent "
+               "route, whose child ends with its round",
+               "set lifetime = \"until-report\", or route = \"session\"")
     if not reads_refused("route") and settings["route"] == "subagent" \
             and harness != "claude":
         refuse("child-needs", f"child.{name} runs as a subagent, and {harness} offers "
@@ -967,7 +978,8 @@ def resolve_on(cat: Catalogue, *, harness: str,
 
 def show(cat: Catalogue, name: str) -> dict[str, object]:
     """`moxi launcher presets show child.NAME`: the preset resolved (its `from` taken in),
-    every key at its value, with where it came from."""
+    every key at its value, with where it came from, and `unused`: the keys its start
+    leaves unused (`FORK_UNUSED` for a fork, none for a fresh child)."""
     saved = cat.resolved(name)
     settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
     settings.pop("from", None)
@@ -978,7 +990,8 @@ def show(cat: Catalogue, name: str) -> dict[str, object]:
         else:
             settings[key] = _plain(value)
     settings["report"] = report
-    return {"name": name, "origin": saved.origin, "values": settings}
+    unused = sorted(FORK_UNUSED) if settings["start"] == "fork" else []
+    return {"name": name, "origin": saved.origin, "values": settings, "unused": unused}
 
 
 def customization(cat: Catalogue, name: str) -> dict[str, object]:
@@ -996,10 +1009,50 @@ def customization(cat: Catalogue, name: str) -> dict[str, object]:
     return {"copy": copy, "edit": snapshot}
 
 
-__all__ = ["GROUP", "BRIEFS_GROUP", "TABLE", "USER", "LEAVE_OUT_PREFIX", "KeySpec", "KEYS",
-           "REPORT_KEYS", "FORK_ROWS", "NO_CHILDREN", "NOT_YET", "NAME_FORM", "ChildRefused", "Saved",
-           "Child", "shipped", "Catalogue", "merge", "check_child", "check_child_keys",
-           "check_child_problems", "needs", "nested", "reports_to_caller", "runs_children",
-           "resolve_on", "show", "customization", "tool_rows", "BRIEF_BOUND_S", "BUILT", "DECLINED",
-           "LAUNCH_FAILED", "BriefFacts", "Brief", "builders", "registered", "brief_bound_s",
-           "build_brief", "session_name", "codex_hook_bounds", "target_here"]
+__all__ = [
+    # keep-sorted start
+    "BRIEFS_GROUP",
+    "BRIEF_BOUND_S",
+    "BUILT",
+    "Brief",
+    "BriefFacts",
+    "Catalogue",
+    "Child",
+    "ChildRefused",
+    "DECLINED",
+    "FORK_ROWS",
+    "FORK_UNUSED",
+    "GROUP",
+    "KEYS",
+    "KeySpec",
+    "LAUNCH_FAILED",
+    "LEAVE_OUT_PREFIX",
+    "NAME_FORM",
+    "NOT_YET",
+    "NO_CHILDREN",
+    "REPORT_KEYS",
+    "Saved",
+    "TABLE",
+    "USER",
+    "brief_bound_s",
+    "build_brief",
+    "builders",
+    "check_child",
+    "check_child_keys",
+    "check_child_problems",
+    "codex_hook_bounds",
+    "customization",
+    "merge",
+    "needs",
+    "nested",
+    "registered",
+    "reports_to_caller",
+    "resolve_on",
+    "runs_children",
+    "session_name",
+    "shipped",
+    "show",
+    "target_here",
+    "tool_rows",
+    # keep-sorted end
+]

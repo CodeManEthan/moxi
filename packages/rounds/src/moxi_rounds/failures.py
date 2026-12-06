@@ -3,7 +3,8 @@
 A failure is `{"job": <name>, "test": <id or None>}`: one for each test a failed job's
 log names in pytest's `FAILED <id>` lines (`FAILED_LINE`), or the job alone when its log
 names none (`of_run`); a job that stands for another job of the target's full run (a
-`ci.workflows` entry's `stands_for`) also holds that job's name as `stands_for`. A job
+`ci.workflows` entry's `stands_for`, whose key is the job's name or a matrix pattern it
+matches, `ci.stood_for`) also holds that job's name as `stands_for`. A job
 failed when it completed with a conclusion of
 `FAILED_CONCLUSIONS`; a job cancelled beside a failing one is not counted.
 
@@ -19,12 +20,20 @@ failed with no test named excuses no test. A failure whose log names no test (a
 whole-tree step, a setup step, a timeout) is the target's own only when the target's
 run has that job failing with no test named either, so a red target never excuses a
 candidate's whole-tree failure for a test it fails.
+
+**Halving** (`split`). A red group that no failure pins on one member is split in two:
+in merge order (`halves`) when no member is implicated, else with the implicated members
+(`implicated`) dealt across the two halves and the others the other way round, so each
+half holds about half the suspects. Each half keeps merge order, and their sizes differ by
+at most one.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+
+from . import ci
 
 #: A pytest line naming a failed test: `FAILED <path>::<test>`.
 FAILED_LINE = re.compile(r"(?:^|\s)FAILED (\S+::\S+)")
@@ -58,15 +67,17 @@ def failed_jobs(jobs: Iterable[Mapping], names: Sequence[str] | None = None) -> 
 def of_run(jobs: Sequence[str], tests: Mapping[str, Sequence[str]],
            stands_for: Mapping[str, str] | None = None) -> list[dict]:
     """A run's failures from its failed `jobs` and the `tests` their logs name, each of
-    a job `stands_for` maps holding the job it stands for."""
+    a job `stands_for` maps, by its name or a pattern it matches (`ci.stood_for`),
+    holding the job it stands for."""
     found = []
     for job in jobs:
         named = tests.get(job) or ()
         each = [{"job": job, "test": test} for test in named] or [{"job": job,
                                                                    "test": None}]
-        if stands_for and job in stands_for:
+        stood = ci.stood_for(stands_for, job) if stands_for else None
+        if stood is not None:
             for one in each:
-                one["stands_for"] = stands_for[job]
+                one["stands_for"] = stood
         found.extend(each)
     return found
 
@@ -183,6 +194,34 @@ def evidence(failures: Sequence[Mapping], tracked: Sequence[str],
             "members": [dict(one) for one in members]}
 
 
+def implicated(record: Mapping) -> list:
+    """The members an evidence `record`'s failures name as candidates, in the order
+    first named."""
+    named = [one for failure in record.get("failures") or ()
+             for one in failure.get("candidates") or ()]
+    return [one for index, one in enumerate(named) if one not in named[:index]]
+
+
+def halves(members: Sequence) -> tuple[list, list]:
+    """`members` split in two in their order, the first half the larger."""
+    middle = (len(members) + 1) // 2
+    return list(members[:middle]), list(members[middle:])
+
+
+def split(members: Sequence, implicated: Collection) -> tuple[list, list]:
+    """`members` split in two, each half in their order: `halves(members)` when none is
+    in `implicated`, else the implicated ones' first half with the others' second half,
+    and the implicated ones' second half with the others' first."""
+    named = [index for index, one in enumerate(members) if one in implicated]
+    if not named:
+        return halves(members)
+    others = [index for index in range(len(members)) if index not in named]
+    named_first, named_second = halves(named)
+    others_first, others_second = halves(others)
+    return ([members[index] for index in sorted(named_first + others_second)],
+            [members[index] for index in sorted(named_second + others_first)])
+
+
 def comparison(candidate: Sequence[Mapping], target_event: Mapping,
                target_failures: Sequence[Mapping]) -> list[dict]:
     """Classify each candidate failure as target-own, new, or not compared."""
@@ -228,6 +267,21 @@ def said(failures: Sequence[Mapping]) -> str:
                      else f"{one.get('job')}: {one.get('test')}" for one in failures)
 
 
-__all__ = ["FAILED_LINE", "FAILED_CONCLUSIONS", "tests_of_log", "failed_jobs", "of_run",
-           "is_own", "new", "resolved_path", "unit_of", "fixed_unit", "evidence",
-           "comparison", "said"]
+__all__ = [
+    "FAILED_CONCLUSIONS",
+    "FAILED_LINE",
+    "comparison",
+    "evidence",
+    "failed_jobs",
+    "fixed_unit",
+    "halves",
+    "implicated",
+    "is_own",
+    "new",
+    "of_run",
+    "resolved_path",
+    "said",
+    "split",
+    "tests_of_log",
+    "unit_of",
+]

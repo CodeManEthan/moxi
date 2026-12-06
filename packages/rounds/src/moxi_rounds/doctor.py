@@ -37,7 +37,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   `check_line.QUIET_S`, naming each holder, how long it has held its place, its output's
   size and last write, and each waiter in order, a lander's first; a holder or waiter
   that came from another machine (a lane's run, served here) names it. When the first in
-  line waits beside held places for memory, the reading and the need. `warn`, per
+  line waits beside held places for memory, the reading, the room kept for the running
+  checks to grow when `check_lock.reserve_growth` is on, and the need. `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
@@ -242,8 +243,8 @@ def _check_lock() -> Row:
         settings = own.load()
     except config.ConfigError:
         settings = {}  # the settings' own row says what is wrong with them
-    at_once = checking.lock_setting(settings, "at_once")
-    need_mib = checking.lock_setting(settings, "need_mib")
+    limits = checking.lock_limits(settings)
+    at_once = limits.at_once
     path = checking.lock_file()
     now_s = time.time()
     places = check_line.places(path, at_once)
@@ -277,7 +278,7 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    short = _memory_words(line, held, at_once=at_once, need_mib=need_mib)
+    short = _memory_words(line, held, limits)
     if short:
         detail = f"{detail}; {short}"
     if warned:
@@ -336,11 +337,13 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     return _Place("free", [], [])
 
 
-def _memory_words(line, held, *, at_once: int, need_mib: int) -> str:
-    """When the first in line waits for memory beside the held places: the reading and
-    the need, as it reads them; else nothing."""
+def _memory_words(line, held, limits) -> str:
+    """When the first in line waits for memory beside the held places: the reading, the
+    room kept for the running checks to grow when `limits` reserve it, and the need, as
+    it reads them; else nothing."""
     from . import check_line
 
+    at_once = limits.at_once
     if not line or not held or len(held) >= at_once:
         return ""
     own_mib = line[0].fields.get("memory_mib")
@@ -348,13 +351,13 @@ def _memory_words(line, held, *, at_once: int, need_mib: int) -> str:
         return ""
     taken = {one.k for one in held}
     free = [k for k in range(1, at_once + 1) if k not in taken]
-    decision = check_line.decide(own_mib, held, free, at_once=at_once, need_mib=need_mib,
-                                 available=check_line.available_mib)
+    decision = check_line.decide(own_mib, held, free, at_once=at_once,
+                                 need_mib=limits.need_mib,
+                                 available=check_line.available_mib,
+                                 reserve_growth=limits.reserve_growth)
     if decision.reason != "memory":
         return ""
-    return (f"the first in line waits for memory: "
-            f"{check_line.gib(decision.available_mib)} available, "
-            f"{check_line.gib(decision.need_mib)} needed")
+    return f"the first in line waits for memory: {check_line.memory_words(decision)}"
 
 
 def _origin(found) -> str:
@@ -367,8 +370,11 @@ def _held_words(found) -> str:
     long it has held its place."""
     from . import check_line
 
+    picked = found.get("pick")
+    pick = (f", pick {', '.join(str(one) for one in picked) or 'no packages'}"
+            if isinstance(picked, list) else "")
     return (f"({found.get('round')} {found.get('stage')}, repo {found.get('repo')}"
-            f"{_origin(found)}) for {check_line.age(found.get('since'))}")
+            f"{pick}{_origin(found)}) for {check_line.age(found.get('since'))}")
 
 
 def _holder_words(found) -> str:

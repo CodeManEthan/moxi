@@ -16,8 +16,10 @@ read the session's subagents, teammates and Codex background terminals; the list
 `waiting` that has sat an hour with nothing it owns writing reads `idle`. The judgment
 reads the session's transcript, which turns keeps across a plugin reload and otherwise
 finds by session id, and the list says `judged` false when it had none to read. A holder
-can be asked at each Stop before the turn ends, and a registered module can add context
-at a session's start or at a prompt. A prompt says whether the person typed it, which
+can be asked at each Stop before the turn ends. Before that handler, a registered module
+can answer the `stop` listener event with text that holds the Stop once for that reason;
+a listener cannot hold the second try again. Registered modules can also add context at a
+session's start or at a prompt. A prompt says whether the person typed it, which
 delivery it is when turns handed it in, and whether it opens a turn or joins one already
 running.
 
@@ -50,7 +52,14 @@ launches, in its caller or as a process of its own (the internal entry
 `moxi-turns-codex-host`, installed with the `codex` extra), which starts a thread, resumes
 one (`--resume THREAD_ID`) or forks one (`--fork THREAD_ID`: a new thread holding a copy
 of its conversation, live or not); OpenCode sessions run under a host that is
-experimental: no real run has confirmed it yet.
+experimental: no real run has confirmed it yet. It too runs in its caller or as a process
+of its own, the internal entry `moxi-turns-opencode-host`, which starts a session, loads
+one (`--resume SESSION`) or forks one (`--fork SESSION`), and shows it in
+`opencode attach` in its terminal unless it runs with `--no-window`. With no window it
+answers every permission ask of its session and its subagents' at once, `reject`
+(`once` with `--auto-approve`), as `opencode run` does, so a run nobody watches never
+waits on one; with a window the person answers them. It needs Unix sockets, which some
+Windows Pythons lack; `moxi_turns.opencode_host_available()` says whether it can start.
 
 turns is a library with no command of its own; `moxi doctor turns` checks it. Its API is
 the `moxi_turns` package, and the wire under it is described in
@@ -132,18 +141,23 @@ example `moxi config set turns guards.removal true`:
   `|`) whose every command an entry admits: `read` admits `cat`, `head`, `tail`, `wc` and
   `cut`, `search` admits `grep` and `ls`, and `command:<words>` a command starting with
   those words. Every other call is refused with `not in this session's tool list:
-  <tool>`. A refused shell call also names the plain-pipeline rule and every admitted
-  shell form, or says that there are none. It fails closed: a broken judge refuses, and
-  a stamped session whose guard table lacks it refuses every call. Codex's column is
-  written but not yet live, so a tool list on Codex is refused at launch.
+  <tool>`. A listed `moxi turns report` command also admits one single-quoted argument,
+  or one double-quoted argument with its shell-active characters backslash-escaped; the
+  second form carries apostrophes. No command may follow it. Claude Code exposes this
+  shell call as Bash, including Git Bash on Windows; a Windows host with no Bash refuses
+  command entries at launch. A refused shell call also names the plain-pipeline rule and
+  every admitted shell form, or says that there are none. It fails closed: a broken
+  judge refuses, and a stamped session whose guard table lacks it refuses every call.
+  Codex's column is written but not yet live, so a tool list on Codex is refused at
+  launch.
 
 - **The run-limit guard** (`turns.run-limit`, no switch): on only in a Claude Code
   session whose launch stamped `MOXI_TURNS_RUN_LIMIT`, such as a child preset with
-  `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; calls count as
-  they are admitted. At either bound every later call is refused with `run limit reached
-  (<calls> calls, <seconds> s): finish now`. A new turn starts both again. A reporting
-  child's listed `moxi turns report` shell command remains available after the bound.
-  The guard fails closed when its stamp or turn start cannot be read.
+  `run_limit_s` or `run_limit_calls`. Seconds run from the turn's start; a call counts
+  only after every guard admits it. At either bound every later call is refused with
+  `run limit reached (<calls> calls, <seconds> s): finish now`. A new turn starts both
+  again. A reporting child's listed `moxi turns report` shell command remains available
+  after the bound. The guard fails closed when its stamp or turn start cannot be read.
 
 Which calls a guard judges on Claude Code: every agent's, a fork's that turns started
 among them. Only the runner's own calls skip the guards, and a call counts as the runner's
@@ -361,6 +375,12 @@ registers in `moxi.turns.report_routes` (comms, for a session child), all before
 goes through. A report that is exactly the nothing-found text is accepted and only
 logged.
 
+A child that lives with its parent owes one report per firing. A later firing is handed
+in as a turn of its own carrying its invocation id (`Session.deliver(text,
+invocation=...)`): the endpoint puts the duty line ahead of the brief, and when that turn
+starts the duty moves to the new invocation, with a fresh check and tries. The grant is
+the launch's, so the same sending name posts each report.
+
 A child may report to its caller instead (the stamp's target `caller`, with no parent
 needed): a module that launched it with no session of its own. Then nothing travels: the
 child's endpoint keeps the invocation itself and, before the stop goes through, writes its
@@ -411,7 +431,8 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
 - `claude.endpoint`: the endpoint command the Claude plugin spawns. Empty means this
   environment's `moxi-turns-endpoint`.
 - `stop_handler.wait_ms`: how long a Stop waits for the session's stop handler, in
-  milliseconds. Default 2000.
+  milliseconds. Default 2000. A reporting child's check, `stop` listeners and the
+  handler share this bound, in that order.
 - `report.flight_s`: the most a child's accepted report may take, once announced, to
   reach the session that fired the child, in seconds. Default 10. Past it the report is
   undeliverable and the firing ends so.
@@ -425,9 +446,9 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
-  Default `["launcher", "comms", "notes", "memory", "machines", "fleet"]`; setting it
-  replaces the whole list. Add `turns` to the list to give each session its own id at every start,
-  resume, clear and compaction.
+  Default `["launcher", "comms", "notes", "directories", "memory", "machines", "fleet"]`;
+  setting it replaces the whole list. Add `turns` to the list to give each session its
+  own id at every start, resume, clear and compaction.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
   an entry with nothing to say for a session takes no room, and an answer shorter than
