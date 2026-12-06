@@ -29,7 +29,7 @@ def test_the_announcement_offers_interface_1():
     assert module.CLI == "moxi_cache.cli:main"
     assert module.SETTINGS == "settings.toml"
     assert module.GATED == {} and module.INTERNAL_ENV == {}
-    assert set(module.OPTIONAL) == {"ui"}
+    assert set(module.OPTIONAL) == {"ui", "turns"}
 
 
 def test_load_finds_the_module_and_its_api():

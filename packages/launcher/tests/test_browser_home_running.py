@@ -229,7 +229,8 @@ def test_open_goes_to_the_sessions_transcript_and_all_sessions_to_its_list(
 
 
 def test_each_session_shows_its_latest_message_and_its_time_or_when_it_was_launched(
-        ui_page, ui_shell, launches):
+        ui_shell, ui_times, ui_browser, launches):
+    ui_page = ui_times.context(ui_shell).pages[0]
     said, _ = launches.seed("planner")
     quiet, _ = launches.seed("reviewer", said=False)
     data = kit.published(ui_shell, "running", lambda data: any(
@@ -245,12 +246,14 @@ def test_each_session_shows_its_latest_message_and_its_time_or_when_it_was_launc
     expect(other.locator(".rest")).to_have_text("launched")
     expect(other.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
     expect(other.locator(".fact")).to_have_count(0)
+    ui_times.check(_component(ui_page))
 
 
 # --- the three cases ---------------------------------------------------------------------
 
 def test_the_three_cases_read_in_their_order_and_the_uncovered_one_raises_the_row(
-        ui_page, ui_shell, launches):
+        ui_shell, ui_times, ui_browser, launches):
+    ui_page = ui_times.context(ui_shell).pages[0]
     ordinary, _ = launches.seed("planner", ago_s=60)
     covered, covered_sid = launches.seed("reviewer", ago_s=120, waits=True, covered=True)
     loud, _ = launches.seed("curator", ago_s=180, waits=True)

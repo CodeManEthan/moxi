@@ -2,6 +2,29 @@
 
 ## 0.1.6 (unreleased)
 
+- The holder of a check-lock place now learns each picked package's memory: when its
+  run names a pick, each sample places every process in the package whose folder holds
+  its working directory (else its parent's, else the run's own part), and each part's
+  peak is kept in `check.package-peaks.json` beside the check lock. With the new
+  `check_lock.by_package` on and `need_mib` above 0, a run's need to start beside others
+  is its estimate, the highest figure among its pick's packages and its own part (a
+  part with too few runs reads as its repo's figure), plus the new `reserve_mib` and
+  `growth_mib`; that estimate is its holder's `expect_mib` and `check.ran`'s
+  `estimate_mib`, and the waiting lines and the doctor name it. The growth reserve's
+  peak counts become `check_lock.peak_runs` (20) and `check_lock.peak_min_runs` (5).
+  Everything new ships off or at 0, so admission is unchanged until you set it.
+- A queue project may set `drift_merge = "on_conflict"`: a drift re-check owed at a tip
+  that holds no merge of the target is then read once more by a trial merge of the tip
+  and the target (`git merge-tree --write-tree`, with the target's own attributes).
+  Clean, or conflicting only on `generated_files.paths`, it owes no merge and no
+  re-check, and the build joins the queue at its unmerged tip; any other conflict, or a
+  git below 2.40, owes them as before. The default, `"always"`, keeps today's rule, and
+  the config check refuses `"on_conflict"` outside a queue project. `finish`, `next`
+  and `verdict` run the trial and keep git's answer in rounds' cache folder; `show`, the
+  listing, the page, the lander and `queue_work` read what is kept. The drift's line and `show
+  --json` say what the trial read, and the doctor's git row warns of a git too old for
+  it where a project sets the value.
+
 - A run that waits in the machine's check line past the new
   `check_lock.stall_notice_minutes` (120 by default, 10 to 1440) tells its round's lead
   once, through comms' teller under `rounds`: how long it has waited, how many are ahead,
@@ -10,6 +33,18 @@
   interface 6 the alert passes a heads-up subject, so a cold lead's alert gets the
   heads-up name told. Without comms the lines go to the run's output only.
 
+- `moxi rounds brief ROUND B<n> --role build|fix|merge|check` writes the briefs a
+  worker of an open build is handed: one per slice of a build (`--slices FILE`) or of a
+  fix (the `--report`'s open findings, grouped by `--slices` or one each), one for a
+  merge or a check, each with the data block, a fixed line naming the round, stage,
+  role, lead and round folder, the commission block and the rulings changed since, the
+  role's paragraph, the slice list with its own slice marked, the stop line (not for a
+  check), the repo's lines for the role and a lead note. A build also gets its stage
+  base brief, which `--base-read` fills. Each worker's brief is sized in the same call,
+  and no file is written over. `next` prints the commands at a stage's build, check and
+  verification steps.
+- `defaults.role_brief` and a project's `role_brief` hold lines for each role's briefs,
+  the project's after the defaults'; both ship empty.
 - A queue project's scoped check can declare `check.pick`, a short package-list
   command run in the worktree before the check takes a ticket. It reuses `ci.reach`'s
   runner and failure words, records a successful pick in the ticket, holder and

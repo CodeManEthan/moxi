@@ -18,7 +18,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
+import { api, gateway, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 
 import { go } from "./go.ts";
 import {
@@ -88,7 +88,7 @@ export class LauncherRunning extends LitElement {
   /** Tells Home the row's line. */
   #report(): void {
     this.dispatchEvent(new CustomEvent("moxi-home-row", {
-      detail: rowReport(this.value, { desk: !gateway(), open: this.open }), bubbles: true, composed: true,
+      detail: rowReport(this.value, times, { desk: !gateway(), open: this.open }), bubbles: true, composed: true,
     }));
   }
 
@@ -105,7 +105,7 @@ export class LauncherRunning extends LitElement {
   }
 
   #row(entry: RunningEntry, desk: boolean, sessions: boolean) {
-    const row = rowAttrs(entry, desk);
+    const row = rowAttrs(entry, times, desk);
     const opens = openPlace(entry, sessions);
     return html`<moxi-ui-row data-request=${entry.request_id} name=${row.name} where=${row.where ?? nothing}
         fact=${row.fact ?? nothing} ?fact-heavy=${row.factHeavy} lead=${row.lead ?? nothing}

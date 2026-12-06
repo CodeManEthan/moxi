@@ -11,7 +11,14 @@ At each tick (`watch.tick_s`, 10 s by default):
    `claude agents --json` for the live interactive sessions (pid and session id). Claude
    Code rewrites a session's file there at a `/clear`, a resume and each change of status,
    so a new id is seen within a tick. The list and the folder are Claude Code's own records
-   of its sessions, read as files are read.
+   of its sessions, read as files are read. With turns installed, the same tick also asks
+   turns for its live sessions (`turns.sessions()`, which probes every live turns
+   endpoint and sweeps dead ones in turns' runtime folder) and adds each Claude one whose
+   session id the list did not name, with its endpoint's pid (`hosted_sessions`): a
+   headless session turns' Claude host runs is no interactive session, and between its
+   turns no `claude` runs at all, so `claude agents` never lists it. A
+   `turns.sessions()` that raises is logged once until it answers again, and the tick
+   keeps `claude agents`' list.
 2. For each live session it finds the transcript through sessions and stats it. When its
    size or modification time changed, or the last read was `unknown`, it reads the clock
    (`api.read`).
@@ -73,6 +80,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from moxi import modules
 from moxi import harnesses as harness_table
 from moxi import proc as _proc
 from moxi.config import Config, ConfigError
@@ -190,6 +198,24 @@ def run_agents(timeout: float = AGENTS_TIMEOUT):
         raise AgentsUnreadable(f"`claude agents --json` printed no JSON ({exc})") from None
 
 
+def hosted_sessions() -> list[Live]:
+    """turns' live Claude sessions, each with its endpoint's pid (the host's, for a session
+    turns' Claude host runs); [] without turns. Raises what `turns.sessions()` raises."""
+    found = modules.load("turns")
+    if not found.ok:
+        return []
+    live: list[Live] = []
+    for session in found.api.sessions():
+        try:
+            pid, session_id = session.pid, session.session_id
+            if (session.harness == "claude" and isinstance(session_id, str) and session_id
+                    and isinstance(pid, int) and not isinstance(pid, bool)):
+                live.append(Live(pid, session_id))
+        finally:
+            session.close()
+    return live
+
+
 def sessions_dir(env=None) -> Path:
     """Claude Code's sessions folder, `${CLAUDE_CONFIG_DIR:-~/.claude}/sessions`."""
     home = harness_table.own_dir("claude", env)
@@ -268,7 +294,8 @@ class Watcher:
     `watch.json` beside `records_dir`, which is `records.reading_path()` for the default
     directory), `asking` (what the timer asks about a session and its pid, written as
     the record's `asks`; `run` sets it to its timer's `Timer.asking`, and by default it
-    gives None) and `started` (a pid's start time, `process_started`).
+    gives None), `started` (a pid's start time, `process_started`) and `hosted` (turns'
+    live Claude sessions, `hosted_sessions`).
 
     `warn_before` and `stale_after` are what the next tick writes into every record;
     `run` sets them from the config before each tick. They start at the keys' defaults."""
@@ -280,9 +307,11 @@ class Watcher:
                  records_dir: Path | None = None, session_files_dir: Path | None = None,
                  reading: Path | None = None,
                  asking: Callable[[str, int], Sequence[str] | None] | None = None,
-                 started: Callable[[int], float | None] = process_started):
+                 started: Callable[[int], float | None] = process_started,
+                 hosted: Callable[[], Sequence[Live]] = hosted_sessions):
         self.agents = agents
         self.started = started
+        self.hosted = hosted
         self.asking = asking or (lambda session, pid: None)
         self.read = read
         self.now = now
@@ -388,6 +417,7 @@ class Watcher:
         self._ask = False
         self._halted = False
         self.say("agents", None)
+        listed = listed + self._hosted_unlisted({live.session for live in listed})
         unique: dict[str, Live] = {}
         unsafe: list[str] = []
         for live in listed:
@@ -403,6 +433,19 @@ class Watcher:
             del self.seen[gone]
         self._remove_others(set(unique))
         return True
+
+    def _hosted_unlisted(self, listed: set[str]) -> list[Live]:
+        """turns' live Claude sessions whose ids are not in `listed`; none when turns'
+        list raised, which is logged once until it answers again."""
+        try:
+            hosted = list(self.hosted())
+        except Exception as exc:                              # noqa: BLE001
+            if "turns" not in self._said:
+                self.say("turns", f"turns' live sessions could not be listed ({exc}); "
+                                  "the tick keeps claude agents' list")
+            return []
+        self.say("turns", None)
+        return [live for live in hosted if live.session not in listed]
 
     def _remove_others(self, keep: set[str]) -> None:
         """Remove the record of every session not in `keep`, and stray temporary files."""

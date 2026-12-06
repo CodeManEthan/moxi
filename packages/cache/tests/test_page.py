@@ -646,7 +646,7 @@ def test_the_announcement_names_the_page_and_its_components():
     from moxi_cache import module
 
     assert module.PAGE == "moxi_cache.page:PAGE"
-    assert module.OPTIONAL == {"ui": "The cache panel and its chip in the browser UI shell."}
+    assert module.OPTIONAL["ui"] == "The cache panel and its chip in the browser UI shell."
     assert set(module.COMPONENTS) == {"page", "chip"}
     assert module.COMPONENTS["chip"]["attributes"] == {
         "session": {"type": "string", "required": True, "doc": "the harness's session id"}}
