@@ -6,6 +6,8 @@ calls it needs when first called, so importing this module costs nothing anywher
 
 - `private_dir(path)` makes a directory whose access list grants only the current user,
   and checks it by reading the list back.
+- `is_private(path)` reads back whether a path is owned by this user (or this token's
+  default owner) and its effective access list grants access to no one else.
 - `make_private_dir(path)` creates one such directory and leaves an existing one alone;
   `private_file(path)` creates a new file whose access list grants only the current user.
 - `user_sid()` is the current user's SID as text, `S-1-5-21-...`.
@@ -28,6 +30,8 @@ calls it needs when first called, so importing this module costs nothing anywher
   that holds the calling process with a memory limit: a cap's job found through that
   cell, or named for the process or an ancestor, or its own job.
 - `is_below_normal()` says whether this process runs below the normal priority class.
+- `process_handle(pid)`, `wait_process(handle, timeout_ms)`, `terminate_process(handle)`
+  and `close_handle(handle)` open, wait on, end and close one process's handle.
 
 The module-level imports are the standard library only, and so is everything `Job` and
 `is_below_normal` reach: a copy of this file is loaded by path where no `moxi` package
@@ -41,6 +45,7 @@ from pathlib import Path
 
 # Win32 constants.
 _ERROR_FILE_EXISTS = 80
+_ERROR_INVALID_PARAMETER = 87
 _ERROR_ALREADY_EXISTS = 183
 _GENERIC_WRITE = 0x40000000
 _CREATE_NEW = 1
@@ -57,8 +62,15 @@ _TOKEN_USER = 1
 _TOKEN_OWNER = 4
 _ACCESS_ALLOWED_ACE_TYPE = 0
 _ACCESS_DENIED_ACE_TYPE = 1
+_INHERIT_ONLY_ACE = 0x08
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0
+_WAIT_TIMEOUT = 0x102
+_WAIT_FAILED = 0xFFFFFFFF
+_INFINITE = 0xFFFFFFFF
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x0800
@@ -66,7 +78,6 @@ _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
 _JOB_OBJECT_LIMIT_JOB_MEMORY = 0x0200
 _JOB_OBJECT_ASSOCIATE_COMPLETION_PORT_INFORMATION = 7
 _JOB_OBJECT_MSG_JOB_MEMORY_LIMIT = 10
-_INFINITE = 0xFFFFFFFF
 # The completion keys of a job's own messages and of the one that stops its port's thread.
 _JOB_KEY = 1
 _STOP_KEY = 2
@@ -187,6 +198,8 @@ def _bind():
     api.CreateFileW = bind(kernel32, "CreateFileW", w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD,
                            ctypes.POINTER(SECURITY_ATTRIBUTES), w.DWORD, w.DWORD, w.HANDLE)
     api.OpenProcess = bind(kernel32, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
+    api.WaitForSingleObject = bind(kernel32, "WaitForSingleObject", w.DWORD, w.HANDLE, w.DWORD)
+    api.TerminateProcess = bind(kernel32, "TerminateProcess", w.BOOL, w.HANDLE, w.UINT)
     api.CreateJobObjectW = bind(kernel32, "CreateJobObjectW", w.HANDLE, void_pointer, w.LPCWSTR)
     api.SetInformationJobObject = bind(kernel32, "SetInformationJobObject", w.BOOL,
                                        w.HANDLE, ctypes.c_int, void_pointer, w.DWORD)
@@ -585,6 +598,59 @@ def _read(path: Path, what: int) -> _Read:
     return _Read(api, owner, dacl, descriptor)
 
 
+def _grants_only_user(*, owner_ours: bool, entries) -> bool:
+    """Whether an owner and an effective access list grant access to no one else.
+
+    `entries` is None when the path has no access list, else a list of
+    `(ace_type, ace_flags, access_mask, is_user)` for each entry. Inherit-only
+    entries and deny entries grant nothing and are skipped; an entry of any
+    other type than allowed or denied fails, as a missing list does.
+    """
+    if not owner_ours or entries is None:
+        return False
+    for ace_type, ace_flags, mask, is_user in entries:
+        if ace_flags & _INHERIT_ONLY_ACE:
+            continue
+        if ace_type == _ACCESS_DENIED_ACE_TYPE:
+            continue
+        if ace_type != _ACCESS_ALLOWED_ACE_TYPE:
+            return False
+        if mask and not is_user:
+            return False
+    return True
+
+
+def is_private(path: str | os.PathLike) -> bool:
+    """Whether `path` is owned by this user (or this token's default owner) and its
+    effective access list grants access to no one else. Inherited entries count."""
+    api = _bind()
+    ctypes = api.ctypes
+    user = _token_sid(_TOKEN_USER)
+    default = _token_sid(_TOKEN_OWNER)
+    read = _read(Path(path), _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION)
+    try:
+        if not read.owner:
+            return False
+        owner_ours = bool(api.EqualSid(read.owner, user.pointer)
+                          or api.EqualSid(read.owner, default.pointer))
+        if not read.dacl:
+            return _grants_only_user(owner_ours=owner_ours, entries=None)
+        count = ctypes.cast(read.dacl, ctypes.POINTER(api.ACL)).contents.AceCount
+        entries = []
+        for index in range(count):
+            ace = ctypes.c_void_p()
+            if not api.GetAce(read.dacl, index, ctypes.byref(ace)):
+                raise _error("GetAce")
+            header = ctypes.cast(ace, ctypes.POINTER(api.ACE_HEADER)).contents
+            mask = ctypes.c_uint32.from_address(ace.value + 4).value
+            is_user = (header.AceType == _ACCESS_ALLOWED_ACE_TYPE
+                       and bool(api.EqualSid(ace.value + 8, user.pointer)))
+            entries.append((header.AceType, header.AceFlags, mask, is_user))
+        return _grants_only_user(owner_ours=owner_ours, entries=entries)
+    finally:
+        read.free()
+
+
 def _only_user(path: Path, user: _Sid) -> bool:
     """Whether `path`'s access list is protected and allows no one but `user`."""
     api = _bind()
@@ -617,6 +683,44 @@ def _only_user(path: Path, user: _Sid) -> bool:
         return allowed > 0
     finally:
         read.free()
+
+
+# -- one process's handle -----------------------------------------------------------------
+
+def process_handle(pid: int) -> int:
+    """A handle on process `pid` that can wait on it, end it and read it."""
+    api = _bind()
+    handle = api.OpenProcess(
+        _SYNCHRONIZE | _PROCESS_TERMINATE | _PROCESS_QUERY_LIMITED_INFORMATION,
+        False, pid)  # noqa: FBT003 -- Win32 API arguments are positional
+    if not handle:
+        exc = _error(f"opening process {pid}")
+        if exc.winerror == _ERROR_INVALID_PARAMETER:
+            raise ProcessLookupError(f"no process {pid}") from exc
+        raise exc
+    return int(handle)
+
+
+def wait_process(handle: int, timeout_ms: int) -> bool:
+    """Whether process `handle` ended within `timeout_ms` milliseconds."""
+    api = _bind()
+    result = api.WaitForSingleObject(handle, timeout_ms)
+    if result == _WAIT_OBJECT_0:
+        return True
+    if result == _WAIT_TIMEOUT:
+        return False
+    raise _error("WaitForSingleObject")
+
+
+def terminate_process(handle: int) -> None:
+    """End the process `handle` names, with exit code 1."""
+    if not _bind().TerminateProcess(handle, 1):
+        raise _error("TerminateProcess")
+
+
+def close_handle(handle: int) -> None:
+    """Close `handle`."""
+    _bind().CloseHandle(handle)
 
 
 # -- Job Objects --------------------------------------------------------------------------

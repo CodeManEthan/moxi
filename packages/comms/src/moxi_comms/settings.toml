@@ -99,6 +99,14 @@ read = "use"
 label = "Queue notice owner"
 line = "A qualified standing identity. Empty: no owner copy."
 
+[policy.heads_up_to]
+type = "string"
+default = ""
+doc = "The standing identity told when a module's alert to a named recipient waits unread: a teller's send whose recipient's session is cold, holds no session, or has no endpoint yet. It gets one line naming the recipient, the module and the alert's subject, never the alert. A bare name is global, name@scope names that scope; empty means the queue owner, and with neither set no heads-up is sent."
+read = "use"
+label = "Heads-up for an unread alert"
+line = "A qualified standing identity. Empty: the queue owner."
+
 [policy.directors]
 type = "list"
 default = ["fleet-lead"]

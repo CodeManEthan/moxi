@@ -253,6 +253,12 @@ Claude Code loads user-scope plugins with hooks modules: an SDK that bundles an 
 Claude Code (2.1.211 doesn't) loads none, unless the caller points its `cli_path` at a
 newer one.
 
+A run of turns' Claude host (`moxi-turns-claude-host`, a headless session comms runs) is
+the one exception: the host serves the session's endpoint itself, and each run's
+environment names the host's pid (`MOXI_TURNS_CLAUDE_HOST`). The `--headless` endpoint the
+runner spawns in a run whose Claude Code is that host's child serves the guards alone: no
+caller finds it, and it raises no listener event, holds no Stop and keeps no report duty.
+
 `moxi-turns-ping --guards-only --harness codex` (or `opencode`) judges one tool call with
 no host, for a Codex or OpenCode run nobody watches. It reads the hook's call on stdin
 (Codex's `PreToolUse` fields: `tool_name`, `tool_input`, `agent_id` for a subagent,
