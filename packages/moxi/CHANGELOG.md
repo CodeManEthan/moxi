@@ -20,6 +20,14 @@
 
 ## 0.1.13 (unreleased)
 
+- The catalogue lists directories (`moxi-directories`), named directory kinds such as
+  media, marked `unreleased`. Its version is 10.
+- The `moxi` command prints a character its stdout can't encode as a backslash escape
+  instead of raising. A Windows stdout that is piped or redirected is cp1252, and a line
+  naming a folder such as 写真 raised there and lost every line after it, in every
+  command (`moxi doctor` included). A stdout that writes surrogates back as bytes (a
+  Windows pipe, a C locale) still does, a handler set through `PYTHONIOENCODING` is kept,
+  and a caller passing `argv` in process keeps its streams.
 - The catalogue lists remote, which runs commands on recorded machines in work
   directories that clean up even when the sender stops. The module is marked
   `unreleased`, and the catalogue's version is 10.

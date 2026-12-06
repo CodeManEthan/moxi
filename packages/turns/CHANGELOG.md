@@ -2,6 +2,10 @@
 
 ## 0.2.11 (unreleased)
 
+- `start.order`'s default gains `directories`, after `notes`: `["launcher", "comms",
+  "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
+  (such as the session's media folder) follows notes'. A user without directories
+  installed sees no change, since a module not installed is skipped.
 - A run-limit call count advances only after every guard admits the call, so a tool-list
   refusal leaves the child's call budget unchanged. A listed report command accepts a
   safe double-quoted argument, so a report may contain an apostrophe; the single-quoted

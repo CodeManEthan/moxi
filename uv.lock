@@ -13,6 +13,7 @@ members = [
     "moxi-comms",
     "moxi-connector",
     "moxi-dev",
+    "moxi-directories",
     "moxi-fleet",
     "moxi-launcher",
     "moxi-loadout",
@@ -1007,6 +1008,44 @@ requires-dist = [
 dev = [
     { name = "moxi-launcher", editable = "packages/launcher" },
     { name = "moxi-memory", editable = "packages/memory" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-directories"
+version = "0.1.0"
+source = { editable = "packages/directories" }
+dependencies = [
+    { name = "moxi" },
+    { name = "moxi-turns" },
+]
+
+[package.optional-dependencies]
+notes = [
+    { name = "moxi-notes" },
+]
+projects = [
+    { name = "moxi-projects" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-notes", marker = "extra == 'notes'", editable = "packages/notes" },
+    { name = "moxi-projects", marker = "extra == 'projects'", editable = "packages/projects" },
+    { name = "moxi-turns", editable = "packages/turns" },
+]
+provides-extras = ["projects", "notes"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "pytest" },
 ]
 

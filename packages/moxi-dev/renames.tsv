@@ -8722,3 +8722,62 @@ memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", st
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
+directories	packages/directories/src/moxi_directories/backup.py	return moxi.paths.Layout(MODULE).runtime_dir(env, create=True) / f"backup-{name}.{which}"	keep	create	create
+directories	packages/directories/src/moxi_directories/backup.py	"""What one go-round did: `state` is `taken`, `failed`, `refused` (the root is not the	keep	refused	refused
+directories	packages/directories/src/moxi_directories/backup.py	return Outcome("refused", reason)	keep	refused	refused
+directories	packages/directories/src/moxi_directories/backup.py	work_dir.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/src/moxi_directories/backup.py	if outcome.state == "refused":	keep	refused	refused
+directories	packages/directories/src/moxi_directories/backup.py	help="the kind; none starts a pass for each kind that wants one")	keep	help	help
+directories	packages/directories/src/moxi_directories/backup.py	help="hold the wait lock a minute first, as a session event's pass "	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	verbs = parser.add_subparsers(dest="verb", required=True, metavar="VERB")	keep	required	required
+directories	packages/directories/src/moxi_directories/cli.py	listing = verbs.add_parser("list", help="every directory kind and its folder here")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	listing.add_argument("--path", metavar="DIR", help="the session folder to look up "	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	listing.add_argument("--json", action="store_true", help="print JSON")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	showing = verbs.add_parser("show", help="one directory kind in full")	keep	show	show
+directories	packages/directories/src/moxi_directories/cli.py	showing = verbs.add_parser("show", help="one directory kind in full")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	showing.add_argument("--path", metavar="DIR", help="the session folder to look up "	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	showing.add_argument("--json", action="store_true", help="print JSON")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	backing = verbs.add_parser("backup", help="run each kind's backup command now")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	help="one kind; none backs up every kind with a command")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	backing.add_argument("--json", action="store_true", help="print JSON")	keep	help	help
+directories	packages/directories/src/moxi_directories/cli.py	if states & {"failed", "refused"}:	keep	refused	refused
+directories	packages/directories/src/moxi_directories/cli.py	_VERBS = {"list": _list, "show": _show, "backup": _backup_verb}	keep	show	show
+directories	packages/directories/src/moxi_directories/coverage.py	"""The folders of a kind that its root doesn't hold: what `show` lists and doctor's	keep	show	show
+directories	packages/directories/src/moxi_directories/coverage.py	holds = any(entry.name != state.MARKER for entry in entries)	keep	any	any
+directories	packages/directories/src/moxi_directories/doctor.py	if not any(parts[:depth] in holding for depth in range(1, len(parts)))]	keep	any	any
+directories	packages/directories/src/moxi_directories/doctor.py	if not any(kind.enabled and kind.runs_command for kind in found):	keep	any	any
+directories	packages/directories/src/moxi_directories/kinds.py	if setting == "backup" and any(not v for v in value):	keep	any	any
+directories	packages/directories/src/moxi_directories/kinds.py	if op == "set":	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	if op == "set" and setting == "backed_up_elsewhere" and new is True:	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	if op != "set":	keep	set	set
+directories	packages/directories/src/moxi_directories/kinds.py	"refused": refused, "warning": None}	keep	refused	refused
+directories	packages/directories/src/moxi_directories/lookup.py	if under(anchor, root, flavour=flavour) or any(	keep	any	any
+directories	packages/directories/src/moxi_directories/lookup.py	if any(under(path, ex) for ex in kind.exclude):	keep	any	any
+directories	packages/directories/src/moxi_directories/state.py	`{name}` are replaced), and the marker the root held (see `MARKER`), or None.	keep	MARKER	MARKER
+directories	packages/directories/src/moxi_directories/state.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/src/moxi_directories/state.py	__all__ = ["MODULE", "MIB", "MARKER", "state_dir", "state_file", "log_file", "read",	keep	MARKER	MARKER
+directories	packages/directories/tests/dirs_kit.py	Every test runs inside the test kit's fence, which points `HOME` into the test's tmp, so	keep	HOME	HOME
+directories	packages/directories/tests/dirs_kit.py	return moxi.config.change_table("directories", f"kinds.{row}", "set", value,	keep	set	set
+directories	packages/directories/tests/dirs_kit.py	file.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/dirs_kit.py	path.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_backup.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_backup.py	proc.wait(timeout=20)	keep	timeout	timeout
+directories	packages/directories/tests/test_backup.py	assert outcome.state == "refused"	keep	refused	refused
+directories	packages/directories/tests/test_cli.py	code, doc = run_json("show", "media", "--path", str(home()))	keep	show	show
+directories	packages/directories/tests/test_cli.py	code, doc = run_json("show", "media")	keep	show	show
+directories	packages/directories/tests/test_cli.py	code, out, _ = moxi_cmd("directories", "show", "media")	keep	show	show
+directories	packages/directories/tests/test_cli.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_cli.py	code, _, err = moxi_cmd("directories", "show", "nope")	keep	show	show
+directories	packages/directories/tests/test_doctor.py	assert not any(r.state in ("warn", "fail") for r in found.values())	keep	any	any
+directories	packages/directories/tests/test_doctor.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_doctor.py	target.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+directories	packages/directories/tests/test_doctor.py	code, out, err = moxi_cmd("config", "set", "directories", "backup.session_end", "false")	keep	set	set
+directories	packages/directories/tests/test_kinds.py	code, out, err = moxi_cmd("config", "directories", "show", "--json")	keep	show	show
+directories	packages/directories/tests/test_kinds.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.datasets.root",	keep	set	set
+directories	packages/directories/tests/test_kinds.py	code, out, err = moxi_cmd("config", "set", "directories", "kinds.media.versioning",	keep	set	set
+directories	packages/directories/tests/test_kinds.py	assert set(records()) == {"backup.datasets"}	keep	set	set
+directories	packages/directories/tests/test_kinds.py	assert kinds.GIT_REFUSED in rows["media.versioning"]["refused"]	keep	refused	refused
+directories	packages/directories/tests/test_kinds.py	assert rows["media.root"]["refused"] is None	keep	refused	refused
+directories	packages/directories/tests/test_kinds.py	assert any("command is not run" in line for line in kinds.clashes(kinds.read()))	keep	any	any
+directories	packages/directories/tests/test_lookup.py	monkeypatch.setenv("HOME", str(linked_home))	keep	HOME	HOME
+directories	packages/directories/tests/test_lookup.py	store.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
