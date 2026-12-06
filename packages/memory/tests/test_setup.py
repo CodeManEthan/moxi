@@ -11,7 +11,7 @@ import stat
 import pytest
 from moxi_sessions import api
 
-from moxi_memory import setup, start
+from moxi_memory import settings, setup, start
 
 T = api.testing
 
@@ -133,9 +133,14 @@ def test_root_lines_name_harnesses_from_the_core_table():
 def test_the_retention_lines_come_from_sessions(spawned, settings_file):
     write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
     code, said = run()
-    for item in api.retention():
+    harnesses = settings.read()["harnesses"]
+    items = api.retention()
+    for item in items:
         for line in item.lines:
-            assert f"memory: {line}" in said
+            assert (f"memory: {line}" in said) == (item.harness in harnesses)
+    grok = [item for item in items if item.harness == "grok"]
+    assert grok and "grok" not in harnesses
+    assert "Grok Build" not in said
     assert "cleanupPeriodDays is 90" in said
     assert "Setup changes no retention setting" in said
 
