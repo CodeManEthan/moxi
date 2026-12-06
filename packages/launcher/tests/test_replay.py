@@ -206,6 +206,8 @@ def test_every_replay_keeps_a_recorded_stable_prefix_layout(
         assert "start posture:" not in composition.prompt_file.text
         assert "project cwd:" in first_turn
         assert "session id:" in first_turn
+        if replay.fork_of:
+            assert composition.env["MOXI_TURNS_FORK_OF"] == SID
 
 
 @pytest.mark.parametrize("fields, words", [

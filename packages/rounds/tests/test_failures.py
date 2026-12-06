@@ -64,6 +64,24 @@ def test_a_runs_failures_hold_the_job_their_job_stands_for():
         {"job": "web", "test": None}]
 
 
+def test_a_package_job_stands_for_the_job_its_pattern_names():
+    table = {"scoped-tree": "linux", "scoped (*)": "linux"}
+    found = failures.of_run(["scoped (rounds)", "scoped-tree", "web"], {}, table)
+    assert found == [{"job": "scoped (rounds)", "test": None, "stands_for": "linux"},
+                     {"job": "scoped-tree", "test": None, "stands_for": "linux"},
+                     {"job": "web", "test": None}]
+    # So a package job that fails whole is main's own where main's linux failed whole.
+    assert failures.new(found[:1], [{"job": "linux", "test": None}]) == []
+
+
+def test_an_exact_stands_for_key_wins_over_a_pattern():
+    table = {"scoped (*)": "linux", "scoped (rounds)": "rounds-linux"}
+    assert failures.of_run(["scoped (rounds)", "scoped (comms)"], {"scoped (rounds)":
+                                                                    ["t::a"]}, table) == [
+        {"job": "scoped (rounds)", "test": "t::a", "stands_for": "rounds-linux"},
+        {"job": "scoped (comms)", "test": None, "stands_for": "linux"}]
+
+
 def test_a_whole_tree_failure_is_mains_own_only_where_the_stood_for_job_names_no_test():
     assert failures.new([SCOPED_WHOLE], [{"job": "linux", "test": None}]) == []
     # main's linux red on a test, or green, or red under the candidate's own job name:

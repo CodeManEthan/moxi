@@ -44,7 +44,13 @@ every setting before it writes anything:
   resolves to, known only at the pick, where a folder outside git fails it
   `pre-merge-failed`;
 - `--keep-open`: a slot run is left open after its first turn, where without it its
-  waiter exits the session once that turn has ended (a headless run ends by itself).
+  waiter exits the session once that turn has ended (a headless run ends by itself);
+- an entry to run on: an entry of the presets, in rotation or out of it, that takes the
+  job's work on one of its harnesses (every entry, for `any`), else `no-entry-accepts`,
+  naming the entries that take the work on another harness or saying none does. A
+  presets file that can't be read is refused as it says. When only entries out of
+  rotation take it, the job is added with a warning naming them (in `--json`, the
+  `warnings` list); a job's `--again` copy is checked the same way.
 
 `--no-reuse` stores `reuse = false` in the job's settings: a queue setting like `after`,
 not a launch row, so the job resolves the same rows as without it. Its runs launch fresh:
@@ -106,8 +112,10 @@ COMMAND_TAKES_NO = {
     "keep_open": "--keep-open", "declaration": "--declaration", "reuse": "--no-reuse",
 }
 #: Settings an `--again` copy leaves behind: they belong to the job they were given to
-#: (`base` to the fork-base build a base job ran for).
-NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from", "base")
+#: (`base` to the fork-base build a base job ran for, the wait clocks to its waits).
+NOT_COPIED = ("after", "declaration", "again_of", "first_rank", "held_from",
+              "no_entry_since", "waits_since",
+              "base")
 _ID = re.compile(r"^[A-Za-z0-9._-]+$")
 #: The names Windows keeps for devices: no file or folder may be one of them, with or
 #: without an extension, in any case.
@@ -261,6 +269,7 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
         _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
+        warnings = _entries_ok(work, harnesses, env)
         job_dir = str(settings.get("cwd") or here)
         job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env),
                               work=work, harness=harness_column(harnesses),
@@ -272,7 +281,9 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         conn.close()
     line = f"queued {job.job_id} (work {work}, {_harness_words(harnesses)}); " \
            f"{ahead} ahead of it"
-    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead})
+    lines = (line, *(f"warning: {w['said']}" for w in warnings))
+    return Said(lines, {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
+                        "warnings": warnings})
 
 
 def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
@@ -328,7 +339,8 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     ahead = sum(1 for other in queue_store.jobs(conn, ("waiting", "held", "continuing"))
                 if other.seq < job.seq)
     line = f"queued {job.job_id} (work {work}, command); {ahead} ahead of it"
-    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead})
+    return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
+                          "warnings": []})
 
 
 def _again(conn, job_id: str) -> queue_store.Job:
@@ -468,6 +480,57 @@ def _rotation_entries(work: str, env: Mapping[str, str] | None) -> list[rotation
         return []
     return [item for item in rotation.entries(found)
             if item.in_rotation and item.takes(work) and item.harness in catalog.HARNESSES]
+
+
+def entries_taking(found, work: str, harnesses: Sequence[str] | None
+                   ) -> list[rotation.Entry]:
+    """The entries of the presets `found` that take `work` on one of `harnesses` (on any
+    harness the catalog has, for None), in or out of rotation, in the file's order."""
+    return [item for item in rotation.entries(found)
+            if item.takes(work) and item.harness in catalog.HARNESSES
+            and (harnesses is None or item.harness in harnesses)]
+
+
+def entry_words(items: Sequence[rotation.Entry]) -> str:
+    """Entries as a notice or refusal names them: `name (harness)`, comma-joined."""
+    return ", ".join(f"{item.name} ({item.harness})" for item in items)
+
+
+def _entries_ok(work: str, harnesses: Sequence[str] | None,
+                env: Mapping[str, str] | None) -> list[dict[str, Any]]:
+    """Refuse an agent job no entry of the presets, in rotation or out of it, takes on
+    one of its harnesses (`no-entry-accepts`), naming the entries that take its work on
+    another harness. When only entries out of rotation take it, the job is added and
+    this returns the warning that says so; else no warning."""
+    from . import presets
+
+    found = presets.read(env=env)
+    mine = entries_taking(found, work, harnesses)
+    if not mine:
+        others = entries_taking(found, work, None)
+        on = _harness_words(harnesses)
+        if others:
+            raise QueueRefused(
+                "no-entry-accepts", f"no entry takes work {work} on {on}; it is taken "
+                f"by {entry_words(others)}",
+                "give --harness with one of those entries' harnesses, or add the work to "
+                "an entry's accepts in the presets file", row="work")
+        if not any(item.harness in catalog.HARNESSES
+                   for item in rotation.entries(found)):
+            hint = "add a rotation entry that accepts the work to the presets file"
+        else:
+            hint = ("give a --work an entry accepts, or add the work to an entry's "
+                    "accepts in the presets file")
+        raise QueueRefused(
+            "no-entry-accepts", f"no entry of the presets takes work {work}, on any "
+            "harness", hint, row="work")
+    if any(item.in_rotation for item in mine):
+        return []
+    said = (f"only entries out of rotation take work {work} on "
+            f"{_harness_words(harnesses)}: {entry_words(mine)}; the job waits until one "
+            "is put back in rotation")
+    return [{"code": "only-out-of-rotation", "said": said,
+             "entries": [{"name": item.name, "harness": item.harness} for item in mine]}]
 
 
 def _rotation_harnesses(work: str, env: Mapping[str, str] | None) -> list[str]:
@@ -1076,6 +1139,9 @@ def end_tree(row: store.LaunchRow) -> str:
 
 __all__ = ["BOUND_KEYS", "COMMAND_TAKES_NO", "DEVICE_NAMES", "KILL_GRACE_S", "NOT_COPIED", "ONE_PER", "TYPED_ROWS", "Asked",
            "HANDOFF_LINE_CHARS", "QueueRefused", "Said",
-           "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree", "harness_column", "harness_list",
+           "add", "bound_words", "check_row", "command_line", "end_launch", "end_run", "end_tree",
+           "entries_taking",
+           "entry_words",
+           "harness_column", "harness_list",
            "handoff_shown", "hold", "move_first", "off_posture", "release", "remove", "run_still_runs",
            "show"]

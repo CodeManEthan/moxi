@@ -50,10 +50,12 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     helps = every_matching()
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
     assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                         "catalog.antigravity", "catalog.opencode", "queue.path"}
+                         "catalog.antigravity", "catalog.opencode", "queue",
+                         "queue.path"}
     assert all(row.module == "launcher" for row in rows.values())
-    assert all(row.state == "ok" for name, row in rows.items() if name != "queue.path")
-    assert rows["queue.path"].state == "off"
+    assert all(row.state == "ok" for name, row in rows.items()
+               if name not in ("queue", "queue.path"))
+    assert rows["queue"].state == rows["queue.path"].state == "off"
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
@@ -402,7 +404,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     helps = every_matching()
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
     assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
-                     "catalog.antigravity", "catalog.opencode", "queue.path",
+                     "catalog.antigravity", "catalog.opencode", "queue", "queue.path",
                      "keep-warm.timer"]
 
 
