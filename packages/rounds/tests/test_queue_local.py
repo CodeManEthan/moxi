@@ -7,6 +7,7 @@ folder; the memory reading is injected."""
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def test_a_landers_local_run_reads_a_lowered_need_while_it_waits(
     lock_config(write_config, 14592)
     other = hold(holder, 1, memory_mib=7168)
     said: list[str] = []
-    queue = local_ci(tmp_path, "pass", memory_mib=7168, said=said)
+    queue = local_ci(tmp_path, "pass", memory_mib=7168, say=said.append)
     queue.limits = checking.LockLimits(settings.load())
     done: list = []
     runner = threading.Thread(target=lambda: done.append(queue.local(tmp_path, VALUES)),
