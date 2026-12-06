@@ -134,6 +134,8 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
+                         settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
@@ -162,7 +164,7 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at",
+              "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
               "stage_packages")
 #: The round keys that cap one stage of a design: the files it declares, and its
@@ -464,6 +466,8 @@ def _check_project(file, name, table) -> None:
             _PROJECT_CHECKS[other](file, where, value)
         elif other != "dir":
             _check_as_default(file, where, other, value)
+        if other == "stall_notice_minutes":
+            _check_stall_minutes(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
@@ -581,6 +585,14 @@ def _check_batches_at_once(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many merge-queue batches may run at once: 1 or more")
+
+
+def _check_stall_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 10 <= value <= 1440:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 10 through 1440",
+                          "give how many unchanged minutes make a round step stalled, "
+                          "from 10 through 1440")
 
 
 def _check_need(file, where, value) -> None:
@@ -1039,21 +1051,25 @@ PROJECT_CHECK_KEYS = (
     "command",
     "memory_mib",
     "pick",
+    "precheck",
     "precheck_from",
     "precheck_run",
+    "precheck_timeout_s",
     "scoped",
     "settings",
     "timeout_s",
 )
-#: The keys of a project's check table that turn the pre-check on, which come together.
-PRECHECK_KEYS = ("precheck_run", "settings")
+#: The keys of a project's check table that turn the pre-check and its gate on, which
+#: come together: the gate's command, the part's and the settings command.
+PRECHECK_KEYS = ("precheck", "precheck_run", "settings")
 
 
 def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped`, a
-    scoped check's `pick`, and the pre-check's command lines, `precheck_run` and
-    `settings`, which come together, with `precheck_from`, the commit of the repo the
-    pre-check applies from, which needs them."""
+    scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
+    and `settings`, which come together, with `precheck_from`, the commit of the repo
+    the pre-check applies from, and `precheck_timeout_s`, the limit on the gate's and
+    the settings command, which need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -1069,8 +1085,16 @@ def _check_project_check(file, where, value) -> None:
         missing = next(key for key in PRECHECK_KEYS if key not in value)
         raise ConfigError(file, f"{where}.{missing}",
                           f"is missing, and {named[0]} needs it",
-                          "the pre-check's precheck_run and settings come together: "
-                          "name both, or neither")
+                          "the pre-check's precheck, precheck_run and settings come "
+                          "together: name all three, or none")
+    if "precheck_timeout_s" in value:
+        flows.check_timeout(file, f"{where}.precheck_timeout_s",
+                            value["precheck_timeout_s"])
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_timeout_s",
+                              "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
     if "precheck_from" in value:
         commit = value["precheck_from"]
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -1081,7 +1105,8 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_from",
                               "names a commit for a pre-check the table doesn't run",
-                              "name precheck_run and settings too, or remove it")
+                              "name precheck, precheck_run and settings too, or "
+                              "remove it")
 
 
 def _check_command_line(file, where, command) -> None:

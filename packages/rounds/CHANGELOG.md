@@ -7,6 +7,17 @@
   in the checks group and bound to the process holding its check-line place. Cap
   planning failures and a required check with no `memory_mib` refuse before taking a
   place. `check.ran` records `cap_mib` and an end by memory.
+- Every merge-queue notice now goes to comms' configured queue owner while retaining
+  de-duplicated lead, live-builder and director copies. Per-recipient results remain in
+  the queue log, sender errors retry under their original shared teller key, and an
+  absent comms module leaves a visible durable record.
+- A shipped 15-minute notice timer records independent semantic clocks for unchanged
+  round and stage obligations. `defaults.stall_notice_minutes` defaults to 60 and is
+  project-overridable from 10 through 1440. One owner notice, with a current-lead copy,
+  is sent per stalled revision; list, next and the Rounds page show open stalls.
+- Upgrades hand unresolved old-format lander failures to the first configured owner once
+  without acknowledging them. Queue output selects unresolved sources from the full
+  append-only record, and `queue --drop-undelivered` explicitly resolves that full set.
 - A lane is now a machine of the machines record (`moxi machines`, the new `machines`
   extra), named by the machine's name. The record keeps how to reach it, how Moxi runs
   there and how long reaching it may take; `[lanes.<name>]` holds only `shared_lock` and
@@ -96,6 +107,17 @@
   to one build that goes through the confirmation. A batch of 18 costs about 11 candidate
   runs, two at a time, rather than 18 at once. Each member's lead is told once, at the
   first halving. Groups recorded as `each-alone` still finish as before.
+- `check.precheck` turns on the pre-check's gate: `moxi rounds check` runs that command
+  in the worktree, with the parts `moxi rounds precheck` recorded at the tip under the
+  settings fingerprint read now on stdin, before the run takes a place in the check
+  lock, goes to a lane or pushes to CI, and refuses unless it says the tip passed. The
+  run's record keeps how the gate let it go (`precheck`). `precheck`, `precheck_run`
+  and `settings` now come together; `check.precheck_timeout_s` bounds the gate and the
+  settings command (120 s by default); a build whose merge-base is before
+  `check.precheck_from` runs no gate. The operator's `skip-precheck:B<n>` ruling lets
+  one stage's check past it. With no `precheck` key nothing changes.
+- No command rounds runs inherits `MOXI_ROUNDS_PASSED`: `gitreads.git_env`, the
+  environment of every command rounds runs, drops it beside every `GIT_` variable.
 - `moxi rounds precheck ROUND B<n> [--part ID | --wait]` runs one part of a build's
   pre-check through the command a project's check table names in `precheck_run`,
   and records its result in the round's log as `precheck.ran` (or a detached part
