@@ -803,6 +803,8 @@ class SystemdBackend:
                 service.append(f"MemoryHigh={spec.memory_high}")
             if spec.memory_swap_max:
                 service.append(f"MemorySwapMax={spec.memory_swap_max}")
+            if spec.slice_name:
+                service.append(f"Slice={spec.slice_name}")
             if not sockets or spec.socket.start == "login":
                 # Under "connection" a daemon with sockets has no install section: they
                 # start it, a login doesn't.

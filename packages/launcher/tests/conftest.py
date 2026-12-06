@@ -1,7 +1,7 @@
 """What every test of the launcher shares: the one time its launches are named at, a
-short startup watch, a `/tmp` of its own for scratch launches, and the `slot_target` mark,
+short startup watch, a `/tmp` of its own for scratch launches, the `slot_target` mark,
 which skips a test of the slot target on native Windows unless the test is also marked
-`on_windows`."""
+`on_windows`, and the groups the browser test files are dealt into for xdist's workers."""
 
 from __future__ import annotations
 
@@ -25,7 +25,33 @@ def pytest_configure(config):
                             "runs, such as its refusal there; it is not skipped there")
 
 
+#: How many workers the browser tests run on under `-n`. A worker that runs one keeps a
+#: browser and Playwright's driver up to the session's end, and test shells and their
+#: launch jobs up while its module runs, so the browser test files are dealt into this
+#: many `xdist_group`s, each run whole on one worker under `--dist loadgroup`: the other
+#: workers take the rest of the suite, and the suite's memory stays within its line.
+BROWSER_GROUPS = 4
+
+
+def browser_groups(items) -> None:
+    """Mark each browser test with its file's group: the file with the most tests goes
+    first, each to the group with the fewest so far. A file stays whole and in its order,
+    so its module fixtures are made once."""
+    files: dict[str, list] = {}
+    for item in items:
+        if item.get_closest_marker("browser"):
+            files.setdefault(item.nodeid.split("::")[0], []).append(item)
+    sizes = [0] * BROWSER_GROUPS
+    for tests in sorted(files.values(), key=len, reverse=True):
+        group = sizes.index(min(sizes))
+        sizes[group] += len(tests)
+        for item in tests:
+            item.add_marker(pytest.mark.xdist_group(f"browser-{group}"))
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items):
+    browser_groups(items)
     if sys.platform != "win32":
         return
     skip = pytest.mark.skip(reason=SLOT_TARGET_SKIP)

@@ -8,6 +8,8 @@ import {
   parseForm, parsePasts, parsePresets, parsePreview, pastItem, pastView, personOnly, presetLines, presetProblems, presetsOf,
   quote, refusalLine, requestOf, resumeBody, shownValue, slotMadeWords, sourceNote, statusOf, targetOf,
 } from "../src/panel.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const T = "2026-10-31T10:01:02.123456Z";
 const field = (name, extra = {}) => ({ name, type: "string", doc: "", default: null, value_items: null,
@@ -509,13 +511,13 @@ const STATE = { session_id: "s1", request_id: "q1", relaunch: null, recycle: nul
 test("the launches list marks the live rows and this visit's launches", () => {
   const rows = [ROW, { ...ROW, request_id: "q2", session_id: "s2", stale: true, state: "spawning", target: "headless" }];
   const view = launchesView(feed({ state: "up", detail: null, launches: rows }),
-                            feed({ state: "up", detail: null, sessions: [STATE], refused: null }), new Set(["q2"]));
+                            feed({ state: "up", detail: null, sessions: [STATE], refused: null }), TIMES, new Set(["q2"]));
   assert.equal(view.state, "up");
   assert.deepEqual(view.rows.map((r) => [r.request, r.live, r.mine, r.state]),
                    [["q1", true, false, "first-sent"], ["q2", false, true, "spawning (stale)"]]);
   assert.equal(view.rows[0].label, "claude · slot 3");
   assert.equal(view.rows[0].preset, "seat reviewer");
-  assert.equal(view.rows[0].when, "2026-10-31 10:01 UTC");
+  assert.equal(view.rows[0].when, "2026-10-31 10:01");
   assert.deepEqual([view.rows[0].name, view.rows[0].harness, view.rows[0].model, view.rows[0].effort, view.rows[0].where,
                     view.rows[0].at, view.rows[0].started],
                    ["reviewer", "claude", "opus", null, "slot 3", T, true]);
@@ -526,7 +528,7 @@ test("the launches list takes the older pages after the newest, each launch once
   const newest = [ROW, { ...ROW, request_id: "q2", created_at: "2026-10-30T09:00:00.000000Z" }];
   const older = [{ ...ROW, request_id: "q2" }, { ...ROW, request_id: "q3", state: "failed", reason: "occupied",
                                                  created_at: "2026-10-29T09:00:00.000000Z" }];
-  const view = launchesView(feed({ state: "up", detail: null, launches: newest }), null, new Set(), older);
+  const view = launchesView(feed({ state: "up", detail: null, launches: newest }), null, TIMES, new Set(), older);
   assert.deepEqual(view.rows.map((r) => [r.request, r.started, r.reason]),
                    [["q1", true, null], ["q2", true, null], ["q3", false, "occupied"]]);
   assert.equal(olderLaunchesPath(older), "api/launches?before=2026-10-29T09%3A00%3A00.000000Z");
@@ -534,16 +536,16 @@ test("the launches list takes the older pages after the newest, each launch once
 });
 
 test("the launches list's own states", () => {
-  assert.equal(launchesView(feed(null, { loading: true }), null).state, "loading");
-  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [] }), null).state, "empty");
-  assert.deepEqual(launchesView(feed({ state: "error", detail: "x", launches: [] }), null),
+  assert.equal(launchesView(feed(null, { loading: true }), null, TIMES).state, "loading");
+  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [] }), null, TIMES).state, "empty");
+  assert.deepEqual(launchesView(feed({ state: "error", detail: "x", launches: [] }), null, TIMES),
                    { state: "error", rows: [], detail: "x" });
-  const failed = launchesView(feed({ state: "up", detail: null, launches: [ROW] }, { failure: { status: 0, why: "no answer" } }), null);
+  const failed = launchesView(feed({ state: "up", detail: null, launches: [ROW] }, { failure: { status: 0, why: "no answer" } }), null, TIMES);
   assert.equal(failed.state, "failed");
   assert.equal(failed.rows.length, 1);
-  assert.equal(launchesView(feed(null, { gone: true }), null).state, "gone");
+  assert.equal(launchesView(feed(null, { gone: true }), null, TIMES).state, "gone");
   // States that can't be read leave every row not live.
-  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [ROW] }), feed(null, { loading: true })).rows[0].live, false);
+  assert.equal(launchesView(feed({ state: "up", detail: null, launches: [ROW] }), feed(null, { loading: true }), TIMES).rows[0].live, false);
 });
 
 const PAST = { request_id: "q1", created_at: T, harness: "claude", target: "slot", slot: "3", cwd: "/w",
@@ -551,25 +553,25 @@ const PAST = { request_id: "q1", created_at: T, harness: "claude", target: "slot
                why: null, hint: null, unread: null, held_by: null, resume_of: null, relaunch_of: null };
 
 test("a past session resumes in its slot, gives a terminal command, or says why not", () => {
-  assert.equal(pastItem(PAST).resume, "slot");
-  assert.equal(pastItem(PAST).label, "claude · slot 3 · reviewer");
-  assert.equal(pastItem({ ...PAST, target: "terminal" }).resume, "terminal");
-  const live = pastItem({ ...PAST, live: true, resumable: false, why: "it is live", hint: "attach to it" });
+  assert.equal(pastItem(PAST, TIMES).resume, "slot");
+  assert.equal(pastItem(PAST, TIMES).label, "claude · slot 3 · reviewer");
+  assert.equal(pastItem({ ...PAST, target: "terminal" }, TIMES).resume, "terminal");
+  const live = pastItem({ ...PAST, live: true, resumable: false, why: "it is live", hint: "attach to it" }, TIMES);
   assert.deepEqual([live.resume, live.live, live.why], ["none", "live", "it is live. attach to it"]);
-  assert.equal(pastItem({ ...PAST, session_id: null }).resume, "none");
-  const unread = pastItem({ ...PAST, live: null, unread: "turns could not be read" });
+  assert.equal(pastItem({ ...PAST, session_id: null }, TIMES).resume, "none");
+  const unread = pastItem({ ...PAST, live: null, unread: "turns could not be read" }, TIMES);
   assert.deepEqual([unread.live, unread.why], ["unknown", "turns could not be read"]);
 });
 
 test("the past sessions add the older pages after the first, each launch once", () => {
   const first = feed({ state: "up", detail: null, sessions: [PAST] });
   const older = [{ ...PAST }, { ...PAST, request_id: "q0", created_at: "2026-10-30T09:00:00Z" }];
-  const view = pastView(first, older);
+  const view = pastView(first, TIMES, older);
   assert.deepEqual(view.rows.map((r) => r.request), ["q1", "q0"]);
   assert.equal(olderPath(older), "api/sessions?before=2026-10-30T09%3A00%3A00Z");
   assert.equal(olderPath([]), null);
-  assert.equal(pastView(feed({ state: "up", detail: null, sessions: [] })).state, "empty");
-  assert.equal(pastView(feed(null, { loading: true })).state, "loading");
+  assert.equal(pastView(feed({ state: "up", detail: null, sessions: [] }), TIMES).state, "empty");
+  assert.equal(pastView(feed(null, { loading: true }), TIMES).state, "loading");
   assert.deepEqual(parsePasts({ state: "up", detail: null, sessions: [PAST, { nope: 1 }] }).sessions, [PAST]);
   assert.equal(parsePasts({ state: "up", detail: null }), null);
 });

@@ -17,7 +17,7 @@
 //
 // Every string here goes into the page as text.
 
-import type { ApiResult, FieldDescriptor, FormValue } from "/m/ui/client.js";
+import type { ApiResult, FieldDescriptor, FormValue, TimeAt, Times } from "/m/ui/client.js";
 
 import type { LaunchRow } from "./feed.ts";
 import {
@@ -321,21 +321,11 @@ export function samePick(a: Pick, b: Pick, home: string): boolean {
   return pickKey(a, home) !== "" && pickKey(a, home) === pickKey(b, home);
 }
 
-/** A time as the browser's locale writes it. */
-export type Clock = (at: Date) => string;
-
-/** A time of day, and a day, as the browser's locale writes them. */
-export const HOUR: Clock = (at) => at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-export const DAY: Clock = (at) => at.toLocaleDateString([], { month: "short", day: "numeric" });
-
-/** When a place was last launched in: the time of day for a launch on `now`'s day, else
- * the day. Empty for a time that can't be read. */
-export function placeTime(at: string, now: Date, hour: Clock = HOUR, day: Clock = DAY): string {
-  const then = new Date(at);
-  if (at === "" || Number.isNaN(then.getTime())) return "";
-  const today = then.getFullYear() === now.getFullYear() && then.getMonth() === now.getMonth()
-    && then.getDate() === now.getDate();
-  return today ? hour(then) : day(then);
+/** When a place was last launched in: the time of day for a launch on `now`'s day in
+ * the shown zone, else its day there. Empty for a time that can't be read. */
+export function placeTime(at: string, times: Times, now: TimeAt): string {
+  if (at === "" || Number.isNaN(Date.parse(at))) return "";
+  return times.day(at) === times.day(now) ? times.clock(at) : times.date(at, { now });
 }
 
 /** The longest folder a row of the menu draws whole, in characters. */
@@ -671,11 +661,11 @@ export interface RunMenu {
 /** What a slot's row says: `free`, `taken · <label>`, `crashed, reserved at the next
  * launch`, `held for <holder> until <time>` (with ` · parked <label>` for a park's
  * reservation), `missing, made again at launch` or `not running`. */
-export function slotWords(slot: Slot, hour: Clock = HOUR): string {
+export function slotWords(slot: Slot, times: Times): string {
   if (slot.state === "occupied") return slot.taken === null ? "taken" : `taken · ${slot.taken}`;
   if (slot.crashed) return "crashed, reserved at the next launch";
   if (slot.holder !== null) {
-    const until = slot.until === null ? "" : ` until ${hour(new Date(slot.until * 1000))}`;
+    const until = slot.until === null ? "" : ` until ${times.clock(slot.until)}`;
     return `held for ${slot.holder}${until}${slot.parked === null ? "" : ` · parked ${slot.parked}`}`;
   }
   if (slot.state === "missing") return slot.choosable ? "missing, made again at launch" : "not running";
@@ -688,9 +678,9 @@ export function slotWords(slot: Slot, hour: Clock = HOUR): string {
  * launch that names no slot takes the lowest such one, so with one there the row would
  * not do what it says. Then the terminal and the background, which need no slot.
  */
-export function runMenu(targets: Targets, run: Run, hour: Clock = HOUR): RunMenu {
+export function runMenu(targets: Targets, run: Run, times: Times): RunMenu {
   const slots: RunRow[] = targets.slots.map((slot) => ({
-    lead: `Slot ${slot.number}`, words: slotWords(slot, hour),
+    lead: `Slot ${slot.number}`, words: slotWords(slot, times),
     run: slot.choosable ? { target: "slot", slot: slot.number, named: true } : null,
     current: run.target === "slot" && run.slot === slot.number,
   }));
@@ -1051,9 +1041,8 @@ export function aroundLaunches(line: Line): [string, string] | null {
 
 /** `Started in slot 2 · 19:06`, or `Started headless · 19:06`, from what the row records;
  * `word` leads in place of `Started`. */
-export function startedWords(row: LaunchRow, hour: Clock = HOUR, word = "Started"): string {
-  const then = new Date(row.created_at);
-  const at = Number.isNaN(then.getTime()) ? "" : ` · ${hour(then)}`;
+export function startedWords(row: LaunchRow, times: Times, word = "Started"): string {
+  const at = Number.isNaN(Date.parse(row.created_at)) ? "" : ` · ${times.clock(row.created_at)}`;
   const where = row.target === "slot" ? (row.slot ? ` in slot ${row.slot}` : " in a slot")
     : row.target === "headless" ? " headless" : "";
   return `${word}${where}${at}`;
@@ -1067,7 +1056,7 @@ export function startedWords(row: LaunchRow, hour: Clock = HOUR, word = "Started
  * row yet, or a read that failed, changes nothing. A resume's lines say `Resumed` and `The
  * resume failed`.
  */
-export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR): Flight {
+export function followed(flight: Flight, result: ApiResult, times: Times): Flight {
   if (!following(flight)) return flight;
   const resume = flight.act === "resume";
   const fail = (reason: string): Flight => resume ? resumeFailed(reason, flight.notes) : failed(reason, flight.notes);
@@ -1077,7 +1066,7 @@ export function followed(flight: Flight, result: ApiResult, hour: Clock = HOUR):
   const row = read.row;
   if (LAUNCHED.includes(row.state)) {
     const made = slotMadeWords(read);
-    const text = startedWords(row, hour, resume ? RESUMED : "Started") + (made === null ? "" : ` · ${made}`);
+    const text = startedWords(row, times, resume ? RESUMED : "Started") + (made === null ? "" : ` · ${made}`);
     return { ...ended([{ name: "started", tone: "plain", text }], flight.notes), started: true };
   }
   if (row.state === "failed") {

@@ -17,9 +17,44 @@
   `archive_related` compare a path with an archive by text alone, folding case on Windows
   and macOS; on Linux and macOS a leading `//` reads as `/`. `held_tests()` holds the test
   for a test's block. sessions' archive folders use it.
+- New public module `moxi.memgate`, the memory gate a queue launch asks before it starts.
+  `admit(need_mib)` admits a launch only when the available memory, less the room every
+  running Moxi scope may still take (its expected peak, else its MemoryMax, less its use,
+  page cache left out), less its need, leaves `memory_gate.reserve_mib`, and on Linux the
+  memory pressure (`some avg60`) is at or under `memory_gate.psi_some_avg60_max`. An
+  admission holds the gate's lock, in the core's state directory, until its scope shows,
+  its launch fails (`release`) or 30 seconds pass; a launch that finds it held waits. Off
+  Linux the gate reads the available physical memory only. New settings
+  `memory_gate.reserve_mib`, `memory_gate.psi_some_avg60_max` and
+  `memory_gate.job_need_mib`, all 0: the gate ships off and admits every launch.
+  `cap_policy` reads them with the `memory_cap.*` keys. `moxi doctor` shows the gate's
+  figures and last reading.
+- A daemon may declare `slice = "moxi-<group>.slice"`, and its systemd unit is written
+  with `Slice=`; launchd and Task Scheduler ignore it, and `moxi doctor` names each such
+  daemon and whether its supervisor reads the slice. The key comes with announcement
+  schema 4; a module announcing less that gives it is broken with the reason.
 
 ## 0.1.13 (unreleased)
 
+- New `moxi.files.is_private(path)`: whether a path is owned by this user and grants
+  access to no one else. On POSIX the owner must be this process's user and no group
+  or other permission bit may be set; on Windows the owner must be this user's SID
+  or this token's default owner and every granting entry of the effective access
+  list must name this user, inherited entries counted.
+- New `moxi.proc.tie(args, **options)`: start a child with whatever `Popen` options
+  the caller needs, tied to the caller's life. It returns the `Popen`, whose
+  `lifeline` has `close()`, as `spawn`'s child does: closing it or the caller ending
+  ends the child and, on POSIX, the descendants the watchdog has seen (SIGTERM, then
+  SIGKILL two seconds later), without changing the child's group or session. On
+  Windows the child starts suspended and runs only once it is in a kill-on-close Job
+  Object, so what it starts, a launcher's real program included, is in the job too.
+- New `moxi.proc.Handle`: a handle on one process that a reused pid cannot stand in
+  for. `Handle.open(pid, started)` takes the system handle first (a pidfd on Linux,
+  a kqueue watching for the exit on macOS, a process handle on Windows), then checks
+  the start time it reads against `started` and refuses a process that started at
+  another time. `wait(timeout_s)`, `ended()`, `end(grace_s)`, `fileno()` where the
+  system has one, `close()` and a context manager. On a Linux Python or kernel without
+  pidfds the handle polls the pid and its start time and has no `fileno()`.
 - The catalogue lists directories (`moxi-directories`), named directory kinds such as
   media, marked `unreleased`. Its version is 10.
 - The `moxi` command prints a character its stdout can't encode as a backslash escape

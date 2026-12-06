@@ -374,15 +374,18 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_10_and_no_other():
+def test_usage_offers_interfaces_1_to_11_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=11).ok
+    assert not modules.load("usage", interface=12).ok
+    # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
+    assert api.STOP_ROOT_ENV == "MOXI_USAGE_STOP_ROOT"
+    assert callable(api.hand_in) and callable(api.stop_state)
     # what interface 10 adds is the skills report and its one-object answer
     assert "skills" in api.KINDS and callable(api.skills_answer)
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading

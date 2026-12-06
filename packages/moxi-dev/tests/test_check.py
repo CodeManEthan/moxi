@@ -1914,6 +1914,40 @@ def test_main_static_prints_the_line_last_and_returns_its_code(repo, monkeypatch
     assert runs.calls == []
 
 
+@pytest.mark.parametrize("argv", [["--static"], ["--only", "refs"]])
+def test_a_static_entry_starts_in_its_configured_run_scope(monkeypatch, argv):
+    calls = []
+    held = proc.HeldCap("scope", "job", "/job", 4608, group="jobs")
+    monkeypatch.setattr(check.proc, "cap_policy", lambda env=None:
+                        proc.Policy(static_max_mib=3584))
+    monkeypatch.setattr(check.proc, "capped_here", lambda: held)
+
+    class Child:
+        def wait(self):
+            return 6
+
+    monkeypatch.setattr(check.proc, "spawn",
+                        lambda command, **kwargs: calls.append((command, kwargs)) or Child())
+    assert check.main(argv) == 6
+    command, kwargs = calls[0]
+    assert command == [sys.executable, "-m", "moxi_dev", "check", *argv]
+    assert (kwargs["cap"].max_mib, kwargs["cap"].group, kwargs["cap"].name) == (
+        3584, "tests", "static")
+
+
+def test_a_failed_static_scope_returns_2_and_runs_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(check.proc, "cap_policy", lambda env=None:
+                        proc.Policy(static_max_mib=3584))
+    monkeypatch.setattr(check.proc, "capped_here", lambda: None)
+
+    def refused(*args, **kwargs):
+        raise proc.CapError("systemd-run exited 1")
+
+    monkeypatch.setattr(check.proc, "spawn", refused)
+    assert check.main(["--static"]) == 2
+    assert "systemd-run exited 1" in capsys.readouterr().err
+
+
 def test_a_bad_member_stops_static_with_exit_2(repo, monkeypatch, capsys):
     (repo / "packages" / "turns" / "pyproject.toml").write_text("[tool.x]\n")
     monkeypatch.chdir(repo)
