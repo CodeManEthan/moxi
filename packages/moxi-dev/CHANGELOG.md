@@ -23,6 +23,7 @@
   matrices of `ci.yml` and `queue.yml`. The browser jobs set short apt timeouts, retry an
   apt failure over a 12-minute window, and skip the fallback fonts' apt step when DejaVu
   Sans is there.
+- The contract check counts `archives` among the core modules another module may import.
 - A test run keeps the Playwright driver and browser's temp in its owned directory only
   while `ui_browser` starts them, without moving the pytest process, another fixture or
   a test. A RAM run uses an owned directory on disk, killed runs leave it for the next
