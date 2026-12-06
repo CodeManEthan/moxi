@@ -33,7 +33,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
-        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0}
+        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0,
+        "start_when_ready": False}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():

@@ -563,6 +563,7 @@ FILL = {
     ("[[question.prepared.option]]", "forecloses"): '"nothing"',
     ("[[stage]]", "id"): ['"B1"', '"B2"'], ("[[stage]]", "repo"): '"proj-a"',
     ("[[stage]]", "branch"): '"search"', ("[[stage]]", "after"): ["[]", '["B1"]'],
+    ("[[stage]]", "needs"): ["[]", '["proj-b/other:B1"]'],
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
     ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',

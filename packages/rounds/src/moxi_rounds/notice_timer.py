@@ -1,11 +1,13 @@
-"""One timer pass: retry lander notices, then record and tell round stalls."""
+"""One timer pass: retry lander notices, start the stages the self-start finds ready,
+then record and tell round stalls."""
 
 from __future__ import annotations
 
 import sys
 import time
 
-from . import checking, folders, leads, next_step, notices, queue_file, showing, telling
+from . import (checking, folders, leads, next_step, notices, queue_file, showing, starting,
+               telling)
 from . import settings as own
 from .errors import RoundsError, UnfencedTest
 
@@ -131,14 +133,29 @@ def _lead(name: str, settings) -> str | None:
     return None if lead is None else str(lead["name"])
 
 
+def _start_ready(*, settings, env, comms) -> None:
+    """The self-start's pass: every stage that reads ready in a project where it is on
+    is started (`starting.start_ready`), before the obligations are read, so a stage
+    it commissions is no stall."""
+    try:
+        starting.start_ready(by=telling.SENDER, settings=settings, comms=comms, env=env)
+    except UnfencedTest:
+        raise
+    except Exception:  # one failed start cannot hide the round stalls this pass tells
+        pass
+
+
 def scan(*, settings=None, env=None, comms=telling.LOAD,
          clock=time.time) -> list[dict]:
-    """Run one read-only scan and return the notice events this pass appended."""
+    """Run one pass: retry lander notices, start the stages the self-start finds
+    ready, then record the round stalls and tell the due ones; return the notice
+    events this pass appended."""
     settings = own.load() if settings is None else settings
     now = clock()
     api = _comms(comms)
     _lander_retries(env=env, comms=api, settings=settings)
     written = _retry_stalls(api, env=env, now=now)
+    _start_ready(settings=settings, env=env, comms=api)
     current: dict[tuple[str, str, str], tuple[dict, object, object]] = {}
     for home in folders.homes(settings)[0]:
         for slug in folders.slugs(home.rounds_dir):

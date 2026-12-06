@@ -318,6 +318,9 @@ class Stage:
     #: Who declared it and when.
     actor: str
     at: str
+    #: The builds of other rounds that must be finished before it starts, each
+    #: `<project>/<slug>:B<n>`.
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -913,23 +916,30 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         round=event.get("round"), after=_ids(event.get("after")),
         slices=tuple(copy.deepcopy(slices)) if isinstance(slices, list) else (),
         why=event.get("why") or None, version=version,
-        actor=event["actor"], at=event["at"]))
+        actor=event["actor"], at=event["at"], needs=_ids(event.get("needs"))))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
-           gone: tuple[str, ...] = ()) -> None:
-    """The stage waits for `more` beside what it waits for, and no longer for `gone`.
-    An id the log never declared changes nothing."""
+           gone: tuple[str, ...] = (), needs: tuple[str, ...] = ()) -> None:
+    """The stage waits for `more` stages and `needs` builds of other rounds beside what
+    it waits for, and no longer for any in `gone`. An id the log never declared
+    changes nothing."""
     for place, stage in enumerate(state.stages):
         if stage.id == stage_id:
-            state.stages[place] = replace(stage, after=tuple(
-                one for one in dict.fromkeys((*stage.after, *more)) if one not in gone))
+            state.stages[place] = replace(
+                stage,
+                after=tuple(one for one in dict.fromkeys((*stage.after, *more))
+                            if one not in gone),
+                needs=tuple(one for one in dict.fromkeys((*stage.needs, *needs))
+                            if one not in gone))
 
 
 def _stage_changed(state: State, event: dict) -> None:
-    """A stage waits for more stages. Nothing else of a stage is read from this
-    event: a stage waits for fewer, or leaves the plan, by a ruling or a verdict."""
-    _waits(state, event.get("id"), more=_ids(event.get("after")))
+    """A stage waits for more stages, or needs more builds of other rounds. Nothing
+    else of a stage is read from this event: a stage waits for fewer, or leaves the
+    plan, by a ruling or a verdict."""
+    _waits(state, event.get("id"), more=_ids(event.get("after")),
+           needs=_ids(event.get("needs")))
 
 
 def _design_frozen(state: State, event: dict) -> None:
@@ -968,6 +978,8 @@ def _design_frozen(state: State, event: dict) -> None:
             "options": one.get("options"), **who})
     for stage_id, more in (added.get("after") or {}).items():
         _waits(state, stage_id, more=_ids(more))
+    for stage_id, more in (added.get("needs") or {}).items():
+        _waits(state, stage_id, needs=_ids(more))
     for question_id, blocks in (added.get("blocks") or {}).items():
         _change(state, {"blocks": blocks, **who}, question_id=question_id, ruling=None)
     for question_id, change in (added.get("options") or {}).items():
@@ -1120,6 +1132,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "question.put": _question_put,
     "stage.declared": _stage_declared,
     "stage.changed": _stage_changed,
+    "stage.start_set": _kept,
     "ruling.recorded": _ruling_recorded,
     "ruling.shown": _kept,
     "build.commissioned": _kept,

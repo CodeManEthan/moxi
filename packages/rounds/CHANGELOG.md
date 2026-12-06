@@ -2,6 +2,15 @@
 
 ## 0.1.6 (unreleased)
 
+- A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
+  B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
+  (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
+  takes one off.
+- With the new `defaults.start_when_ready` on (off as shipped), rounds commissions a stage
+  by itself once what it waits for has finished, at each finish and each notice timer
+  pass, and tells the round's lead; a stage whose lead gave a brief body ahead (`mark
+  --start-queued --brief FILE`) is also queued. `mark --start-builder` names its builder
+  and `--start-clear` takes both back.
 - Every merge-queue notice now goes to comms' configured queue owner while retaining
   de-duplicated lead, live-builder and director copies. Per-recipient results remain in
   the queue log, sender errors retry under their original shared teller key, and an

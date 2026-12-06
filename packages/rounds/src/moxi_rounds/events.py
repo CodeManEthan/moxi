@@ -119,14 +119,21 @@ TYPES = _types(
     # the pointer to the message (`record`). The question changes in no other way.
     EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
-    # round it stands for, the stages it comes after, and its slices.
+    # round it stands for, the stages it comes after, the builds of other rounds it
+    # needs, and its slices.
     EventType("stage.declared",
-              ("id", "repo", "branch", "round", "after", "slices", "why")),
-    # A stage changed: it waits for more stages (`after`, the ones added), which a
-    # mark writes. A stage waits for fewer, or leaves the plan, by the operator's
-    # ruling or by a verdict that applies it, and each of those is its own event:
-    # this one says neither.
-    EventType("stage.changed", ("id", "after"), required=("id",)),
+              ("id", "repo", "branch", "round", "after", "slices", "why", "needs")),
+    # A stage changed: it waits for more stages (`after`, the ones added) or needs more
+    # builds of other rounds (`needs`, the ones added), which a mark writes. A stage
+    # waits for fewer, or leaves the plan, by the operator's ruling or by a verdict that
+    # applies it, and each of those is its own event: this one says neither.
+    EventType("stage.changed", ("id", "after", "needs"), required=("id",)),
+    # What the lead gave ahead for the self-start of a stage: the builder `commission`
+    # gets (`builder`), and the body of a queued builder's brief (`brief`, its
+    # `brief_sha256`, and `harness` as given). Each event holds the whole of it, so the
+    # newest for a stage is what stands; one with all four empty takes it back.
+    EventType("stage.start_set", ("stage", "builder", "brief", "brief_sha256", "harness"),
+              required=("stage",)),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and

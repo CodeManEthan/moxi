@@ -123,7 +123,8 @@ class Plan:
 
     - `declared`: the block as the event holds it.
     - `added`: what is new to the record, as the event holds it: `questions` and
-      `stages` (ids), `after` (stage id -> the stages it now also waits for), `blocks`
+      `stages` (ids), `after` (stage id -> the stages it now also waits for), `needs`
+      (stage id -> the builds of other rounds it now also needs), `blocks`
       (question id -> what it now holds up), `options` (question id -> `options`
       added and keys `retired`) and `prepared` (question id -> the answer the block
       prepares, as an event stores it); a key is there only when it has something.
@@ -247,6 +248,8 @@ def _declared(block: design_block.DesignBlock) -> dict:
     planned = []
     for stage in block.stages:
         entry = {"id": stage.id, "after": list(stage.after)}
+        if stage.needs:
+            entry["needs"] = list(stage.needs)
         if stage.round is not None:
             entry["round"] = stage.round
         else:
@@ -392,6 +395,11 @@ def plan(state: states.State, block: design_block.DesignBlock) -> Plan:
         if more:
             add("after", stage.id, more)
             adds[stage.id] = more
+        # A block only adds needs: one it leaves out is taken off by the operator's
+        # ruling alone.
+        needed = [one for one in stage.needs if one not in have.needs]
+        if needed:
+            add("needs", stage.id, needed)
         if gone:
             pending.append(states.Pending(states.AFTER, stage.id, gone=gone))
     declared_now = tuple(stage.id for stage in block.stages)

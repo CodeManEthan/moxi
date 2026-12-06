@@ -118,7 +118,7 @@ from . import (builds, checking, ci_refs, finish_actions, finish_gates, finish_l
                sweeping, write)
 from . import settings as own
 from . import state as states
-from .errors import RoundsError, Refused, Unmet
+from .errors import RoundsError, Refused, UnfencedTest, Unmet
 from .gitreads import Git, GitError, git_env
 
 #: The event of one finish action's result, of a whole finish done, and of one thing a
@@ -207,8 +207,10 @@ class Finished:
     `deleted`, or why it stayed (None when the repo keeps its branches or no merge put
     the work on the target); what became of each of CI's own `refs` the build
     pushed; `unscanned`, a line saying the scratch gate was not run, where the
-    processes could not be read; and `unrecorded`, why what the cleanup left could not
-    be recorded as `finish.kept`, None when it was or nothing was left."""
+    processes could not be read; `unrecorded`, why what the cleanup left could not
+    be recorded as `finish.kept`, None when it was or nothing was left; and `started`,
+    what the self-start did after this finish's `finish.done` (`starting.after_finish`),
+    one `starting.Start` per stage, empty where it is off or did nothing."""
 
     name: str
     stage: str
@@ -224,6 +226,25 @@ class Finished:
     refs: tuple = ()
     unscanned: tuple[str, ...] = ()
     unrecorded: str | None = None
+    started: tuple = ()
+
+
+def _start_next(name: str, stage: str, written: write.Written, *, by: str, settings,
+                env) -> tuple:
+    """Run the self-start after a finish that appended `finish.done`. The finish
+    stands whatever happens here: a self-start that fails is left to the next pass of
+    the round notice timer."""
+    if not written.events:
+        return ()
+    from . import starting
+
+    try:
+        return tuple(starting.after_finish(name, stage, by=by, settings=settings,
+                                           env=env))
+    except UnfencedTest:
+        raise
+    except Exception:  # the notice timer's next pass starts what this one did not
+        return ()
 
 
 def finish(name: str, stage: str, *, by: str, settings=None,
@@ -369,7 +390,9 @@ def finish(name: str, stage: str, *, by: str, settings=None,
                     removed=cleaned.removed, kept=cleaned.kept, branch=cleaned.branch,
                     refs=refs,
                     unscanned=tuple(dict.fromkeys(unscanned + cleaned.unscanned)),
-                    unrecorded=left.unrecorded)
+                    unrecorded=left.unrecorded,
+                    started=_start_next(name, stage, written, by=by, settings=settings,
+                                        env=env))
 
 
 def _record_action(where: write.Where, stage: str, tip: str, result: Action, *, by: str,
@@ -522,7 +545,9 @@ def finish_member(name: str, stage: str, *, tip: str, by: str, settings,
                     event=written.events[-1] if written.events else None,
                     failed=written.failed + left.failed, removed=cleaned.removed,
                     kept=cleaned.kept, branch=cleaned.branch, refs=refs,
-                    unscanned=cleaned.unscanned, unrecorded=left.unrecorded)
+                    unscanned=cleaned.unscanned, unrecorded=left.unrecorded,
+                    started=_start_next(name, stage, written, by=by, settings=settings,
+                                        env=env))
 
 
 def _acts(recorded: list[str], done: list[Action], build: builds.Build,

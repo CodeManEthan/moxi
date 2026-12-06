@@ -45,7 +45,8 @@ other, so its row says when the stage reads as skipped.
 - `commission` of a stage: done once the stage has a build that is open or finished.
   Until then it waits for a frozen design where the flow has a design step, a
   verified one where it verifies the design (each step skipped counts as done), no
-  question holding the stage, every stage in its `after` finished, where the trace
+  question holding the stage, every stage in its `after` finished, every build of
+  another round in its `needs` finished (`needs.waits`), where the trace
   check was asked for a row for every ruling that applies to the stage, and, in a
   flow that does not verify its design, no other stage of its repo with a build that
   is open or finished. Of a stage that stands for a child round it is not built.
@@ -137,7 +138,8 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from . import (brake, builds, checking, decisions, findings, finish_actions, finish_gates,
-               flows, holds, queue_log, questions, skips, stages, tracing, versions)
+               flows, holds, needs, queue_log, questions, skips, stages, tracing,
+               versions)
 from . import ci as ci_reads
 from . import settings as own
 from . import state as states
@@ -378,6 +380,7 @@ def _commission(state: states.State, about: Asked) -> Step:
     waits += [Unmet(f"{stage.id} waits for {other}, which is not finished",
                     f"moxi rounds next {name}")
               for other in stages.waits_for(state, stage.id)]
+    waits += needs.waits(state, stage.id, name=name)
     fold = f"moxi rounds fold {name}"
     waits += [Unmet(f"{one.id} holds {stage.id} until a version of the design has a "
                     f"row for it: {one.text}",

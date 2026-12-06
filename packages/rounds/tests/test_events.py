@@ -14,7 +14,7 @@ def test_the_types_are_the_ones_a_log_holds():
     assert sorted(events.TYPES) == sorted([
         "round.opened", "flow.changed", "lead.changed", "design.frozen", "verdict.recorded",
         "question.asked", "question.changed", "question.answered", "question.replied",
-        "question.put", "stage.declared", "stage.changed",
+        "question.put", "stage.declared", "stage.changed", "stage.start_set",
         "ruling.recorded", "ruling.shown", "build.commissioned", "build.claimed",
         "step.claimed", "step.worker",
         "act.agent", "check.ran", "ci.read",
