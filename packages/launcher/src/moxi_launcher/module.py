@@ -20,8 +20,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: get) and `settable_rows` (every row a request may type or leave out). Interface 5 adds
 #: fresh-request reuse and the headless fork fields; `launch_child`, a child preset
 #: launched for a caller with its invocation minted; `wait_report`, that child's
-#: checked report read through turns; and `alive`, whether a session still runs, read
-#: from the launch log and the process table (None for a session no launch holds).
+#: checked report read through turns; `alive`, whether a session still runs, read
+#: from the launch log and the process table (None for a session no launch holds); and
+#: `usage_state_home`, the usage store last observed by a queue tick.
 #: Interface 6 adds `fork_points`: each fork's parent session id and when its first
 #: launch was written, a resumed fork followed back to the launch that made it.
 INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
@@ -58,10 +59,11 @@ OPTIONAL = {
              "and recycle_on_expiry clears an idle session once it has, or compacts it "
              "shortly before, once per idle stretch, while its cache is still warm. "
              "Without it those rows and Keep warm aren't offered.",
-    "usage": "Context warnings: warn_at sets the mark where usage warns the session and "
-             "a session that can relaunch itself is told it may, with recycle_at_limit "
-             "relaunch; stop_at holds a session that relaunches itself to wrap-up past a "
-             "later mark. Without it those rows aren't offered.",
+    "usage": "Context warnings and queue observations: warn_at sets the mark where usage "
+             "warns the session and stop_at holds a self-relaunching session to wrap up; "
+             "a queue rotation entry may select a usage account and bracket its runs in "
+             "usage's passive job log. Without usage those context rows aren't offered "
+             "and accountless queue entries still launch without observations.",
     "sessions": "The latest thing said in each running session, on Home's Sessions row. "
                 "Without it a row shows when it was launched.",
     "connector": "The work section of the connector's startup tool: a new chat in the "
@@ -110,6 +112,7 @@ INTERNAL_ENV = {
                            "slots' API in the slot target",
 }
 SETTINGS = "settings.toml"
+CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
@@ -207,6 +210,9 @@ STORES = {
     "handoffs": {"root": "data", "path": "handoffs", "kind": "dir",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
+    "usage-store": {"root": "state", "path": "usage-store.json", "kind": "file",
+                    "private": True, "retention": "keep", "rebuildable": True,
+                    "lazy": True},
     "queue-tick": {"root": "state", "path": "queue-tick.json", "kind": "file",
                    "private": True, "retention": "keep", "rebuildable": True,
                    "lazy": True},
@@ -228,6 +234,8 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
+    "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
+                          "even without usage installed",
     "MOXI_USAGE_CROSSING_AT": "usage's crossing mark, set when the launch recycles at its "
                               "limit; scrubbed even without usage installed",
     "MOXI_USAGE_WARN_AT": "usage's warning mark, set from warn_at; scrubbed even without "

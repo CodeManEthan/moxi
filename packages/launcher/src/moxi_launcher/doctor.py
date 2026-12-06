@@ -24,6 +24,10 @@ PATH the queue's timer starts with. It is `off` when the timer is not written or
 no record, `warn` when that PATH cannot be told or would miss a harness or start another
 file, and `ok` when they agree. Its fix is the system's from `moxi.units.search_path`.
 
+`usage.store` compares usage's canonical state directory with the one the queue last
+observed. It is `off` without usage or before the first queue tick, `warn` when they
+differ, and `ok` when they agree.
+
 With cache installed it adds `keep-warm.timer`: whether cache's watcher asks about the
 launched sessions, without which a session launched with keep-warm is not kept warm. The
 keep-warm subscription asks about every session cache times and needs nothing of a
@@ -57,7 +61,7 @@ from moxi import harnesses as harness_table
 from moxi.doctor import Row
 from moxi.store import StoreError
 
-from . import cachetimers, catalog, firing, joiner, presets, rotation, store
+from . import cachetimers, catalog, firing, joiner, presets, rotation, store, usage_client
 
 MODULE = "launcher"
 #: How many flags a row's detail names before it says how many more.
@@ -79,10 +83,28 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield from catalog_rows(catalog.diff(harness, read=read))
     yield queue_row()
     yield queue_path_row()
+    yield usage_store_row()
     cache = joiner.cache_api()
     if cache is not None:
         yield keep_warm_row(cache)
     yield from child_rows()
+
+
+def usage_store_row() -> Row:
+    """Whether this launcher's last queue tick saw usage's canonical store."""
+    api = usage_client.api()
+    if api is None or not hasattr(api, "state_home"):
+        return Row(MODULE, "usage.store", "off", "usage interface 12 is not installed")
+    current = str(api.state_home())
+    recorded = usage_client.recorded_state_home()
+    if recorded is None:
+        return Row(MODULE, "usage.store", "off",
+                   f"usage resolves {current}; no queue tick has recorded it yet")
+    if recorded != current:
+        return Row(MODULE, "usage.store", "warn",
+                   f"usage resolves {current}, but the queue last observed {recorded}",
+                   "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
+    return Row(MODULE, "usage.store", "ok", f"usage and the queue resolve {current}")
 
 
 def child_rows() -> Iterator[Row]:
