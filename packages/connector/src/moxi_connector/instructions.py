@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -107,14 +108,35 @@ def scan_display(text: str) -> None:
     _scan_exact(text)
 
 
+def _under_a_file(path: Path) -> bool:
+    """Whether the nearest existing parent of `path` is not a directory.
+
+    POSIX opens such a path with `NotADirectoryError`, Windows with `FileNotFoundError`;
+    this lets both read it as the same refusal rather than as a missing file. A parent
+    that cannot be examined counts as one, so the read refuses.
+    """
+    for parent in path.parents:
+        try:
+            mode = parent.stat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return not stat.S_ISDIR(mode)
+    return False
+
+
 def read(path: Path) -> Snapshot:
     """Read `path` as one exact stable instruction snapshot.
 
-    The exception names only a fixed reason, never file text or an absolute path.
+    A path under an existing file refuses with `open-failed` on every platform. The
+    exception names only a fixed reason, never file text or an absolute path.
     """
     try:
         data, before = files.read_checked(path, cap_bytes=MAX_BYTES)
     except FileNotFoundError as exc:
+        if _under_a_file(path):
+            raise InstructionError("open-failed") from exc
         raise InstructionMissing() from exc
     except OSError as exc:
         raise InstructionError("open-failed") from exc

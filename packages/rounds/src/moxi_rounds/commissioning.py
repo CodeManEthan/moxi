@@ -100,7 +100,10 @@ class Commissioned:
     is the commission block, read from the logs as they stood under the lock;
     `oversized` lists each slice this commission declared over the project's
     `slice_minutes`, as `{"stage", "slice", "minutes"}`, and `slice_minutes` is that
-    limit as read now; `failed` pairs each after-append callback that raised with what
+    limit as read now; `over_cap` names the stage when the frozen version it comes from
+    declares it over the project's `stage_files` or `stage_packages`, or with no count
+    while one is set, as `freezing.over_cap` gives it, and `caps` are those caps as read
+    now; `failed` pairs each after-append callback that raised with what
     it raised; `brought` is each private file copied into the worktree, as the event
     records it. `caller` is the session the commission ran in, as `acts.caller` found
     it, and `act` the act's id, None when it found none."""
@@ -122,6 +125,8 @@ class Commissioned:
     block: commission_block.Block | None = None
     oversized: tuple[dict, ...] = ()
     slice_minutes: int | None = None
+    over_cap: tuple[dict, ...] = ()
+    caps: dict | None = None
     failed: tuple[tuple[Callable, Exception], ...] = ()
     brought: tuple[dict, ...] = ()
     caller: acts.Caller = acts.NO_SESSION
@@ -196,7 +201,9 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
     condition that does not hold, and `RoundsError` when git or the file system fails
     to make a folder. A refusal makes nothing and writes nothing. A slice declared
     here over the project's `slice_minutes` is recorded as given, and named in
-    `Commissioned.oversized`, as a freezing names one."""
+    `Commissioned.oversized`, as a freezing names one. A stage the design declared over
+    the project's stage caps is commissioned all the same, and named in
+    `Commissioned.over_cap`."""
     if not isinstance(builder, str) or not builder.strip():
         raise BadArgument("the build has no builder", "name who builds it: --builder NAME")
     declaring = _declaring(name, stage_id, repo=repo, branch=branch, slices=slices)
@@ -302,14 +309,31 @@ def commission(name: str, stage_id: str | None = None, *, builder: str, by: str,
         brought=one.get("brought") or ())
     limit = own.round_setting(settings, home.project, sizing.LIMIT)
     declared = [event for event in written.events if event["type"] == "stage.declared"]
+    caps = freezing.stage_caps(settings, home.project)
     return Commissioned(
         name=name, stage=one["stage"], repo=one["repo"], branch=one["branch"],
         base=one["base"], target=one["target"], worktree=worktree,
         scratch=scratch, build=one["build"], host=one["host"],
         builder=builder, record=record, adopted=written.result[2], event=one,
         block=made, oversized=freezing.oversized({"stage": declared}, limit),
-        slice_minutes=limit, failed=written.failed,
+        slice_minutes=limit,
+        over_cap=freezing.over_cap({"stage": _as_frozen(after, one["stage"])}, caps),
+        caps=caps, failed=written.failed,
         brought=tuple(one.get("brought") or ()), caller=caller_, act=act)
+
+
+def _as_frozen(state: states.State, stage_id: str) -> list[dict]:
+    """The stage as the newest frozen version that declares it gave it, as a one-entry
+    list, or empty for a stage no version declares: one a commission declared has no
+    count."""
+    stage = stages.find(state, stage_id)
+    if stage is None or stage.version is None:
+        return []
+    for version in reversed(state.versions):
+        for entry in version.declared.get(states.STAGE) or ():
+            if isinstance(entry, dict) and entry.get("id") == stage_id:
+                return [entry]
+    return []
 
 
 # -- what is read under the lock ---------------------------------------------------------

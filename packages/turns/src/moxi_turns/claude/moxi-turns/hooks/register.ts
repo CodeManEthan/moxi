@@ -278,7 +278,7 @@
 // `tool_list`, before every other rule: the list fails closed.
 // The run-limit stand-in: in a session whose launch stamped `MOXI_TURNS_RUN_LIMIT` (read
 // once beside `MOXI_TURNS_TOOLS`), every tool call other than a reporting child's listed
-// single-quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
+// safely quoted `moxi turns report` command is refused with `NO_RUN_LIMIT_DENY` while no
 // table has come, while the table holds no `turns.run-limit` entry, and while the line's
 // `stand_in` names `run_limit`: the run limit fails closed.
 // The stand-ins: while the runner holds a table made from a config that reads, it refuses
@@ -345,7 +345,8 @@
 // against.
 //
 // The fork: on a `fork` line the runner spawns a fork of the main loop with
-// `$.agent.spawn({subagentType: 'fork', prompt: WARM_UP, description: 'subconscious'})`.
+// `$.agent.spawn({subagentType: 'fork', prompt: WARM_UP, description})`, where
+// `description` is the line's `name`, or the subagent type when the line names none.
 // The warm-up asks for one word and says the task follows, so the task runs as the fork's
 // first resumed round: Claude Code announces a resumed round's answer to the main loop,
 // and not the first answer of a fork a plugin spawned. A spawn answered `{deny}`, one
@@ -423,7 +424,7 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.11'
+const MOD_VERSION = '0.3.13'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
@@ -443,8 +444,6 @@ const LEG = 6
 const PLUGIN = 'moxi-turns'
 /** A fork's first round: one word, then its task comes as the first resumed round. */
 export const WARM_UP = 'Answer with only the word READY. Your real task comes in the next message.'
-/** What the session's agent list calls a fork the runner spawned. */
-const FORK_DESCRIPTION = 'subconscious'
 /** How long the runner waits for a fork's warm-up to complete. */
 const WARM_UP_WAIT_MS = 30_000
 /** How long the runner waits for a fork's round to complete when its line sets no bound. */
@@ -485,8 +484,8 @@ export const NO_RUN_LIMIT_DENY = "turns' run-limit guard didn't load, so this se
 const RUN_LIMIT_ID = 'turns.run-limit'
 /** The tool-list entry that admits a reporting child's report command. */
 const REPORT_COMMAND = 'command:moxi turns report'
-/** A reporting child's safe single-quoted `moxi turns report` shell command. */
-const REPORT_COMMAND_RE = /^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+'[^']*'[ \t]*$/
+/** A reporting child's `moxi turns report` shell command with one safe quoted argument. */
+const REPORT_COMMAND_RE = /^[ \t]*moxi[ \t]+turns[ \t]+report[ \t]+(?:'[^']*'|"(?:[^"\\$`]|\\["\\$`])*")[ \t]*(?![\s\S])/
 const TOOL_KINDS = new Set(['read', 'search', 'edit'])
 export const NO_TABLE_ASK_DENY = "turns' guard table, or a guard that checks permission prompts, didn't load, so no guard can check this permission prompt, and in a bypass session nobody is there to answer it; it was refused. Try again once guards load, or do it another way."
 /** The argument a headless session's endpoint is spawned with, after its command. */
@@ -1270,12 +1269,13 @@ export function roundWaitMs(value: unknown): number {
  *  own turn.complete for the round. */
 export async function runFork(engine: ForkEngine, forks: Map<string, Fork>, delivery: string, text: string, roundMs = ROUND_WAIT_MS, opts: { name?: string; fresh?: boolean; dropNotice?: boolean; tools?: string[]; model?: string } = {}): Promise<void> {
   const lostBefore = (reason: string) => engine.report('fork.lost', { delivery, reason })
-  const description = opts.name !== undefined && opts.name !== '' ? opts.name : FORK_DESCRIPTION
+  const subagentType = opts.fresh === true ? 'general-purpose' : 'fork'
+  const description = opts.name !== undefined && opts.name !== '' ? opts.name : subagentType
   let agentId: string | undefined
   try {
     const r = opts.fresh === true
-      ? await engine.spawn({ subagentType: 'general-purpose', prompt: text, description, ...(opts.model ? { model: opts.model } : {}) })
-      : await engine.spawn({ subagentType: 'fork', prompt: WARM_UP, description })
+      ? await engine.spawn({ subagentType, prompt: text, description, ...(opts.model ? { model: opts.model } : {}) })
+      : await engine.spawn({ subagentType, prompt: WARM_UP, description })
     if (r.deny !== undefined) return lostBefore(`denied: ${r.deny}`)
     agentId = r.agentId
   } catch (err) {
@@ -2059,7 +2059,7 @@ export function toolsListReport(value: unknown): boolean {
   }
 }
 
-/** Whether a call is a reporting child's safe single-quoted `moxi turns report` command. */
+/** Whether a call is a reporting child's `moxi turns report` command with one safe quoted argument. */
 export function isReportCommand(tool: unknown, input: Json): boolean {
   if (tool !== 'Bash') return false
   if (input.run_in_background || (input.timeout !== undefined && input.timeout !== null)) return false

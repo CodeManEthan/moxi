@@ -19,11 +19,26 @@ The keys (`KEYS`): `harness` (default the entry's name), `in_rotation` (true), `
 or `slot`, default `headless`), `wall_clock_s` (how long one run on the entry may last
 from its harness's start before its waiter ends it, in seconds, 60 to 86400, default 14400;
 every queued run has a bound, and a job's `--wall-clock-s` replaces it) and `limit` (the
-limit rule, passed to usage unchanged; none means always room). The entries' order is the file's: a job naming no harness goes
-to the first that can take it. Moxi ships no entry.
+limit rule, passed to usage unchanged; none means always room) and `fork_base` (a list of
+fork-base tables, below; none means the entry builds no base). The entries' order is the
+file's: a job naming no harness goes to the first that can take it. Moxi ships no entry.
+
+A fork base is a Claude session that has done the reading every job of one kind of work
+in one repository shares; a job of that work then forks it instead of starting fresh.
+Each `[[rotation.NAME.fork_base]]` table (`FORK_BASE_KEYS`) names `work` (a work the
+entry accepts), `repo` (a folder in the repository; the base runs there), `ref` (the ref
+whose commit the base read, resolved in `repo`), `brief_file` (the base's own reading
+brief), `inputs` (the files it reads), `max_age_s` (how long a built base may be forked,
+in seconds; positive), `min_jobs` (how many waiting jobs must be able to use a base before
+one is built, 2 to 20, default 6) and `builds_per_day` (how many bases the table may build
+in any 24 hours, 1 to 96, default 8). Only an in-rotation Claude entry with the
+`headless` target takes one, and one table per repository and work. `moxi_launcher.forkbase`
+builds and serves the bases.
 
 `check(presets)` checks every entry and `check_entry` one; each problem is a
-`presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work.
+`presets.Problem` whose `where` is `rotation.NAME`. An entry with an error gets no work;
+a fork-base table whose files or ref can't be read now is a warning, and its jobs start
+fresh naming why.
 `save` and `remove` write one entry through the presets file's locked writer, keeping
 every other byte; `moxi launcher presets set|remove rotation NAME` runs them.
 
@@ -34,6 +49,8 @@ catalog's `launched_by` and never from its name (`launched_by`).
 from __future__ import annotations
 
 import tomllib
+import os
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -49,7 +66,20 @@ from .presets import ERROR, WARNING, Problem
 WORKS = ("build", "check", "recheck", "draft", "bookkeeping", "trial", "command")
 #: A rotation entry's keys.
 KEYS = ("harness", "in_rotation", "preset", "off_posture", "max_running", "accepts",
-        "target", "wall_clock_s", "limit")
+        "target", "wall_clock_s", "limit", "fork_base")
+#: A fork-base table's keys.
+FORK_BASE_KEYS = ("work", "repo", "ref", "brief_file", "inputs", "max_age_s", "min_jobs",
+                  "builds_per_day")
+#: The bounds and defaults of a fork-base table's `min_jobs` and `builds_per_day`.
+MIN_JOBS = (2, 20)
+MIN_JOBS_DEFAULT = 6
+BUILDS_PER_DAY = (1, 96)
+BUILDS_PER_DAY_DEFAULT = 8
+#: How long a fork-base table's `ref` may take to resolve, in seconds.
+REF_WAIT_S = 10.0
+#: The warning code of a fork-base table's `repo`, `brief_file` or input that can't be
+#: read now.
+UNREADABLE = "fork-base-unreadable"
 #: The keys of a limit rule the launcher writes; their meaning and checks are usage's.
 LIMIT_KEYS = ("marks", "wrap_marks", "when_unknown")
 #: The targets a queued run may take.
@@ -63,6 +93,45 @@ PERSON = "person"
 PERSON_ONLY = "person-only"
 PERSON_ONLY_WORDS = ("only a person may start {harness}: its catalog says launched_by = "
                      "\"person\", so the queue never queues or launches it")
+
+
+@dataclass(frozen=True)
+class ForkBase:
+    """One fork-base table of an entry, each key's default filled in. Values are taken as
+    they are; `check_entry` says what is wrong with them."""
+
+    work: str
+    repo: str
+    ref: str
+    brief_file: str
+    inputs: tuple[str, ...]
+    max_age_s: int
+    min_jobs: int = MIN_JOBS_DEFAULT
+    builds_per_day: int = BUILDS_PER_DAY_DEFAULT
+
+    def as_json(self) -> dict:
+        return {"work": self.work, "repo": self.repo, "ref": self.ref,
+                "brief_file": self.brief_file, "inputs": list(self.inputs),
+                "max_age_s": self.max_age_s, "min_jobs": self.min_jobs,
+                "builds_per_day": self.builds_per_day}
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def fork_base(values: Mapping[str, object]) -> ForkBase:
+    """A fork-base table as a `ForkBase`, each key's default filled in."""
+    get = values.get
+    inputs = get("inputs")
+    return ForkBase(
+        work=str(get("work") or ""), repo=str(get("repo") or ""), ref=str(get("ref") or ""),
+        brief_file=str(get("brief_file") or ""),
+        inputs=tuple(str(p) for p in inputs) if isinstance(inputs, list) else (),
+        max_age_s=get("max_age_s") if _whole(get("max_age_s")) else 0,
+        min_jobs=get("min_jobs") if _whole(get("min_jobs")) else MIN_JOBS_DEFAULT,
+        builds_per_day=get("builds_per_day") if _whole(get("builds_per_day"))
+        else BUILDS_PER_DAY_DEFAULT)
 
 
 @dataclass(frozen=True)
@@ -80,6 +149,7 @@ class Entry:
     limit: Mapping[str, object] | None
     values: Mapping[str, object]
     wall_clock_s: int = WALL_CLOCK_DEFAULT_S
+    fork_bases: tuple[ForkBase, ...] = ()
 
     @property
     def where(self) -> str:
@@ -94,13 +164,22 @@ class Entry:
     def takes(self, work: str) -> bool:
         return self.accepts is None or work in self.accepts
 
+    def fork_base_for(self, work: str) -> ForkBase | None:
+        """The entry's first fork-base table for `work`, or None."""
+        return next((b for b in self.fork_bases if b.work == work), None)
+
+    def fork_bases_for(self, work: str) -> tuple[ForkBase, ...]:
+        """The entry's fork-base tables for `work`, one per repository, in file order."""
+        return tuple(b for b in self.fork_bases if b.work == work)
+
     def as_json(self) -> dict:
         return {"name": self.name, "harness": self.harness, "in_rotation": self.in_rotation,
                 "preset": self.preset, "off_posture": self.off_posture,
                 "max_running": self.max_running,
                 "accepts": list(self.accepts) if self.accepts is not None else None,
                 "target": self.target, "wall_clock_s": self.wall_clock_s,
-                "limit": dict(self.limit) if self.limit is not None else None}
+                "limit": dict(self.limit) if self.limit is not None else None,
+                "fork_base": [b.as_json() for b in self.fork_bases]}
 
 
 def entry(name: str, values: Mapping[str, object]) -> Entry:
@@ -109,6 +188,7 @@ def entry(name: str, values: Mapping[str, object]) -> Entry:
     get = values.get
     accepts = get("accepts")
     limit = get("limit")
+    bases = get("fork_base")
     return Entry(name=name, harness=str(get("harness") or name),
                  in_rotation=get("in_rotation", True) is not False,
                  preset=get("preset") if isinstance(get("preset"), str) else None,
@@ -120,7 +200,9 @@ def entry(name: str, values: Mapping[str, object]) -> Entry:
                  limit=MappingProxyType(dict(limit)) if isinstance(limit, Mapping) else None,
                  values=values,
                  wall_clock_s=get("wall_clock_s") if wall_clock_ok(get("wall_clock_s"))
-                 else WALL_CLOCK_DEFAULT_S)
+                 else WALL_CLOCK_DEFAULT_S,
+                 fork_bases=tuple(fork_base(b) for b in bases if isinstance(b, Mapping))
+                 if isinstance(bases, list) else ())
 
 
 def wall_clock_ok(value: object) -> bool:
@@ -191,7 +273,11 @@ def check_entry(item: Entry, found: presets.Presets, *,
     or of another harness, a preset whose posture rows differ from `[defaults]` without
     `off_posture` (`off-posture-preset`), a value of the wrong type or out of range, and
     what `check_rule` says of the limit rule. A `check_rule` that raises `LookupError`
-    (usage missing) gives the warning `usage-missing`, any other raise `usage-error`."""
+    (usage missing) gives the warning `usage-missing`, any other raise `usage-error`.
+    `wrap_marks` whose steer can't reach the entry's runs (`steer_unreachable`) give the
+    warning `wrap-unreachable`; a preset run limit the entry's bound would cut short, the
+    warning `wall-clock-under-run-limit`. Each fork-base table is checked by
+    `fork_base_problems`. `available` says which modules are here."""
     where, values = item.where, item.values
     out: list[Problem] = []
 
@@ -245,8 +331,16 @@ def check_entry(item: Entry, found: presets.Presets, *,
     if limit_s is not None and item.wall_clock_s <= limit_s:
         bad("wall_clock_s", f"wall_clock_s {item.wall_clock_s} would end each run before "
             f"the run limit its preset sets, run_limit_s {limit_s}",
-            "write a wall_clock_s above the run limit", "wall-clock-under-run-limit",
-            WARNING)
+            "write a wall_clock_s above the run limit; until then a job that sets no "
+            "--wall-clock-s, --run-limit-s or --preset of its own is passed over on it",
+            "wall-clock-under-run-limit", WARNING)
+    if harness is not None and isinstance(values.get("limit"), Mapping) \
+            and values["limit"].get("wrap_marks"):
+        why = steer_unreachable(harness, item.target, available=available)
+        if why:
+            bad("limit.wrap_marks", f"limit.wrap_marks can't reach this entry's runs: {why}",
+                "its runs get no wrap-up steer, and run until they end or reach "
+                "wall_clock_s", "wrap-unreachable", WARNING)
     if "limit" in values:
         limit = values["limit"]
         if not isinstance(limit, Mapping):
@@ -273,20 +367,200 @@ def check_entry(item: Entry, found: presets.Presets, *,
                 for problem in found_problems:
                     bad("limit", problem, "correct the rule; usage reads each harness's "
                         "windows", "bad-rule")
+    if "fork_base" in values:
+        out += fork_base_problems(item, harness)
     return out
+
+
+def steer_unreachable(harness: str, target: str, *,
+                      available: Callable[[str], bool] | None = None) -> str | None:
+    """Why a wrap-up steer can't reach a queued run of `harness` on `target` here, or None
+    when turns can reach it: turns reaches no plain harness's session; without turns
+    nothing is reached; and a headless Codex run is reached only under turns' Codex host,
+    which needs turns' codex extra and, headless, Unix sockets (none on Windows)."""
+    if catalog.plain(harness):
+        return f"turns reaches no {harness} session"
+    if not presets._avail(available)("turns"):
+        return "turns is not installed"
+    if harness == "codex" and not presets._host_installed():
+        return ("turns' Codex host can't start here (turns lacks its codex extra), so a "
+                + ("headless Codex run is codex exec" if target == "headless"
+                   else "Codex run is not under turns"))
+    if harness == "codex" and target == "headless" and not presets.unix_sockets():
+        return ("turns' Codex host can't run a headless launch here (this system has no "
+                "Unix sockets for it), so a headless Codex run is codex exec")
+    return None
+
+
+def fork_base_problems(item: Entry, harness: str | None) -> list[Problem]:
+    """The problems of `item`'s fork-base tables. Errors, which refuse the entry: not a
+    list of tables, an unknown key, an entry that is not an in-rotation Claude entry with
+    the headless target (`fork-base-entry`), a work the entry does not accept, a `repo`,
+    `brief_file` or input that is not an absolute path, a `ref` that is no ref's name, a
+    number out of range, and a second table for one repository and work
+    (`fork-base-twice`). Warnings, which leave the entry its work and send the table's
+    jobs fresh naming why: a `repo`, `brief_file` or input that is not a readable folder
+    or file now (`fork-base-unreadable`), and a `ref` that does not resolve in `repo` now
+    (`fork-base-ref`)."""
+    where, value = item.where, item.values.get("fork_base")
+    out: list[Problem] = []
+    if not isinstance(value, list) or not all(isinstance(b, Mapping) for b in value):
+        return [Problem(where, "fork_base", f"fork_base is {value!r}, not a list of tables",
+                        f"write each as [[rotation.{item.name}.fork_base]]")]
+    if harness != "claude" or not item.in_rotation or item.target != "headless":
+        out.append(Problem(where, "fork_base", "only an in-rotation Claude entry with the "
+                           "headless target takes a fork base",
+                           "move the table to such an entry, or remove it",
+                           "fork-base-entry"))
+    seen: dict[tuple[str, str], int] = {}
+    for n, table in enumerate(value):
+        def bad(key: str, problem: str, hint: str, code: str = "bad-value",
+                n: int = n, level: str = ERROR) -> None:
+            out.append(Problem(where, f"fork_base[{n}].{key}", problem, hint, code,
+                               level))
+
+        def gone(key: str, problem: str, hint: str, code: str = UNREADABLE) -> None:
+            bad(key, problem + "; the table's jobs start fresh until it is",
+                hint, code, level=WARNING)
+
+        for key in table:
+            if key not in FORK_BASE_KEYS:
+                bad(key, f"{key} is not a fork-base table's key",
+                    f"the keys are {', '.join(FORK_BASE_KEYS)}", "unknown-key")
+        work = table.get("work")
+        if not isinstance(work, str) or not work.strip():
+            bad("work", f"work is {work!r}", "name the work the base serves")
+        elif not item.takes(work):
+            bad("work", f"the entry does not accept the work {work!r}",
+                "add it to the entry's accepts", "fork-base-work")
+        repo = table.get("repo")
+        repo_ok = False
+        if not _absolute(repo):
+            bad("repo", f"repo is {repo!r}, not a folder's absolute path",
+                "name a worktree of the repository the base reads")
+        elif not (os.path.isdir(repo) and os.access(repo, os.R_OK)):
+            gone("repo", f"repo {repo} is not a readable folder",
+                 "name a worktree of the repository the base reads")
+        else:
+            repo_ok = True
+        brief_file = table.get("brief_file")
+        if not _absolute(brief_file):
+            bad("brief_file", f"brief_file is {brief_file!r}, not a file's absolute path",
+                "name the base's own brief")
+        elif not _readable_file(brief_file):
+            gone("brief_file", f"brief_file {brief_file} is not a readable file",
+                 "name the base's own brief")
+        inputs = table.get("inputs", [])
+        if not isinstance(inputs, list):
+            bad("inputs", f"inputs is {inputs!r}, not a list of files",
+                "write inputs = [\"/absolute/file\"]")
+        else:
+            for path in inputs:
+                if not _absolute(path):
+                    bad("inputs", f"input {path!r} is not a file's absolute path",
+                        "name each file the base reads by its absolute path")
+                elif not _readable_file(path):
+                    gone("inputs", f"input {path} is not a readable file",
+                         "name each file the base reads by its absolute path")
+        ref = table.get("ref")
+        if not isinstance(ref, str) or not ref.strip() or ref.startswith("-"):
+            bad("ref", f"ref is {ref!r}", "name a ref such as refs/heads/main")
+        elif repo_ok and ref_commit(str(repo), ref) is None:
+            gone("ref", f"ref {ref} does not name a commit in {repo}",
+                 "name a ref the repository has", "fork-base-ref")
+        age = table.get("max_age_s")
+        if not _whole(age) or age <= 0:
+            bad("max_age_s", f"max_age_s is {age!r}, not a positive whole number of "
+                "seconds", "write max_age_s = 3300, under your account's cache lifetime")
+        for key, (low, high), default in (("min_jobs", MIN_JOBS, MIN_JOBS_DEFAULT),
+                                          ("builds_per_day", BUILDS_PER_DAY,
+                                           BUILDS_PER_DAY_DEFAULT)):
+            if key in table and (not _whole(table[key])
+                                 or not low <= table[key] <= high):
+                bad(key, f"{key} is {table[key]!r}, not a whole number from {low} to "
+                    f"{high}", f"write {key} = {default}")
+        if repo_ok and isinstance(work, str):
+            from . import forkbase
+
+            key = (work, forkbase.common_dir(str(repo)) or os.path.realpath(str(repo)))
+            if key in seen:
+                bad("repo", f"tables {seen[key]} and {n} both serve work {work!r} in one "
+                    "repository", "keep one table per repository and work",
+                    "fork-base-twice")
+            seen.setdefault(key, n)
+    return out
+
+
+def _absolute(path: object) -> bool:
+    return isinstance(path, str) and os.path.isabs(path)
+
+
+def _readable_file(path: object) -> bool:
+    return isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path) \
+        and os.access(path, os.R_OK)
+
+
+def ref_commit(repo: str, ref: str) -> str | None:
+    """The commit `ref` names in the repository at `repo`, or None."""
+    if ref.startswith("-"):
+        return None
+    try:
+        found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet",
+                                f"{ref}^{{commit}}"], capture_output=True, text=True,
+                               timeout=REF_WAIT_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if found.returncode != 0:
+        return None
+    return found.stdout.strip() or None
 
 
 def run_limit_of(item: Entry, found: presets.Presets) -> int | None:
     """The run limit, `run_limit_s`, a run on `item` gets from its own preset, else from
-    `[defaults]`; None when neither sets a whole number."""
+    `[defaults]`; None when neither sets a whole number above 0."""
+    return preset_run_limit(found, item.preset)
+
+
+def preset_run_limit(found: presets.Presets | None, preset: str | None) -> int | None:
+    """The run limit, `run_limit_s`, a launch starting from `preset` (`seat.NAME` or
+    `project.NAME`, or None for no preset) gets: the preset's own, else `[defaults]`'s;
+    None when neither sets a whole number above 0 (0 is no limit)."""
+    if found is None:
+        return None
     value = found.defaults.get("run_limit_s")
-    kind, _, name = (item.preset or "").partition(".")
+    kind, _, name = (preset or "").partition(".")
     held = found.table(kind).get(name) if kind in presets.KINDS and name else None
     if held is not None and "run_limit_s" in held.values:
         value = held.values["run_limit_s"]
-    if isinstance(value, bool) or not isinstance(value, int):
+    return run_limit_value(value)
+
+
+def run_limit_value(value: object) -> int | None:
+    """A `run_limit_s` value as a limit: the whole number above 0, else None (0 is no
+    limit)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         return None
     return value
+
+
+def run_pair(settings: Mapping[str, object], item: Entry,
+             found: presets.Presets | None) -> tuple[int, int | None]:
+    """The wall-clock bound and the run limit a run of a job with `settings` on `item`
+    runs under, in seconds: the job's own `wall_clock_s`, else the entry's; the job's own
+    `run_limit_s`, else that of the preset the run starts from (the job's `preset`, else
+    the entry's), else `[defaults]`'s. The limit is None when nothing sets one above 0."""
+    own = settings.get("wall_clock_s")
+    bound = int(own) if wall_clock_ok(own) else item.wall_clock_s  # type: ignore[arg-type]
+    if "run_limit_s" in settings and settings["run_limit_s"] is not None:
+        return bound, run_limit_value(settings["run_limit_s"])
+    preset = settings.get("preset") or item.preset
+    return bound, preset_run_limit(found, preset if isinstance(preset, str) else None)
+
+
+def pair_holds(bound_s: int, limit_s: int | None) -> bool:
+    """Whether a wall-clock bound leaves a run its run limit: no limit, or a bound above
+    it. A bound at or under the limit would end the run before turns refused anything."""
+    return limit_s is None or bound_s > limit_s
 
 
 def _preset_problems(item: Entry, found: presets.Presets, harness: str | None
@@ -360,6 +634,9 @@ def parse_value(key: str, text: str) -> object:
         if inner == "when_unknown" and not text.lstrip().startswith('"'):
             return text.strip()
         return _toml(key, text)
+    if key == "fork_base":
+        raise BadValue(key, "fork_base is a list of tables",
+                       "write each as [[rotation.NAME.fork_base]] in presets.toml")
     if key == "limit":
         raise BadValue(key, "limit is set one key at a time",
                        "give limit.marks='[...]', limit.wrap_marks='[...]' or "
@@ -504,8 +781,12 @@ def line(item: Entry, problems: Sequence[Problem] = ()) -> str:
             f"{item.max_running}, {accepts}, {rule}, wall clock {item.wall_clock_s} s, preset {item.preset or '-'}")
 
 
-__all__ = ["KEYS", "LIMIT_KEYS", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
+__all__ = ["BUILDS_PER_DAY", "BUILDS_PER_DAY_DEFAULT", "FORK_BASE_KEYS", "KEYS",
+           "LIMIT_KEYS", "MIN_JOBS", "MIN_JOBS_DEFAULT", "REF_WAIT_S", "UNREADABLE",
+           "ForkBase",
+           "fork_base", "fork_base_problems", "ref_commit", "MAX_RUNNING", "PERSON", "PERSON_ONLY", "TARGETS",
            "WALL_CLOCK_DEFAULT_S", "WALL_CLOCK_S", "WORKS", "Entry", "NoEntry", "PersonOnly",
            "Saved", "WARNING", "check", "check_entry", "entries", "entry", "launched_by",
            "line", "off_posture_rows", "parse_value", "person_only", "remove",
-           "run_limit_of", "save", "wall_clock_ok"]
+           "pair_holds", "preset_run_limit", "run_limit_of", "run_limit_value", "run_pair",
+           "save", "steer_unreachable", "wall_clock_ok"]

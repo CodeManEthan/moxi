@@ -5,7 +5,8 @@ The store is `state.db` in memory's state directory, opened with `moxi.store.con
 It is not part of the index, so a rebuild keeps it and a session start never opens the
 index. It holds these tables:
 
-- `sessions`, one row per main session (`moxi_memory.table` writes and reads it);
+- `sessions`, one row per main session, with its working folder (`moxi_memory.table`
+  writes and reads it);
 - `rebuild`, at most one row: the start time and process id a rebuild child wrote when
   it took the rebuild lock. Whether a rebuild is running is never read from this row
   but from the lock (`moxi_memory.index.rebuild_running`); the row only says since when.
@@ -64,7 +65,11 @@ PROGRESS_STEPS = 1000
 #: row written after it started. `settled` is 1 once a child has read a model answer and
 #: asked the launcher for the session's kind (or found no launcher to ask). The two
 #: partial indexes hold only the rows the start lists may show, ordered by `newest`;
-#: the fourth step remakes them to leave out the `fork` kind as well as `scratch`.
+#: the fourth step remakes them to leave out the `fork` kind as well as `scratch`. The
+#: fifth step adds `cwd`, the session's working folder as its transcript gives it, and
+#: `main_cwd`, the same place in the main work tree when that folder is in a linked
+#: worktree; a row written before the step has neither until a child reads the session
+#: again.
 SCHEMA = (
     """
     CREATE TABLE sessions (
@@ -119,6 +124,10 @@ SCHEMA = (
         WHERE settled = 1 AND kind IS NOT 'scratch' AND kind IS NOT 'fork';
     CREATE INDEX sessions_by_label ON sessions (label, newest)
         WHERE settled = 1 AND kind IS NOT 'scratch' AND kind IS NOT 'fork';
+    """,
+    """
+    ALTER TABLE sessions ADD COLUMN cwd TEXT;
+    ALTER TABLE sessions ADD COLUMN main_cwd TEXT;
     """,
 )
 

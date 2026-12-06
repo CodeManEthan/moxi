@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 from importlib import metadata
 from pathlib import Path
 
@@ -28,7 +29,7 @@ def test_the_announcement_offers_interface_1():
     assert module.CLI == "moxi_cache.cli:main"
     assert module.SETTINGS == "settings.toml"
     assert module.GATED == {} and module.INTERNAL_ENV == {}
-    assert set(module.OPTIONAL) == {"ui"}
+    assert set(module.OPTIONAL) == {"ui", "turns"}
 
 
 def test_load_finds_the_module_and_its_api():
@@ -129,8 +130,10 @@ def test_the_tiers_are_one_hour_and_five_minutes():
     assert claude.TIER_5M == ("cache_creation_5m_input_tokens", 300)
 
 
-def test_the_version_is_0_1_8():
-    assert metadata.version("moxi-cache") == "0.1.8"
+def test_the_installed_version_is_the_one_the_pyproject_declares():
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert metadata.version("moxi-cache") == declared
     assert module.INTERFACES == frozenset({1})
 
 

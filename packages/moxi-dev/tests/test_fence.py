@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import ntpath
 import os
+import re
 import shutil
 import socket
 import socketserver
@@ -14,6 +15,8 @@ import sys
 import tempfile
 import threading
 import uuid
+import warnings
+from importlib import metadata
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from unittest import mock
 
@@ -98,6 +101,48 @@ def test_the_env_is_what_the_fence_says(fence, tmp_path):
     # Python has Unix sockets (not on Windows).
     if hasattr(socket, "AF_UNIX"):
         assert len(str(fence.runtime)) < 40
+
+
+def _declare(site: Path, distribution: str, entries: list[str], *,
+             metadata_lines: tuple[str, ...] | None = None) -> None:
+    """Install, as metadata only, `distribution` declaring `entries` as Moxi modules."""
+    info = site / f"{distribution}-1.0.dist-info"
+    info.mkdir(parents=True)
+    if metadata_lines is None:
+        metadata_lines = ("Metadata-Version: 2.1", f"Name: {distribution}", "Version: 1.0")
+    (info / "METADATA").write_text("\n".join(metadata_lines) + "\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text(
+        "[moxi.modules]\n" + "".join(f"{name} = {name.lower()}_mod\n" for name in entries),
+        encoding="utf-8")
+
+
+def _hand_read() -> list[str]:
+    """The installed modules as the fence once read them: the raw group, by its names."""
+    found = {ep.name for ep in metadata.entry_points(group="moxi.modules")}
+    return sorted(name for name in found if re.fullmatch(r"[a-z0-9]+", name))
+
+
+def test_the_fence_finds_modules_as_their_entry_points_declare(fence, tmp_path, monkeypatch):
+    one, two = tmp_path / "one", tmp_path / "two"
+    _declare(one, "moxi_fence_one", ["alpha", "Alpha-Bad"])
+    _declare(two, "moxi_fence_two", ["alpha", "beta"])
+    installed = _hand_read()
+    monkeypatch.syspath_prepend(str(two))
+    monkeypatch.syspath_prepend(str(one))
+    assert testing._modules() == _hand_read() == sorted({*installed, "alpha", "beta"})
+    # With nothing else on the path, the two distributions' modules and nothing more.
+    monkeypatch.setattr(sys, "path", [str(one), str(two)])
+    assert testing._modules() == ["alpha", "beta"]
+
+
+def test_a_module_whose_distribution_lacks_its_name_and_version_still_counts(
+        fence, tmp_path, monkeypatch):
+    _declare(tmp_path, "moxi_fence_bare", ["gamma"], metadata_lines=("Metadata-Version: 2.1",))
+    monkeypatch.setattr(sys, "path", [str(tmp_path)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _hand_read() == ["gamma"]
+        assert testing._modules() == ["gamma"]
 
 
 def _assert_fenced_values(fence) -> None:
@@ -825,6 +870,133 @@ def test_a_module_first_imported_in_a_test_writes_no_byte_code(outside, monkeypa
     monkeypatch.delitem(sys.modules, name, raising=False)
     assert importlib.import_module(name).VALUE == 7
     assert not (where / "src" / "__pycache__").exists()
+
+
+LEFT_THREAD_CONFTEST = '''
+import os
+import sys
+import threading
+
+import pytest
+
+pytest_plugins = ["moxi_dev.testing"]
+sys.path.insert(0, {src!r})
+
+#: The first test's fence is down: the importer may go.
+GAP = threading.Event()
+#: The importer is at its first write toward the byte code, or has ended without one.
+SETTLED = threading.Event()
+#: The second test's fence is up.
+ARMED = threading.Event()
+
+
+def hold(event, args):
+    """Hold the importer's first write until the second test's fence is up."""
+    if threading.current_thread().name != "importer":
+        return
+    if event == "os.mkdir" or (event == "open" and isinstance(args[2], int)
+                               and args[2] & os.O_CREAT):
+        SETTLED.set()
+        ARMED.wait(30)
+
+
+sys.addaudithook(hold)
+
+
+@pytest.fixture
+def importer():
+    return {{"gap": GAP, "settled": SETTLED, "armed": ARMED}}
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    if nodeid.endswith("test_leaves_an_importer"):
+        GAP.set()
+        SETTLED.wait(30)
+'''
+
+LEFT_THREAD_TESTS = '''
+import importlib
+import threading
+
+
+def test_leaves_an_importer(importer):
+    def run():
+        importer["gap"].wait(30)
+        try:
+            importlib.import_module("fresh_import")
+        finally:
+            importer["settled"].set()
+
+    threading.Thread(target=run, name="importer", daemon=True).start()
+
+
+def test_runs_while_the_importer_finishes(importer):
+    importer["armed"].set()
+    for thread in threading.enumerate():
+        if thread.name == "importer":
+            thread.join(30)
+'''
+
+
+def test_a_thread_a_test_left_importing_writes_no_byte_code_into_a_later_test(pytester):
+    src = pytester.path / "src"
+    src.mkdir()
+    (src / "fresh_import.py").write_text("VALUE = 7\n")
+    pytester.makeconftest(LEFT_THREAD_CONFTEST.format(src=str(src)))
+    pytester.makepyfile(test_left=LEFT_THREAD_TESTS)
+    result = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+    result.assert_outcomes(passed=2)
+    assert not (src / "__pycache__").exists()
+
+
+def test_the_run_gets_its_byte_code_switch_back_at_its_end(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\n')
+    pytester.makepyfile(test_switch='''
+import sys
+
+def test_off():
+    assert sys.dont_write_bytecode
+''')
+    pytester.makepyfile(run_it=f'''
+import sys
+import pytest
+
+before = sys.dont_write_bytecode
+code = pytest.main(["-p", "no:cacheprovider", "--basetemp", {str(pytester.path / "bt")!r},
+                    "test_switch.py"])
+print("switch", before == sys.dont_write_bytecode, int(code))
+''')
+    result = pytester.run(sys.executable, "run_it.py")
+    assert "switch True 0" in result.outlines, result.outlines + result.errlines
+
+
+def test_a_run_inside_a_test_leaves_byte_code_off_for_the_outer_run(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing", "pytester"]\n')
+    pytester.makepyfile(test_outer='''
+import sys
+
+
+def test_runs_a_run_inside(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\\n')
+    pytester.makepyfile(test_inner="def test_inner():\\n    pass\\n")
+    pytester.runpytest_inprocess("-p", "no:cacheprovider").assert_outcomes(passed=1)
+    assert sys.dont_write_bytecode
+
+
+def test_after_the_inner_run():
+    assert sys.dont_write_bytecode
+''')
+    pytester.makepyfile(run_it=f'''
+import sys
+import pytest
+
+sys.dont_write_bytecode = False
+code = pytest.main(["-p", "no:cacheprovider", "--basetemp", {str(pytester.path / "bt")!r},
+                    "test_outer.py"])
+print("switch", sys.dont_write_bytecode, int(code))
+''')
+    result = pytester.run(sys.executable, "run_it.py")
+    assert "switch False 0" in result.outlines, result.outlines + result.errlines
 
 
 @POSIX

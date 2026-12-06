@@ -8,11 +8,13 @@ git call reaches it only through the work root. `make handoff` is the one comman
 the user added.
 """
 
+import ntpath
 import os
+import posixpath
 
 import pytest
 
-from moxi_usage.allowlist import allowed, patch_files
+from moxi_usage.allowlist import _under, allowed, patch_files
 
 COMMANDS = (("make", "handoff"), ("moxi", "repo", "rules"),
             ("make", "trailers", "<key>"))
@@ -616,3 +618,69 @@ def test_the_handoff_word_needs_a_root_and_stands_for_one_word(tmp_path):
     other = allowed("Bash", {"command": f"make trailers {p['REPORT']}"}, p["CWD"],
                     handoff_roots=[p["NOTES"]], commands=COMMANDS, home=p["HOME"])
     assert not other[0]
+
+
+#: A capped test command whose paths follow its words.
+TESTS = ("timeout", "-k", "30", "170", "pytest", "-q", "<work-paths>")
+#: A command with words after its paths.
+LINT = ("ruff", "check", "<work-paths>", "--quiet")
+
+
+def run(p, command, *, cwd=None, commands=(TESTS, LINT)):
+    return allowed("Bash", {"command": command}, cwd or p["CWD"], handoff_roots=[p["NOTES"]],
+                   work_roots=[p["WORK"]], commands=commands, home=p["HOME"])
+
+
+@pytest.mark.parametrize("command", [
+    "timeout -k 30 170 pytest -q tests",
+    "timeout -k 30 170 pytest -q tests/test_a.py tests/test_b.py::test_x sub",
+    "timeout -k 30 170 pytest -q '{CWD}/sub'",
+    "timeout -k 30 170 pytest -q ./sub/../sub",
+    "cd '{REPO}' && timeout -k 30 170 pytest -q a/b",
+    "ruff check sub tests --quiet",
+])
+def test_the_work_paths_word_takes_paths_under_where_the_command_runs(tmp_path, command):
+    p = build_tree(tmp_path)
+    assert run(p, command.format(**p)) == (True, "")
+
+
+@pytest.mark.parametrize("command", [
+    "timeout -k 30 170 pytest -q",                       # no path
+    "timeout -k 30 170 pytest -q '{ELSE}'",               # outside the worktree
+    "timeout -k 30 170 pytest -q ../other",               # `..` out of it
+    "timeout -k 30 170 pytest -q '{WORK}/link-out'",      # a link that leads out
+    "timeout -k 30 170 pytest -q --basetemp=/tmp/x tests",  # an option among the paths
+    "timeout -k 30 170 pytest -q tests -x",               # an option after them
+    "timeout 170 pytest -q tests",                        # a word fewer
+    "pytest -q tests",                                    # without its timeout words
+    "ruff check sub",                                     # its last word missing
+    "ruff check --quiet",                                 # no path before it
+    "cd '{REPO}' && timeout -k 30 170 pytest -q '{CWD}'",  # the cwd, outside where cd moved
+])
+def test_the_work_paths_word_refuses_any_other_path_or_word(tmp_path, command):
+    p = build_tree(tmp_path)
+    ok, reason = run(p, command.format(**p))
+    assert not ok and reason
+
+
+def test_a_listed_command_with_two_work_paths_words_matches_nothing(tmp_path):
+    p = build_tree(tmp_path)
+    twice = ("cp", "<work-paths>", "<work-paths>")
+    assert not run(p, "cp a b", commands=(twice,))[0]
+
+
+@pytest.mark.parametrize("flavour, path, root, under", [
+    (posixpath, "/home/you/notes/a.md", "/home/you/notes", True),
+    (posixpath, "/home/you/notes2/a.md", "/home/you/notes", False),
+    (posixpath, "/home/you/Notes/a.md", "/home/you/notes", False),
+    (posixpath, "/a.md", "/", True),
+    (ntpath, r"C:\Users\you\notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\Users\you\notes\sub\a.md", "C:\\Users\\you\\notes\\", True),
+    (ntpath, r"c:\users\YOU\Notes\a.md", r"C:\Users\you\notes", True),
+    (ntpath, "C:/Users/you/notes/a.md", r"C:\Users\you\notes", True),
+    (ntpath, r"C:\a.md", "C:\\", True),
+    (ntpath, r"C:\Users\you\notes2\a.md", r"C:\Users\you\notes", False),
+    (ntpath, r"D:\Users\you\notes\a.md", r"C:\Users\you\notes", False),
+])
+def test_a_path_is_under_a_root_by_its_own_oss_separator(flavour, path, root, under):
+    assert _under(path, root, flavour=flavour) is under

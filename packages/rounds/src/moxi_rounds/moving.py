@@ -9,7 +9,7 @@ A question lives in one log. Two calls carry one to the other log of the same pr
 
 **What is carried.** The sentence, where it came from, who asked it and when, the
 operator's pointer when the question is the operator's own, the options it offers and the keys
-retired from it, the answers prepared for it, a mark that the operator answered it or
+retired from it, its references, the answers prepared for it, a mark that the operator answered it or
 replied in a way that may answer it, the messages that put it, and its state as it
 reads now: open, or parked. A parked question that
 waits for another round still waits for it; a wait for a stage of the round it leaves
@@ -362,6 +362,8 @@ def _arrival(question: state.Question, held: state.State, *, new_id: str, source
         fields["options"] = dict(question.options)
     if question.retired:
         fields["retired"] = list(question.retired)
+    if question.see:
+        fields["see"] = list(question.see)
     if question.prepared:
         # Each answer prepared for it keeps who recorded it and when.
         fields["prepared"] = [{**one.body(), "actor": one.actor, "at": one.at}

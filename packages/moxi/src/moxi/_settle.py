@@ -42,8 +42,9 @@ relative path), `SETUP` failed, or steps 1 to 3 raised; a unit the plan refused,
 start the `finally` couldn't make, leaves them to run and the step exits 1. Each install
 question (`QUESTIONS`) is asked once per module and recorded in `questions.json`
 (`moxi._questions`): a key the config file already sets is recorded without a question
-or a write. A key the module names in `QUESTIONS_YES` is asked `[Y/n]`, an empty answer
-being yes; every other is asked `[y/N]`. With no one at the keyboard (`keyboard`) nothing
+or a write. A key whose setting `needs` a module that isn't present is left alone until
+that module is: not asked, recorded or counted. A key the module names in `QUESTIONS_YES`
+is asked `[Y/n]`, an empty answer being yes; every other is asked `[y/N]`. With no one at the keyboard (`keyboard`) nothing
 is asked, written or recorded, so the defaults apply and a later install at a terminal
 asks; `moxi install` then prints one line for all its modules (`left_line`). Every listener's `on_install(module, found)` is called, the module's own included; one
 that fails is printed, the rest still run, and the step exits 1.
@@ -726,17 +727,35 @@ def unanswered(module: str, found) -> list[str]:
     return left
 
 
+def needs_absent(schema, key: str) -> bool:
+    """Whether install question `key`'s setting in `schema` (a `moxi.config.Schema`, or
+    None) works only with a module (its `needs`) that isn't present here. Install leaves
+    such a question alone until that module is: it asks, records and counts it then."""
+    from . import modules
+
+    spec = schema.keys.get(key) if schema is not None else None
+    needs = getattr(spec, "needs", None)
+    return bool(needs) and modules.load(needs).state != modules.PRESENT
+
+
 def left_main(module_names: list[str]) -> int:
     """Print how many install questions `module_names` leave unanswered, together
-    (`unanswered`); a module that isn't present counts none. `moxi install` runs it in a
-    fresh process (`moxi.install.left_count`)."""
-    from . import modules
+    (`unanswered`), less those whose setting needs a module that isn't present
+    (`needs_absent`); a module that isn't present counts none. `moxi install` runs it in
+    a fresh process (`moxi.install.left_count`)."""
+    from . import config, modules
 
     count = 0
     for module in module_names:
         found = modules.load(module)
-        if found.state == modules.PRESENT:
-            count += len(unanswered(module, found))
+        if found.state != modules.PRESENT:
+            continue
+        try:
+            schema = config.schema_for(found)
+        except config.ConfigError:
+            schema = None
+        count += sum(1 for key in unanswered(module, found)
+                     if not needs_absent(schema, key))
     print(count)
     return 0
 
@@ -1151,7 +1170,8 @@ def _ask_questions(step: Settle) -> bool:
 
     A key that isn't switch-shaped (a bool read at use, no `env`, default false; or a
     switch table's entry) is not asked: one line says why, and the step exits 1. A key
-    recorded for the module is not asked again. A key the config file already sets is
+    recorded for the module is not asked again. A key whose setting needs a module that
+    isn't present (`needs_absent`) is left alone: not asked, recorded or written. A key the config file already sets is
     recorded without a question or a write. Otherwise, with someone at the keyboard
     (`keyboard`) it is asked: `[Y/n]` for a key in `QUESTIONS_YES`, `[y/N]` for the rest.
     The answer is set with `moxi.config.set` and then recorded, both in one held span; an
@@ -1178,7 +1198,7 @@ def _ask_questions(step: Settle) -> bool:
             say(f"{module}: install question {key} not asked: {problem}", err=True)
             ok = False
             continue
-        if key in done:
+        if key in done or needs_absent(schema, key):
             continue
         try:
             already = config.load(module, schema).source(key) == "file"

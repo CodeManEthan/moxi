@@ -29,6 +29,31 @@ TABLE = '''
 CONFIG_TABLES = {"defaults": "moxi_fixture.table:TABLE"}
 '''
 
+#: What an install with `questions` adds to the fixture's announcement: three install
+#: questions, the first of its two `asks.*` keys suggested on, and `loud`.
+QUESTIONS = '''
+QUESTIONS = {"loud": "loud reads (shout every line)",
+             "asks.guard": "the fixture's guard (refuse what it guards)",
+             "asks.watch": "the fixture's watch (say what it sees)"}
+QUESTIONS_YES = ("asks.guard",)
+'''
+
+#: What a copy of the fixture's schema gains with `install(..., questions=True)`: the two
+#: switches its `asks.*` questions set.
+ASKS = '''
+[asks.guard]
+type = "bool"
+default = false
+doc = "Refuse what the fixture guards."
+read = "use"
+
+[asks.watch]
+type = "bool"
+default = false
+doc = "Say what the fixture sees."
+read = "use"
+'''
+
 
 #: What a copy of the fixture's schema gains with `install(..., fields=True)`: the page
 #: fields the Settings page reads, as lines under each key's table. `ratio` is edited on
@@ -53,10 +78,11 @@ FIELDS = {
 
 
 def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: bool = False,
-            table: bool = False) -> Path:
+            table: bool = False, questions: bool = False) -> Path:
     """Copy the fixture's package into `site` and write its `.dist-info` beside it. With
     `main` the copy also announces a piece for Home's main spot; with `fields` its schema
-    carries `FIELDS`; with `table` it declares its table of rows (`TABLE`)."""
+    carries `FIELDS`; with `table` it declares its table of rows (`TABLE`); with
+    `questions` it asks `QUESTIONS` at install, its schema gaining `ASKS`."""
     site.mkdir(parents=True, exist_ok=True)
     target = site / "moxi_fixture"
     if not target.exists():
@@ -69,6 +95,11 @@ def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: b
         if table:
             with (target / "module.py").open("a") as fh:
                 fh.write(TABLE)
+        if questions:
+            with (target / "module.py").open("a") as fh:
+                fh.write(QUESTIONS)
+            with (target / "settings.toml").open("a") as fh:
+                fh.write(ASKS)
     set_version(site, version)
     return site
 

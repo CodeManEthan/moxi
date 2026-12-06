@@ -48,6 +48,7 @@ def decided(command: str, *, comms=COMMS, system: str = LINUX, **kw) -> str | No
     "moxi launcher run --declaration=",
     "moxi launcher queue add --brief-file b.md",
     "launcher queue add --brief-file b.md",
+    "moxi launcher run --machine box-a --harness codex --target headless --brief x",
 ])
 def test_a_launch_with_no_declaration_is_refused(command):
     assert decided(command) == declare_guard.REFUSAL
@@ -83,6 +84,7 @@ def test_codex_bash_on_windows_is_read_as_powershell():
     "moxi launcher run --seat planner --declaration 4be1a07c93d2",
     "moxi launcher run --declaration=4be1a07c93d2 --seat planner",
     "launcher run --declaration 4be1a07c93d2",
+    "moxi launcher run --machine box-a --declaration 4be1a07c93d2 --target headless",
     "moxi launcher run --help",
     "moxi launcher run --seat planner -h",
     "moxi launcher relaunch planner --handoff h.md",

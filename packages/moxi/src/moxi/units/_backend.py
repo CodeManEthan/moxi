@@ -313,6 +313,7 @@ class Spec:
     upgrade: str = "restart"
     memory_high: str | None = None
     memory_swap_max: str | None = None
+    slice_name: str | None = None
     schedule: Schedule | None = None
     socket: Socket | None = None
     env: tuple[tuple[str, str], ...] = ()

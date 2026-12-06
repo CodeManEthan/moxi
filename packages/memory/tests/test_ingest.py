@@ -174,8 +174,6 @@ def test_subagents_only_with_the_switch_and_under_the_main_session():
 
 
 def test_a_recall_forks_transcript_stays_out_of_the_index_even_with_subagents_on():
-    from moxi_memory import recalls
-
     t = claude()
     t.user("main prompt")
     plain = t.subagent("a0190b0000000001")
@@ -186,9 +184,8 @@ def test_a_recall_forks_transcript_stays_out_of_the_index_even_with_subagents_on
     with_subagents = config(**{"index.include_subagents": True})
     run("all", config=with_subagents)
     assert "fork work item" in texts()     # read before its id reached the log
-    with recalls.session_lock(t.session_id):
-        recalls.put_line(t.session_id, {"recall": "r1", "state": recalls.BACK,
-                                        "harness": "claude", "fork": "a0190b00000000f1"})
+    log_line(t.session_id, {"recall": "r1", "state": "back", "harness": "claude",
+                            "fork": "a0190b00000000f1"})
     fork.user("fork second item")
     t.write()
     run(config=with_subagents)
@@ -199,13 +196,20 @@ def test_a_recall_forks_transcript_stays_out_of_the_index_even_with_subagents_on
     assert "subagent work item" in texts()
 
 
-def put_headless_line(sid):
+def log_line(key, line):
+    """A line of the log an earlier recall wrote, under `key`."""
     from moxi_memory import recalls
 
-    with recalls.session_lock("chat-kiosk-approver-1530"):
-        recalls.put_line("chat-kiosk-approver-1530", {
-            "recall": "c1", "state": recalls.OPEN, "harness": "claude",
-            "start": recalls.CHAT, "route": "headless", "headless_session": sid})
+    path = recalls.log_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line) + "\n")
+
+
+def put_headless_line(sid):
+    log_line("chat-kiosk-approver-1530", {"recall": "c1", "state": "open",
+                                          "harness": "claude", "start": "chat",
+                                          "route": "headless", "headless_session": sid})
 
 
 def headless_agent():
@@ -540,6 +544,24 @@ def test_a_rebuild_with_subagents_off_and_tails_lowered():
     assert not any(r[3] for r in index_rows())
     assert all(len(r[-1]) <= 200 + len("[... 1300 earlier characters cut] ")
                for r in index_rows("tails"))
+
+
+def test_a_child_records_the_cwd_and_a_rebuild_fills_a_row_without_one(
+        tmp_path):
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    t = claude(cwd=str(project / "sub"))
+    t.user("a prompt")
+    t.write()
+    run()
+    sc = state.connect()
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
+    # A row indexed before the column has none until a rebuild reads its session again.
+    sc.execute("UPDATE sessions SET cwd = NULL")
+    run()
+    assert table.row(sc, "claude", t.session_id).cwd is None
+    run("rebuild")
+    assert table.row(sc, "claude", t.session_id).cwd == str(project / "sub")
 
 
 def test_a_rebuild_drops_gone_sessions_and_keeps_labels_and_relabel_rederives(tmp_path):

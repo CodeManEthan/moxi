@@ -113,6 +113,47 @@ def test_a_stale_holder_is_replaced_before_a_polling_place_is_answered(lane, wor
         poll.close()
 
 
+def far_need(lane: Lane, need_mib: int) -> None:
+    """Write the far side's rounds config: two places and `need_mib`; its modification
+    time moved on, so a file system whose clock is coarse still shows a rewrite."""
+    import os
+
+    path = Path(checking.paths.LAYOUT.config_file(lane.env))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"[check_lock]\nat_once = 2\nneed_mib = {need_mib}\n",
+                    encoding="utf-8")
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+
+
+def test_a_far_side_try_reads_a_need_lowered_since_the_session_began(
+        lane, work, tmp_path, holder):
+    far_need(lane, 1_000_000_000)
+    held = holder(lane.lock)
+    identity = proc.identity(held.pid)
+    check_line.write_holder(lane.lock, {
+        "pid": held.pid, "created": identity.started, write.ROUND: "p/held",
+        "stage": "B1", "step": "check", "repo": "p", "check_lock": 1, "memory_mib": 64})
+    output = tmp_path / "check-1.log"
+    poll = sending.PollSession("far", lane.table,
+                               {**request(work, [PY, "-c", "print('ran')"]),
+                                "memory_mib": 64})
+    try:
+        poll.ask()
+        kind, reason = read_answer(poll)
+        assert kind == "busy" and reason.endswith("976562.5G needed")
+
+        far_need(lane, 64)
+        poll.ask()
+        assert read_answer(poll)[0] == "placed"
+        done = poll.finish(worktree=work.root, output=output)
+    finally:
+        poll.close()
+        held.stdin.close()
+
+    assert done.exit_code == 0 and done.check_lock == 2
+
+
 def test_polling_names_a_held_shared_lock_and_releases_the_check_place(
         lane, work, tmp_path, holder):
     shared = tmp_path / "scheduled.lock"
@@ -416,6 +457,74 @@ def test_fake_time_reconnects_an_owned_lane_after_thirty_seconds(
 
     assert made == [0.0, 30.0]
     assert asked == [0.0, 30.0]
+
+
+def test_a_plain_wait_gives_its_alert_each_unreachable_lane_at_each_poll(
+        monkeypatch, tmp_path):
+    """Only an unreachable lane is named; it drops out once it answers busy or placed."""
+    clock = [0.0]
+    reads = {"far": ["unreachable", "busy"],
+             "near": ["not ready", "unreachable", "placed"]}
+
+    class Poll:
+        def __init__(self, name, _machine, _request, *, say=None):
+            self.name = name
+            self.answer_by = None
+            self.lane = {"host": f"{name}-test"}
+
+        def ask(self, now=None):
+            self.answer_by = now + 1.0
+
+        def read(self, _until):
+            self.answer_by = None
+            if not reads[self.name]:
+                return None
+            answer = reads[self.name].pop(0)
+            if answer == "unreachable":
+                raise sending.Unreachable(self.name, f"lane {self.name} ended", "fix")
+            if answer == "not ready":
+                raise sending.NotReady(self.name, f"lane {self.name} not ready", "fix")
+            return answer, "held"
+
+        def close(self):
+            pass
+
+    ticket = tmp_path / "ticket.json"
+    result = (0, 0.0, tmp_path / "out", object())
+    polled: list[tuple[float, Path, dict]] = []
+    monkeypatch.setattr(checking.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(checking.time, "sleep", lambda wait_s: clock.__setitem__(
+        0, clock[0] + wait_s))
+    monkeypatch.setattr(sending, "PollSession", Poll)
+    monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
+        {}, [], {"host": "far-test", "connect_timeout_s": 1}))
+    monkeypatch.setattr(checking, "_local_coordinated", lambda *_args, **_kwargs: (
+        result if clock[0] >= 61.0 else None))
+    monkeypatch.setattr(check_line, "take", lambda *_args: ticket)
+    monkeypatch.setattr(check_line, "own_lanes",
+                        lambda *_args, **_kwargs: ("far", "near"))
+    monkeypatch.setattr(check_line, "place_away", lambda *_args: None)
+    monkeypatch.setattr(check_line, "tickets", lambda *_args: [])
+    monkeypatch.setattr(check_line, "lane_owners", lambda *_args: {})
+    monkeypatch.setattr(check_line, "_shared_state", lambda *_args: ())
+    monkeypatch.setattr(check_line, "ticket_at", lambda *_args: None)
+    monkeypatch.setattr(check_line, "release_lanes", lambda *_args: True)
+    monkeypatch.setattr(check_line, "leave", lambda *_args: None)
+    found = checking._Look(unmet=[], worktree=tmp_path, scratch=tmp_path, argv=[],
+                           timeout_s=1.0, lanes=("far", "near"))
+    held = checking._Held(name="p/r", step="check", on_poll=lambda at, lanes: (
+        polled.append((clock[0], at, dict(lanes)))))
+
+    with ExitStack() as keep:
+        assert checking._coordinated_choose(
+            found, "fix", held=held, keep=keep, settings={}, initial_why=[],
+            one_cycle=False) == result
+    at = {when: lanes for when, _ticket, lanes in polled}
+    assert {one for _when, one, _lanes in polled} == {ticket}
+    assert [when for when, _ticket, _lanes in polled] == [n / 2 for n in range(122)]
+    assert at[0.0] == at[29.5] == {"far": "lane far ended"}
+    assert at[30.0] == at[59.5] == {"near": "lane near ended"}
+    assert at[60.0] == at[60.5] == {}
 
 
 def test_only_polling_uses_request_version_two():

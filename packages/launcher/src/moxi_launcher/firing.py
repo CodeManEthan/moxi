@@ -17,7 +17,8 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
    it never cuts a report that was accepted, then ends it (`end_child`), which revokes its
    granted sender before this firing's launch asks for its own. An earlier child still
    running once it was ended tells the parent `launch-failed`, and nothing launches
-   beside it;
+   beside it. A session child with `lifetime = "with-parent"` that still runs is not
+   ended: it takes this firing as its next turn (step 4);
 3. builds the brief (`children.build_brief`): a builder's None tells the parent
    `declined`, a builder that raises or overruns `launch-failed`;
 4. launches the child (`launch_child`): a child reporting to its parent is granted its
@@ -30,6 +31,13 @@ turns at once. The process, its output appended to `STATE/runs/<invocation>.log`
 5. ends what it launched when the parent has gone or the invocation had already ended by
    then.
 
+A child that lives with its parent and still runs gets the brief through turns as its
+next turn (`hand_later`), carrying this firing's invocation: its endpoint puts the report
+duty line ahead of the brief and moves the duty to the new invocation when that turn
+starts, so the earlier invocation runs to its own end first. The parent is told
+`launched` with the running child's launch and session; a hand-in turns refuses tells
+`launch-failed`. A child whose endpoint can't be reached is ended and a new one launched.
+
 Each word to the parent is a turns call naming the parent by its session id. turns
 registers the invocation once every `prompt` row has answered, which may come after this
 process's first word; a call answered `unknown` is asked again until the launch bound the
@@ -37,12 +45,14 @@ row named has passed.
 
 **Ending a child** (`end_child`) is one path, whatever noticed the end: the child's
 granted sender is revoked (comms' `revoke_grant`, when comms offers it), then the
-launcher's `exit_session` ends the session without waiting for its turn to become quiet;
-a headless child's process tree is ended with the core's tree ender.
+launcher's `exit_session` ends the session without waiting for its turn to become quiet.
 A launch already ended is left as it is. Revoking first frees the child's name for a
 newer firing even while the earlier child's turn still runs. A child whose exit is held,
 because its turn still runs, gets the `child.end_grace_s` setting's grace: its exit is
-asked again within it, and once it is over its recorded process tree is ended. The
+asked again within it, and once it is over its recorded process tree is ended with the
+core's tree ender. A headless child has no terminal to exit: one that claimed its turns
+endpoint gets the same grace to end on its own, and one that never claimed it is ended
+through its process tree at once. The
 sweep for children whose parent's endpoint crashed (`end_orphaned_children`) starts one
 detached end per child, so the grace holds up no caller.
 """
@@ -88,6 +98,8 @@ HELD_STEP_S = 3.0
 RUN_OPEN, FORCED = "run-open", "forced"
 #: The outcomes that are asked again within the grace.
 ASK_AGAIN = ("held", RUN_OPEN)
+#: The lifetime whose child takes each later firing as a turn of its own.
+WITH_PARENT = "with-parent"
 
 
 @dataclass(frozen=True)
@@ -282,23 +294,26 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
               clock: Callable[[], float] = time.monotonic,
               sleep: Callable[[float], None] = time.sleep) -> str:
     """End the child launch `row`: revoke its granted sender, then exit its session
-    without waiting for its turn to become quiet. A headless child, which has no
-    terminal to exit, and a child that has not claimed a turns endpoint are ended
-    through their recorded process tree (`moxi.proc.end_tree`) at once; one of the
-    latter with no process to end is asked to exit all the same.
+    without waiting for its turn to become quiet. A child that has not claimed a turns
+    endpoint is ended through its recorded process tree (`moxi.proc.end_tree`) at once;
+    one in a slot with no process to end is asked to exit all the same.
 
-    A child whose exit is held (its turn still runs) is asked again every `HELD_STEP_S`
-    within a grace of `grace_s` seconds (the `child.end_grace_s` setting when None); a
-    child whose exit was taken but whose process still runs is waited for within the
-    same grace. A child still running when the grace is over has its recorded process
-    tree ended (`forced`). Returns the exit's outcome, or why nothing was exited
-    (`not-launched`, `not-live`, ...). Never raises."""
-    from . import exits, target
+    A grace of `grace_s` seconds (the `child.end_grace_s` setting when None) bounds the
+    rest. A headless child that claimed its endpoint has no terminal to exit: it is left
+    to end on its own, asked whether it still runs every `HELD_STEP_S`. A slot child
+    whose exit is held (its turn still runs) is asked again every `HELD_STEP_S`; one
+    whose exit was taken but whose process still runs is waited for. A child still
+    running when the grace is over has its recorded process tree ended (`forced`).
+    Returns the exit's outcome (`exited` for a headless child that ended within its
+    grace), or why nothing was exited (`not-launched`, `not-live`, ...). Never raises."""
+    from . import exits, live, target
     from .catalog import Refused
 
     revoke_grant(row, turns=turns, comms=comms)
     if row.target == "headless":
-        return _end_tree(row)
+        if not row.endpoint:
+            return _end_tree(row)
+        return _left_to_end(row, grace_s=grace_s, clock=clock, sleep=sleep)
     try:
         with contextlib.closing(store.connect(create=False)) as conn:
             known = store.session_ids(conn, row.request_id)
@@ -328,8 +343,6 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
             return "failed"
         return str((getattr(result, "data", None) or {}).get("outcome") or "exited")
 
-    from . import live
-
     deadline = clock() + (end_grace_s() if grace_s is None else max(0.0, grace_s))
     outcome = ask()
     while outcome != "exited" and live.alive(row):
@@ -343,6 +356,26 @@ def end_child(row: store.LaunchRow, *, turns: Any = None, comms: Any = None,
         if outcome in ASK_AGAIN:
             outcome = ask()
     return outcome
+
+
+def _left_to_end(row: store.LaunchRow, *, grace_s: float | None,
+                 clock: Callable[[], float],
+                 sleep: Callable[[float], None]) -> str:
+    """Wait up to the grace for the headless child launch `row` to end on its own, then
+    end its recorded process tree (`forced`). Returns `exited` when it ended within the
+    grace."""
+    from . import live
+
+    deadline = clock() + (end_grace_s() if grace_s is None else max(0.0, grace_s))
+    while live.alive(row):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            log.info("firing.end-grace-over launch=%s target=headless: ending its process "
+                     "tree", row.request_id)
+            forced = _end_tree(row)
+            return FORCED if forced == "exited" else forced
+        sleep(min(HELD_STEP_S, remaining))
+    return "exited"
 
 
 def end_grace_s() -> float:
@@ -693,6 +726,61 @@ def _end_earlier(turns: Any, job: Job, *, clock, sleep,
     return left
 
 
+def _lives_on(job: Job) -> bool:
+    """Whether the job's child is a session child that lives with its parent."""
+    return str(job.child.get("lifetime") or "") == WITH_PARENT \
+        and str(job.child.get("route") or "session") == "session"
+
+
+def _later_child(turns: Any, job: Job) -> tuple[store.LaunchRow, str] | None:
+    """The running child of a with-parent job, with the session id its turns endpoint
+    answers under, newest first; None when none runs or none can be reached."""
+    for row in sorted(_earlier(job), key=lambda r: r.created_at or "", reverse=True):
+        with contextlib.closing(store.connect(create=False)) as conn:
+            known = store.session_ids(conn, row.request_id)
+        sid = known[-1][0] if known else row.session_id
+        if not sid:
+            continue
+        try:
+            found = turns.find(session_id=sid)
+        except Exception:  # noqa: BLE001 -- an endpoint that can't be read is gone
+            found = None
+        if found is not None:
+            getattr(found, "close", lambda: None)()
+            return row, sid
+    return None
+
+
+def hand_later(turns: Any, job: Job, row: store.LaunchRow, session_id: str,
+               brief: str) -> Launched:
+    """Hand the brief to the running with-parent child `row` as its next turn, carrying
+    the job's invocation (turns' `deliver` with `invocation`) when the child reports to
+    its parent, so its report duty moves to it; a child that reports to no one owes no
+    report, and takes the brief as a plain turn. A fresh child's context goes ahead of it
+    as at its first turn. Raises `LaunchFailed` with turns' reason."""
+    fresh = str(job.child.get("start") or "fork") == "fresh"
+    text = first_turn(job, brief) if fresh else brief
+    reports = (job.child.get("report") or {}).get("to") == "parent"
+    try:
+        session_obj = turns.find(session_id=session_id)
+    except Exception as exc:  # noqa: BLE001 -- the hand-in's failure is the firing's end
+        raise LaunchFailed(f"the running {job.name} child can't be reached: {exc}") \
+            from exc
+    if session_obj is None:
+        raise LaunchFailed(f"the running {job.name} child's endpoint is gone")
+    try:
+        delivery = session_obj.deliver(text, by=BY,
+                                       invocation=job.invocation if reports else None)
+    except Exception as exc:  # noqa: BLE001 -- turns' refusal is the firing's end
+        raise LaunchFailed(f"the running {job.name} child refused its next brief: "
+                           f"{exc}") from exc
+    finally:
+        getattr(session_obj, "close", lambda: None)()
+    log.info("firing.handed-later invocation=%s child=%s launch=%s delivery=%s",
+             job.invocation, job.name, row.request_id, getattr(delivery, "id", None))
+    return Launched(row.request_id, session_id)
+
+
 def fire(invocation: str, *, turns: Any = None,
          launch: Callable[[Job, str], Launched] | None = None,
          ending: Callable[[store.LaunchRow], Any] | None = None,
@@ -725,7 +813,9 @@ def fire(invocation: str, *, turns: Any = None,
         return 0
     getattr(parent_obj, "close", lambda: None)()
     ending = ending or (lambda row: end_child(row, turns=turns))
-    left = _end_earlier(turns, job, clock=clock, sleep=sleep, ending=ending)
+    later = _later_child(turns, job) if _lives_on(job) else None
+    left = [] if later is not None else _end_earlier(turns, job, clock=clock, sleep=sleep,
+                                                     ending=ending)
     if left:
         _end_word(turns, job, LAUNCH_FAILED,
                   f"the earlier {job.name} child (launch {left[0].request_id}) could not "
@@ -745,6 +835,20 @@ def fire(invocation: str, *, turns: Any = None,
     if brief.outcome != children.BUILT:
         _end_word(turns, job, LAUNCH_FAILED, brief.reason, deadline=deadline, clock=clock,
                   sleep=sleep)
+        return 0
+    if later is not None:
+        try:
+            launched = hand_later(turns, job, later[0], later[1], brief.text or "")
+        except LaunchFailed as exc:
+            _end_word(turns, job, LAUNCH_FAILED, str(exc), deadline=deadline, clock=clock,
+                      sleep=sleep)
+            return 0
+        answer = tell(turns, job.parent,
+                      lambda s: s.launched(job.invocation, launched.request_id,
+                                           session_id=launched.session_id),
+                      deadline=deadline, clock=clock, sleep=sleep)
+        log.info("firing.launched invocation=%s child=%s launch=%s answer=%s later=true",
+                 invocation, job.name, launched.request_id, answer)
         return 0
     try:
         launched = (launch or (lambda j, text: launch_child(j, text, turns=turns)))(
@@ -837,8 +941,8 @@ def end(request_id: str) -> int:
 
 
 __all__ = ["BY", "DECLINED", "GRANTS_INTERFACE", "JOBS", "Job", "LAUNCH_FAILED", "LaunchFailed", "Launched",
-           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "duty_of", "end",
-           "end_child", "end_grace_s", "end_orphaned_children", "fire",
+           "END_GRACE_KEY", "FORCED", "HELD_STEP_S", "RUN_OPEN", "STEP_S", "WITH_PARENT", "duty_of", "end",
+           "end_child", "end_grace_s", "end_orphaned_children", "fire", "hand_later",
            "job_path", "context_text", "fire_one", "first_turn", "launch_child", "launch_subagent",
            "orphaned_children", "place",
            "process_env", "read_job", "revoke_grant", "run_log", "start", "start_end",

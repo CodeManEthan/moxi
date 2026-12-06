@@ -361,7 +361,14 @@ def test_the_gate_matrix_passes():
 def test_the_page_has_two_reads_and_one_stream_and_no_act():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
-    assert list(routes) == ["/api/sessions", "/api/shells", "/api/hooks", "/api/events"]
+    assert list(routes) == [
+        # keep-sorted start
+        "/api/events",
+        "/api/hooks",
+        "/api/sessions",
+        "/api/shells",
+        # keep-sorted end
+    ]
     assert all(r["kind"] == "read" and not r["gateway"] for r in routes.values())
     assert not routes["/api/sessions"]["stream"]
     assert routes["/api/events"]["stream"]
@@ -381,6 +388,13 @@ def test_the_page_has_two_reads_and_one_stream_and_no_act():
         if key != "now"}
     assert exported["budget"] == page.BUDGET
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
+
+
+def test_the_docstring_lists_the_table_paths_in_the_table_order():
+    listed = [line.split()[1] for line in page.__doc__.splitlines()
+              if line.lstrip().startswith("GET ")]
+    exported = loopback().export(page.PAGE)
+    assert listed == [route["path"] for route in exported["routes"]]
 
 
 def _hook_record(session_id: str, at: float, text: str, *, call_id: str) -> dict:

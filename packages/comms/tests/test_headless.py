@@ -5,6 +5,7 @@ of the ending rule."""
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -54,14 +55,45 @@ def test_parse_exit_refuses_with_one_line_naming_the_fix(values, words):
     assert words in str(caught.value) and "\n" not in str(caught.value)
 
 
-@pytest.mark.parametrize("harness", ["claude", "opencode"])
+@pytest.mark.parametrize("harness", ["opencode", "gemini"])
 def test_parse_exit_refuses_a_harness_with_no_headless_launch(harness):
     """Only a harness whose wrapper takes the headless flags, the ones comms' API names
     in `HEADLESS`, has a rule to parse."""
     with pytest.raises(ValueError, match=f"{harness} has no headless launch; one of "
-                                         "codex has"):
+                                         "claude, codex has"):
         parse_exit(["done"], harness=harness)
-    assert headless.HEADLESS == frozenset({"codex"})
+    assert headless.HEADLESS == frozenset({"claude", "codex"})
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_parse_exit_reads_a_rule_for_each_headless_harness(harness):
+    assert parse_exit(["done"], harness=harness).done
+
+
+@pytest.mark.parametrize("kwargs, words", [
+    ({"headless": False, "exit_values": ["done"]}, "--exit goes with --headless"),
+    ({"headless": False, "brief": "x"}, "--brief goes with --headless"),
+    ({"headless": True}, "needs its brief"),
+    ({"headless": True, "brief": "x", "brief_file": "f"}, "needs its brief"),
+    ({"headless": True, "brief": "  "}, "the brief is empty"),
+    ({"headless": True, "brief": "x", "exit_values": ["soon"]}, "--exit soon"),
+    ({"headless": True, "brief_file": "/nonexistent/brief"}, "can't read it"),
+])
+def test_launch_plan_refuses_with_the_wrappers_words(kwargs, words):
+    """Every wrapper reads its headless flags with the one `launch_plan`."""
+    args = {"exit_values": [], "brief": None, "brief_file": None, **kwargs}
+    with pytest.raises(ValueError, match=re.escape(words)):
+        headless.launch_plan(harness="claude", **args)
+
+
+def test_launch_plan_reads_a_brief_file_and_a_launch_with_a_person(tmp_path):
+    brief = tmp_path / "brief.md"
+    brief.write_text("do the thing", encoding="utf-8")
+    rule, text = headless.launch_plan(headless=True, exit_values=["done", "idle=2h"],
+                                      brief=None, brief_file=str(brief), harness="claude")
+    assert (rule.values, text) == (("done", "idle=2h"), "do the thing")
+    assert headless.launch_plan(headless=False, exit_values=[], brief=None,
+                                brief_file=None, harness="claude") == (None, None)
 
 
 def test_parse_exit_takes_a_list_not_one_string():

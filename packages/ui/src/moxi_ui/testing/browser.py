@@ -258,7 +258,7 @@ const overlay = (layer) => {
 };
 // Whether a box paints a background, which hides what is under it.
 const paints = (style) => style.backgroundImage !== "none"
-  || !/^(transparent|rgba\(.*,\s*0\))$/.test(style.backgroundColor);
+  || !/^(transparent|rgba\\(.*,\\s*0\\))$/.test(style.backgroundColor);
 // The layer drawn over `element` at a point, when one placed `absolute` that is no overlay
 // covers it there with a background, its own or that of a box in it at the point; null when
 // nothing does, or only an overlay, a layer with nothing painted there, or the flow does.
@@ -446,9 +446,12 @@ def check_component(page: Any, module: str, name: str,
     not counted against the component.
 
     The component is removed after the check, unless `keep`, when `locator` is the
-    element still in the page.
+    element still in the page. It is placed once the page has settled (`settled`), so the
+    shell has drawn its panel: a panel drawn after the placement would take the
+    component's host out of it.
     """
     _on_shell(page)
+    settled(page)
     # Requests the page was already making (the shell placing its own blocks) are not
     # the component's.
     _settle(page)
@@ -531,7 +534,8 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
 
     With no `module` it checks the page as it is. With `module` and `name` `page` it
     first opens that module's panel at `route` through `navigate()`; with another `name`
-    it first places that component (with `attrs`) in the panel, where it is left. Raises
+    it first places that component (with `attrs`) in the panel, once the page has settled
+    as `check_component` places, where it is left. Raises
     `AssertionError` naming the elements that reach past the right edge; returns the
     widths it measured.
     """
@@ -541,6 +545,7 @@ def check_width(page: Any, *, module: str | None = None, name: str = "page",
         if name == "page":
             _open_page(page, module, route)
         else:
+            settled(page)
             mark = f"{module}.{name}.{time.monotonic_ns()}"
             placed = page.evaluate(_JS_PLACE, [module, name, dict(attrs or {}), mark])
             if not placed.get("placed"):

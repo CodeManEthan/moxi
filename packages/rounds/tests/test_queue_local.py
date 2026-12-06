@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from moxi import proc
+from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_run_ends import POSIX, command, ident, leftover, signalled
 from test_check_slots import hold
 
@@ -51,6 +52,27 @@ def test_the_local_run_goes_ahead_of_tickets_that_came_first_and_waits_for_a_pla
     assert not check_line.holder_file(lock).exists()
 
 
+def test_a_waiting_local_run_calls_a_new_alert_at_each_poll(fenced, holder, tmp_path):
+    lock = checking.lock_file()
+    held = holder(lock)
+    made: list[list] = []
+
+    def new_alert():
+        polls: list = []
+        made.append(polls)
+        return polls.append
+
+    found = local_ci(tmp_path, "pass")
+    found.new_alert = new_alert
+    threading.Timer(1.0, held.stdin.close).start()
+
+    done = found.local(tmp_path, VALUES)
+
+    assert done.exit_code == 0
+    [polls] = made
+    assert polls and all(one.parent == check_line.line_dir(lock) for one in polls)
+
+
 def test_the_local_run_is_admitted_beside_a_check_by_its_own_memory_mib(
         fenced, holder, tmp_path, monkeypatch):
     hold(holder, 1, memory_mib=100)
@@ -60,6 +82,44 @@ def test_the_local_run_is_admitted_beside_a_check_by_its_own_memory_mib(
 
     assert done.exit_code == 0
     assert done.held == {"check_lock": 2, "available_mib": 300, "need_mib": 250}
+
+
+def lock_config(write_config, need_mib: int) -> None:
+    """Write rounds' config: two places and `need_mib`; its modification time moved on,
+    so a file system whose clock is coarse still shows a rewrite."""
+    import os
+
+    path = write_config(f"[check_lock]\nat_once = 2\nneed_mib = {need_mib}\n")
+    found = path.stat()
+    os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns + 1_000_000_000))
+
+
+def test_a_landers_local_run_reads_a_lowered_need_while_it_waits(
+        fenced, holder, tmp_path, monkeypatch, write_config):
+    from moxi_rounds import settings
+
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.02)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 12000)
+    lock_config(write_config, 14592)
+    other = hold(holder, 1, memory_mib=7168)
+    said: list[str] = []
+    queue = local_ci(tmp_path, "pass", memory_mib=7168, said=said)
+    queue.limits = checking.LockLimits(settings.load())
+    done: list = []
+    runner = threading.Thread(target=lambda: done.append(queue.local(tmp_path, VALUES)),
+                              daemon=True)
+    runner.start()
+    try:
+        wait_for(lambda: said, PROC_WAIT_S, what="the waiting line")
+        assert "a second check needs 14.2G" in said[0]
+
+        lock_config(write_config, 10240)
+        runner.join(PROC_WAIT_S)
+    finally:
+        other.stdin.close()
+
+    assert done and done[0].exit_code == 0
+    assert done[0].held == {"check_lock": 2, "available_mib": 12000, "need_mib": 10240}
 
 
 def test_a_local_run_with_no_memory_mib_waits_until_it_would_be_alone(

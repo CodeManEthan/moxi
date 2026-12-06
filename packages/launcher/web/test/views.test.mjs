@@ -5,6 +5,9 @@ import {
   headline, launchLabel, NOT_LAUNCHED, said, SERVER_ERROR, sessionsView, stateLines, stateView,
   summary, UNREADABLE, when,
 } from "../src/views.ts";
+import { timesFor } from "../../../ui/web/src/times.ts";
+
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 const T = "2026-10-31T10:01:02.123456Z";
 const run = (extra) => ({ run_id: "r1", kind: "relaunch", mode: "self", state: "ended",
@@ -29,10 +32,10 @@ const LAUNCH = { request_id: "q1", created_at: T, updated_at: T, harness: "claud
 const launches = (rows) => ({ loading: false, gone: false, failure: null,
                               value: { state: "up", detail: null, launches: rows } });
 
-test("a store time is cut to the minute, in UTC", () => {
-  assert.equal(when(T), "2026-10-31 10:01 UTC");
-  assert.equal(when("soon"), "soon");
-  assert.equal(when(null), "");
+test("a store time is shown whole, in the shown zone and clock", () => {
+  assert.equal(when(T, TIMES), "2026-10-31 10:01");
+  assert.equal(when("soon", TIMES), "soon");
+  assert.equal(when(null, TIMES), "");
 });
 
 test("a run says its state, or its outcome once ended, and its word", () => {
@@ -52,26 +55,26 @@ test("the lines say what `moxi launcher show` prints", () => {
     keep_warm: { on: true, holds: ["review"], nudges: 2, last: run({ kind: "keep-warm", outcome: "nudged" }),
                  window: "no window: lifetime 300 s" },
   });
-  assert.deepEqual(stateLines(busy), [
+  assert.deepEqual(stateLines(busy, TIMES), [
     "relaunch: relaunch-failed: pane gone; its note to the session was not taken; notice refused by lead, ops",
-    "recycle: on expiry compact, at limit relaunch (2x); last: expiry compacted at 2026-10-31 10:01 UTC; "
-      + "told to recycle itself at 2026-10-31 10:01 UTC",
-    "keep warm: on (no window: lifetime 300 s); holds: review; nudges in a row: 2; last: nudged at 2026-10-31 10:01 UTC",
+    "recycle: on expiry compact, at limit relaunch (2x); last: expiry compacted at 2026-10-31 10:01; "
+      + "told to recycle itself at 2026-10-31 10:01",
+    "keep warm: on (no window: lifetime 300 s); holds: review; nudges in a row: 2; last: nudged at 2026-10-31 10:01",
   ]);
-  assert.deepEqual(stateLines(entry()), [
+  assert.deepEqual(stateLines(entry(), TIMES), [
     "relaunch: none", "recycle: on expiry off, at limit off", "keep warm: off"]);
   // A launch recorded with a retired at-limit value shows it as the server words it.
-  assert.equal(stateLines(entry({ recycle: { ...entry().recycle, at_limit: "compact (no longer acts)" } }))[1],
+  assert.equal(stateLines(entry({ recycle: { ...entry().recycle, at_limit: "compact (no longer acts)" } }), TIMES)[1],
                "recycle: on expiry off, at limit compact (no longer acts)");
-  assert.deepEqual(stateLines(entry({ keep_warm: { on: true, holds: [], nudges: 0, last: null, window: null } }))[2],
+  assert.deepEqual(stateLines(entry({ keep_warm: { on: true, holds: [], nudges: 0, last: null, window: null } }), TIMES)[2],
                    "keep warm: on; holds: none");
-  assert.deepEqual(stateLines(UNREAD), []);
+  assert.deepEqual(stateLines(UNREAD, TIMES), []);
 });
 
 test("the headline is ok, or the server's word, since when and why", () => {
-  assert.equal(headline(entry()), "ok");
-  assert.equal(headline(RED), "blocked since 2026-10-31 10:01 UTC: person: someone is typing");
-  assert.equal(headline(UNREAD), "the state could not be read: reading this launch's state failed (OSError)");
+  assert.equal(headline(entry(), TIMES), "ok");
+  assert.equal(headline(RED, TIMES), "blocked since 2026-10-31 10:01: person: someone is typing");
+  assert.equal(headline(UNREAD, TIMES), "the state could not be read: reading this launch's state failed (OSError)");
 });
 
 test("the summary is the red word, or what is under way, or ok", () => {
@@ -93,37 +96,37 @@ test("the summary is the red word, or what is under way, or ok", () => {
 test("red is the server's: a failed outcome the server didn't mark red shows ok", () => {
   const notRed = entry({ relaunch: { state: "failed", run: run({ outcome: "failed" }), made_by: null,
                                      notices_refused: [], note_not_taken: false } });
-  const view = stateView(up([notRed]), "s1");
+  const view = stateView(up([notRed]), "s1", TIMES);
   assert.equal(view.red, false);
   assert.equal(view.tone, "ok");
 });
 
 test("the state component, up and red", () => {
-  assert.deepEqual(stateView(up([entry()]), "s1"), {
+  assert.deepEqual(stateView(up([entry()]), "s1", TIMES), {
     state: "up", tone: "ok", red: false, word: null, text: "ok",
     title: "ok\nrelaunch: none\nrecycle: on expiry off, at limit off\nkeep warm: off",
   });
-  const red = stateView(up([RED]), "s1");
+  const red = stateView(up([RED]), "s1", TIMES);
   assert.equal(red.tone, "red");
   assert.equal(red.red, true);
   assert.equal(red.word, "blocked");
   assert.equal(red.text, "blocked");
-  assert.match(red.title, /^blocked since 2026-10-31 10:01 UTC: person: someone is typing\n/);
+  assert.match(red.title, /^blocked since 2026-10-31 10:01: person: someone is typing\n/);
 });
 
 test("the state component finds its launch's entry under a newer id", () => {
   // The route answers under the id a clear or a compact gave the session since.
   const cleared = up([entry({ session_id: "s2" })]);
-  const view = stateView(cleared, "s1", "q1");
+  const view = stateView(cleared, "s1", TIMES, "q1");
   assert.deepEqual([view.state, view.tone, view.text], ["up", "ok", "ok"]);
   // Before the route has named the launch, only the id it was placed with matches.
-  assert.equal(stateView(cleared, "s1").state, "unknown");
-  assert.equal(stateView(up([entry({ request_id: "q2" })]), "s1", "q1").state, "unknown");
+  assert.equal(stateView(cleared, "s1", TIMES).state, "unknown");
+  assert.equal(stateView(up([entry({ request_id: "q2" })]), "s1", TIMES, "q1").state, "unknown");
 });
 
 test("the state component's other states", () => {
-  assert.equal(stateView({ loading: true, gone: false, failure: null, value: null }, "s1").state, "loading");
-  assert.equal(stateView({ loading: false, gone: true, failure: null, value: null }, "s1").state, "gone");
+  assert.equal(stateView({ loading: true, gone: false, failure: null, value: null }, "s1", TIMES).state, "loading");
+  assert.equal(stateView({ loading: false, gone: true, failure: null, value: null }, "s1", TIMES).state, "gone");
   const failed = stateView({ loading: false, gone: false, failure: { status: 0, why: "no answer from the shell" },
                              value: null }, "s1");
   assert.deepEqual([failed.state, failed.tone, failed.text, failed.title],
@@ -132,10 +135,10 @@ test("the state component's other states", () => {
                             value: { state: "error", detail: null, sessions: [], refused: null } }, "s1");
   assert.deepEqual([error.state, error.title], ["error", SERVER_ERROR]);
   const refused = { code: "not-launched", row: null, problem: "no launch holds the session s9", hint: "h" };
-  const unknown = stateView(up([], refused), "s9");
+  const unknown = stateView(up([], refused), "s9", TIMES);
   assert.deepEqual([unknown.state, unknown.tone, unknown.text, unknown.title],
                    ["unknown", "muted", NOT_LAUNCHED, "no launch holds the session s9"]);
-  const unread = stateView(up([UNREAD]), "s1");
+  const unread = stateView(up([UNREAD]), "s1", TIMES);
   assert.deepEqual([unread.state, unread.tone, unread.red, unread.text],
                    ["unreadable", "muted", false, UNREADABLE]);
 });
@@ -147,35 +150,35 @@ test("a launch's label: harness, where, identity", () => {
 
 test("the sessions component labels each live session from its launch row", () => {
   const second = entry({ session_id: "s2", request_id: "q2" });
-  const view = sessionsView(up([RED, second]), launches([LAUNCH]));
+  const view = sessionsView(up([RED, second]), launches([LAUNCH]), TIMES);
   assert.equal(view.state, "up");
   assert.equal(view.red, 1);
   assert.deepEqual(view.rows.map((row) => [row.session, row.label, row.cwd, row.tone, row.text]), [
     ["s1", "claude · slot 3 · reviewer", "/work/app", "red", "blocked"],
     ["s2", "launch q2", null, "ok", "ok"],
   ]);
-  assert.equal(view.rows[0].head, "blocked since 2026-10-31 10:01 UTC: person: someone is typing");
+  assert.equal(view.rows[0].head, "blocked since 2026-10-31 10:01: person: someone is typing");
   assert.equal(view.rows[0].lines.length, 3);
 });
 
 test("the launch log failing leaves the labels out and nothing else", () => {
   const failed = { loading: false, gone: false, failure: { status: 500, why: "x" }, value: null };
-  const view = sessionsView(up([entry()]), failed);
+  const view = sessionsView(up([entry()]), failed, TIMES);
   assert.equal(view.state, "up");
   assert.equal(view.rows[0].label, "launch q1");
 });
 
 test("the sessions component's other states", () => {
   const none = launches([]);
-  assert.equal(sessionsView(up([]), none).state, "empty");
-  assert.equal(sessionsView({ loading: true, gone: false, failure: null, value: null }, none).state, "loading");
-  assert.equal(sessionsView({ loading: false, gone: true, failure: null, value: null }, none).state, "gone");
+  assert.equal(sessionsView(up([]), none, TIMES).state, "empty", TIMES);
+  assert.equal(sessionsView({ loading: true, gone: false, failure: null, value: null }, none, TIMES).state, "loading", TIMES);
+  assert.equal(sessionsView({ loading: false, gone: true, failure: null, value: null }, none, TIMES).state, "gone", TIMES);
   const error = sessionsView({ loading: false, gone: false, failure: null,
                                value: { state: "error", detail: "gathering failed (OSError)", sessions: [], refused: null } }, none);
   assert.deepEqual([error.state, error.detail, error.rows], ["error", "gathering failed (OSError)", []]);
   // A failed request keeps the last rows.
-  const kept = sessionsView({ ...up([RED]), failure: { status: 0, why: "no answer from the shell" } }, none);
+  const kept = sessionsView({ ...up([RED]), failure: { status: 0, why: "no answer from the shell" } }, none, TIMES);
   assert.deepEqual([kept.state, kept.rows.length, kept.red, kept.detail], ["failed", 1, 1, "no answer from the shell"]);
-  const unread = sessionsView(up([UNREAD]), none);
+  const unread = sessionsView(up([UNREAD]), none, TIMES);
   assert.deepEqual([unread.rows[0].tone, unread.rows[0].text, unread.rows[0].red], ["muted", UNREADABLE, false]);
 });

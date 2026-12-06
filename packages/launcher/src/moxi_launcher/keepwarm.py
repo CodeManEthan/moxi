@@ -106,6 +106,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from moxi import exit as codes
+from moxi import times
 
 from . import cachetimers, catalog, first, relaunch, slots, store, target, waits
 from .recycle import LOOK, Verdict, cache_read
@@ -821,7 +822,8 @@ def hold(name: str, *, pid: int | None = None, turns: Any | None = None,
     with relaunch._store(conn) as c:
         row = _caller(c, pid, turns, slots_api)
         opened = _open(c, row, name)
-    said = "opened" if opened.new else f"is already open (since {opened.hold.opened_at})"
+    said = ("opened" if opened.new
+            else f"is already open (since {times.moment(opened.hold.opened_at)})")
     return relaunch.Result(codes.OK, (f"hold {name} {said}",),
                            data={"request_id": row.request_id, "outcome": "opened"
                                  if opened.new else "open", **opened.hold.as_json()})
@@ -852,7 +854,7 @@ def holds(*, pid: int | None = None, turns: Any | None = None, slots_api: Any | 
     with relaunch._store(conn) as c:
         row = _caller(c, pid, turns, slots_api)
         found = store.holds(c, row.request_id)
-    lines = [f"{h.name}  opened {h.opened_at}"
+    lines = [f"{h.name}  opened {times.moment(h.opened_at)}"
              + ("" if h.request_id == row.request_id else f" by launch {h.request_id}")
              for h in found] or ["no open holds"]
     return relaunch.Result(codes.OK, tuple(lines),

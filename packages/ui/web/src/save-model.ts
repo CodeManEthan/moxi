@@ -211,6 +211,12 @@ export function confirmOf(keys: readonly Setting[], changes: readonly Change[]):
   };
 }
 
+/** The confirm Save asks for when `name` is set to `value`, or null when that can't hurt:
+ * an install choice's Confirm asks the same before it answers. */
+export function answerConfirmOf(keys: readonly Setting[], name: string, value: boolean): Confirm | null {
+  return confirmOf(keys, [{ name, value, reset: false, was: "" }]);
+}
+
 // --- the held changes ---------------------------------------------------------------------------------
 
 /** The line under a row that holds a change. */

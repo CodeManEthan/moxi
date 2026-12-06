@@ -114,6 +114,26 @@ fork = "copy"
 flag = "-c"
 modes = { interactive = { flag = "-c", value = "check_for_update_on_startup=false" }, exec = { flag = "-c", value = "check_for_update_on_startup=false" }, host = { flag = "--option", value = "check_for_update_on_startup=false" } }
 
+[model_auto_compact_token_limit]
+type = "int"
+default = 0
+unset = 0
+owned = true
+doc = "Keep automatic compaction at the context window's edge."
+fork = "copy"
+flag = "-c"
+modes = { interactive = { flag = "-c", value = "model_auto_compact_token_limit={value}" }, exec = { flag = "-c", value = "model_auto_compact_token_limit={value}" }, host = { flag = "--option", value = "model_auto_compact_token_limit={value}" } }
+
+[model_context_window]
+type = "int"
+default = 0
+unset = 0
+owned = true
+doc = "Use the model's full context window from Codex's models cache."
+fork = "copy"
+flag = "-c"
+modes = { interactive = { flag = "-c", value = "model_context_window={value}" }, exec = { flag = "-c", value = "model_context_window={value}" }, host = { flag = "--option", value = "model_context_window={value}" } }
+
 [skip_git_check]
 type = "bool"
 default = false
@@ -142,6 +162,20 @@ modes = { interactive = { flag = "-c", value = "projects={{cwd_toml}={trust_leve
 [catalog]
 harness = "codex"
 checked = "0.153.0"
+
+# Where Codex's own installers put it, tried after PATH for a launch or a sign-in read
+# asked from another machine, whose ssh session's PATH is often shorter.
+[catalog.search]
+windows = ['%APPDATA%\npm']
+macos = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+linux = ["~/.local/bin"]
+
+# How its sign-in is read: `codex login status` exits 0 signed in, 1 "Not logged in", and
+# spends no model request.
+[catalog.signin]
+status = ["login", "status"]
+login = "codex login"
+env = ["OPENAI_API_KEY", "CODEX_API_KEY"]
 
 [catalog.modes.interactive]
 words = "codex"

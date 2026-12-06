@@ -171,6 +171,20 @@ class Teller:
         except Exception:  # noqa: BLE001  (a read that raises reads as no)
             return False
 
+    def owner_of(self, session: str) -> str | None:
+        """The comms name currently bound to `session`, or None when comms is absent,
+        no live binding owns that session, or the read raises."""
+        if self.comms is None or not session:
+            return None
+        try:
+            owner = self.comms.owner(session)
+        except UnfencedTest:
+            raise
+        except Exception:  # noqa: BLE001 -- an unreadable owner reads as no bound name
+            return None
+        identity = getattr(owner, "identity", None)
+        return identity if isinstance(identity, str) and identity else None
+
     def record_of(self, key: str) -> dict | None:
         """The newest record of the send `key`, None when there is none."""
         return next((one for one in reversed(queue_file.read(self.repo, self.env).told)

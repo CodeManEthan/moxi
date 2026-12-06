@@ -17,6 +17,10 @@ do not count. A run of one step is never read for another.
 `{base}` filled in with the merge-base of `T` and the target's head: the check of the
 packages the build touched; the candidate's CI run adds every package that depends on
 them. It pushes nothing and reads no CI.
+Its optional `check.pick` command runs once in the worktree before the run takes its
+ticket, through `ci.run_packages`, with the merge-base filling `{base}`. A successful
+pick travels in the ticket, holder and `check.ran`; a failed one is said once and the
+check continues without it. A full check, command step and `ci.local` run no pick.
 `--full` runs the repo's `check.command` there instead, as in any other project, and
 records it; `land` is neither read for it nor changed. The step is met at `T` by the
 newest run passing with either argv as the settings give it now (`steps.Seen.check`,
@@ -76,20 +80,33 @@ appended, or refused, too. The place's lock is the process's, so the system free
 dies, and the command does not inherit it. Runs take places in the order they asked for
 them: each takes a ticket in the lock's line and tries only once no live ticket is ahead
 of it. A run starts beside others only when its command's table (the check, or
-`ci.local`) and every holder declare `memory_mib` and the free memory covers the need;
-a command step of the user's own declares none, so it runs only alone. The run that holds
+`ci.local`) and every holder declare `memory_mib` and the free memory covers the need
+(with `check_lock.reserve_growth`, less the room each running check may still grow
+into, from the peaks its repo and step reached before); with `check_lock.by_package`
+the need is the run's own estimate, from the peaks the packages it picked reached, plus
+`reserve_mib` and `growth_mib`. A command step of the user's own declares no
+`memory_mib`, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
-place, its `memory_mib` and its command's tag and first process, which the doctor's
-check lock row reads. The command runs with that tag (`moxi.proc.run`'s `tag`,
+place, its `memory_mib`, a scoped run's pick when present, and its command's tag and
+first process, which the doctor's check lock row reads. The command runs with that tag
+(`moxi.proc.run`'s `tag`,
 `on_start` and `end_leftovers`): its process group and every process carrying the tag
 are ended before the place is let go, so a place whose rounds process died stays taken
 while its command still runs. A run that must wait says once why, and again when the
 reason changes, then where it got in; with `wait=False` (`--no-wait`) it takes a place
 only when no ticket waits and one can be taken now, and is refused at once otherwise,
 naming the holders, the number waiting and, when memory is short, the reading and the
-need, with nothing run or recorded. The record of a run names its place (`check_lock`)
-and, for one started beside others, the reading and the need it met. A wait that a tip
-moved during is caught by step 3.
+need, with nothing run or recorded. A run that waits past
+`check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
+of a run names its place (`check_lock`), its estimate (`estimate_mib`) when its need was
+its own by its pick, and, for one started beside others, the reading and the need it met,
+and the room it kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
+moved during is caught by step 3. A waiting run reads the `check_lock` figures
+(`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
+`peak_runs` and `peak_min_runs`) again at every poll (`LockLimits`, which loads rounds' settings
+only when the file has changed), so an edit reaches runs already waiting; while the
+file can't be read, it keeps the figures read last and says so once. A run's own
+`memory_mib` is read once, when it starts.
 
 **Lanes.** A project may send its check to lanes, other machines its
 `[projects.<key>.lanes.<name>]` tables name (`sending`). Only a run of the repo's check
@@ -109,6 +126,7 @@ longer names counts for nothing.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import os
 import re
@@ -122,8 +140,8 @@ from pathlib import Path
 
 from moxi import proc
 
-from . import (builds, check_line, findings, flows, folders, gitreads, log, open_builds,
-               paths, places, proof_gate, report_block, write)
+from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
+               open_builds, paths, places, proof_gate, report_block, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -439,7 +457,7 @@ def read_tip(worktree: Path, branch: str) -> Tip:
 
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
-            tips: Mapping[str, str] | None = None) -> dict:
+            tips: Mapping[str, str] | None = None, run_trial: bool = False) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -448,7 +466,11 @@ def seen_of(state: states.State, name: str, *, settings,
     that can't be read is given with its problem. Under no stage (`None`) is what the
     round's own steps read: the project's `ratify` setting, given whatever is open
     where the round's flow has a `ratify` step, and what `commission` refuses on while
-    `design.md` changed since its current version was frozen. Nothing is written."""
+    `design.md` changed since its current version was frozen. Nothing is written,
+    except with `run_trial`: a reader that decides a finish's drift gate (`finish`, the
+    join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
+    merge of each build whose drift asks for one, and keeps its answer
+    (`drift.with_trial`); every other reader reads the kept answer."""
     from . import closing, skips, steps, versions
 
     found: dict = {}
@@ -473,6 +495,7 @@ def seen_of(state: states.State, name: str, *, settings,
         read = open_builds.of_round(name, [one.repo for one in opened], settings=settings,
                                     tips=tips)
     tips = tips or {}
+    ran: dict | None = {} if run_trial else None
     for build in opened:
         now = read.get(build.stage)
         if now is None or now.problem is not None or now.status is None:
@@ -496,9 +519,11 @@ def seen_of(state: states.State, name: str, *, settings,
                      or set(Git(root).present([before, head])) != {before, head}
                      else Git(root).is_ancestor(before, head))
             since, moved = _since_verdict(state, build, now.status, Git(root),
-                                          head=head, settings=settings)
+                                          head=head, settings=settings,
+                                          run_trial=run_trial, ran=ran)
             reported = {step: _since_verdict(state, build, now.status, Git(root),
-                                             head=head, settings=settings, step=step)
+                                             head=head, settings=settings, step=step,
+                                             run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
             first_at = first_commit_at(Git(root), build.base, head)
@@ -578,11 +603,13 @@ def _tree(commissioned: Mapping, worktree: Path, *, here: bool) -> str | None:
 
 def _since_verdict(state: states.State, build: builds.Build, status: builds.Status,
                    git: Git, *, head: str | None, settings,
-                   step: str = findings.VERIFY_BUILD):
+                   step: str = findings.VERIFY_BUILD, run_trial: bool = False,
+                   ran: dict | None = None):
     """The commits from the head the build's newest verdict read to `head`, None when
-    it has no verdict or git does not hold that head; and the build's drift (`drift`).
-    With `step` a report step of the user's own, the same against that step's newest
-    verdict: each step is read on its own reports."""
+    it has no verdict or git does not hold that head; and the build's drift (`drift`),
+    its trial merge run with `run_trial`, once for each tip and target `ran` holds
+    (`drift.with_trial`). With `step` a report step of the user's own, the same against
+    that step's newest verdict: each step is read on its own reports."""
     from . import drift
 
     verdict = drift.newest_verdict(state, build, step)
@@ -590,7 +617,8 @@ def _since_verdict(state: states.State, build: builds.Build, status: builds.Stat
         return None, None
     since = (tuple(git.between(verdict.head, head))
              if verdict.head and git.present([verdict.head]) else None)
-    return since, drift.of_build(state, build, status, git, settings=settings, step=step)
+    return since, drift.of_build(state, build, status, git, settings=settings, step=step,
+                                 run_trial=run_trial, ran=ran)
 
 
 def _ci_now(settings, build: builds.Build, *, name: str, root, tip: str | None):
@@ -654,6 +682,8 @@ class _Look:
     into_head: str | None = None
     brought: object = None
     lanes: tuple[str, ...] = ()
+    pick: list[str] | None = None
+    pick_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -678,23 +708,102 @@ def lock_file(env=None) -> Path:
     return paths.locks_dir(env) / LOCK_FILE
 
 
-def lock_setting(settings, key: str) -> int:
-    """The machine's `check_lock.<key>` as the settings give it: `at_once` or
-    `need_mib`, their defaults where the settings hold no such key."""
+#: The check lock's figures `lock_setting` reads, each with its default where the
+#: settings hold no such key: a bool for a switch, else a whole number.
+_LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(check_line.Limits)
+                  if field.name != "problem"} | {"at_once": 1, "need_mib": 0}
+
+
+def lock_setting(settings, key: str) -> int | bool:
+    """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
+    `reserve_mib`, `growth_mib`, `peak_runs` or `peak_min_runs`, a whole number, or
+    `reserve_growth` or `by_package`, a bool; each its default where the settings hold
+    no such key."""
+    default = _LOCK_DEFAULTS[key]
+    if isinstance(default, bool):
+        try:
+            return settings[f"check_lock.{key}"] is True
+        except KeyError:
+            return default
     try:
         return int(settings[f"check_lock.{key}"])
     except (KeyError, TypeError):
-        return 1 if key == "at_once" else 0
+        return default
+
+
+def lock_limits(settings) -> check_line.Limits:
+    """The check lock's figures as `settings` give them (`lock_setting`)."""
+    return check_line.Limits(**{key: lock_setting(settings, key) for key in _LOCK_DEFAULTS})
+
+
+def _file_stamp(path) -> tuple | None:
+    """What says a settings file changed: its size, modification time and inode; None
+    when it is gone."""
+    try:
+        found = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return ("error", str(exc))
+    return (found.st_size, found.st_mtime_ns, found.st_ino)
+
+
+_UNREAD = ("unread",)
+
+
+class LockLimits:
+    """The check lock's figures as rounds' settings give them now, for a run that reads
+    them at every poll of its wait: calling it gives a `check_line.Limits`.
+
+    Built from the settings the verb already read (`first`), it loads them again
+    (`load`; when None, the file `first` was read from, through rounds' whole loader)
+    only when that file has changed size, modification time or inode since the last
+    load, so a call with no change costs one stat; the first call loads once. A file
+    that has gone away is a change, and its defaults stand. A load that raises `moxi.config.ConfigError` (the
+    file doesn't parse, or holds a value rounds refuses) gives the last good figures
+    with `problem` set to the error's words, until a load succeeds. Settings read from
+    no file (given in memory) keep their first figures."""
+
+    def __init__(self, first, *, load: Callable[[], object] | None = None):
+        self._file = getattr(first, "file", None)
+        self._load = load or self._load_file
+        self._stamp: tuple | None = _UNREAD
+        self._last = lock_limits(first)
+
+    def _load_file(self):
+        """rounds' settings as the file the first settings came from gives them now."""
+        return own.load(path=self._file)
+
+    def __call__(self) -> check_line.Limits:
+        from moxi import config
+
+        if self._file is None:
+            return self._last
+        stamp = _file_stamp(self._file)
+        if stamp == self._stamp:
+            return self._last
+        self._stamp = stamp
+        try:
+            self._last = lock_limits(self._load())
+        except config.ConfigError as exc:
+            self._last = dataclasses.replace(self._last, problem=str(exc))
+        return self._last
 
 
 def lock_fields(taken: check_line.Taken) -> dict:
-    """What a run's record says of the check lock's place it held: `check_lock`, and for
-    a run started beside others the `available_mib` and `need_mib` read when it took
+    """What a run's record says of the check lock's place it held: `check_lock`, its
+    estimate (`estimate_mib`) when its need was its own by its pick, and for a run
+    started beside others the `available_mib` and `need_mib` read when it took it, with
+    the room it kept for the running checks to grow (`reserved_mib`) when it reserved
     it."""
     found: dict = {"check_lock": taken.k}
+    if taken.decision.own_need is not None:
+        found["estimate_mib"] = taken.decision.own_need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
                      need_mib=taken.decision.need_mib)
+        if taken.decision.reserved_mib is not None:
+            found["reserved_mib"] = taken.decision.reserved_mib
     return found
 
 
@@ -754,6 +863,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     run_as = CHECK if step is None else step
     again = f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
     looked: dict[int, _Look] = {}
+    pick_read = False
+    picked: tuple[list[str] | None, str | None] = (None, None)
 
     def look(view) -> _Look:
         if id(view) not in looked:
@@ -765,12 +876,27 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             looked[id(view)] = found
         return looked[id(view)]
 
+    at_once = lock_setting(settings, "at_once")
+    alert = None
+    if wait:
+        alert = check_wait.Alert(
+            lock_file(env), at_once=at_once, minutes=check_wait.minutes(settings),
+            recipient=lambda fields: check_wait.lead_name(name, settings, env),
+            say=say)
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
-                 at_once=lock_setting(settings, "at_once"),
-                 need_mib=lock_setting(settings, "need_mib"))
+                 limits=LockLimits(settings), on_poll=alert)
+    first: list[_Look] = []
+    ran_argv: list = []
 
     def act(view):
+        nonlocal pick_read, picked
         found = look(view)
+        if step is None:
+            if not pick_read:
+                picked = _read_pick(found, settings=settings, say=say)
+                pick_read = True
+            found.pick, found.pick_dir = picked
+            first[0].pick, first[0].pick_dir = picked
         if found.ci is not None:
             return _by_ci(found, again=again, held=held)
         where = ("the check's command in the settings" if step is None
@@ -781,9 +907,6 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                            lane=lane)
         return _run(found, found.argv, found.timeout_s, fix,
                     held=held, memory_mib=found.memory_mib, keep=keep)
-
-    first: list[_Look] = []
-    ran_argv: list = []
 
     def event(view, result):
         before = first[0]
@@ -801,6 +924,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "merge_base": before.merge_base, "argv": recorded_argv(argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
+            **_pick_fields(before),
             **(taken.fields() if on_lane else lock_fields(taken)),
             **_first_at(before)})
 
@@ -826,14 +950,21 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                failed=written.failed, lane=one.get("lane"), lane_host=one.get("lane_host"))
 
 
+def _one_at_a_time() -> check_line.Limits:
+    """The check lock's default figures: one run at a time."""
+    return check_line.Limits(at_once=1, need_mib=0)
+
+
 @dataclass(frozen=True)
 class _Held:
     """How a run takes the machine's check lock: whether it `wait`s, the `say` that
     gets the waiting lines, the command that runs the check `again`, the `env` the lock
     file's place is read from, the round (`name`) and `step` its ticket and holder
-    record name, how many runs may hold it `at_once` and the free memory a run beside
-    others needs (`need_mib`, 0 for the sum), and the free-memory reader (`available`,
-    `check_line.available_mib` when None)."""
+    record name, the reader of the check lock's figures, called at every poll
+    (`limits`, a `LockLimits`; one run at a time when not given), the free-memory
+    reader (`available`, `check_line.available_mib` when None), and the waiting run's
+    alert (`on_poll`, a `check_wait.Alert`), called at each poll of a wait, None for
+    none."""
 
     wait: bool = True
     say: object = None
@@ -841,9 +972,9 @@ class _Held:
     env: object = None
     name: str = ""
     step: str = ""
-    at_once: int = 1
-    need_mib: int = 0
+    limits: Callable[[], check_line.Limits] = _one_at_a_time
     available: object = None
+    on_poll: object = None
 
 
 @contextmanager
@@ -860,16 +991,17 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     build = found.build
     fields = {**check_line.me(), "round": held.name,
               "stage": None if build is None else build.stage, "step": held.step,
-              "repo": None if build is None else build.repo}
+              "repo": None if build is None else build.repo,
+              **_pick_fields(found)}
     if now:
-        with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
-                             need_mib=held.need_mib, wait=False, say=held.say,
+        with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
+                             wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
         return
     try:
-        with check_line.slot(path, fields, memory_mib=memory_mib, at_once=held.at_once,
-                             need_mib=held.need_mib, wait=held.wait, say=held.say,
+        with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
+                             wait=held.wait, say=held.say, on_poll=held.on_poll,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
@@ -935,23 +1067,26 @@ def _coordinated_fields(found: _Look, held: _Held) -> dict:
     return {**check_line.me(), write.ROUND: held.name,
             "stage": None if build is None else build.stage, "step": held.step,
             "repo": None if build is None else build.repo,
+            **_pick_fields(found),
             "lanes": list(found.lanes)}
 
 
 def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
-                       ticket: Path, output: Path | None,
+                       ticket: Path, output: Path | None, limits: check_line.Limits,
                        close: Callable[[], None],
-                       on_wait: Callable[[str, str], None],
+                       on_wait: Callable[[tuple, str], None],
                        on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
-    """Run locally when the coordinated ticket is first and a place is free now."""
+    """Run locally when the coordinated ticket is first and a place is free now, by the
+    check lock's figures `limits`. A wait gives `on_wait` its reason with those figures,
+    and its words."""
     try:
         taken = keep.enter_context(check_line.coordinated_place(
             lock_file(held.env), ticket, _coordinated_fields(found, held),
-            memory_mib=found.memory_mib, at_once=held.at_once,
-            need_mib=held.need_mib,
+            memory_mib=found.memory_mib, limits=lambda: limits,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
-        on_wait(exc.reason or exc.words, exc.words)
+        on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
+                 limits.reserve_growth), exc.words)
         return None
     close()
     on_taken(taken)
@@ -989,9 +1124,10 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     output: Path | None = None
     why = list(initial_why)
     wait_started = time.monotonic()
-    local_reason: list[str | None] = [None]
+    local_reason: list[tuple | None] = [None]
+    figures = check_line.FiguresSaid()
 
-    def on_local_wait(reason: str, words: str) -> None:
+    def on_local_wait(reason: tuple, words: str) -> None:
         if one_cycle:
             return
         if local_reason[0] != reason:
@@ -1017,8 +1153,16 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     next_try = {lane: 0.0 for lane in found.lanes}
     reconnect = {lane: 0.0 for lane in found.lanes}
     last_reason: dict[str, str] = {}
+    unreached: dict[str, str] = {}
     last_progress = time.monotonic()
     previous_state: tuple | None = None
+
+    def lane_failed(lane: str, exc: Exception) -> None:
+        if isinstance(exc, sending.Unreachable):
+            unreached[lane] = exc.reason
+        if last_reason.get(lane) != exc.reason:
+            say(f"{exc.reason}; still trying this machine")
+            last_reason[lane] = exc.reason
 
     def close_all(except_lane: str | None = None) -> None:
         for lane, poll in tuple(polls.items()):
@@ -1029,8 +1173,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     try:
         while True:
+            limits = held.limits()
+            for line in figures.note(limits):
+                say(line)
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, close=close_all,
+                                        output=output, limits=limits, close=close_all,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
@@ -1050,9 +1197,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         polls[lane] = sending.PollSession(lane, machine, request, say=say)
                     except sending.LaneError as exc:
                         reconnect[lane] = now + LANE_RECONNECT_S
-                        if last_reason.get(lane) != exc.reason:
-                            say(f"{exc.reason}; still trying this machine")
-                            last_reason[lane] = exc.reason
+                        lane_failed(lane, exc)
                         continue
                 poll = polls.get(lane)
                 if poll is not None and now >= next_try[lane] and poll.answer_by is None:
@@ -1062,9 +1207,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     except sending.LaneError as exc:
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
-                        if last_reason.get(lane) != exc.reason:
-                            say(f"{exc.reason}; still trying this machine")
-                            last_reason[lane] = exc.reason
+                        lane_failed(lane, exc)
             tick = time.monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
             for lane, poll in tuple(polls.items()):
@@ -1074,13 +1217,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     polls.pop(lane, None)
                     poll.close()
                     reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
-                    if last_reason.get(lane) != exc.reason:
-                        say(f"{exc.reason}; still trying this machine")
-                        last_reason[lane] = exc.reason
+                    lane_failed(lane, exc)
                     continue
                 if answer is None:
                     continue
                 kind, value = answer
+                unreached.pop(lane, None)
                 if kind == "busy":
                     reason = f"lane {lane} ({poll.lane['host']}) is busy: {value}"
                     if last_reason.get(lane) != reason:
@@ -1092,7 +1234,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             if placed is None:
                 active = frozenset(one.n for one in check_line.tickets(lock_path)
                                    if not one.dead)
-                state = (check_line._shared_state(lock_path, active, held.at_once),
+                state = (check_line._shared_state(lock_path, active, limits.at_once),
                          tuple(sorted((lane, owner["wait"], owner["turn"])
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
@@ -1106,13 +1248,16 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         f"check line stalled for {check_line.STALL_S:g} s while waiting "
                         "for this machine or an eligible lane",
                         f"run the check again: {held.again}")])
+                if held.on_poll is not None:
+                    held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
+                                          if lane in unreached})
                 remaining = tick - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)
                 continue
             lane, poll = placed
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                        output=output, close=close_all,
+                                        output=output, limits=limits, close=close_all,
                                         on_wait=on_local_wait, on_taken=on_local_taken)
             if local is not None:
                 return local
@@ -1150,7 +1295,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
 def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                       settings, ticket: Path, output: Path | None, why: list[str],
-                      say, on_wait: Callable[[str, str], None],
+                      say, on_wait: Callable[[tuple, str], None],
                       on_taken: Callable[[check_line.Taken], None]) -> tuple:
     """One local-first, sequential no-wait cycle."""
     from . import sending
@@ -1158,7 +1303,8 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     lock_path = lock_file(held.env)
     for lane in found.lanes:
         local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
-                                    output=output, close=lambda: None, on_wait=on_wait,
+                                    output=output, limits=held.limits(),
+                                    close=lambda: None, on_wait=on_wait,
                                     on_taken=on_taken)
         if local is not None:
             return local
@@ -1185,6 +1331,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if answer is None:
                     local = _local_coordinated(found, fix, held=held, keep=keep,
                                                 ticket=ticket, output=output,
+                                                limits=held.limits(),
                                                 close=poll.close, on_wait=on_wait,
                                                 on_taken=on_taken)
                     if local is not None:
@@ -1196,6 +1343,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     break
                 local = _local_coordinated(found, fix, held=held, keep=keep,
                                             ticket=ticket, output=output,
+                                            limits=held.limits(),
                                             close=poll.close, on_wait=on_wait,
                                             on_taken=on_taken)
                 if local is not None:
@@ -1280,19 +1428,22 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
              timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
-    only. The place's holder record names the output file, and the command's first
-    process once it starts; the command runs with the place's tag, with the caller's
-    environment less every `GIT_` variable, and everything it started is ended before
-    this returns, however it ends: SIGINT first, then SIGKILL `GRACE_S` later (read at
-    the call). Raises `RoundsError` with `fix` when the command can't be started."""
-    check_line.update_holder(taken.path, output=str(output))
+    only. The place's holder record names the output file, working directory and the
+    command's first process once it starts, and holds its memory as sampled
+    (`check_line.sampling`),
+    whose peak is remembered for its repo and step; the command runs with the place's
+    tag, with the caller's environment less every `GIT_` variable, and everything it
+    started is ended before this returns, however it ends: SIGINT first, then SIGKILL
+    `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
+    check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
-        done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
-                        cwd=cwd, output=output, first_signal="SIGINT",
-                        grace_s=GRACE_S, tag=taken.tag,
-                        on_start=functools.partial(check_line.name_first, taken.path),
-                        end_leftovers=True)
+        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
+            done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
+                            cwd=cwd, output=output, first_signal="SIGINT",
+                            grace_s=GRACE_S, tag=taken.tag,
+                            on_start=functools.partial(check_line.name_first, taken.path),
+                            end_leftovers=True)
         code: int | None = done.returncode
     except subprocess.TimeoutExpired:
         code = None
@@ -1670,6 +1821,37 @@ def _queue_look(found: _Look, *, full: bool, name: str, stage: str) -> None:
     found.argv = fill_base(found.argv, found.merge_base)
 
 
+def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
+    """Run a scoped check's optional package pick before it takes a ticket. A failed
+    pick is said once and leaves the run with no pick; it never refuses the check."""
+    from . import ci
+
+    build = found.build
+    if build is None or found.full or not queued(settings, build.repo):
+        return None, None
+    check = own.build_setting(settings, build.repo, "check")
+    table = check.get("pick") if isinstance(check, Mapping) else None
+    words, timeout_s = ci.packages_command(table)
+    if words is None or timeout_s is None:
+        return None, None
+    packages, why = ci.run_packages(words, timeout_s, cwd=found.worktree,
+                                    base=found.merge_base)
+    if why is not None:
+        if say is not None:
+            say(f"the pick could not be read ({why}); this check's need is its repo's "
+                "figure")
+        return None, None
+    pick_dir = table.get(own.PICK_DIR_KEY, "{name}")
+    return packages, pick_dir
+
+
+def _pick_fields(found: _Look) -> dict:
+    """The successful pick fields a ticket, holder and run record carry."""
+    if found.pick is None or found.pick_dir is None:
+        return {}
+    return {"pick": list(found.pick), "pick_folder": found.pick_dir}
+
+
 def _limit(given_s: float | None, own_s: float | None) -> float:
     """A run's time limit: the one the call gives, else the command's own, else
     `DEFAULT_TIMEOUT_S`."""
@@ -1787,7 +1969,8 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
 
 
 __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEOUT_S",
-           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_fields", "fill",
+           "GRACE_S", "LOCK_FILE", "lock_file", "lock_setting", "lock_limits", "LockLimits",
+           "lock_fields", "fill",
            "declared",
            "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",

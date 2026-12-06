@@ -19,6 +19,11 @@
 // in place of its rows: it is no key, so it is never drawn as a row or counted. When the
 // module's own config file can't be read, its section holds the error and its tables'
 // keys alone, which stay editable (`readKeys`, `readonlyKey`).
+//
+// A key that is one of the module's install questions carries `install`: the question,
+// whether it is answered, and whether it is suggested on. The pane opens with them, in
+// schema order (`installChoices`), and leaves them out of its other rows; Find and the
+// changed view reach them as any key.
 
 import type { FieldDescriptor } from "./client.ts";
 
@@ -63,6 +68,16 @@ export interface Hurts {
   stays: boolean;
 }
 
+/** An install question's mark, from `moxi config <module> show --json`. */
+export interface Install {
+  /** The question as `moxi install` asks it, with no question mark. */
+  question: string;
+  /** An install recorded it, or the config file sets it. */
+  answered: boolean;
+  /** The answer the page selects until a person confirms one. */
+  suggested: boolean;
+}
+
 /** One key of the read, with its page fields. */
 export interface Setting extends FieldDescriptor {
   label?: string | null;
@@ -94,6 +109,8 @@ export interface Setting extends FieldDescriptor {
   /** The one item of a table whose file can't be read: why, and the fix. */
   table_error?: string | null;
   table_fix?: string | null;
+  /** The install question's mark; null on every other key. */
+  install?: Install | null;
 }
 
 /** One module's section of the read. */
@@ -147,6 +164,43 @@ export function isTableKey(key: Setting): boolean {
 /** Whether `key` is the item that stands for a table whose file can't be read. */
 export function isTableError(key: Setting): boolean {
   return words(key.table_error) !== null;
+}
+
+/** Whether `key` is one of its module's install questions. */
+export function isInstall(key: Setting): boolean {
+  const install = key.install;
+  return install !== null && typeof install === "object" && typeof install.question === "string";
+}
+
+/** The module's install choices, in schema order: its pane's keys that are install questions. */
+export function installChoices(module: string, keys: readonly Setting[]): Setting[] {
+  return paneKeys(module, keys).filter(isInstall);
+}
+
+/** The sub-head over a module's install choices, and the line under it. */
+export const INSTALL_HEAD = "Install choices";
+export const INSTALL_LINE = "Asked once when the module is installed. One not answered yet shows the suggested answer "
+  + "until you confirm it or pick the other.";
+
+/** The question as the page asks it: as `moxi install` asks it, first letter raised. */
+export function questionWords(install: Install): string {
+  const text = install.question.trim();
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}?`;
+}
+
+/** The line under an unanswered choice: its value now, and what the page suggests. */
+export function unansweredWords(install: Install, on: boolean): string {
+  return `Not answered yet · now ${on ? "on" : "off"} · suggested ${install.suggested ? "on" : "off"}`;
+}
+
+/** The words beside a choice whose answer was not taken. */
+export function answerFailed(status: number, data: unknown): string {
+  if (status === 0) return "Not answered: no answer from the shell, so the answer may not be written.";
+  if (status === 403) return "Not answered: this browser is signed out.";
+  const said = data !== null && typeof data === "object" ? data as Record<string, unknown> : {};
+  const text = said.refused ?? said.conflict ?? said.error;
+  const why = typeof text === "string" && text !== "" ? text.replace(/\.$/, "") : `the shell answered ${status}`;
+  return `Not answered: ${why}.`;
 }
 
 /** The section's keys that were read: all of them, or, when the module's own config file

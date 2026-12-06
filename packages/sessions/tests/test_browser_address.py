@@ -451,7 +451,6 @@ def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memo
     held = Held(page)
     show(view, "recent")
     held.wait()
-    page.locator("#moxi-pages-button").click()
     page.locator("#moxi-pages a[data-module=sessions]").click()
     view = page.locator(LIST)
     expect(rows(view, "recent")).to_have_count(30)
@@ -465,10 +464,9 @@ def test_a_read_landing_after_the_bands_sessions_writes_neither_address_nor_memo
 # -- 10: the shell and the other pages -----------------------------------------------------
 
 def band(page, module: str) -> None:
-    """Picks `module`'s page from the band. The top line scrolls with the document, so a
-    pointer would first bring the document to its top; the clicks are sent where the
-    button and the link are, so the scroll the list had is the one to bring back."""
-    page.locator("#moxi-pages-button").dispatch_event("click")
+    """Picks `module`'s page from the band. The band scrolls with the document, so a
+    pointer would first bring the document to its top; the click is sent where the link
+    is, so the scroll the list had is the one to bring back."""
     page.locator(f'#moxi-pages a[data-module={module}][data-route=""]').dispatch_event("click")
 
 

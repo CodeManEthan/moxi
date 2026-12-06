@@ -235,9 +235,25 @@ def test_a_save_refused_by_the_checker_answers_its_problems_word_for_word(monkey
 
 def test_the_presets_read_answers_a_hand_edited_childs_problems_as_the_checker_words_them():
     write('[child.later]\ntarget = ["slot"]\ndelivery = "with-prompt"\n'
-          'lifetime = "with-parent"\n')
+          'context = "prompt"\n')
     status, read, _ = get("/api/presets")
     expected = [problem.as_json() for problem in presets.check(
         available=pagehandlers._available())]
     assert status == 200 and read["problems"] == expected
-    assert [(p["code"], p["child"]) for p in expected] == [("not-yet", "later")]
+    assert [(p["code"], p["child"]) for p in expected] == [("child-key", "later")]
+
+
+def test_the_catalog_marks_the_keys_a_fork_leaves_unused_on_the_fork_form_only():
+    status, said, _ = get("/api/catalog")
+    assert status == 200
+    claude = next(h["child"] for h in said["harnesses"] if h["name"] == "claude")
+    keys = {entry["name"]: entry for entry in claude["definition_fields"]}
+    by_start = claude["rows_by_start"]
+    marked = {entry["name"]: entry for entry in by_start["fork"]
+              if entry["name"] in children.KEYS}
+    assert sorted(marked) == sorted(children.FORK_UNUSED) == ["context", "context_turns"]
+    for name, entry in marked.items():
+        assert entry["needs_absent"] is True and entry["note"] == "unused for a fork"
+        assert {**entry, "needs_absent": False, "note": None} == keys[name]
+        assert keys[name]["needs_absent"] is False
+    assert not any(entry["name"] in children.KEYS for entry in by_start["fresh"])

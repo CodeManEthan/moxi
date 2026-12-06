@@ -2,6 +2,25 @@
 
 ## 0.1.0 (unreleased)
 
+- `bump` sets each released package's floors on the other packages it requires to the
+  versions the run leaves in the tree, keeping ceilings; an extra's floor rises only when
+  that package is in the run or released. It refuses a run that leaves out a package its
+  `dependencies` need, directly or through others, with unreleased changes (no release tag
+  at its version, a line under `## Unreleased`, or a file changed since its tag), and
+  prints the command that takes them along; and a floor to set on a requirement written
+  with a clause other than `>=` and `<`.
+- `bump` takes the release version from the CHANGELOG: a version its newest dated
+  heading names is raised by `--part`, and an undated one is released as it stands
+  unless the raise is higher. It refuses a version below the newest dated one, a package
+  the gate's check 4 would refuse, an empty `## Unreleased` section and a cycle in the
+  run's `dependencies`, says when a dated version has no release tag here, and prints
+  the order to tag the run in. It keeps the files' line endings.
+- `tags` holds the readers a release and `moxi-dev check` share: `read_changelog`
+  (the `## Unreleased` headings, the section under the first, the version headings
+  above the newest dated one, and that dated heading), `requirement_floor` (a
+  requirement's floor, and whether it has a clause other than `>=` and `<`),
+  `release_commit` (the commit of a member's local release tag at a version) and
+  `why_not_ready`, which the gate's check 4 now calls.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 The first version.
 

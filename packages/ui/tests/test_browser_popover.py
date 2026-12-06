@@ -151,7 +151,9 @@ def test_a_popover_follows_its_anchor_and_hides_with_none(ui_page):
 
 
 def test_escape_and_a_press_outside_ask_to_close_and_the_page_decides(ui_page):
-    pop = _popover(ui_page, top=100)
+    # The anchor sits below the band of pages, which lies under the top line at this width
+    # and would take a press on it.
+    pop = _popover(ui_page, top=240)
     expect(pop).to_be_visible()
     # A press inside it, or on its anchor, is no close.
     pop.get_by_role("button", name="Inside").click()

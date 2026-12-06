@@ -25,7 +25,7 @@ from moxi import ipc
 from moxi_comms import checks, directory, machine_line, wire
 from moxi_comms.daemon import WINDOW, Daemon
 from moxi_comms.paths import comms_db, daemon_socket, old_daemon_socket
-from moxi_dev.testing import PROC_WAIT_S
+from moxi_dev.testing import PROC_WAIT_S, timed_slack
 
 pytestmark = pytest.mark.skipif(not hasattr(socket, "AF_UNIX"),
                                 reason="the daemon socket is a unix socket here; the "
@@ -611,8 +611,22 @@ def stall(rig, lines, n: int = 32) -> tuple[Line, list[str]]:
     return stuck, ids
 
 
-def test_a_client_that_stops_reading_is_dropped_and_its_mail_waits_for_its_next_bind(
-        rig, lines):
+#: How long after the stall a stuck client may stay bound, in seconds: the write deadline,
+#: and room for the drop that follows.
+DROP_S = wire.WRITE_DEADLINE + 2
+#: How long a stop with a stuck client may take, in seconds: the write deadline, and room
+#: for the stop's own releases.
+STOP_S = wire.WRITE_DEADLINE + 1
+#: The land-check tests' bounds are five times the timed ones. Under load (a memory stall
+#: of several seconds in a check) the drop and the stop run past the timed bounds, while a
+#: write deadline that never fired would hold the client, or the stop, past these.
+LOOSE = 5
+
+
+def _drop_stuck(rig, lines, *, deadline_s: float) -> tuple[float, list[str]]:
+    """Stall `main@proj-a` (`stall`), check another binding still receives meanwhile, and
+    wait up to `deadline_s` for the stuck one to be dropped. Gives the seconds from the
+    stall's start to the drop, and the stalled message ids."""
     other = rig.shim(name="planner", scope="proj-a")
     started = time.monotonic()
     _, ids = stall(rig, lines)
@@ -620,21 +634,51 @@ def test_a_client_that_stops_reading_is_dropped_and_its_mail_waits_for_its_next_
     meanwhile = post(rig, PLANNER, "meanwhile")[0]
     assert wait_until(lambda: meanwhile in [p["message_id"] for p in other.queue])
     assert MAIN in rig.daemon.bindings
-    assert wait_until(lambda: MAIN not in rig.daemon.bindings,
-                      timeout=wire.WRITE_DEADLINE + 5)
-    assert time.monotonic() - started < wire.WRITE_DEADLINE + 2, "within the deadline"
+    assert wait_until(lambda: MAIN not in rig.daemon.bindings, timeout=deadline_s)
+    return time.monotonic() - started, ids
+
+
+def test_a_client_that_stops_reading_is_dropped_and_its_mail_waits_for_its_next_bind(
+        rig, lines):
+    took, ids = _drop_stuck(rig, lines, deadline_s=LOOSE * DROP_S)
+    assert took < LOOSE * DROP_S, "within the deadline"
     assert set(ids) <= queued(rig.daemon, MAIN), "its mail waits again"
     again = rig.shim(name="main", scope="proj-a")
     wait_for_queue(again, len(ids))
     assert set(ids) <= {p["message_id"] for p in again.queue}
 
 
-def test_a_stop_with_a_stuck_client_ends_within_six_seconds(rig, lines):
+@pytest.mark.timed
+def test_a_client_that_stops_reading_is_dropped_and_its_mail_waits_for_its_next_bind_in_time(
+        rig, lines, timed_reading):
+    """As above, with the drop within the write deadline and 2 s."""
+    took, _ = _drop_stuck(rig, lines, deadline_s=LOOSE * DROP_S)
+    timed_reading(took, DROP_S, "s")
+    assert took < DROP_S * timed_slack(), took
+
+
+def _stop_stuck(rig, lines) -> tuple[float, list[str]]:
+    """Stop the daemon with `main@proj-a` stalled (`stall`). Gives the stop's seconds
+    and the stalled message ids."""
     _, ids = stall(rig, lines)
     started = time.monotonic()
     rig.daemon.stop()
-    assert time.monotonic() - started < 6.0
+    return time.monotonic() - started, ids
+
+
+def test_a_stop_with_a_stuck_client_ends_and_queues_its_mail(rig, lines):
+    took, ids = _stop_stuck(rig, lines)
+    assert took < LOOSE * STOP_S, took
     assert set(ids) <= record_rows(rig.record, MAIN), "its mail is queued in the record"
+
+
+@pytest.mark.timed
+def test_a_stop_with_a_stuck_client_ends_and_queues_its_mail_in_time(rig, lines,
+                                                                      timed_reading):
+    """As above, with the stop within six seconds."""
+    took, _ = _stop_stuck(rig, lines)
+    timed_reading(took, STOP_S, "s")
+    assert took < STOP_S * timed_slack(), took
 
 
 # ============================================================== the line cap and blanks

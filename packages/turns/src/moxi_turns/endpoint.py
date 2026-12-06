@@ -19,7 +19,8 @@ Codex or OpenCode host). This module is its harness-free core; an adapter
   (`kept.py`), and removes it only on the asker's `ack` of its `ref`;
 - hands every delivery and command to the harness on one ordered worker (below);
 - checks a session command's consent and its idle snapshot;
-- asks the session's stop handler at each Stop, bounded by its wait;
+- checks a reporting child's report, asks the `stop` listeners and then asks the
+  session's stop handler at each Stop, all bounded by the stop wait;
 - asks the registered listeners at `ready` and `prompt` and passes back what they
   answer, and tells them of `turn`, `gone` and `usage`;
 - asks the `after-tool` rows after a tool call (`after_tool`) and keeps each row's floor
@@ -77,6 +78,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import deque
@@ -167,6 +169,9 @@ class Handed:
     #: A held steer whose own turn ended before any request carried its text
     #: (`on_steer_held`): it has opened its one further turn.
     missed: bool = False
+    #: The invocation a reporting child's later brief carries (`deliver` with
+    #: `invocation`): the child's report duty moves to it when its turn starts.
+    invocation: str | None = None
 
     @property
     def agent(self) -> str | None:
@@ -400,6 +405,9 @@ class Endpoint:
         #: needs no turn of its own ends with (`on_steer_carried`).
         self._last_closed: Turn | None = None
         self._attached = False
+        #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
+        #: directory is gone (not on Windows).
+        self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         self._asks = itertools.count(1)
         self._gone: str | None = None
@@ -459,10 +467,12 @@ class Endpoint:
     # -- life --------------------------------------------------------------------------
 
     def prepare(self) -> "Endpoint":
-        """Attach the adapter and make the endpoint's directory (0700), without opening
-        the address. An adapter that needs the directory before callers may find the
-        endpoint (the Claude half's `mod.sock`) calls this first; `open()` calls it too.
-        Safe to repeat."""
+        """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
+        directory (0700), without opening the address. An adapter that needs the
+        directory before callers may find the endpoint (the Claude half's `mod.sock`)
+        calls this first; `open()` calls it too. Safe to repeat."""
+        from moxi import files
+
         if not self._attached:
             self.harness.attach(self)
             self._attached = True
@@ -471,6 +481,12 @@ class Endpoint:
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
+        if self._life is None and sys.platform != "win32":
+            # Held before the directory exists, so a directory with no hello.json whose
+            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
+            self._life = life
         self.dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         return self
@@ -620,6 +636,7 @@ class Endpoint:
             protocol.remove_lock(self.address)
         with contextlib.suppress(Exception):
             self.harness.close()
+        self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -680,6 +697,19 @@ class Endpoint:
                 (self.dir / name).unlink()
         with contextlib.suppress(OSError):
             self.dir.rmdir()
+
+    def _end_life(self) -> None:
+        """Let `protocol.life_lock` go. Its file goes with it once the directory is
+        gone; a directory left in place keeps it, so a finder's `sweep_unopened` can
+        clear the directory."""
+        life, self._life = self._life, None
+        if life is None:
+            return
+        gone = not os.path.lexists(self.dir)
+        life.close()
+        if gone:
+            with contextlib.suppress(OSError):
+                protocol.life_lock(self.dir).unlink()
 
     # -- the adapter's side ------------------------------------------------------------
 
@@ -766,6 +796,8 @@ class Endpoint:
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
         if d is not None and d.spec.kind == "steer":
             text = d.spec.text
+        if d is not None:
+            self._move_duty(d)
         recent = self._recent_turns()
         event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
                             delivery_by=by, delivery_senders=senders, opens=opens,
@@ -1052,6 +1084,8 @@ class Endpoint:
                     self._queue.remove(d.id)
             self._emit(self._turn_started(turn))
             self._cond.notify_all()
+        if d is not None:
+            self._move_duty(d)
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
                    answer: str | None = None, error: str | None = None) -> None:
@@ -1113,6 +1147,8 @@ class Endpoint:
                             "start; the turn counts as the person's", turn_id, delivery_id)
                 d = None
             self._decide(turn, d)
+        if d is not None:
+            self._move_duty(d)
         self._pump()
         return d is not None
 
@@ -1325,15 +1361,28 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: a reporting child's check first (`report`), then the
-        stop handler. A string holds the turn open with that text as the reason; None
-        (no handler, no answer in time) lets it end. The handler waits what is left of
-        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        """A Stop of the main loop: a reporting child's check first (`report`), the
+        `stop` listeners, then the stop handler. A string holds the turn open with that
+        text as the reason; None (no handler, no answer in time) lets it end. Each step
+        waits what is left of `stop_handler.wait_ms`, so all stay inside the harness's
+        bound. A second try (`stop_hook_active`) still tells the listeners but ignores
+        their answers, so a listener holds a Stop once; the report check and the handler
+        act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
             refused = self.reporter.at_stop()
             if refused:
                 return refused
+        left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
+        listener_wait_s = min(self.listen_wait_s, left_s)
+        listener_reason = turns_listeners.ask(
+            self.registry,
+            self._event("stop", turn_id=facts.turn_id),
+            listener_wait_s,
+            after=self.floors.after_call,
+        )
+        if listener_reason and facts.stop_hook_active is not True:
+            return listener_reason
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:
@@ -1545,9 +1594,15 @@ class Endpoint:
     def deliver(self, text: str, *, ref: str | None = None, only_if_idle: bool = False,
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, by: str | None = None,
-                senders: tuple[str, ...] = (), keep: bool = False) -> Handed:
+                senders: tuple[str, ...] = (), keep: bool = False,
+                invocation: str | None = None) -> Handed:
         """A new turn now if the session is idle, else when the running turn ends; held at
         a load gate until a load is accepted.
+
+        `invocation`: a later brief of a reporting child that lives with its parent,
+        carrying its firing's invocation id. The duty line goes ahead of `text`, and the
+        child's report duty moves to the invocation when the turn the delivery opens
+        starts (`_move_duty`). Raises `ValueError` when this session owes no report.
 
         `only_if_idle`: a new turn only if none is open, and only if the caller's other
         preconditions hold. The answer takes the checks the ledger alone decides:
@@ -1562,10 +1617,17 @@ class Endpoint:
 
         Never waits on the harness: the delivery is recorded and its hand-off put on the
         worker under one hold of the lock (`early` holds a refusal decided here)."""
+        if invocation is not None:
+            turns_invocations.check_id(invocation)
+            if self.reporter is None:
+                raise ValueError("invocation is a reporting child's later brief, and this "
+                                 "session owes no report")
+            text = f"{turns_report.duty_line(self.reporter.duty)}\n\n{text}"
         with self._lock:
             d = self._new("deliver", text, ref, keep=keep, only_if_idle=only_if_idle,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents, by=by,
                           senders=tuple(senders))
+            d.invocation = invocation
             if not only_if_idle:
                 self._admit(d)
                 return d
@@ -2384,6 +2446,17 @@ class Endpoint:
         if c.request.name != "clear":
             return None
         return c.new_session_id or self.ledger.session_id
+
+    def _move_duty(self, d: Handed) -> None:
+        """Outside the lock: the turn `d` opens starts, so a later brief's invocation
+        becomes the one this child owes its report for (`Reporter.move`). The prompt the
+        delivery raises and the turn's start both ask; the second changes nothing."""
+        if d.invocation is None or self.reporter is None:
+            return
+        try:
+            self.reporter.move(d.invocation)
+        except Exception:  # noqa: BLE001 - logged; the duty stays where it was
+            log.exception("moving the report duty to invocation %s failed", d.invocation)
 
     def _held_turn(self, turn_id: str | None) -> Turn | None:
         for turn in self._held:

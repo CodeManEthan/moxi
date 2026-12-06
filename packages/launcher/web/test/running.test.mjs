@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, openPlace, ordered, parseRunning, rowAttrs, rowReport,
-  shownSessions, SHOWN, WAITING, whereText,
+  allLabel, allPlace, caseOf, clock, factOf, hrefOf, leadOf, onHome, openPlace, ordered, parseRunning, rowAttrs,
+  rowReport, shownSessions, SHOWN, WAITING, whereText,
 } from "../src/running-model.ts";
 
 const SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f";
-const hhmm = (at) => new Date(Date.parse(at)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
+
+const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
 
 /** One entry as `/api/running` sends it, with nothing joined unless `more` says. */
 const entry = (request, more = {}) => ({
@@ -64,31 +66,31 @@ test("a waiting session with a warm cache is covered or uncovered as keep-warm c
 });
 
 test("an ordinary session's fact is its warm time, cold, or nothing, all dim", () => {
-  assert.equal(factOf(entry("r1")), null);
-  assert.deepEqual(factOf(entry("r1", { cache: warm(UNTIL) })), { text: `warm until ${hhmm(UNTIL)}`, heavy: false });
-  assert.deepEqual(factOf(entry("r1", { cache: warm(UNTIL, true) })),
-                   { text: `warm until ${hhmm(UNTIL)}, est.`, heavy: false });
-  assert.deepEqual(factOf(entry("r1", { cache: { state: "cold", until: null, estimated: false } })),
+  assert.equal(factOf(entry("r1"), TIMES), null);
+  assert.deepEqual(factOf(entry("r1", { cache: warm(UNTIL) }), TIMES), { text: `warm until 19:22`, heavy: false });
+  assert.deepEqual(factOf(entry("r1", { cache: warm(UNTIL, true) }), TIMES),
+                   { text: `warm until 19:22, est.`, heavy: false });
+  assert.deepEqual(factOf(entry("r1", { cache: { state: "cold", until: null, estimated: false } }), TIMES),
                    { text: "cold", heavy: false });
   assert.equal(leadOf(entry("r1", { cache: warm(UNTIL) })), null);
 });
 
 test("a covered session says what keeps it warm, dim, singular for one", () => {
   const covered = (waits) => entry("r1", { waits, cache: warm(UNTIL), covered: true });
-  assert.deepEqual(factOf(covered(agents(2))), { text: "kept warm while 2 agents work", heavy: false });
-  assert.deepEqual(factOf(covered(agents(1))), { text: "kept warm while 1 agent works", heavy: false });
-  assert.deepEqual(factOf(covered(subagents(3))), { text: "kept warm while 3 subagents run", heavy: false });
-  assert.deepEqual(factOf(covered(subagents(1))), { text: "kept warm while 1 subagent runs", heavy: false });
-  assert.deepEqual(factOf(covered(holds(2))), { text: "kept warm while 2 holds are open", heavy: false });
-  assert.deepEqual(factOf(covered(holds(1))), { text: "kept warm while 1 hold is open", heavy: false });
-  assert.deepEqual(factOf(covered(holds(1)), true), { text: "kept warm", heavy: false });
+  assert.deepEqual(factOf(covered(agents(2)), TIMES), { text: "kept warm while 2 agents work", heavy: false });
+  assert.deepEqual(factOf(covered(agents(1)), TIMES), { text: "kept warm while 1 agent works", heavy: false });
+  assert.deepEqual(factOf(covered(subagents(3)), TIMES), { text: "kept warm while 3 subagents run", heavy: false });
+  assert.deepEqual(factOf(covered(subagents(1)), TIMES), { text: "kept warm while 1 subagent runs", heavy: false });
+  assert.deepEqual(factOf(covered(holds(2)), TIMES), { text: "kept warm while 2 holds are open", heavy: false });
+  assert.deepEqual(factOf(covered(holds(1)), TIMES), { text: "kept warm while 1 hold is open", heavy: false });
+  assert.deepEqual(factOf(covered(holds(1)), TIMES, true), { text: "kept warm", heavy: false });
   assert.equal(leadOf(covered(agents(2))), null);
 });
 
 test("an uncovered session says when it goes cold and what it waits on, both heavy", () => {
-  assert.deepEqual(factOf(uncovered("r1")), { text: `goes cold at ${hhmm(UNTIL)}`, heavy: true });
-  assert.deepEqual(factOf(uncovered("r1", UNTIL, { cache: warm(UNTIL, true) })),
-                   { text: `goes cold at ${hhmm(UNTIL)}, est.`, heavy: true });
+  assert.deepEqual(factOf(uncovered("r1"), TIMES), { text: `goes cold at 19:22`, heavy: true });
+  assert.deepEqual(factOf(uncovered("r1", UNTIL, { cache: warm(UNTIL, true) }), TIMES),
+                   { text: `goes cold at 19:22, est.`, heavy: true });
   assert.equal(leadOf(uncovered("r1")), "waiting on 2 agents");
   assert.equal(leadOf(uncovered("r1", UNTIL, { waits: agents(1) })), "waiting on 1 agent");
   assert.equal(leadOf(uncovered("r1", UNTIL, { waits: subagents(3) })), "waiting on 3 subagents");
@@ -100,7 +102,7 @@ test("an uncovered session says when it goes cold and what it waits on, both hea
 test("a session at its cap with only holds open is the loud case", () => {
   const capped = uncovered("r1", UNTIL, { waits: holds(1) });
   assert.equal(caseOf(capped), "uncovered");
-  assert.deepEqual(factOf(capped), { text: `goes cold at ${hhmm(UNTIL)}`, heavy: true });
+  assert.deepEqual(factOf(capped, TIMES), { text: `goes cold at 19:22`, heavy: true });
   assert.equal(leadOf(capped), "waiting on 1 open hold");
 });
 
@@ -109,14 +111,14 @@ test("a session at its cap with only holds open is the loud case", () => {
 const DESK = { desk: true, open: false };
 
 test("nothing running, a read that failed or no answer yet is no row", () => {
-  assert.equal(rowReport(null, DESK), null);
-  assert.equal(rowReport(answer([]), DESK), null);
-  assert.equal(rowReport(parseRunning({ state: "error", detail: "no", count: 0, sessions: [] }), DESK), null);
+  assert.equal(rowReport(null, TIMES, DESK), null);
+  assert.equal(rowReport(answer([]), TIMES, DESK), null);
+  assert.equal(rowReport(parseRunning({ state: "error", detail: "no", count: 0, sessions: [] }), TIMES, DESK), null);
 });
 
 test("at the desk with no uncovered session the row says the count and needs nothing", () => {
   const value = answer([entry("r1"), entry("r2", { waits: agents(1), cache: warm(UNTIL), covered: true })]);
-  assert.deepEqual(rowReport(value, DESK), { parts: [{ text: "2 running" }], needs: 0, opens: true });
+  assert.deepEqual(rowReport(value, TIMES, DESK), { parts: [{ text: "2 running" }], needs: 0, opens: true });
 });
 
 test("closed at the desk, the soonest cold uncovered session leads the row, heavy, with the count at the end", () => {
@@ -125,35 +127,35 @@ test("closed at the desk, the soonest cold uncovered session leads the row, heav
     uncovered("late", "2026-03-01T19:40:00Z", { identity: "captain" }),
     uncovered("soon", "2026-03-01T19:22:00Z", { identity: "mate" }),
   ]);
-  assert.deepEqual(rowReport(value, DESK), {
-    parts: [{ text: `mate goes cold at ${hhmm("2026-03-01T19:22:00Z")}`, heavy: true }],
+  assert.deepEqual(rowReport(value, TIMES, DESK), {
+    parts: [{ text: `mate goes cold at 19:22`, heavy: true }],
     time: "3 running", needs: WAITING, opens: true,
   });
 });
 
 test("the uncovered session's who is its comms name, else its name", () => {
-  const report = rowReport(answer([uncovered("r1")]), DESK);
-  assert.equal(report.parts[0].text, `r1-name goes cold at ${hhmm(UNTIL)}`);
+  const report = rowReport(answer([uncovered("r1")]), TIMES, DESK);
+  assert.equal(report.parts[0].text, `r1-name goes cold at 19:22`);
 });
 
 test("opened at the desk the row says the count alone and keeps its need", () => {
   const value = answer([entry("r1"), uncovered("r2")]);
-  assert.deepEqual(rowReport(value, { desk: true, open: true }), {
+  assert.deepEqual(rowReport(value, TIMES, { desk: true, open: true }), {
     parts: [{ text: "2 running" }], needs: WAITING, opens: true,
   });
 });
 
 test("on the phone the row is open, the count on the label's line and the fact empty", () => {
-  assert.deepEqual(rowReport(answer([entry("r1")]), { desk: false, open: false }), {
+  assert.deepEqual(rowReport(answer([entry("r1")]), TIMES, { desk: false, open: false }), {
     parts: [], time: "1 running", needs: 0, opens: true, open: true,
   });
-  assert.deepEqual(rowReport(answer([uncovered("r1")]), { desk: false, open: true }), {
+  assert.deepEqual(rowReport(answer([uncovered("r1")]), TIMES, { desk: false, open: true }), {
     parts: [], time: "1 running", needs: WAITING, opens: true, open: true,
   });
 });
 
 test("the count is the answer's, not the entries it carries", () => {
-  assert.equal(rowReport(answer([entry("r1")], 7), DESK).parts[0].text, "7 running");
+  assert.equal(rowReport(answer([entry("r1")], 7), TIMES, DESK).parts[0].text, "7 running");
 });
 
 // --- the list ------------------------------------------------------------------------------------
@@ -189,27 +191,27 @@ test("where a session runs: the slot, terminal or headless, then the project, el
 
 test("a desk row with no activity says when it was launched", () => {
   const started = "2026-03-01T10:00:00.000000Z";
-  assert.deepEqual(rowAttrs(entry("r1"), true), {
+  assert.deepEqual(rowAttrs(entry("r1"), TIMES, true), {
     name: "r1-name", where: "slot 3 · proj-a", fact: null, factHeavy: false, lead: null, leadHeavy: false,
-    time: hhmm(started), saidBy: null, rest: "launched",
+    time: "10:00", saidBy: null, rest: "launched",
   });
 });
 
 test("a desk row with activity says its time and text, and You when the user said it", () => {
   const at = "2026-03-01T18:21:00Z";
   const said = entry("r1", { cache: warm(UNTIL), activity: { at, by: "you", text: "Run the suite." } });
-  assert.deepEqual(rowAttrs(said, true), {
-    name: "r1-name", where: "slot 3 · proj-a", fact: `warm until ${hhmm(UNTIL)}`, factHeavy: false, lead: null,
-    leadHeavy: false, time: hhmm(at), saidBy: "you", rest: "Run the suite.",
+  assert.deepEqual(rowAttrs(said, TIMES, true), {
+    name: "r1-name", where: "slot 3 · proj-a", fact: `warm until 19:22`, factHeavy: false, lead: null,
+    leadHeavy: false, time: "18:21", saidBy: "you", rest: "Run the suite.",
   });
-  const agent = rowAttrs(entry("r1", { activity: { at, by: "agent", text: "Done." } }), true);
+  const agent = rowAttrs(entry("r1", { activity: { at, by: "agent", text: "Done." } }), TIMES, true);
   assert.equal(agent.saidBy, null);
   assert.equal(agent.rest, "Done.");
 });
 
 test("an uncovered desk row has its heavy fact and heavy lead", () => {
-  const row = rowAttrs(uncovered("r1"), true);
-  assert.equal(row.fact, `goes cold at ${hhmm(UNTIL)}`);
+  const row = rowAttrs(uncovered("r1"), TIMES, true);
+  assert.equal(row.fact, `goes cold at 19:22`);
   assert.equal(row.factHeavy, true);
   assert.equal(row.lead, "waiting on 2 agents");
   assert.equal(row.leadHeavy, true);
@@ -217,33 +219,45 @@ test("an uncovered desk row has its heavy fact and heavy lead", () => {
 
 test("a phone row has no time, no message and no where, and says where it runs on line two", () => {
   const at = "2026-03-01T18:21:00Z";
-  const row = rowAttrs(uncovered("r1", UNTIL, { activity: { at, by: "you", text: null } }), false);
+  const row = rowAttrs(uncovered("r1", UNTIL, { activity: { at, by: "you", text: null } }), TIMES, false);
   assert.deepEqual(row, {
-    name: "r1-name", where: null, fact: `goes cold at ${hhmm(UNTIL)}`, factHeavy: true,
+    name: "r1-name", where: null, fact: `goes cold at 19:22`, factHeavy: true,
     lead: "waiting on 2 agents", leadHeavy: true, time: null, saidBy: null, rest: "slot 3 · proj-a",
   });
-  const covered = rowAttrs(entry("r1", { waits: agents(3), cache: warm(UNTIL), covered: true }), false);
+  const covered = rowAttrs(entry("r1", { waits: agents(3), cache: warm(UNTIL), covered: true }), TIMES, false);
   assert.equal(covered.fact, "kept warm");
 });
 
 // --- where the links go -------------------------------------------------------------------------
 
-test("Open goes to the transcript with sessions installed, else to the launcher's page", () => {
+test("Open goes to the transcript with sessions installed, else to the launch's row on Home", () => {
   assert.deepEqual(openPlace(entry("r1"), true), { module: "sessions", route: `claude/${SID}` });
-  assert.deepEqual(openPlace(entry("r1"), false), { module: "launcher", route: "" });
-  assert.deepEqual(openPlace(entry("r1", { session_id: null }), true), { module: "launcher", route: "" });
+  assert.deepEqual(openPlace(entry("r1"), false), { module: "ui", route: "#launch-r1" });
+  assert.deepEqual(openPlace(entry("r1", { session_id: null }), true), { module: "ui", route: "#launch-r1" });
+  assert.deepEqual(openPlace(entry("a b"), false), { module: "ui", route: "#launch-a%20b" });
   assert.equal(hrefOf(openPlace(entry("r1"), true)), `/m/sessions/claude/${SID}`);
+  assert.equal(hrefOf(openPlace(entry("r1"), false)), "/m/ui/#launch-r1");
+  assert.equal(onHome(openPlace(entry("r1"), false)), true);
+  assert.equal(onHome(openPlace(entry("r1"), true)), false);
 });
 
-test("All sessions goes to sessions' list, else to the launcher's page", () => {
-  assert.deepEqual(allPlace(true), { module: "sessions", route: "" });
-  assert.deepEqual(allPlace(false), { module: "launcher", route: "" });
+test("All sessions goes to sessions' list, else turns' Live sessions, else Home's Launches list", () => {
+  assert.deepEqual(allPlace(true, true), { module: "sessions", route: "" });
+  assert.deepEqual(allPlace(true, false), { module: "sessions", route: "" });
+  assert.deepEqual(allPlace(false, true), { module: "turns", route: "" });
+  assert.deepEqual(allPlace(false, false), { module: "ui", route: "#launches" });
+  assert.equal(hrefOf(allPlace(false, false)), "/m/ui/#launches");
+  assert.equal(onHome(allPlace(false, false)), true);
+  assert.equal(onHome(allPlace(false, true)), false);
+  // A page of another module is never on Home, whatever its route.
+  assert.equal(onHome({ module: "sessions", route: "#x" }), false);
+  assert.equal(onHome({ module: "ui", route: "box/resume/x" }), false);
 });
 
 test("times are the time of day, and nothing for no time", () => {
-  assert.equal(clock(null), "");
-  assert.equal(clock("not a time"), "");
-  assert.equal(clock(UNTIL), hhmm(UNTIL));
+  assert.equal(clock(null, TIMES), "");
+  assert.equal(clock("not a time", TIMES), "");
+  assert.equal(clock(UNTIL, TIMES), "19:22");
 });
 
 // --- the loud row, with nothing to press ------------------------------------------------------
@@ -251,7 +265,16 @@ test("times are the time of day, and nothing for no time", () => {
 const one = (raw) => answer([raw]).sessions[0];
 
 test("the loud row says when the session goes cold and what it waits on", () => {
-  const row = rowAttrs(one(uncovered("r1")), true);
+  const row = rowAttrs(one(uncovered("r1")), TIMES, true);
   assert.deepEqual([row.fact, row.factHeavy, row.lead, row.leadHeavy],
-                   [`goes cold at ${hhmm(UNTIL)}`, true, "waiting on 2 agents", true]);
+                   [`goes cold at 19:22`, true, "waiting on 2 agents", true]);
+});
+
+test("the shown zone and clock are the ones given, away from this machine's own", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  // 19:22 UTC is 00:52 the next day in Kolkata.
+  assert.equal(clock(UNTIL, kolkata), "12:52 AM");
+  assert.deepEqual(factOf(entry("r1", { cache: warm(UNTIL) }), kolkata),
+                   { text: "warm until 12:52 AM", heavy: false });
+  noRawTimes(`warm until ${clock(UNTIL, kolkata)}`, "12-hour");
 });

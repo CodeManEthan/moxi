@@ -10,7 +10,7 @@ import pytest
 from moxi import times as moxi_times
 
 from moxi_rounds import (dropping, freezing, index, log, opening, questions, ruling,
-                         stages, state, verdicts, versions)
+                         stages, state, step_workers, verdicts, versions)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadBlock, NoRound, Refused
 
@@ -1086,6 +1086,18 @@ def test_the_builder_s_own_report_is_refused(built):
     said = refusal(of_build(round_dir, tree.rev(), by="coder"))
 
     assert "the report is by coder, who built B1" in said
+
+
+def test_a_later_build_worker_mark_controls_who_may_verify_the_build(built):
+    round_dir, _repo, tree = built
+    step_workers.mark(ROUND, "build", stage="B1", worker="next-builder", by="planner")
+
+    said = refusal(of_build(round_dir, tree.rev(), by="next-builder"))
+    recorded = record(of_build(round_dir, tree.rev(), by="coder",
+                               name="former-builder-report.md"))
+
+    assert "the report is by next-builder, who built B1" in said
+    assert recorded.verdict.by == "coder"
 
 
 def test_a_report_of_a_stage_with_no_open_build_is_refused(built):

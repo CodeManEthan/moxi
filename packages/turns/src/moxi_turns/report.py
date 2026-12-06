@@ -12,16 +12,21 @@ place it is accepted:
   endpoint. The endpoint keeps it as the invocation's **candidate**, replacing an earlier
   one, and answers that it is held and checked when the agent stops (`HELD`); nothing
   goes anywhere yet. With no invocation open the command is refused `no-report-owed`.
-- At each Stop of the main loop, before the session's stop handler, the endpoint checks
-  the candidate (`check`). While refusals are left (`tries`) a failing candidate refuses
-  the stop with the reason. One that passes is announced to the parent's endpoint
-  (`report.accepted`); on `in-flight` it is posted through the report route under the
-  child's granted sender, and a post the route refuses is told to the parent as
-  `undeliverable`; only then does the stop pass. A nothing-found answer with delivery off
-  is told as `nothing-found`, and the last try's failure as `failed`, each answered before
-  the stop passes.
+- At each Stop of the main loop, before the `stop` listeners and the session's stop
+  handler, the endpoint checks the candidate (`check`). While refusals are left (`tries`)
+  a failing candidate refuses the stop with the reason, on a second try too. One that
+  passes is announced to the parent's endpoint (`report.accepted`); on `in-flight` it is
+  posted through the report route under the child's granted sender, and a post the route
+  refuses is told to the parent as `undeliverable`; only then does the stop pass. A
+  nothing-found answer with delivery off is told as `nothing-found`, and the last try's
+  failure as `failed`, each answered before the stop passes.
 - An invocation the child's endpoint has neither announced nor ended when its endpoint
   ends is told to the parent as `child-gone`.
+- A child that lives with its parent takes each later brief as a turn of its own, handed
+  in carrying that firing's invocation (`deliver` with `invocation`). The endpoint puts
+  the duty line ahead of the brief, and when that turn starts the duty moves to the new
+  invocation (`Reporter.move`), with a fresh candidate and tries; the earlier one has
+  ended by then, or ends `failed` as the duty moves.
 
 A child reporting to its **caller** keeps its invocation itself: nothing travels. At the
 Stop an accepted report is written as the invocation's kept end, with its text, before the
@@ -63,7 +68,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -178,11 +183,12 @@ def read_duty(env: Mapping[str, str]) -> Duty | None:
 def duty_line(duty: Duty) -> str:
     """The start line telling the agent its report duty."""
     parts = [f"[turns: you are the child {duty.child!r}. Before you stop, run exactly "
-             "`moxi turns report '<text>'`; this command is admitted even if another "
-             "shell call was refused. Put the report in one single-quoted argument; it "
-             "cannot contain an apostrophe. It answers that the report is held: the check "
-             "runs when you stop, so stop without sending it again. A report that fails "
-             "refuses your stop with the reason; fix it and send it again."]
+             "`moxi turns report \"<text>\"`; this command is admitted even if another "
+             "shell call was refused. Put the report in one double-quoted argument; an "
+             "apostrophe needs no escape. Backslash-escape each backslash, dollar sign, "
+             "backtick or double quote inside it. It answers that the report is held: the "
+             "check runs when you stop, so stop without sending it again. A report that "
+             "fails refuses your stop with the reason; fix it and send it again."]
     if duty.fields:
         parts.append("It must hold a line starting with each of: "
                      + ", ".join(f"`{f}:`" for f in duty.fields) + ".")
@@ -362,6 +368,8 @@ class Reporter:
         self._known = known if known is not None else kinds()
         self._env = env
         self._s = _State()
+        #: Serializes `move`, which the prompt and the turn's start may both ask.
+        self._moving = threading.Lock()
 
     @property
     def owes(self) -> bool:
@@ -380,6 +388,29 @@ class Reporter:
         log.info("report.candidate session=%s invocation=%s chars=%d", self._session(),
                  self.duty.invocation, len(text))
         return HELD
+
+    def move(self, invocation: str) -> None:
+        """A later invocation's turn starts (a child that lives with its parent takes each
+        later brief as a turn of its own): the duty moves to `invocation`, with a fresh
+        candidate and tries. The grant's claim stays, since the grant is the launch's. An
+        earlier invocation still open, whose turn ended with no report checked, ends
+        `failed` first. Moving to the invocation owed now changes nothing."""
+        invocations.check_id(invocation)
+        with self._moving:
+            with self._s.lock:
+                if invocation == self.duty.invocation:
+                    return
+                left_open = self._s.state == "open"
+            if left_open:
+                self._end("failed", f"a later brief ({invocation}) started before a "
+                          "report was checked")
+            with self._s.lock:
+                earlier = self.duty.invocation
+                self.duty = replace(self.duty, invocation=invocation)
+                self._s = _State(claim=self._s.claim, claim_tried=self._s.claim_tried,
+                                 lock=self._s.lock)
+        log.info("report.moved session=%s from=%s to=%s", self._session(), earlier,
+                 invocation)
 
     def claim(self) -> str | None:
         """Claim the grant through the route, once; the credential, or None."""

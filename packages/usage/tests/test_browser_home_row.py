@@ -207,7 +207,6 @@ def test_without_usage_and_comms_home_draws_neither_row_and_names_neither(ui_she
     expect(page.locator("moxi-usage-row, moxi-comms-mail")).to_have_count(0)
     text = _home(page).inner_text()
     assert "Usage" not in text and "Comms" not in text, text
-    page.locator("#moxi-pages-button").click()
     expect(page.locator("#moxi-pages a[data-module=ui]").first).to_be_visible()
     expect(page.locator("#moxi-pages a[data-module=usage], #moxi-pages a[data-module=comms]")).to_have_count(0)
     status, data = shell.session().get("/m/ui/api/modules")

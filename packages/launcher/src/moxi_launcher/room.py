@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from moxi import modules
+from moxi import times
 
 #: The usage interface that offers `room`, `check_rule` and `windows`: the number usage
 #: takes for them. None: no usage interface is named, so every entry with a rule reads
@@ -169,19 +170,38 @@ def limit_reached(harness: str, *, api: Any = ...,
 
 def expected(room_at: Any) -> str:
     """`room_at` as the queue prints it: a time usage gives as epoch seconds (or a
-    datetime) in UTC to the minute, `2026-11-29 14:20Z`; any other value as it is."""
+    datetime), shown in the shown zone and clock; any other value as it is."""
     if isinstance(room_at, bool):
         return str(room_at)
-    if isinstance(room_at, (int, float)):
-        try:
-            moment = datetime.fromtimestamp(float(room_at), tz=timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            return str(room_at)
-    elif isinstance(room_at, datetime):
-        moment = (room_at if room_at.tzinfo else room_at.replace(tzinfo=timezone.utc))
-    else:
+    if isinstance(room_at, datetime):
+        room_at = room_at.timestamp() if room_at.tzinfo else \
+            room_at.replace(tzinfo=timezone.utc).timestamp()
+    elif not isinstance(room_at, (int, float)):
         return str(room_at)
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    return times.moment(room_at)
+
+
+def pulls(harness: str, *, api: Any = ..., turns_installed: bool | None = None) -> bool:
+    """Whether usage pulls readings for `harness` on its own, so an early clear such as
+    a banked reset shows at the next tick. Checks an optional `pulls` hook on usage's
+    API first; otherwise only Codex with turns installed is pulled."""
+    if api is ...:
+        api = usage_api()
+    if api is None:
+        return False
+    hook = getattr(api, "pulls", None)
+    if callable(hook):
+        try:
+            return bool(_bounded(lambda: hook(harness), ASK_S))
+        except Exception:  # noqa: BLE001 -- unreadable hook counts as not pulled
+            return False
+    if harness != "codex":
+        return False
+    if turns_installed is None:
+        from . import first
+
+        turns_installed = first.turns_api(quiet=True) is not None
+    return bool(turns_installed)
 
 
 def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[str]]:
@@ -200,4 +220,4 @@ def rule_checker(api: Any = ...) -> Callable[[str, Mapping[str, object]], list[s
 
 __all__ = ["ASK_S", "NO_RULE", "USAGE_ERROR", "USAGE_INTERFACE", "USAGE_MISSING", "Answer",
            "UsageMissing", "ask", "at_limit", "expected", "has_rule", "limit_reached",
-           "rule_checker", "usage_api"]
+           "pulls", "rule_checker", "usage_api"]

@@ -6,7 +6,7 @@
 # with its release tag): `moxi install` then wants `--from`. The core release after a
 # module's first release drops its mark. Every module on the workspace's not-ready list is
 # marked.
-version = 9
+version = 11
 
 [[module]]
 name = "cache"
@@ -24,6 +24,12 @@ unreleased = true
 name = "connector"
 distribution = "moxi-connector"
 summary = "An MCP server for the Claude apps: its sign-in, its address, and the tools other modules provide"
+unreleased = true
+
+[[module]]
+name = "directories"
+distribution = "moxi-directories"
+summary = "Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set"
 unreleased = true
 
 [[module]]
@@ -72,6 +78,12 @@ unreleased = true
 name = "publishing"
 distribution = "moxi-publishing"
 summary = "Keep private text out of a public git repo, and release its packages"
+unreleased = true
+
+[[module]]
+name = "remote"
+distribution = "moxi-remote"
+summary = "Run commands on recorded machines, with work directories that clean up even when the sender stops"
 unreleased = true
 
 [[module]]

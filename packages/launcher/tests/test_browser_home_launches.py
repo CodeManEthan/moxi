@@ -20,13 +20,15 @@ import re
 import subprocess
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as day_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 from moxi_launcher import store
+Days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed").Days
 
 pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
 
@@ -133,7 +135,9 @@ def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_co
 
 # --- the row and its launches ---------------------------------------------------------------
 
-def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(ui_shell, ui_page, ended):
+def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(
+        ui_shell, ui_times, ui_browser, ended):
+    ui_page = ui_times.context(ui_shell).pages[0]
     seed(ui_shell, "counted")
     ui_page.goto("/m/ui/")
     heading = _component(ui_page).get_by_role("heading")
@@ -151,7 +155,8 @@ def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(ui_she
     assert shown[-1] == ROW and HEALTH in shown, shown
 
 
-def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, ended):
+def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, ui_browser, ended):
+    ui_page = ui_times.context(ui_shell).pages[0]
     running = seed(ui_shell, "kestrel-lead", live=True, identity="kestrel-lead")
     ended.append(running)
     gone = seed(ui_shell, "kestrel-helper")
@@ -162,6 +167,7 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, e
     ui_page.goto("/m/ui/")
     row = _launch(ui_page, running)
     expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
+    ui_times.check(_component(ui_page))
     expect(row.locator(".name")).to_have_text("kestrel-lead")
     expect(row.locator(".how")).to_have_text("project preset kestrel · claude · opus · high")
     expect(row.locator("[data-field='state']")).to_have_text("running")
@@ -172,6 +178,22 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_page, e
     # address shows it.
     ui_page.goto(f"/m/ui/#launch-{stale}")
     expect(_launch(ui_page, stale).locator("[data-field='state']")).to_have_text("spawning (stale)")
+
+
+def test_a_launchs_time_is_the_settings_exactly(ui_shell, ui_times, ui_browser, ended):
+    ui_page = ui_times.context(ui_shell).pages[0]
+    days = Days(zone=ui_times.zone)
+    at = datetime.combine(days.today(), day_time(19, 12), tzinfo=ZoneInfo(ui_times.zone))
+    fixed = seed(ui_shell, "fixed-at", state="spawning", at=at)
+    with kit.launch_log(ui_shell) as conn:
+        store.set_state(conn, fixed, "started")
+    # Past 19:12 in that zone, the other tests' launches may push it out of the newest
+    # five: its address shows it.
+    ui_page.goto(f"/m/ui/#launch-{fixed}")
+    row = _launch(ui_page, fixed)
+    expect(row.locator(".time")).to_have_text(
+        "7:12 PM" if ui_times.clock == "12-hour" else "19:12")
+    ui_times.check(_component(ui_page))
 
 
 def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red(
@@ -282,19 +304,21 @@ _CLEAR = """rows => rows.map((row) => {
 })"""
 
 
-@pytest.mark.parametrize("locale", ["en-US", "en-GB"])
 @pytest.mark.parametrize("width", [1280, 390])
-def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(ui_shell, ui_contexts, locale, width):
+def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(
+        ui_shell, ui_times, ui_browser, width):
     today = seed(ui_shell, "kestrel-lead")
     dated = seed(ui_shell, "kestrel-worker-2", state="spawning",
                  at=datetime.now(timezone.utc) - timedelta(days=400))
-    page = ui_contexts(locale=locale).pages[0]
+    page = ui_times.context(ui_shell).pages[0]
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"/m/ui/#launch-{dated}")
     expect(_launch(page, today)).to_be_visible()
     expect(_launch(page, dated).locator(".time")).to_have_text(re.compile(r"\d{4}"))
-    if locale == "en-US":
+    if ui_times.clock == "12-hour":
         expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"[AP]M$"))
+    else:
+        expect(_launch(page, today).locator(".time")).to_have_text(re.compile(r"^\d{2}:\d{2}$"))
     clear = _component(page).locator("li").evaluate_all(_CLEAR)
     assert clear and all(ok for ok, _ in clear), clear
 

@@ -3,7 +3,8 @@ they read, the command that completes it and what it waits for.
 
 `read(name)` reads the round's log and its project's, and git for each open build (its
 state, its tip and its worktree, for the steps a build's state decides), and writes
-nothing, the index included. Nothing here decides a step's state or which pass is
+nothing, the index included, but the kept answer of a trial merge a build's drift asks
+for, which it runs as finish would (`drift.with_trial`). Nothing here decides a step's state or which pass is
 asked for: the state is what `steps` gives, and the pass what `brake` gives. This
 module only says them.
 
@@ -21,14 +22,18 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   re-check compares, and `instead`, what is done in place of a pass.
 - `ci`, `claim` and `owes`: in the `check` group of a build whose repo declares `ci`, its newest
   read of CI and what each form of the gate still owes at the tip. In the
-  `verify-build` group, `claim` is the command its checker runs first, naming the
-  step's role from the round's flow, so the build records who verifies it, and `owes`
+  `verify-build` group and in the groups for a round's own steps (`design`,
+  `verify-design`, `retro`), `claim` is the command its worker runs first, naming the
+  step's role from the round's flow, so the round records who works it, and `owes`
   says why the build's verification does not count at its
   tip, with the range a re-check reads, and once a report of the build is on record
   the group's tier is the one a re-check is held to. While the target's move owes the
   build a re-check, the group of the step whose report owes it, the build's
   verification or a report step of the user's own, names the re-check's `pass` and
   `why`, and its `ranges`, the target's change and the build's diff, which it reads.
+- `briefs`: in the build, check and verification groups of a stage with an open
+  build, the `moxi rounds brief` commands that write the briefs of the step's workers
+  (`briefing`), printed beside the step's own.
 - `changed`: in the group of a stage with an open build, each ruling recorded since
   the build's block was printed that reaches the stage (`commission_block.changed`),
   so a correction reaches a build already commissioned.
@@ -181,10 +186,19 @@ def _stepped(state) -> dict | None:
                                        "marked": list(event["marked"])}
 
 
+def _step_claim(found: showing.Shown, step: steps.Step) -> dict:
+    """The `claim` command for a round's own step, naming its role from the flow."""
+    role = (step.entry or {}).get("by")
+    if isinstance(role, str) and role:
+        return {"claim": f"moxi rounds claim {found.name} --step {step.step} --role {role}"}
+    return {"claim": f"moxi rounds claim {found.name} --step {step.step}"}
+
+
 def _design(found: showing.Shown, step: steps.Step) -> dict:
     said = {"reads": _named(step),
             "write": f"{versions.DESIGN_FILE} in {found.round_dir}",
             "then": [f"moxi rounds fold {found.name}"],
+            **_step_claim(found, step),
             **_checklist_of(found, step, checklist.DRAFTING)}
     stepped = _stepped(found.state)
     if stepped is not None:
@@ -209,6 +223,7 @@ def _verify_design(found: showing.Shown, step: steps.Step) -> dict:
             "write": (f"a report in {found.round_dir} with the block from: moxi rounds "
                       f"next --schema {report_block.DESIGN}"),
             "then": [f"moxi rounds verdict {found.name} <your report>"],
+            **_step_claim(found, step),
             **_checklist_of(found, step, checklist.CHECKING, verifies=True)}
 
 
@@ -238,7 +253,19 @@ def _build(found: showing.Shown, step: steps.Step) -> dict:
     commissioned = checking.commission_of(found.state, build)
     worktree = places.expand_home(commissioned.get("worktree"))
     return {"reads": _named(step),
-            "write": f"the work, committed on {build.branch} in {worktree}", **told}
+            "write": f"the work, committed on {build.branch} in {worktree}",
+            "briefs": [_brief_command(found, step, "build --slices FILE"),
+                       _brief_command(found, step, "merge")], **told}
+
+
+def _brief_command(found: showing.Shown, step: steps.Step, role: str) -> str:
+    """The command that writes a brief of `role`, with its options, for the stage."""
+    return f"moxi rounds brief {found.name} {step.stage} --role {role}"
+
+
+def _is_open(found: showing.Shown, step: steps.Step) -> bool:
+    build = builds.current(found.state, step.stage)
+    return build is not None and build.ended is None
 
 
 def _check(found: showing.Shown, step: steps.Step) -> dict:
@@ -246,6 +273,8 @@ def _check(found: showing.Shown, step: steps.Step) -> dict:
             "then": [f"moxi rounds check {found.name} {step.stage}, or moxi rounds check "
                      "in the build's worktree"]}
     build = builds.current(found.state, step.stage)
+    if _is_open(found, step):
+        said["briefs"] = [_brief_command(found, step, "check")]
     settings = own.load() if found.settings is None else found.settings
     if build is not None and checking.queued(settings, build.repo):
         said["then"] = [f"{said['then'][0]}: it runs the scoped local check, pushes "
@@ -271,6 +300,8 @@ def _verify_build(found: showing.Shown, step: steps.Step) -> dict:
             **_checklist_of(found, step, checklist.BUILDING, verifies=True)}
     if build is None or build.ended is not None:
         return said
+    said["briefs"] = [_brief_command(found, step, "check [--report FILE]"),
+                      _brief_command(found, step, "fix --report FILE [--slices FILE]")]
     role = (step.entry or {}).get("by")
     if isinstance(role, str) and role:
         said["claim"] = f"moxi rounds claim {found.name} {step.stage} --role {role}"
@@ -349,7 +380,8 @@ def _retro_uncounted(found: showing.Shown, step: steps.Step) -> dict:
                       f"the reports in {found.round_dir}", *_named(step)],
             "write": (f"a report in {found.round_dir} with the block from: moxi rounds "
                       f"next --schema {report_block.RETRO}"),
-            "then": [f"moxi rounds verdict {found.name} <your report>"]}
+            "then": [f"moxi rounds verdict {found.name} <your report>"],
+            **_step_claim(found, step)}
 
 
 #: Each step's own lines: the step's name -> what gives the group's `reads`, `write`
@@ -530,9 +562,12 @@ def _warnings(found: showing.Shown) -> list[dict]:
 
 # -- the reading -------------------------------------------------------------------------
 
-def read(name: str, *, settings=None) -> dict:
+def read(name: str, *, settings=None, run_trial: bool = True) -> dict:
     """What is next in the round `name`, `<project>/<slug>`, as data. `settings` is
-    what `settings.load()` gives, read now when left out. Nothing is written.
+    what `settings.load()` gives, read now when left out. Nothing is written but the
+    kept answer of each trial merge a build's drift asks for, which this reader runs as
+    finish would (`checking.seen_of` with `run_trial`). With `run_trial` false no
+    trial runs and nothing at all is written: the drift reads the kept answer only.
 
     Raises `BadArgument` for no name and for a project's key, and what
     `showing.show` raises for a round that can't be found. A log that can't be read
@@ -552,7 +587,8 @@ def read(name: str, *, settings=None) -> dict:
         return {**said, "unreadable": {"file": str(error.file), "line": error.line,
                                        "problem": error.problem, "reason": error.reason,
                                        "fix": error.fix}}
-    seen = checking.seen_of(found.state, found.name, settings=settings)
+    seen = checking.seen_of(found.state, found.name, settings=settings,
+                          run_trial=run_trial)
     return {**said, "status": found.state.status, "flow": found.state.flow,
             "groups": _groups(found, settings["models"], seen),
             "close": (None if found.state.status != states.OPEN
@@ -636,6 +672,7 @@ def _group_lines(said: dict, group: dict) -> list[str]:
         if group["write"] is not None:
             lines.append(f"write: {group['write']}")
         lines += [f"then:  {line}" for line in group["then"]]
+        lines += [f"briefs: {line}" for line in group.get("briefs", ())]
         if "checklist" in group:
             lines += checklist.lines(group["checklist"], _CHECKLIST_KIND.get(
                 group["step"], checklist.BUILDING))
@@ -661,6 +698,24 @@ def _group_lines(said: dict, group: dict) -> list[str]:
     # for above, and what a step that is not built waits for is not known.
     if not group["waits"] and group["built"] and group["state"] != steps.WAITING:
         lines.append("waits: nothing")
+    return lines
+
+
+def stage_lines(found: showing.Shown, stage: str, names: Sequence[str]) -> list[str]:
+    """The lines `next` prints for each step of `stage` named in `names`, in the flow's
+    order, as the step stands now, whether or not the round is at it. They leave out
+    the brief commands, which are the lead's to run, not the reader's."""
+    settings = own.load() if found.settings is None else found.settings
+    seen = checking.seen_of(found.state, found.name, settings=settings)
+    every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
+                     register=found.register, seen=seen)
+    said = {"round": found.name, "flow": found.state.flow}
+    lines = []
+    for step in every:
+        if step.stage == stage and step.step in names:
+            one = group(found, step, settings["models"], seen)
+            one.pop("briefs", None)
+            lines += _group_lines(said, one)
     return lines
 
 
@@ -699,6 +754,6 @@ def as_json(said: dict) -> str:
 
 
 __all__ = ["ANSWER", "SCHEMAS", "LINES", "OPERATOR", "schema", "model_of", "group",
-           "groups", "read",
+           "groups", "read", "stage_lines",
            "as_text", "as_json", "DESIGN_MOVED", "BELOW_TIER", "STALE_ROW",
            "HOLDS_STAGE", "PROJECT_LOG_UNREADABLE"]

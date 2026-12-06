@@ -4,7 +4,9 @@ INTERFACES = frozenset({1})
 API = "moxi_cache.api"
 CLI = "moxi_cache.cli:main"
 SUMMARY = "Know when a session's prompt cache goes cold, and act before it does."
-OPTIONAL = {"ui": "The cache panel and its chip in the browser UI shell."}
+OPTIONAL = {"ui": "The cache panel and its chip in the browser UI shell.",
+            "turns": "Clocks for the sessions turns hosts, which claude agents does not "
+                     "list."}
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"

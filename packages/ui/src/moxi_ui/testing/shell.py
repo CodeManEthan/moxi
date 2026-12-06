@@ -422,12 +422,28 @@ class TestShell:
     def call(self, method: str, path: str, body: Any = None, *,
              timeout: float = READ_S) -> tuple[int, Any]:
         """One request to a shell route with the runtime file's token, as `moxi ui status`
-        sends it: `(status, data)`."""
-        from moxi_ui.loopback.api import call
+        sends it: `(status, data)`.
+
+        The transport gives the shell's proof one second inside `timeout`, and a shell
+        stalled under load (a check's memory stall lasts seconds) misses it: the call
+        raises `NotOurServer`. No other server can answer on this shell's port while its
+        process runs, so a failed proof is tried again on a new connection while the
+        process runs and `timeout` has time left. Nothing is sent before the proof, so no
+        request is sent twice."""
+        from moxi_ui.loopback.api import NotOurServer, call
 
         if self.info is None:
             raise ShellError("the test shell is not running")
-        return call(self.info, method, path, body, timeout=timeout)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return call(self.info, method, path, body,
+                            timeout=max(deadline - time.monotonic(), 0.0))
+            except NotOurServer:
+                process = self._process
+                if process is None or process.poll() is not None \
+                        or time.monotonic() >= deadline:
+                    raise
 
     def servers(self) -> list[dict[str, Any]]:
         """The shell's page-server rows, `/m/ui/api/servers`'s `servers`."""

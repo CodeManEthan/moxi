@@ -53,6 +53,11 @@ parent session that launched it as a child (`moxi_launcher.children`), `launches
 the name it runs under, and `launches.lifetime`, when it ends; all three null on every
 other row and on every row made before version 8.
 
+Schema version 9 adds `queue_bases`, the run queue's fork-base registry
+(`queue_store`): one row per base build, keyed by rotation entry, work and the
+repository's canonical Git common directory, with the generation it was built for, why
+it was built, its state (`building`, `ready`, `failed`) and the base job and session.
+
 Each later version adds through `migrate`; no row of an earlier one is lost.
 
 **A later step never moves a row's state back.** The states go forward in one order,
@@ -92,7 +97,7 @@ FILE = "launcher.db"
 CAP = 64 * 1024
 
 #: Harnesses the launch command offers.
-HARNESSES = ("claude", "codex", "grok", "muse", "antigravity")
+HARNESSES = ("claude", "codex", "grok", "muse", "antigravity", "opencode")
 #: Harness-shaped run kinds the launch log can keep in addition to current agent
 #: harnesses. `command` is the run queue's headless command process, not a harness the
 #: launch command offers.
@@ -408,9 +413,32 @@ ALTER TABLE launches ADD COLUMN lifetime TEXT;
 CREATE INDEX launches_child_of ON launches(child_of);
 """
 
+SCHEMA_9 = """
+CREATE TABLE queue_bases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entry TEXT NOT NULL,
+  work TEXT NOT NULL,
+  common_dir TEXT NOT NULL,
+  generation TEXT NOT NULL,
+  oid TEXT NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  rows_digest TEXT NOT NULL,
+  cause TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('building','ready','failed')),
+  why TEXT,
+  job_seq INTEGER,
+  job_id TEXT,
+  request_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE INDEX queue_bases_key ON queue_bases(entry, work, common_dir, id);
+"""
+
 #: The schema's steps, one per version; `PRAGMA user_version` counts those run.
 STEPS: tuple[str, ...] = (SCHEMA_1, SCHEMA_2, SCHEMA_3, SCHEMA_4, SCHEMA_5, SCHEMA_6,
-                          SCHEMA_7, SCHEMA_8)
+                          SCHEMA_7, SCHEMA_8, SCHEMA_9)
 
 
 class TooLarge(store.StoreError):
@@ -2128,6 +2156,27 @@ def add_declaration(conn: sqlite3.Connection, *, name: str, by: str, owner: str,
                      f"VALUES ({', '.join('?' * len(DECLARATION_COLUMNS))})",
                      [getattr(row, name) for name in DECLARATION_COLUMNS])
     return row
+
+
+def use_declaration(conn: sqlite3.Connection, declaration_id: str, request_id: str, *,
+                    at: str | None = None) -> bool:
+    """Mark a declaration used by launch `request_id`, one made on another machine, which
+    writes no row here; say whether this marked it (False when it is unknown or a launch
+    already used it)."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = ?, used_at = ? "
+                            "WHERE declaration_id = ? AND request_id IS NULL",
+                            (request_id, at or now(), declaration_id)).rowcount == 1
+
+
+def release_declaration(conn: sqlite3.Connection, declaration_id: str,
+                        request_id: str) -> bool:
+    """Mark a declaration that launch `request_id` used unused again, for a launch on
+    another machine that made nothing there; say whether it did."""
+    with _writing(conn):
+        return conn.execute("UPDATE declarations SET request_id = NULL, used_at = NULL "
+                            "WHERE declaration_id = ? AND request_id = ?",
+                            (declaration_id, request_id)).rowcount == 1
 
 
 def get_declaration(conn: sqlite3.Connection, declaration_id: str) -> Declaration | None:

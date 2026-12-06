@@ -119,6 +119,7 @@ from typing import Any
 
 from moxi import exit as exits
 from moxi import modules, paths
+from moxi import times
 from moxi import store as core_store
 from moxi.paths import Layout
 
@@ -783,8 +784,10 @@ def status(run_id: str, *, conn: sqlite3.Connection | None = None,
                      "once a person has answered the dialog and the session has exited")
     if latest is not None and not stale:
         lines.append(f"waiting on: {latest.detail.get('word')}: "
-                     f"{latest.detail.get('detail')} (since {latest.at})")
-    lines += [f"{e.at} {e.kind}{_detail(e.detail)}" for e in events]
+                     f"{latest.detail.get('detail')} "
+                     f"(since {times.moment(latest.at, show_seconds=True)})")
+    lines += [f"{times.moment(e.at, show_seconds=True)} {e.kind}{_detail(e.detail)}"
+              for e in events]
     data = {"run": run.as_json(), "outcome": run.outcome or run.state,
             "wait": None if latest is None else {"at": latest.at, **latest.detail},
             "events": [{"at": e.at, "kind": e.kind, "detail": e.detail} for e in events],

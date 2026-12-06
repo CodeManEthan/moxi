@@ -2,7 +2,7 @@
 
 `live`: never run by a check, and only with `MOXI_TEST_LIVE=1` on Linux with a systemd
 user manager that delegates the memory controller; skipped everywhere else. Each test
-makes one real `moxi-dev-cap-<12 hex>.scope` with small figures that its command never
+makes one real `moxi-dev-<name>-<12 hex>.scope` with small figures that its command never
 brings to MemoryMax, so no test here ends in a kernel OOM kill: the one end is the line
 watch's own SIGKILL. Each checks that no scope of its own is left behind.
 """
@@ -17,8 +17,10 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from moxi import config
 
 from moxi_dev import scope
+from moxi_dev.testing import wait_for
 
 # Read when the module loads, before the fence empties the environment.
 REAL_ENV = {name: os.environ[name] for name in ("XDG_RUNTIME_DIR",
@@ -70,7 +72,7 @@ for n in range(150_000):
 
 def caps() -> set[str]:
     listed = subprocess.run(["systemctl", "--user", "list-units", "--all", "--plain",
-                             "--no-legend", "moxi-dev-cap-*"],
+                             "--no-legend", "moxi-dev-*.scope"],
                             env={**REAL_ENV, "PATH": os.environ["PATH"]},
                             capture_output=True, text=True, timeout=30).stdout
     return {line.split()[0] for line in listed.splitlines() if line.strip()}
@@ -78,7 +80,7 @@ def caps() -> set[str]:
 
 def cap(tmp_path: Path, high_mib: int, max_mib: int, *command: str) -> tuple[int, list[str]]:
     before = caps()
-    env = {**REAL_ENV, "PATH": os.environ["PATH"], scope.WORKERS_ENV: "1",
+    env = {**os.environ, **REAL_ENV, "PATH": os.environ["PATH"], scope.WORKERS_ENV: "1",
            scope.MEMORY_HIGH_ENV: str(high_mib), scope.MEMORY_MAX_ENV: str(max_mib)}
     done = subprocess.run([sys.executable, "-m", "moxi_dev", "cap", "--", *command],
                           env=env, cwd=tmp_path, capture_output=True, text=True,
@@ -128,3 +130,27 @@ def test_an_anonymous_grower_is_ended_by_the_line_watch(tmp_path):
                            env={**REAL_ENV, "PATH": os.environ["PATH"]},
                            capture_output=True, text=True, timeout=30).stdout
     assert "oom-kill" not in shown
+
+
+def test_a_bound_core_scope_ends_with_its_killed_outer(tmp_path):
+    config.set_value("moxi", "memory_cap.dev_scopes", value=True, by="test")
+    before = caps()
+    env = {**os.environ, **REAL_ENV, "PATH": os.environ["PATH"], scope.WORKERS_ENV: "1",
+           scope.MEMORY_HIGH_ENV: "150", scope.MEMORY_MAX_ENV: "200"}
+    child = subprocess.Popen(
+        [sys.executable, "-m", "moxi_dev", "cap", "--", "sleep", "60"],
+        env=env, cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    unit = ""
+    try:
+        wait_for(lambda: bool(caps() - before), what="the bound core scope")
+        unit = (caps() - before).pop()
+        child.kill()
+        child.wait(timeout=10)
+        wait_for(lambda: unit not in caps(), timeout=2, what="the killed outer's scope end")
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+        if unit in caps():
+            subprocess.run(["systemctl", "--user", "stop", unit], env=env,
+                           capture_output=True, timeout=30, check=False)

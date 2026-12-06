@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import signal
 
 import pytest
 
@@ -349,3 +350,23 @@ def test_each_where_token_arrives_from_the_place_it_names(where, kwargs):
     assert run("SessionStart", body, out=Recorder(), on_error=seen, **kwargs,
                **extra) == 0
     assert seen.wheres == [where]
+
+
+# -- the hooks kit with no SIGALRM -----------------------------------------------------
+
+def test_run_arms_no_wall_and_reports_nothing_without_sigalrm(monkeypatch):
+    monkeypatch.delattr(signal, "SIGALRM", raising=False)
+    out = Recorder()
+    seen = Collector()
+    assert run("SessionStart", lambda d: "x", stream=io.StringIO("{}"),
+                       out=out, seconds=2.0, on_error=seen) == 0
+    assert seen.wheres == []
+    assert json.loads(out.text)["hookSpecificOutput"]["additionalContext"] == "x"
+
+
+def test_run_still_refuses_a_non_positive_bound_without_sigalrm(monkeypatch):
+    monkeypatch.delattr(signal, "SIGALRM", raising=False)
+    seen = Collector()
+    run("SessionStart", lambda d: "x", stream=io.StringIO("{}"), out=Recorder(),
+                seconds=0, on_error=seen)
+    assert seen.wheres == ["deadline"]

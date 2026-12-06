@@ -87,6 +87,7 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import proc
+from moxi import times
 
 from . import catalog, first, parks, presets, relaunch, slots, store, target
 
@@ -188,7 +189,8 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
 def session_line(past: Past) -> str:
     """One line for a past-sessions entry."""
     where = f"slot {past.slot}" if past.target == "slot" and past.slot else past.target
-    said = (f"{past.created_at} {past.harness} in {where}, launch {past.request_id}, "
+    said = (f"{times.moment(past.created_at)} {past.harness} in {where}, "
+            f"launch {past.request_id}, "
             f"session {past.session_id or '(none)'}")
     said += {True: ", live", False: ", ended", None: ", liveness unread"}[past.live]
     if past.parked is not None:

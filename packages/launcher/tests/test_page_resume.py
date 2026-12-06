@@ -1,4 +1,4 @@
-"""A resume from the launcher's page: `/api/resume`'s refusals answered before anything
+"""A resume through the launcher's page server: `/api/resume`'s refusals answered before anything
 runs, a terminal launch answered with the command to copy, a slot launch resumed by the
 detached launch job (a fake spawn) under a new request id, and the job's `resume` act,
 with a stand-in launch and through `api.launch` into fake slots."""

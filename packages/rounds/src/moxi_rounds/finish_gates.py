@@ -15,7 +15,13 @@ answer.
 5. **Drift.** The drift rule owes no re-check against `P`: not for the build's
    verification, nor for a report step of the user's own read on its own reports. A
    skip of the step a re-check would be a pass of, or a flow without that step, owes
-   none: a re-check is that step's pass.
+   none: a re-check is that step's pass. In a queue project whose `drift_merge` is
+   `"on_conflict"`, a re-check owed at a tip that holds no merge of the target since
+   the report is not owed when a trial merge of `T` and `P` is clean or conflicts only
+   on generated files (`drift.with_trial`): the merge is left to the lander, whose
+   candidate holds the target. A conflict on any other path, or a trial git gave no
+   answer for, owes the merge and the re-check as before. This reads alike for the
+   build's verification and each report step of the user's own.
 6. **The target.** `P` is an ancestor of `T`, when the repo's `check_on` is `merged` and
    whenever gate 3 is met only by CI's form. With `check_on = "tip"` and gate 3 met by
    the full check, a skip or no check at all, this gate is off. In a queue project

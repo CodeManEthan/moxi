@@ -3,6 +3,9 @@
 Each runs in the session's turns endpoint, for a launch this endpoint holds
 (`listeners.claim`):
 
+- `start`, in a parent: one line for each child on for the launch with `trigger =
+  "none"`, which starts only when asked, telling the agent it may start it with `moxi
+  launcher child NAME "<text>"`.
 - `prompt`, in a parent: each child on for the launch (its row's `children`) with
   `trigger = "prompt-submit"` whose `trigger_prompts` admits the prompt fires. The row
   mints the firing's invocation id, starts the detached firing process
@@ -42,6 +45,8 @@ log = logging.getLogger("moxi.launcher.listen_children")
 
 #: The child's trigger that fires it at a prompt.
 PROMPT_SUBMIT = "prompt-submit"
+#: The child's trigger that fires it only when asked.
+NO_TRIGGER = "none"
 #: The lifetime that ends a child with its first turn or its invocation.
 UNTIL_REPORT = "until-report"
 
@@ -244,6 +249,33 @@ def prompt(event):
     return out or None
 
 
+def start_line(child: Mapping[str, Any]) -> str:
+    """The line that tells the agent it may start a child that starts only when asked."""
+    name = _name(child)
+    reports = (child.get("report") or {}).get("to") == "parent"
+    return (f"child {name}: `moxi launcher child {name} \"<text>\"` starts it, the text "
+            "as its prompt" + (", and it sends you its report" if reports else "")
+            + ". It starts only when asked; each start spends tokens.")
+
+
+def start(event) -> str | None:
+    """The `start` row: a line for each child on for the launch that starts only when
+    asked (`trigger = "none"`), or None when it has none."""
+    if event.event != "start":
+        return None
+    conn = listeners.open_store()
+    if conn is None:
+        return None
+    try:
+        row = listeners.claim(event, conn)
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    lines = [start_line(c) for c in _children(row) if c.get("trigger") == NO_TRIGGER]
+    return "\n".join(lines) or None
+
+
 def _end(row, event) -> None:
     from . import firing
 
@@ -313,5 +345,6 @@ def gone(event) -> None:
     return None
 
 
-__all__ = ["PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names", "invocation",
-           "prompt", "recent_turns_wanted", "trigger_problem", "turn", "wait_ms"]
+__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "gone", "granted_names",
+           "invocation", "prompt", "recent_turns_wanted", "start", "start_line",
+           "trigger_problem", "turn", "wait_ms"]

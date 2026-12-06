@@ -113,7 +113,7 @@ def join(name: str, stage: str, *, by: str, urgent: bool = False, settings=None,
                          "lander only merges",
                          f"set finish = [ {{ do = \"merge\" }} ] in [projects.{build.repo}],"
                          " or land = \"finish\"")
-        seen = finishing.seen_now(view, name, stage, settings)
+        seen = finishing.seen_now(view, name, stage, settings, run_trial=True)
         if seen.tip is None:
             return Unmet(f"the branch {build.branch} of {stage} is gone, and a member "
                          "joins at its branch's tip", f"moxi rounds show {name}")

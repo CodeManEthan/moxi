@@ -422,42 +422,23 @@ def _named_agent(args, cwd: str) -> codex_roster.CodexAgent:
 
 def headless_plan(args) -> tuple:
     """A headless launch's (exit rule, brief) from `args`, or (None, None) for a launch
-    with a person. Raises `Refused` for the refusals the module's docstring names."""
-    given = [flag for flag, value in (("--exit", args.exit or None),
-                                      ("--brief", args.brief),
-                                      ("--brief-file", args.brief_file))
-             if value is not None]
-    if not args.headless:
-        if given:
-            raise Refused(f"{', '.join(given)} goes with --headless; add --headless for a "
-                          "session with no window that ends by its exit rule")
-        return None, None
-    if args.identity is not None:
-        raise Refused("--headless goes with --name: a roster launch is not headless")
-    clash = [flag for flag, value in (("--window", args.window),
-                                      ("--no-window", args.no_window),
-                                      ("--resume", args.resume is not None)) if value]
-    if clash:
-        raise Refused(f"--headless runs no window and starts a new thread; drop "
-                      f"{', '.join(clash)}")
-    if (args.brief is None) == (args.brief_file is None):
-        raise Refused("--headless needs its brief, the session's first turn: give one of "
-                      "--brief TEXT or --brief-file F")
+    with a person (`headless.launch_plan`). Raises `Refused` for the refusals the
+    module's docstring names."""
+    if args.headless:
+        if args.identity is not None:
+            raise Refused("--headless goes with --name: a roster launch is not headless")
+        clash = [flag for flag, value in (("--window", args.window),
+                                          ("--no-window", args.no_window),
+                                          ("--resume", args.resume is not None)) if value]
+        if clash:
+            raise Refused(f"--headless runs no window and starts a new thread; drop "
+                          f"{', '.join(clash)}")
     try:
-        rule = headless_mod.parse_exit(args.exit, harness="codex")
+        return headless_mod.launch_plan(headless=args.headless, exit_values=args.exit,
+                                        brief=args.brief, brief_file=args.brief_file,
+                                        harness="codex")
     except ValueError as exc:
         raise Refused(str(exc)) from None
-    if args.brief is not None:
-        brief = args.brief
-    else:
-        try:
-            brief = Path(args.brief_file).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise Refused(f"--brief-file {args.brief_file}: can't read it ({exc})") from None
-    if not brief.strip():
-        raise Refused("the brief is empty; give the session's first turn with --brief or "
-                      "--brief-file")
-    return rule, brief
 
 
 def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:

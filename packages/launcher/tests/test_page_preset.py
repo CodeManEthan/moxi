@@ -1,6 +1,6 @@
-"""A preset written from the launcher's page: `/api/preset` saves a seat or project preset
-as the page sends it (the rows set, the rows cleared, the table as it read it), answers the
-preset as `/api/presets` spells it, and refuses as the page shows a refusal: the check's
+"""A preset written through the launcher's page server: `/api/preset` saves a seat or project preset
+as the preset sheet sends it (the rows set, the rows cleared, the table as it read it), answers the
+preset as `/api/presets` spells it, and refuses as the sheet shows a refusal: the check's
 error with every problem, `preset-changed` with the rows that differ, `preset-exists`;
 `/api/preset-remove` takes one out. An inline brief is never sent back."""
 

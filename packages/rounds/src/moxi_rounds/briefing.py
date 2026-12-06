@@ -1,0 +1,557 @@
+"""`brief`: the briefs a build's workers are handed, written by rounds so that every
+worker of every build reads the same process, whoever starts it.
+
+`write(round, stage, role=...)` writes, for the open build of the stage, one brief per
+slice of a `build` or a `fix`, in the slice list's order, or one brief for a `merge` or
+a `check`; for a `build` it first writes the stage's base brief. It sizes each worker's
+brief in the same call, as `mark ROUND B<n> --brief FILE` would (`sizing.size`), and
+gives the paths in order. It never overwrites a file: a sized brief is a record.
+
+**A worker's brief holds, in order:**
+
+1. The data block, `stage = "B<n>"`, as sizing reads it; a `check` brief adds
+   `verify = "build"`.
+2. One line in a fixed form, `Brief for round <round>, stage B<n>, role <role>; lead
+   <lead>; round folder <path>.` (`FIXED_LINE`), at a line's start, the folder written
+   whole. Nothing else in the brief starts that way.
+3. The build's commission block as `commission` printed it, read from the round's log
+   and its project's as they stood at the commission, then each ruling changed since
+   (`commission_block.changed`).
+4. The role's paragraph (`ROLE_PARAGRAPHS`).
+5. The numbered slice list, the brief's own slice marked (`Your slice: <k> of <n>`),
+   and past the first the line naming the build's base commit the slices before it are
+   committed on. A `build`'s slices are the lines of the lead's slices file. A `fix`'s
+   are the lead's groups of the report's open findings, each line starting with the ids
+   of the findings in it; without a slices file each open finding is a slice. A
+   `merge` is one slice. A `check` has no list: in its place, what `moxi rounds next`
+   prints for the stage's verification step (`next_step.stage_lines`), and an earlier
+   report's findings for a re-check to restate.
+6. For every role but `check`, the stop line (`STOP_LINE`), the same for every harness.
+   It names no figure: the mark lives in the run's own settings.
+7. The repo's lines for the role (`role_brief.<role>`, the `defaults` lines then the
+   project's), then the lead's note.
+
+**The stage's base brief**, `base-<b>-<n>.md`, is what every slice of a build reads
+before its first edit, and hands out no task: a line naming the round, the stage and
+the base commit; the commission block; the text of each `--base-read` file in the round
+folder; and for each `--base-read` path in the repo the ask to read it as it was at the
+base commit. It carries no data block, no fixed line, no slice, no role paragraph and no
+stop line, so it is not sized.
+
+**Where they go.** A worker's brief goes to `brief-<b>-<role>-<n>.md` in the round
+folder, or for `build` and `fix` to `brief-<b>-<role>-<n>-s<k>.md`, `<n>` the next
+number free for the stage and role and `<k>` the slice. `out` names the file for a
+`merge` or `check` brief, in the round folder. The calls for one round take turns on a
+lock in rounds' folder of locks while they pick the number and write, so two never take
+the same name.
+
+**What is refused**, with nothing written: a role that is none of `ROLES`; a stage with
+no open build; a `build`, `fix` or `merge` of a stage that declared slices at its
+commission, whose briefs `mark` sizes one slice at a time; a `build` with no slices
+file or one with no line; a `fix` with no report, one that is not a report of the
+stage's build, or one with no open finding, and a slices line that names an id that is
+not an open finding, names none, or names one another line names, or an open finding
+no line names; a slices file for a `merge` or `check`; a report for a `build` or
+`merge`; base reads for any role but `build`, and one that is neither a file in the
+round folder nor a path at the base commit; an `out` for `build` or `fix`, or outside
+the round folder, or a file already there.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from moxi import files
+
+from . import (builds, checking, commission_block, flows, leads, next_step, paths,
+               places, report_block, showing, sizing, stages, steps)
+from . import settings as own
+from . import state as states
+from .errors import BadArgument, Refused, Unmet
+
+#: The roles a brief is written for.
+ROLES = own.BRIEF_ROLES
+BUILD, FIX, MERGE, CHECK = ROLES
+
+#: The fixed line, which a scope that reads a worker's first prompt matches.
+FIXED_LINE = ("Brief for round {round}, stage {stage}, role {role}; lead {lead}; "
+              "round folder {folder}.")
+
+#: The stop line every `build`, `fix` and `merge` brief carries.
+STOP_LINE = (
+    "This brief is one slice: build only it, and commit it once, when its tests pass. "
+    "When your session tells you your context passed its mark, start nothing the slice "
+    "doesn't need. If the slice can't be finished, commit nothing: write a short "
+    "hand-off (`state: left`; what of the slice is done, what is left, where, and what "
+    "is in the tree uncommitted) and end; the slice goes on in a fresh session from it. "
+    "If your session gives you a hand-off file, the hand-off goes there; otherwise it "
+    "goes in your report as its last section.")
+
+#: Each role's paragraph; `{report}` is the build report's file name.
+ROLE_PARAGRAPHS = {
+    BUILD: ("Build only your slice of this stage, from the design's entry for it. Before "
+            "its commit, run the tests your repo's lines name and the repo's declared "
+            "check. Then append a section for the slice to {report} in the round "
+            "folder: its commit, what it built, the tests and the check with their "
+            "results, and what the next slice must know."),
+    FIX: ("Fix the findings of your slice, each with a test that fails without the "
+          "fix, unless the report says none is needed. A finding you judge wrong is not "
+          "fixed, and the report says why. Change nothing else. Append each finding's "
+          "entry to a \"Fix pass\" section of {report} in the round folder."),
+    MERGE: ("Run `moxi rounds merge-target` in the worktree and resolve each conflict "
+            "keeping both sides' intent. Append a \"Merge\" section to {report} in the "
+            "round folder."),
+    CHECK: ("Read what the group and the range below name, write the report in the "
+            "round folder with the data block the schema command prints, and run "
+            "`moxi rounds verdict` on it."),
+}
+
+#: What the last slice of a build adds to its paragraph.
+LAST_SLICE = ("Yours is the last slice: close the report with any decision the design "
+              "left open, its weight, and whether it forecloses anything.")
+
+#: A slices line of a fix: the ids it opens with, then its words.
+_IDS = re.compile(r"\s*((?:L[1-9][0-9]*[\s,]*)+):?\s*(.*)\Z")
+
+
+@dataclass(frozen=True)
+class Written:
+    """What `write` wrote: the round's `name`, the stage's `base` brief (None for every
+    role but `build`), each worker's brief in order (`briefs`), and its sizing
+    (`sized`), in the same order."""
+
+    name: str
+    base: Path | None
+    briefs: tuple[Path, ...]
+    sized: tuple[sizing.Sizing, ...]
+
+
+@dataclass(frozen=True)
+class _Build:
+    """The open build a brief is of, as read now."""
+
+    found: showing.Shown
+    stage: states.Stage
+    build: builds.Build
+    event: dict
+    settings: object
+
+
+def report_name(stage_id: str) -> str:
+    """The build report's file name in the round folder: `b2-build.md` for `B2`."""
+    return f"{stage_id.lower()}-build.md"
+
+
+# -- reading what the brief is of --------------------------------------------------------
+
+def _open_build(target: str, stage_id: str, settings) -> _Build:
+    if not isinstance(target, str) or "/" not in target:
+        raise BadArgument(f"{target!r} is not a round",
+                          "name the round the brief is for, as <project>/<slug>")
+    found = showing.show(target, settings=settings, refresh=False)
+    if found.unreadable is not None:
+        raise found.unreadable
+    state = found.state
+    stage = stages.find(state, stage_id)
+    build = builds.current(state, stage_id)
+    if stage is None or stages.build_of(state, stage_id) != stages.BUILDING \
+            or build is None:
+        raise Refused([Unmet(f"{stage_id} of {found.name} has no open build, and a brief "
+                             "is of an open build",
+                             f"moxi rounds commission {found.name} {stage_id} "
+                             "--builder NAME")])
+    return _Build(found, stage, build, checking.commission_of(state, build), settings)
+
+
+def _block_lines(it: _Build) -> list[str]:
+    """The commission block as `commission` printed it: read from the round's log up
+    to the commission and the project's log as it stood then."""
+    state = it.found.state
+    upto = next(index for index, event in enumerate(state.history)
+                if event["n"] == it.build.n)
+    then = states.fold(state.history[:upto + 1])
+    register = it.found.register
+    at = it.event["at"]
+    register_then = (states.State() if register is None else
+                     states.fold(one for one in register.history if one["at"] <= at))
+    event = it.event
+    made = commission_block.block(
+        then, register_then, name=it.found.name, stage=it.build.stage,
+        repo=event["repo"], branch=event["branch"], base=event["base"],
+        target=event["target"], worktree=Path(places.expand_home(event["worktree"])),
+        scratch=Path(places.expand_home(event["scratch"])), settings=it.settings,
+        brought=event.get("brought") or ())
+    return list(made.lines)
+
+
+def _changed_lines(it: _Build) -> list[str]:
+    return [line for one in commission_block.changed(it.found.state, it.found.register,
+                                                     it.build.stage)
+            for line in commission_block.lines(one.data())]
+
+
+def _lines_of(file: Path | str, what: str) -> list[str]:
+    try:
+        text = Path(file).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BadArgument(f"the {what} {file} can't be read: {exc}",
+                          f"name a UTF-8 file that is there for the {what}") from None
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _report(file: Path | str, it: _Build) -> report_block.ReportBlock:
+    found = report_block.read(file)
+    if found.kind not in (report_block.BUILD, report_block.STEP) \
+            or found.stage != it.build.stage:
+        said = f"of kind {found.kind}" if found.stage is None else (
+            f"of {found.stage}, kind {found.kind}")
+        raise Refused([Unmet(f"the report {found.file} is {said}, and a fix or re-check "
+                             f"reads a report of {it.build.stage}'s build",
+                             f"name a check or verification report of {it.build.stage}")])
+    return found
+
+
+def _open_findings(found: report_block.ReportBlock) -> list[report_block.Finding]:
+    return [one for one in found.findings if one.state == report_block.OPEN]
+
+
+def _finding_line(one: report_block.Finding) -> str:
+    return f"{one.id} ({one.severity}): {one.text}"
+
+
+def _fix_slices(report: report_block.ReportBlock, slices_file,
+                it: _Build) -> list[tuple[str, list[report_block.Finding]]]:
+    """The fix's slices: each as its line and the findings it names, in order."""
+    opened = _open_findings(report)
+    if not opened:
+        raise Refused([Unmet(f"the report {report.file} lists no open finding, and a fix "
+                             "pass fixes open findings",
+                             f"moxi rounds next {it.found.name}")])
+    by_id = {one.id: one for one in opened}
+    if slices_file is None:
+        return [(_finding_line(one), [one]) for one in opened]
+    unmet, placed, said = [], {}, []
+    for number, line in enumerate(_lines_of(slices_file, "slices file"), start=1):
+        match = _IDS.match(line)
+        ids = [] if match is None else re.findall(r"L[1-9][0-9]*", match.group(1))
+        if not ids:
+            unmet.append(Unmet(f"line {number} of {slices_file} names no finding: "
+                               f"{line!r}", "start each line with the ids of the findings "
+                               "it groups, then what they share: <id> <id>: <words>"))
+            continue
+        for one in ids:
+            if one not in by_id:
+                unmet.append(Unmet(f"line {number} of {slices_file} names {one}, which is "
+                                   f"not an open finding of {report.file}",
+                                   f"name only its open findings: {', '.join(by_id)}"))
+            elif one in placed:
+                unmet.append(Unmet(f"{one} is in line {placed[one]} and line {number} of "
+                                   f"{slices_file}, and a finding is in one slice",
+                                   f"keep {one} in one line"))
+            else:
+                placed[one] = number
+        said.append((line, [by_id[one] for one in ids if one in by_id]))
+    left = [one for one in by_id if one not in placed]
+    if left:
+        unmet.append(Unmet(f"{', '.join(left)} of {report.file} "
+                           f"{'is' if len(left) == 1 else 'are'} open and in no line of "
+                           f"{slices_file}", "give each open finding a line"))
+    if unmet:
+        raise Refused(unmet)
+    return said
+
+
+def _base_reads(paths: Sequence[str], it: _Build) -> tuple[list[Path], list[str]]:
+    """The `--base-read` paths: the files in the round folder, and the repo paths read
+    at the base commit."""
+    round_dir = Path(os.path.abspath(it.found.round_dir))
+    worktree = Path(places.expand_home(it.event["worktree"]))
+    files, repo_paths, unmet = [], [], []
+    for given in paths:
+        path = Path(given)
+        if path.is_absolute():
+            whole = Path(os.path.abspath(path))
+            if whole.is_relative_to(round_dir) and whole.is_file():
+                files.append(whole)
+                continue
+            if whole.is_relative_to(Path(os.path.abspath(worktree))):
+                path = whole.relative_to(Path(os.path.abspath(worktree)))
+            else:
+                unmet.append(Unmet(f"--base-read {given} is neither a file in the round "
+                                   f"folder {round_dir} nor in the build's worktree",
+                                   "name a file of the round folder, or a path in the repo"))
+                continue
+        elif (whole := Path(os.path.abspath(round_dir / path))).is_file():
+            if whole.is_relative_to(round_dir):
+                files.append(whole)
+            else:
+                unmet.append(Unmet(f"--base-read {given} climbs out of the round folder "
+                                   f"{round_dir}",
+                                   "name a file of the round folder, or a path in the repo"))
+            continue
+        posix = path.as_posix()
+        if not _at_base(worktree, it.event["base"], posix):
+            unmet.append(Unmet(f"--base-read {given} is no file of the round folder and "
+                               f"no path at the base commit {it.event['base'][:7]}",
+                               f"git -C {worktree} ls-tree -r --name-only "
+                               f"{it.event['base'][:7]}"))
+            continue
+        repo_paths.append(posix)
+    if unmet:
+        raise Refused(unmet)
+    return files, repo_paths
+
+
+def _at_base(worktree: Path, base: str, path: str) -> bool:
+    try:
+        done = subprocess.run(["git", "-C", str(worktree), "cat-file", "-e",
+                               f"{base}:{path}"], capture_output=True, check=False,
+                              timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _check_lines(it: _Build) -> list[str]:
+    """What `next` prints for the stage's verification step: `verify-build`, and each
+    report step of the user's own; with neither in the flow, the check step's."""
+    names = [entry["step"] for entry in it.found.state.steps
+             if entry["step"] == steps.VERIFY_BUILD
+             or (flows.is_user_step(entry) and entry.get("does") == flows.REPORT)]
+    return next_step.stage_lines(it.found, it.build.stage, names or [steps.CHECK])
+
+
+# -- where they go -----------------------------------------------------------------------
+
+def _number(round_dir: Path, stage_id: str, role: str) -> int:
+    """The next number free for the stage and role in the round folder."""
+    low = stage_id.lower()
+    mine = re.compile(rf"brief-{re.escape(low)}-{role}-([0-9]+)(?:-s[0-9]+)?\.md\Z")
+    base = re.compile(rf"base-{re.escape(low)}-([0-9]+)\.md\Z")
+    used = [0]
+    for one in round_dir.iterdir() if round_dir.is_dir() else ():
+        match = mine.match(one.name) or (role == BUILD and base.match(one.name))
+        if match:
+            used.append(int(match.group(1)))
+    return max(used) + 1
+
+
+def _out(out: Path | str, round_dir: Path) -> Path:
+    path = Path(out)
+    whole = Path(os.path.abspath(path if path.is_absolute() else round_dir / path))
+    if not whole.is_relative_to(Path(os.path.abspath(round_dir))):
+        raise BadArgument(f"--out {out} is outside the round folder {round_dir}, and a "
+                          "brief is kept with its round",
+                          "name a file in the round folder, or leave --out off")
+    return whole
+
+
+def _new_file(path: Path, text: str) -> None:
+    """Write `text` to `path`, which must not be there: the caller holds the round's
+    brief lock, so no other `write` takes the same name meanwhile."""
+    if path.exists():
+        raise Refused([Unmet(f"{path} is there already, and a brief is never written "
+                             "over", "name another file, or leave --out off")])
+    files.atomic_write(path, text, mode=0o644)
+
+
+def _lock_file(name: str) -> Path:
+    """The lock a round's `write` calls take turns on, in rounds' folder of locks."""
+    return paths.locks_dir() / f"brief-{name.replace('/', '-')}.lock"
+
+
+# -- the text ----------------------------------------------------------------------------
+
+def _fenced(lines: Sequence[str]) -> list[str]:
+    return ["```text", *lines, "```"]
+
+
+def _paragraphs(lines: Sequence[str]) -> list[str]:
+    said = []
+    for line in lines:
+        said += [line, ""]
+    return said[:-1]
+
+
+def _section(title: str, lines: Sequence[str]) -> list[str]:
+    return [f"## {title}", "", *lines, ""]
+
+
+def _brief_text(it: _Build, *, role: str, block: Sequence[str],
+                changed: Sequence[str], slices: Sequence[str], k: int | None,
+                mine: Sequence[str], check: Sequence[str], earlier,
+                note: str | None) -> str:
+    found, stage_id = it.found, it.build.stage
+    lead = leads.of(found.state, found.project_lead)
+    report = report_name(stage_id)
+    data = [f'stage = "{stage_id}"']
+    if role == CHECK:
+        data.append(f'verify = "{sizing.VERIFY_BUILD}"')
+    lines = ["```toml rounds", *data, "```", "",
+             FIXED_LINE.format(round=found.name, stage=stage_id, role=role,
+                               lead="none" if lead is None else lead["name"],
+                               folder=Path(os.path.abspath(found.round_dir))), ""]
+    lines += _section("Your commission", _fenced(block))
+    if changed:
+        lines += _section("Changed since your commission", _fenced(changed))
+    paragraph = ROLE_PARAGRAPHS[role].format(report=report)
+    if role == BUILD and k == len(slices):
+        paragraph += " " + LAST_SLICE
+    lines += _section(f"Your role: {role}", [paragraph])
+    if role == CHECK:
+        said = ["As `moxi rounds next` prints it for the step:", "", *_fenced(check)]
+        if earlier is not None:
+            said += ["", f"The earlier report, {earlier.file}: a re-check restates each "
+                         "of its findings.", "",
+                     *(f"- {_finding_line(one)} [{one.state}]" for one in earlier.findings)]
+        lines += _section("What to check", said)
+    else:
+        said = [f"{number}. {line}" for number, line in enumerate(slices, start=1)]
+        said += ["", f"Your slice: {k} of {len(slices)}."]
+        if mine:
+            said += ["", f"Your slice's findings, from {earlier.file}:", "",
+                     *(f"- {line}" for line in mine)]
+        if k > 1:
+            base = it.event["base"]
+            said += ["", f"The slices before yours are committed on this branch since the "
+                         f"build's base commit {base}: read `git log --stat {base}..HEAD` "
+                         f"and their sections in {report} before you start."]
+        lines += _section("Slices", said)
+        lines += _section("The stop", [STOP_LINE])
+    role_lines = own.build_setting(it.settings, it.build.repo, "role_brief")[role]
+    if role_lines:
+        lines += _section(f"The repo's lines for {role}", _paragraphs(role_lines))
+    if note:
+        lines += _section("Lead note", [note])
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _base_text(it: _Build, block: Sequence[str], files: Sequence[Path],
+               repo_paths: Sequence[str]) -> str:
+    name, stage_id, base = it.found.name, it.build.stage, it.event["base"]
+    lines = [f"# Stage base: {name}, {stage_id}", "",
+             f"The stage base of round {name}, stage {stage_id}, at the build's base "
+             f"commit {base}. Every slice reads it before its first edit; it hands out "
+             "no task.", ""]
+    lines += _section("The commission", _fenced(block))
+    for file in files:
+        text = file.read_text(encoding="utf-8").rstrip("\n")
+        lines += _section(f"From {file.name}", [text])
+    if repo_paths:
+        lines += _section("Read at the base commit",
+                          [f"- `git show {base}:{one}`" for one in repo_paths])
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+# -- writing -----------------------------------------------------------------------------
+
+def write(target: str, stage_id: str, *, role: str, by: str,
+          slices: Path | str | None = None, report: Path | str | None = None,
+          base_reads: Sequence[str] = (), note: str | None = None,
+          out: Path | str | None = None, settings=None) -> Written:
+    """Write the briefs of `role` for the open build of `stage_id` in the round
+    `target`, size each worker's brief, and give what was written. See the module's
+    text for what each holds and what is refused."""
+    if role not in ROLES:
+        raise BadArgument(f"{role!r} is not a role a brief is written for",
+                          f"give --role as one of {', '.join(ROLES)}")
+    _refuse_options(role, slices=slices, report=report, base_reads=base_reads, out=out)
+    settings = own.load() if settings is None else settings
+    it = _open_build(target, stage_id, settings)
+    if role != CHECK and it.stage.slices:
+        have = ", ".join(str(one.get("id")) for one in it.stage.slices)
+        raise Refused([Unmet(
+            f"{stage_id} declared its slices at its commission ({have}), and each of "
+            "their briefs names its slice", f"write each slice's brief and size it: "
+                                            f"{sizing.mark_line(it.found.name, stage_id)}")])
+    earlier = None if report is None else _report(report, it)
+    slice_lines: list[str] = []
+    findings: list[list[str]] = []
+    if role == BUILD:
+        slice_lines = _lines_of(slices, "slices file")
+        if not slice_lines:
+            raise Refused([Unmet(f"the slices file {slices} holds no line, and a build "
+                                 "is handed out one slice at a time",
+                                 "write the slices one a line, in the order they run")])
+    elif role == FIX:
+        grouped = _fix_slices(earlier, slices, it)
+        slice_lines = [line for line, _ in grouped]
+        findings = [[_finding_line(one) for one in named] for _, named in grouped]
+    elif role == MERGE:
+        slice_lines = ["the merge"]
+    files_read, repo_paths = _base_reads(base_reads, it) if base_reads else ([], [])
+    block, changed = _block_lines(it), _changed_lines(it)
+    check = _check_lines(it) if role == CHECK else []
+    with files.lock(_lock_file(it.found.name)):
+        base, briefs = _write_files(it, role=role, block=block, changed=changed,
+                                    slice_lines=slice_lines, findings=findings,
+                                    check=check, earlier=earlier, note=note, out=out,
+                                    base_files=files_read, repo_paths=repo_paths)
+    sized = tuple(sizing.size(it.found.name, stage_id, path, by=by, settings=settings)
+                  for path in briefs)
+    return Written(name=it.found.name, base=base, briefs=tuple(briefs), sized=sized)
+
+
+def _write_files(it: _Build, *, role: str, block, changed, slice_lines, findings, check,
+                 earlier, note, out, base_files, repo_paths) -> tuple[Path | None, list[Path]]:
+    """Write the base brief, for a build, and the workers' briefs, under the next
+    number free; give their paths."""
+    round_dir, stage_id = it.found.round_dir, it.build.stage
+    number = _number(round_dir, stage_id, role)
+    low = stage_id.lower()
+    base = None
+    if role == BUILD:
+        base = round_dir / f"base-{low}-{number}.md"
+        _new_file(base, _base_text(it, block, base_files, repo_paths))
+    briefs = []
+    if role in (BUILD, FIX):
+        for k in range(1, len(slice_lines) + 1):
+            path = round_dir / f"brief-{low}-{role}-{number}-s{k}.md"
+            _new_file(path, _brief_text(
+                it, role=role, block=block, changed=changed, slices=slice_lines, k=k,
+                mine=findings[k - 1] if findings else (), check=(), earlier=earlier,
+                note=note))
+            briefs.append(path)
+    else:
+        path = (round_dir / f"brief-{low}-{role}-{number}.md" if out is None
+                else _out(out, round_dir))
+        _new_file(path, _brief_text(
+            it, role=role, block=block, changed=changed, slices=slice_lines,
+            k=1 if slice_lines else None, mine=(), check=check, earlier=earlier,
+            note=note))
+        briefs.append(path)
+    return base, briefs
+
+
+def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
+    """Refuse an option the role takes no part in, and one it can't go without."""
+    said = []
+    if slices is None and role == BUILD:
+        said.append(("--slices FILE is missing, and a build is handed out by its slices",
+                     "write the slices one a line, in order, and give --slices FILE"))
+    if slices is not None and role in (MERGE, CHECK):
+        said.append((f"--slices is given for a {role}, which is one brief",
+                     "leave --slices off"))
+    if report is None and role == FIX:
+        said.append(("--report FILE is missing, and a fix pass fixes a report's findings",
+                     "give --report FILE, the check or verification report"))
+    if report is not None and role in (BUILD, MERGE):
+        said.append((f"--report is given for a {role}, which reads no report",
+                     "leave --report off"))
+    if base_reads and role != BUILD:
+        said.append((f"--base-read is given for a {role}, and only a build has a stage "
+                     "base", "leave --base-read off"))
+    if out is not None and role in (BUILD, FIX):
+        said.append((f"--out is given for a {role}, which writes a brief per slice",
+                     "leave --out off: the briefs are named for their slices"))
+    if said:
+        raise BadArgument("; ".join(one for one, _ in said), said[0][1])
+
+
+__all__ = ["ROLES", "BUILD", "FIX", "MERGE", "CHECK", "FIXED_LINE", "STOP_LINE",
+           "ROLE_PARAGRAPHS", "LAST_SLICE", "Written", "report_name", "write"]

@@ -63,7 +63,8 @@ commands:
   suggests yes. With no one at the keyboard (no terminal on standard input, or a run
   inside an agent's session) nothing is asked, written or recorded: each key keeps its
   default, one line counts the choices left for the Settings page or `moxi config set`,
-  and a later install at a terminal asks them.
+  and a later install at a terminal asks them. A question whose setting `needs` a module
+  that isn't installed waits for that module: it isn't asked or counted until then.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).
@@ -86,6 +87,13 @@ commands:
   --json` print one object, `{changed, problem, fix, units}`, in place of their lines.
   Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
   is refused (exit 3): turning a timer on is for the person at the keyboard.
+- Each key that is one of the module's install questions carries `install` in `show
+  --json`: the question, whether it is answered and whether it is suggested on. A key
+  counts as answered when an install recorded it or the config file sets it, the same
+  test that keeps an install from asking it, and `show` itself records nothing. `moxi
+  config answer <module> <key> on|off` answers one from outside an install, as the
+  Settings page does: it sets the key as `moxi config set` does and records it, so no
+  install asks it again. A key that is not an install question is refused (exit 3).
 - A module may keep one TOML table of rows in a file of its own, which it reads, checks
   and writes itself, and name it in its announcement's `CONFIG_TABLES`
   (`{"defaults": "package.module:NAME"}`, listed by `moxi modules --json` as
@@ -103,8 +111,9 @@ commands:
   stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
-  (`ui[gateway]`). `--costs` also measures each module's daemons. `moxi doctor --clear
-  <module> <key>` removes a record a program left for the doctor.
+  (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
+  Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
+  record a program left for the doctor.
 - `moxi help [<command>|<module>]` prints the command list, or one command's or module's
   help.
 - `moxi version` prints the versions of `moxi` and the modules it sees.
@@ -210,6 +219,17 @@ left the group is not reached. This holds with the command's output to a file (`
 or once its pipes close: with `capture=True`, a leftover that keeps stdout open keeps the
 run waiting until its timeout.
 
+A module that passes `moxi.proc.run` or `spawn` a memory cap (`cap=`) starts its command,
+on Linux with a systemd user manager, in a transient scope of that manager,
+`moxi-<name>-<12 hex>.scope` in `moxi-<group>.slice` (the cap's kind, `run` or `job`,
+before the name where the name alone would read as the other kind), which ends when the
+process that started it ends; before each such start it ends any Moxi scope whose starter is gone and
+clears any that failed. A cap in the `tests` group sets that slice's MemoryMax to
+`memory_cap.tests_max_mib` as a runtime property, which a reboot clears. On Windows the
+command runs in a job object, and elsewhere under a watching process. Every cap ships
+off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
+names the backend this machine gets.
+
 A shortcut (`moxi shortcut`) is a small script written beside the `moxi` on PATH.
 
 ## Install
@@ -277,4 +297,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.13/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.14/packages/moxi/LICENSE).

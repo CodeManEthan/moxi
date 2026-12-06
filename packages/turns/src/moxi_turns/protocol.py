@@ -50,8 +50,10 @@ INTERNAL_SOCKS = (MOD_SOCK, CODEX_APP_SOCK, CODEX_HOOKS_SOCK)
 HELLO_TMP = ".hello.json.tmp"
 #: The OpenCode host's `instructions` file.
 INSTRUCTIONS = "instructions.md"
+#: The Claude host's settings file for its runs.
+CLAUDE_SETTINGS = "claude-settings.json"
 #: Every file an endpoint directory may hold that the endpoint removes at its end.
-ENDPOINT_FILES = (HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS)
+ENDPOINT_FILES = (HELLO, MOD_SOCK, HELLO_TMP, INSTRUCTIONS, CLAUDE_SETTINGS)
 
 #: turns' methods. `rpc.hello` comes first on every connection and `moxi.ipc` answers it.
 METHODS = ("session", "facts", "agents", "deliver", "steer", "wait", "command", "watch",
@@ -108,7 +110,8 @@ def read_hello(endpoint_dir: Path | str) -> dict[str, Any] | None:
 
 def v2_endpoint_dirs(runtime_dir: Path | str) -> list[Path]:
     """Every directory under version 2's root, sorted by name. A directory with no
-    readable `hello.json` is an endpoint starting: the caller leaves it alone."""
+    readable `hello.json` is an endpoint starting, or one that ended before it opened:
+    the caller leaves it to `sweep_unopened`."""
     try:
         entries = list(os.scandir(v2_root(runtime_dir)))
     except OSError:
@@ -149,6 +152,13 @@ def endpoint_socket(endpoint_dir: Path | str, filename: str) -> str:
     return paths.socket_path("turns", f"{endpoint_dir.name}-{Path(filename).stem}")
 
 
+def life_lock(endpoint_dir: Path | str) -> Path:
+    """The lock an endpoint holds from before it makes its directory until it has
+    removed it: `<name>.lock` beside the directory, under version 2's root."""
+    endpoint_dir = Path(endpoint_dir)
+    return endpoint_dir.with_name(endpoint_dir.name + ".lock")
+
+
 # -- sweeping a version 2 directory -------------------------------------------------------
 
 def sweep(endpoint_dir: Path | str, address: str) -> str:
@@ -174,7 +184,38 @@ def sweep(endpoint_dir: Path | str, address: str) -> str:
     remove_moved_sockets(endpoint_dir)
     remove_endpoint_dir(endpoint_dir)
     remove_lock(address)
+    if not os.path.lexists(endpoint_dir):
+        remove_free_lock(str(life_lock(endpoint_dir)))
     return verdict
+
+
+def sweep_unopened(endpoint_dir: Path | str) -> str:
+    """Clear a version 2 directory with no readable `hello.json` once the endpoint that
+    made it is gone.
+
+    The endpoint holds `life_lock(endpoint_dir)` from before it makes the directory until
+    it has removed it. When that lock is free, the directory's files go, then the
+    directory, then the lock file, and this reports `removed`. A held lock, or no lock
+    file (an endpoint of a library that takes none, or a directory no endpoint made),
+    is an endpoint starting: nothing is touched and this reports `live`. So does Windows,
+    where no endpoint takes the lock.
+    """
+    if sys.platform == "win32":
+        return SWEPT_LIVE
+    from moxi import files
+
+    lock = life_lock(endpoint_dir)
+    if not os.path.lexists(lock):
+        return SWEPT_LIVE
+    try:
+        with files.lock(lock, timeout_s=0):
+            remove_moved_sockets(endpoint_dir)
+            remove_endpoint_dir(endpoint_dir)
+            if not os.path.lexists(endpoint_dir):
+                os.unlink(lock)
+    except (files.LockTimeout, RuntimeError, OSError):
+        return SWEPT_LIVE
+    return SWEPT_REMOVED
 
 
 def remove_moved_sockets(endpoint_dir: Path | str) -> None:
@@ -212,11 +253,16 @@ def remove_lock(address: str) -> None:
     """Remove the lock file `moxi.ipc` keeps beside a dead server's socket. An
     endpoint's name is minted per launch, so no server will take it again; the lock is
     taken first, so a holder still alive keeps its file."""
+    remove_free_lock(address + ".lock")
+
+
+def remove_free_lock(path: str) -> None:
+    """Remove the lock file `path` when no process holds it. The lock is taken first,
+    so a holder still alive keeps its file. Nothing on Windows."""
     if sys.platform == "win32":
         return
     from moxi import files
 
-    path = address + ".lock"
     if not os.path.lexists(path):
         return
     try:
@@ -365,9 +411,9 @@ class LineConn:
 
 __all__ = ["VERSION", "VERSIONS", "V2_ROOT", "HELLO", "MOD_SOCK", "CODEX_APP_SOCK",
            "CODEX_HOOKS_SOCK", "INTERNAL_SOCKS", "endpoint_socket", "remove_moved_sockets", "HELLO_TMP",
-           "INSTRUCTIONS", "ENDPOINT_FILES", "METHODS", "STOP_ASKED", "SOCK", "V1_HELLO",
+           "INSTRUCTIONS", "CLAUDE_SETTINGS", "ENDPOINT_FILES", "METHODS", "STOP_ASKED", "SOCK", "V1_HELLO",
            "MAX_LINE", "CONNECT_TIMEOUT", "LIVE", "STALE", "UNKNOWN", "SWEPT_LIVE",
            "SWEPT_REMOVED", "SWEPT_ABSENT", "endpoint_name", "address", "v2_root",
            "read_hello", "v2_endpoint_dirs", "v1_endpoint_dirs", "sweep", "remove_endpoint_dir",
-           "remove_lock",
+           "remove_lock", "remove_free_lock", "life_lock", "sweep_unopened",
            "v1_hello", "ProtocolError", "probe", "connect", "LineConn"]

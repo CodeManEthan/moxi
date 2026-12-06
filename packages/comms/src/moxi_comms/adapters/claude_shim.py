@@ -543,7 +543,8 @@ class ClaudeShim:
                  clock=time.time, session_id=None, owed_query=None,
                  projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
-                 listen_claims: bool = False, claim_proc=None, policy_directors=()):
+                 listen_claims: bool = False, claim_proc=None, policy_directors=(),
+                 headless_exit=None):
         #: The live Claude session behind this shim, the latest it has been told. It
         #: starts from the environment Claude
         #: Code spawned the shim with, which is right at spawn and goes stale after a
@@ -661,6 +662,9 @@ class ClaudeShim:
         #: reported only in that hold of that name.
         self.awaiting_mark = None
         self.listen_claims = listen_claims
+        #: A headless launch's exit rule as its `--exit` values; None for a launch with a
+        #: person. A new claim records it as `headless` and `exit`.
+        self.headless_exit = None if headless_exit is None else tuple(headless_exit)
         self._make_holder(claim_key, claim_socket, claim_roots, claim_proc)
         # The claim socket's `mail` answers the replies this session owes from the
         # ledger; the holder keeps the last refusal itself.
@@ -700,6 +704,8 @@ class ClaudeShim:
                  "qualified": qualify(name, scope) if name else None,
                  "tier": None, "directors": list(self.directors),
                  "policy_directors": list(self.policy_directors)}
+        if self.headless_exit is not None:
+            claim.update(headless=True, exit=list(self.headless_exit))
         self.claims.start_launch(claim)
 
     def _apply_claim(self, claim: dict) -> None:
