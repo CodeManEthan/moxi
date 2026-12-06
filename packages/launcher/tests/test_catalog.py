@@ -29,7 +29,7 @@ def nothing(module: str) -> bool:
 CLAUDE_ROWS = {"model", "effort", "agent", "tools", "allowed_tools", "disallowed_tools",
                "permission_mode", "add_dir", "remote_control", "native_name",
                "mcp_config", "session_id", "append_system_prompt_file", "plugin_dir",
-               "resume", "max_budget_usd"}
+               "resume", "max_budget_usd", "settings", "strict_mcp_config"}
 CODEX_ROWS = {"model", "sandbox", "approval", "profile", "search", "add_dir", "config",
               "cwd", "model_auto_compact_token_limit", "model_context_window",
               "update_check", "skip_git_check", "trust_cwd"}
@@ -266,6 +266,9 @@ TOKENS = [
     ("claude", "remote_control", "interactive", False, []),
     ("claude", "native_name", "print", "planner", ["-n", "planner"]),
     ("claude", "permission_mode", "interactive", "plan", ["--permission-mode", "plan"]),
+    ("claude", "settings", "print", "/x/settings.json",
+     ["--settings", "/x/settings.json"]),
+    ("claude", "strict_mcp_config", "interactive", True, ["--strict-mcp-config"]),
     ("claude", "model", "interactive", "", []),
     ("grok", "disallowed_tools", "single", ["bash", "edit"],
      ["--disallowed-tools", "bash,edit"]),
