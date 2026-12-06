@@ -20,12 +20,14 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from moxi_rounds import paths
 
-from lane_record import MachinesRecord
+if TYPE_CHECKING:
+    from lane_record import MachinesRecord
 
 
 #: The variables the fence points into the test's tmp that this file's fixtures rely on:
@@ -105,7 +107,10 @@ def write_config(config_file):
 
 @pytest.fixture
 def machines_record(fenced) -> MachinesRecord:
-    """The test's machines record, empty until a machine is added."""
+    """The test's machines record, empty until a machine is added. `lane_record` is
+    imported here, not at the top, so this file loads in a folder without it."""
+    from lane_record import MachinesRecord
+
     return MachinesRecord()
 
 
