@@ -155,6 +155,41 @@ def test_a_confirmation_notice_is_written_once(
     assert len(told("confirmation")) == 2
 
 
+def test_a_flaky_landing_names_the_test_and_tells_the_director_once(
+        repo, ready, fake, lander_pass, comms, write_config):
+    from test_queue_retest import RETEST_SETTING, drive_red, install_retest
+    from moxi_rounds import log, retesting
+
+    ordinary = 'ci = { workflows = ["ci.yml"], local = "none" }'
+    text = config_text(table='director = "dir-a"')
+    assert ordinary in text
+    write_config(text.replace(ordinary, RETEST_SETTING))
+    main = repo.commit("tests/test_a.py", "def test_one(): pass")
+    ready()
+    key = "tests/test_a.py::test_one"
+    queue_file.append("proj-a", {
+        "event": queue_file.FLAKY, "at": log.stamp(0), "key": key,
+        "test": IN_SCOPED["test"], "path": "tests/test_a.py", "jobs": ["scoped"],
+        "batch": "older", "head": main, "candidate": "c" * 40, "count": 1})
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.FAILED},
+        {IN_SCOPED["test"]: retesting.PASSED},
+    ])
+
+    drive_red(lander_pass, now=24 * 60 * 60)
+    lander_pass(24 * 60 * 60 + batching.ABSENT_S)
+
+    landed = [text for text in comms.to("coder") if "landed in proj-a's queue" in text]
+    assert len(landed) == 1
+    assert "excused here as flaky at main, 2 times in the last seven days" in landed[0]
+    assert "It is on the flake list for the next flake-fix round" in landed[0]
+    director = [text for text in comms.to("dir-a")
+                if "on the flake list for the next flake-fix round" in text]
+    assert len(director) == 1 and key in director[0]
+    assert len(told("flake")) == 1
+
+
 def notices(comms, name: str, words: str) -> int:
     return len([text for text in comms.to(name) if words in text])
 

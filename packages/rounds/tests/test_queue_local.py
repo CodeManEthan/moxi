@@ -208,6 +208,27 @@ pathlib.Path(sys.argv[2]).write_text(json.dumps({
     assert report.read_text(encoding="utf-8") == "<testsuite />"
 
 
+def test_a_retest_waits_first_in_line_for_the_check_line(fenced, holder, tmp_path):
+    lock = checking.lock_file()
+    held = holder(lock)
+    earlier = check_line.take(lock, {**check_line.me(), "round": "proj-a/earlier",
+                                     "stage": "B1", "step": "check"})
+    threading.Timer(1.0, held.stdin.close).start()
+    command = (PY, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).write_text("
+               "'<testsuite />', encoding='utf-8')", "{report}", "{tests}")
+    queue = retest_ci(tmp_path, command)
+    report = tmp_path / "report.xml"
+
+    done = queue.retest(tmp_path, {**VALUES,
+                                   "tests": ["tests/test_a.py::test_one"],
+                                   "job": "scoped", "dir": ".",
+                                   "root": str(tmp_path)}, report)
+
+    assert done.ended == "exit" and done.held == {"check_lock": 1}
+    assert report.read_text(encoding="utf-8") == "<testsuite />"
+    assert [one.path for one in check_line.tickets(lock)] == [earlier]
+
+
 def test_a_retest_records_time_signal_and_start_ends_even_when_a_report_was_left(
         fenced, tmp_path, monkeypatch):
     report = tmp_path / "report.xml"

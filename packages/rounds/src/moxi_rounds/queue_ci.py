@@ -241,8 +241,7 @@ class QueueCi:
                              str(self.local_log.with_name("retest.log")), {})
         ran = self._held_run(place, argv, timeout_s=declared.timeout_s,
                              memory_mib=declared.memory_mib, step="queue.retest",
-                             output=self.local_log.with_name("retest.log"), values=values,
-                             stall_s=0.0)
+                             output=self.local_log.with_name("retest.log"), values=values)
         return RetestRun(ran.argv, ran.exit_code, ran.ended, ran.duration_s, ran.output,
                          ran.held)
 
