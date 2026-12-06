@@ -28,6 +28,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("GROK_HOME", raising=False)
     return home
 
 
@@ -180,9 +181,11 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
-    assert set(data) == {"shape", "claude", "codex", "opencode"}
+    assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
+                         "antigravity"}
     codex_root = str(tmp_path / "codex" / "sessions")
     oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
+    grok_root = str(env / ".grok" / "sessions")
     assert data["codex"] == {
         "root": codex_root,
         "source": "environment", "detail": "CODEX_HOME/sessions",
@@ -196,6 +199,14 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
         "archives": [],
         "roots": [{"root": oc_root, "held_in": "live",
                    "from": "XDG_DATA_HOME/opencode/opencode.db"}],
+    }
+    assert data["grok"] == {
+        "root": grok_root,
+        "source": "default",
+        "detail": "~/.grok/sessions (GROK_HOME is unset)",
+        "archives": [],
+        "roots": [{"root": grok_root, "held_in": "live",
+                   "from": "~/.grok/sessions (GROK_HOME is unset)"}],
     }
 
 

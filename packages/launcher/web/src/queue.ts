@@ -12,7 +12,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { api, gateway, installed, navigate, place, subscribe } from "./client.ts";
+import { api, gateway, installed, navigate, place, subscribe, times } from "./client.ts";
 
 import { Feed, parseQueue } from "./feed.ts";
 import type { QueueEntry, QueueJob, QueueJobs } from "./feed.ts";
@@ -84,6 +84,8 @@ export class LauncherQueue extends LitElement {
     .small { font-size: 12px; }
     code { font-family: var(--moxi-font-mono); font-size: 12px; overflow-wrap: anywhere; }
     .folder { color: var(--moxi-text-dim); }
+    .notice { color: var(--moxi-text-dim); }
+    .notice[data-resolved="false"] { color: var(--moxi-error); }
     .detail { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--moxi-border);
               border-radius: var(--moxi-radius, 4px); background: var(--moxi-bg-sunken);
               display: grid; gap: 8px; min-width: 0; font-size: 13px; }
@@ -386,8 +388,8 @@ export class LauncherQueue extends LitElement {
     }, sessions);
     const kind = job.harness !== "command" && job.run_harness
       ? job.run_harness : jobKindText(job);
-    const since = shortStamp(job.since ?? job.updated_at);
-    const boundLine = runBoundText(job);
+    const since = shortStamp(job.since ?? job.updated_at, times);
+    const boundLine = runBoundText(job, times);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
         data-harness=${job.harness} data-state=${job.state}>
       <button type="button" class="toggle" aria-expanded=${String(expanded)}
@@ -405,6 +407,7 @@ export class LauncherQueue extends LitElement {
         ${link ? html`<a data-link="session" href=${placeHref(link)}
             @click=${(event: MouseEvent) => this.#go(event, link)}>${link.label}</a>` : nothing}
       </div>
+      ${this.#noticesPart(job)}
       <code class="folder">${job.cwd}</code>
       ${expanded ? this.#detailPart(job, sessions) : nothing}
     </li>`;
@@ -440,6 +443,7 @@ export class LauncherQueue extends LitElement {
         <span>work ${job.work}</span>
       </div>
       ${job.reason ? html`<p class="dim small" data-field="reason">${job.reason}</p>` : nothing}
+      ${this.#noticesPart(job)}
       <code class="folder">${job.cwd}</code>
       <div class="acts" data-field="acts">
         ${held
@@ -468,7 +472,7 @@ export class LauncherQueue extends LitElement {
   #endedRow(job: QueueJob, sessions: boolean) {
     const expanded = this.openSeq === job.seq;
     const kind = jobKindText(job);
-    const endedAt = shortStamp(job.ended_at);
+    const endedAt = shortStamp(job.ended_at, times);
     return html`<li data-job=${job.job_id} data-seq=${String(job.seq)}
         data-harness=${job.harness} data-state=${job.state}>
       <button type="button" class="toggle" aria-expanded=${String(expanded)}
@@ -483,8 +487,20 @@ export class LauncherQueue extends LitElement {
         ${endedAt ? html`<span>ended ${endedAt}</span>` : nothing}
       </div>
       ${job.reason ? html`<p class="${job.state === "failed" ? "problem" : "dim"} small" data-field="reason">${job.reason}</p>` : nothing}
+      ${this.#noticesPart(job)}
       ${expanded ? this.#detailPart(job, sessions) : nothing}
     </li>`;
+  }
+
+  #noticesPart(job: QueueJob) {
+    return job.notices.map((notice) => {
+      const owner = notice.owner.name
+        ? `owner ${notice.owner.name} ${notice.owner.state ?? notice.state}` : `owner ${notice.state}`;
+      const copies = notice.copies.map((copy) => `${copy.name} ${copy.state}`).join(", ");
+      return html`<p class="notice small" data-notice=${notice.kind} data-resolved=${String(notice.resolved)}>
+        ${notice.kind}: ${owner}${copies ? `; copies ${copies}` : ""}; ${notice.resolved ? "resolved" : "unresolved"}
+      </p>`;
+    });
   }
 
   #detailPart(job: QueueJob, sessions: boolean) {
@@ -508,7 +524,7 @@ export class LauncherQueue extends LitElement {
           <div class="kv-row"><span class="kv-k">chain</span><span class="kv-v">${item.chain}</span></div>
           <div class="kv-row"><span class="kv-k">notify</span><span class="kv-v">${item.notify ?? "none"}</span></div>
           <div class="kv-row"><span class="kv-k">folder</span><span class="kv-v"><code>${item.cwd}</code></span></div>
-          <div class="kv-row"><span class="kv-k">added</span><span class="kv-v">${shortStamp(item.created_at)} by ${item.actor}</span></div>
+          <div class="kv-row"><span class="kv-k">added</span><span class="kv-v">${shortStamp(item.created_at, times)} by ${item.actor}</span></div>
           <div class="kv-row"><span class="kv-k">wall clock</span><span class="kv-v">${item.wall_clock_note}</span></div>
           ${item.argv ? html`<div class="kv-row"><span class="kv-k">argv</span><span class="kv-v"><code>${item.argv.join(" ")}</code></span></div>` : nothing}
           ${item.settings.map((row) => html`<div class="kv-row"><span class="kv-k">${row.name}</span><span class="kv-v">${row.value}</span></div>`)}

@@ -43,6 +43,25 @@ def test_connect_creates_a_wal_store_with_the_house_pragmas(tmp_path):
         conn.close()
 
 
+def test_connect_read_only_never_creates_and_refuses_writes(tmp_path):
+    path = tmp_path / "record.db"
+    with pytest.raises(store.StoreError):
+        store.connect_read_only(path)
+    conn = store.connect(path)
+    conn.execute("CREATE TABLE facts (value TEXT)")
+    conn.execute("INSERT INTO facts VALUES ('kept')")
+    conn.close()
+    conn = store.connect_read_only(path, timeout_s=2.5)
+    try:
+        assert conn.execute("SELECT value FROM facts").fetchone()[0] == "kept"
+        assert pragma(conn, "query_only") == 1
+        assert pragma(conn, "busy_timeout") == 2500
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("INSERT INTO facts VALUES ('changed')")
+    finally:
+        conn.close()
+
+
 @POSIX
 def test_a_created_store_is_0600_in_a_private_parent(tmp_path):
     path = tmp_path / "s" / "record.db"

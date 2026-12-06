@@ -21,12 +21,13 @@ else `failed`.
 (`Bases.decide`): a job with reuse off (`queue add --no-reuse`) starts fresh; so does
 every job while reuse can't work here (`reuse_unavailable`: no stable-layout flag in the
 installed Claude Code, or no usage interface 8 or turns), or one in another repository or
-whose compared rows differ from the base's (`api.compared_rows`). Otherwise J forks an
-eligible base; else holds `base-building <job>` while a build runs; else starts fresh
-when the generation is latched, the table's `builds_per_day` is spent in the last 24
-hours, or a failed build's wait (60 seconds after the first failure in a row, 300 after
-the second) has not passed; else, when at least `min_jobs` candidates wait, makes the base
-job at J's place and holds for it; else starts fresh. A candidate is a waiting or
+whose compared rows differ from the base's (`compared_rows`: `api.compared_rows` and the
+entry's usage account). Otherwise J forks an eligible base; else holds `base-building
+<job>` while a build runs; else starts fresh when the generation is latched, the table's
+`builds_per_day` is spent in the last 24 hours, or a failed build's wait (60 seconds
+after the first failure in a row, 300 after the second) has not passed; else, when at
+least `min_jobs` candidates wait, makes the base job at J's place and holds for it; else
+starts fresh. A candidate is a waiting or
 continuing job with reuse on, no unmet `after`, the table's work and repository, rows
 equal to the base's, and the table's entry as the first entry its harness order and the
 rotation reach that accepts its work and does not refuse its rows, capacity ignored. A
@@ -80,6 +81,10 @@ HOLD = "base-building"
 USAGE_INTERFACE, TURNS_INTERFACE = 8, 2
 #: The gate's pass marks: forked writes and reads per check, as a share of fresh ones.
 GATE_WRITE_SHARE, GATE_READ_SHARE = 0.80, 0.95
+#: The row the compared rows add for the entry's usage account: a session is kept in the
+#: harness home of the account it ran in, so a base built under one can't be forked under
+#: another.
+USAGE_ACCOUNT_ROW = "usage_account"
 
 
 # -- identity -------------------------------------------------------------------------------
@@ -144,7 +149,7 @@ def inputs_digest(table: rotation.ForkBase, brief: str) -> str:
 
 
 def rows_digest(rows: Mapping[str, object]) -> str:
-    """SHA-256 over compared rows, as `api.compared_rows` gives them."""
+    """SHA-256 over compared rows, as `compared_rows` gives them."""
     text = json.dumps(dict(rows), sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -313,7 +318,7 @@ class Bases:
         request = tick.launch_request(job, item, f"probe-{uuid.uuid4()}",
                                       first=not job.runs, run_n=len(job.runs) + 1)
         try:
-            return api.compared_rows(request, env=self.env)
+            return compared_rows(request, item, env=self.env)
         except (catalog.Refused, ConfigError, ValueError):
             return None
 
@@ -332,7 +337,7 @@ class Bases:
                                       first=not job.runs, run_n=len(job.runs) + 1)
         try:
             resolved = presets.resolve(request, env=self.env)
-            rows = api.compared_rows(request, env=self.env)
+            rows = compared_rows(request, item, env=self.env)
         except (catalog.Refused, ConfigError, ValueError):
             return None
         cwd = str(resolved.values.get("cwd") or job.cwd)
@@ -484,7 +489,7 @@ class Bases:
         text = (f"queue: fork base {now.item.name}/{now.table.work} in {now.table.repo}: "
                 f"{len(window)} builds in 24 hours ({said}) spent builds_per_day "
                 f"{now.table.builds_per_day}; its jobs start fresh until "
-                f"{times.moment(frees.timestamp())}, when the oldest build leaves the window.")
+                f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-budget:{':'.join(now.key)}:{oldest.started_at}")  # noqa: MX7 -- a notice key
 
@@ -555,6 +560,13 @@ class Bases:
                 "brief, the inputs or the resolved rows change.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-latched:{':'.join(base.key)}:{base.generation}")
+
+
+def compared_rows(request: api.LaunchRequest, item: rotation.Entry, *,
+                  env: Mapping[str, str] | None = None) -> dict[str, object]:
+    """The rows a job and a base compare on `item`: `api.compared_rows` and the entry's
+    usage account."""
+    return {**api.compared_rows(request, env=env), USAGE_ACCOUNT_ROW: item.usage_account}
 
 
 def base_settings(item: rotation.Entry, table: rotation.ForkBase) -> dict[str, Any]:
@@ -656,7 +668,7 @@ def gate(runs: Sequence[GateRun], *, generations: Sequence[str] = ()) -> dict[st
 
 
 __all__ = ["BUDGET_WINDOW_S", "FAILURE_WAITS_S", "GATE_READ_SHARE", "GATE_WRITE_SHARE",
-           "GIT_WAIT_S", "HOLD", "TURNS_INTERFACE", "USAGE_INTERFACE", "Bases", "Decision",
-           "GateRun", "Table", "base_brief", "base_settings", "cache_kind", "canonical",
-           "common_dir", "gate", "generation_of", "held_for", "inputs_digest",
+           "GIT_WAIT_S", "HOLD", "TURNS_INTERFACE", "USAGE_ACCOUNT_ROW", "USAGE_INTERFACE",
+           "Bases", "Decision", "GateRun", "Table", "base_brief", "base_settings",
+           "cache_kind", "canonical", "common_dir", "compared_rows", "gate", "generation_of", "held_for", "inputs_digest",
            "reuse_off", "reuse_unavailable", "rows_digest", "same_dir"]

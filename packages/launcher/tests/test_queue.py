@@ -212,12 +212,17 @@ def test_an_off_posture_preset_is_refused_unless_an_entry_owns_it(brief, capsys)
 
 def test_where_comms_is_installed_a_job_names_who_is_told(brief, capsys, monkeypatch):
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: True)
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "")
     monkeypatch.setattr(queue, "_notify_default", lambda: "")
     refused(capsys, "add", "--brief-file", str(brief), code="no-notify")
     assert added(capsys, "--brief-file", str(brief), "--notify", "site-lead")[
         "notify"] == "site-lead"
     monkeypatch.setattr(queue, "_notify_default", lambda: "ops")
     assert added(capsys, "--brief-file", str(brief))["notify"] == "ops"
+
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    monkeypatch.setattr(queue, "_queue_owner", lambda comms: "queue-owner")
+    assert added(capsys, "--brief-file", str(brief))["notify"] is None
 
 
 def test_a_declaration_is_checked_at_add(brief, capsys):
@@ -474,6 +479,9 @@ def test_a_jobs_wall_clock_is_its_own_copied_by_again_and_shown(brief, capsys):
 
 
 def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
+    from moxi_dev.testing import time_settings
+
+    time_settings("Asia/Kolkata", "12-hour")
     added(capsys, "--brief-file", str(brief), "--id", "j")
     conn = store.connect()
     try:
@@ -486,7 +494,7 @@ def test_show_prints_each_runs_bound_its_source_and_ends_by(brief, capsys):
         conn.close()
     assert run("show", "j") == codes.OK
     out = capsys.readouterr().out
-    assert ("wall clock 600 s from its entry, ends by 2026-01-01T00:10:00Z; "
+    assert ("wall clock 600 s from its entry, ends by 2026-01-01 5:40:00 AM; "
             "cut-off (wall-clock)") in out
 
 

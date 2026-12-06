@@ -2,6 +2,21 @@
 
 ## 0.1.5 (unreleased)
 
+- Rotation entries may select a usage account. Queued launches apply only that harness's
+  account home, stamp the account id, use it for room checks, and bracket each run with
+  usage's passive job observation. Launcher config refuses the usage state-home locator
+  in either relaunch environment list, and the doctor reports usage-store agreement.
+  A fork base compares its entry's usage account with its rows, so a base built under one
+  account is not forked under another.
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
   asked by `moxi install` under the core's rules, suggesting no, in place of the
@@ -26,6 +41,16 @@
 - The `sessions` block's heading is plain text, and with nothing running it says to start
   a session from Home's box or with `moxi launcher run`.
 - The person-only refusal for Antigravity names Home's box where it named the page.
+- Claude launches can set `settings` and `strict_mcp_config` in defaults, presets or
+  flags. A launch that writes its own run settings file merges the settings row into it:
+  every Claude launch while compaction is off (the default), and a bypass slot launch
+  always. A `~` in the row's file name is expanded, and a launch with both the row and a
+  passed-on `--settings` is refused. The row shares its name with Antigravity's
+  `settings` posture row, so a `[defaults]` `settings` value reaches Antigravity
+  launches too, passed as written with no `~` expansion. Codex presets can switch MCP servers off through
+  their existing `config` row in interactive, exec and turns-host launches; a Codex
+  profile remains refused in host mode because turns' host has no profile flag.
+
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
   work on another harness; a job only entries out of rotation take is added with a
@@ -128,6 +153,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 6 adds `fork_points(session_ids)`: each fork's parent session id and when the
+  launcher wrote its first launch row (`ForkPoint`), read in one opening of the launch
+  log. A resumed fork is followed back to the launch that made it, so it keeps its first
+  time; an id that is no fork, no launch holds, or whose first launch the log no longer
+  holds answers None.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with
@@ -172,6 +202,12 @@
 
 ## 0.1.4 (unreleased)
 
+- Every queue terminal, failure, hold, stall and chain notice now goes to comms'
+  configured queue owner while retaining a de-duplicated named copy. Queue add accepts
+  no named recipient when an owner is configured, and otherwise still refuses it.
+- A manual hold writes and attempts an immediate notice and one reminder after the
+  existing stall interval. Queue events and Home's queue block expose owner/copy results;
+  terminal jobs remain retained while their owner notice is unresolved.
 - On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
   row's kind reads `child`), on the harness its preset names or its parent's, whose context
   (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief

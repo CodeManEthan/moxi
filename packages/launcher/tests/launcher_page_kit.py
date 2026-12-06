@@ -24,8 +24,10 @@ import uuid
 import weakref
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules, proc
@@ -86,6 +88,18 @@ def first_on_path(bin_dir: Path) -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
         yield
+
+
+@contextmanager
+def for_the_test(shell: Any) -> Iterator[Any]:
+    """`shell`, stopped with its page servers when the block ends. `ui_shells` stops the
+    shells it started only when the module ends, so a function-scoped fixture yields its
+    shell from this block: a shell made for each test would otherwise stay up through the
+    module's later tests, on every worker the module's tests reach."""
+    try:
+        yield shell
+    finally:
+        shell.stop()
 
 
 # --- the launch log under the shell's home ------------------------------------------------
@@ -408,6 +422,104 @@ def newest_launch(shell: Any) -> Any:
     """The newest row of the shell's launch log, places seeded ahead of the clock aside."""
     with launch_log(shell) as conn:
         return store.log(conn, limit=1, before=AHEAD)[0]
+
+
+def launched(shell: Any, request_id: str) -> Any:
+    """The row of the launch `request_id` in the shell's launch log."""
+    with launch_log(shell) as conn:
+        row = store.get(conn, request_id)
+    assert row is not None, request_id
+    return row
+
+
+# --- times as a time arrangement shows them -------------------------------------------------
+
+
+def _local(at: Any, times: Any) -> datetime:
+    """`at` (a UTC stamp as the store writes it, epoch seconds or an aware datetime) in the
+    zone of `times`, a `ui_times` arrangement."""
+    if isinstance(at, str):
+        at = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    elif isinstance(at, (int, float)):
+        at = datetime.fromtimestamp(at, timezone.utc)
+    return at.astimezone(ZoneInfo(times.zone))
+
+
+def clock_text(at: Any, times: Any) -> str:
+    """`at`'s time of day as ui's `clock` writes it under the arrangement `times`:
+    `7:12 PM` under `12-hour`, `19:12` under `24-hour`, in its zone."""
+    local = _local(at, times)
+    if times.clock == "12-hour":
+        return f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
+    return f"{local.hour:02d}:{local.minute:02d}"
+
+
+def moment_text(at: Any, times: Any) -> str:
+    """`at` in full as ui's `moment` writes it under `times`: `2026-11-08 7:12 PM`."""
+    return f"{_local(at, times).date().isoformat()} {clock_text(at, times)}"
+
+
+def moment_seconds_text(at: Any, times: Any) -> str:
+    """`at` in full with seconds as ui's `moment` writes it: `2026-11-08 7:12:30 PM`."""
+    local = _local(at, times)
+    if times.clock == "12-hour":
+        clock = f"{local.hour % 12 or 12}:{local.minute:02d}:{local.second:02d} " \
+                f"{'AM' if local.hour < 12 else 'PM'}"
+    else:
+        clock = f"{local.hour:02d}:{local.minute:02d}:{local.second:02d}"
+    return f"{local.date().isoformat()} {clock}"
+
+
+def started_line(shell: Any, times: Any, lead: str) -> str:
+    """The line under the box for the shell's newest launch under `times`: `lead`, then
+    its time, as `Started in slot 2 · 7:12 PM`."""
+    return f"{lead} · {clock_text(newest_launch(shell).created_at, times)}"
+
+
+def name_stamps(times: Any) -> str:
+    """A pattern for the `<date>-<time>` a launch name made about now carries in the zone
+    of `times`, `20261108-1912`: the minute before this one, this one or the next, for a
+    name made or read as the minute turns."""
+    now = datetime.now(timezone.utc)
+    return "(?:" + "|".join(f"{_local(now + timedelta(minutes=step), times):%Y%m%d-%H%M}"
+                            for step in (-1, 0, 1)) + ")"
+
+
+def day_stamps(times: Any) -> str:
+    """A pattern for the `<date>` a launch name made about now carries in the zone of
+    `times`, `20261108`, either side of a minute that turns the day."""
+    now = datetime.now(timezone.utc)
+    return "(?:" + "|".join(f"{_local(now + timedelta(minutes=step), times):%Y%m%d}"
+                            for step in (-1, 0, 1)) + ")"
+
+
+class PerArrangement:
+    """What a module-scoped fixture makes once for each time arrangement: `each(times)` is
+    `make(times.clock)`, made the first time a test in that arrangement asks and the same
+    thing after. A module's tests then share a shell in each arrangement, as they shared
+    one before they ran in two, and the arrangements never see each other's launches."""
+
+    def __init__(self, make: Callable[[str], Any]):
+        self._make = make
+        self._made: dict[str, Any] = {}
+
+    def __call__(self, times: Any) -> Any:
+        return self.of(times.clock)
+
+    def of(self, clock: str) -> Any:
+        """The thing made for the arrangement whose root's clock is `clock`."""
+        if clock not in self._made:
+            self._made[clock] = self._make(clock)
+        return self._made[clock]
+
+
+def context_for(request: Any, shell: Any, ui_contexts: Callable[..., Any]) -> Any:
+    """A browser context on `shell` for the test of `request`: in its time arrangement when
+    it takes `ui_times`, as a test that draws a time does, so it runs in each; else one
+    context as `ui_contexts` opens it, for a test that draws none and runs once."""
+    if "ui_times" in request.fixturenames:
+        return request.getfixturevalue("ui_times").context(shell)
+    return ui_contexts(shell)
 
 
 def home_prompt(page: Any) -> Any:
