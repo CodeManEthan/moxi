@@ -2,6 +2,14 @@
 
 ## 0.1.3 (unreleased)
 
+- Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
+  or the index add. It accepts revision arguments, exact commits, pre-push updates or the
+  index; reads only the requested headers, message, added lines, new paths and changed
+  blobs; intersects merge additions across parents; and ignores replacement refs,
+  renames, text conversions and external diff drivers. `identity()` gives Git's author or
+  committer form. Unknown or invalid commit encodings keep their bytes with replacement
+  characters instead of breaking a scan. The shared `FileChange`, `parse_patch`,
+  `ReadError` and `ScanError` names belong to the same interface.
 - Every time repo shows follows the core time zone and clock settings: the `refused
   since` line of `moxi repo specs` (an epoch number before), the doctor's `last commit
   at` and `last pass ... at` rows (UTC ISO before), the committer's record text (the

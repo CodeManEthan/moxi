@@ -1,0 +1,450 @@
+"""Repo's policy-free reader of what commits and the index add."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from moxi_repo import added
+
+
+def raw_git(
+    cwd: Path, *args: str, stdin_data=None, binary: bool = True, check: bool = False
+) -> subprocess.CompletedProcess:
+    """Run git with bytes on stdout, in the shape ``read_added`` accepts."""
+    del binary
+    data = stdin_data.encode("utf-8") if isinstance(stdin_data, str) else stdin_data
+    done = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        input=data,
+        capture_output=True,
+        timeout=60,
+        env=os.environ,
+    )
+    if check and done.returncode:
+        raise AssertionError(done.stderr.decode("utf-8", "replace"))
+    return done
+
+
+def reader(repo: Path, commands: list[tuple[str, ...]] | None = None):
+    def run(*args: str, stdin_data=None, binary: bool = True):
+        if commands is not None:
+            commands.append(args)
+        return raw_git(repo, *args, stdin_data=stdin_data, binary=binary)
+
+    return run
+
+
+def oid(repo: Path, name: str = "HEAD") -> str:
+    return raw_git(repo, "rev-parse", name, check=True).stdout.decode("ascii").strip()
+
+
+def commit(repo: Path, message: str, changes: dict[str, bytes | None]) -> str:
+    for name, data in changes.items():
+        path = repo / name
+        if data is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    raw_git(repo, "add", "-A", check=True)
+    raw_git(repo, "commit", "-q", "-m", message, check=True)
+    return oid(repo)
+
+
+def branch(repo: Path, name: str, start: str) -> None:
+    raw_git(repo, "switch", "-q", "-C", name, start, check=True)
+
+
+def object_commit(repo: Path, headers: list[bytes], message: bytes) -> str:
+    body = b"\n".join(headers) + b"\n\n" + message
+    return (
+        raw_git(
+            repo,
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+            stdin_data=body,
+            check=True,
+        )
+        .stdout.decode("ascii")
+        .strip()
+    )
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A small real repo whose identity and branch do not depend on the machine."""
+    path = tmp_path / "work"
+    raw_git(tmp_path, "init", "-q", "-b", "main", str(path), check=True)
+    raw_git(path, "config", "user.name", "operator", check=True)
+    raw_git(path, "config", "user.email", "operator@example.test", check=True)
+    (path / "README.md").write_bytes(b"hello\n")
+    raw_git(path, "add", "README.md", check=True)
+    raw_git(path, "commit", "-q", "-m", "start", check=True)
+    return path
+
+
+# -- patch parsing -------------------------------------------------------------------------
+
+
+def test_the_patch_parser_keeps_quoted_paths_non_utf8_and_header_shaped_lines():
+    patch = (
+        b"diff --git a/x y.md b/x y.md\nnew file mode 100644\n"
+        b"@@ -0,0 +2,2 @@\n+diff --git a/no b/no\n+@@ -9 +9 @@\n"
+        b'diff --git "a/caf\\303\\251.md" "b/caf\\303\\251.md"\n'
+        b"@@ -1 +1 @@\n-old\n+new\n"
+        b'diff --git "a/bad\\377.md" "b/bad\\377.md"\n'
+        b"@@ -0,0 +1 @@\n+raw\n"
+    )
+    files = added.parse_patch(patch)
+    assert [(file.path, file.new, file.lines) for file in files] == [
+        ("x y.md", True, [(2, "diff --git a/no b/no"), (3, "@@ -9 +9 @@")]),
+        ("café.md", False, [(1, "new")]),
+        ("bad\udcff.md", False, [(1, "raw")]),
+    ]
+
+
+def test_the_patch_parser_numbers_the_new_side_and_refuses_two_paths():
+    patch = (
+        b"diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n"
+        b"@@ -2 +2,2 @@\n-old\n+new one\n+new two\n"
+        b"@@ -9,0 +11 @@\n+late\n"
+    )
+    [file] = added.parse_patch(patch)
+    assert file.lines == [(2, "new one"), (3, "new two"), (11, "late")]
+    with pytest.raises(added.ReadError, match="two different paths"):
+        added.parse_patch(b"diff --git a/x b/y\n")
+
+
+# -- commits and parts ---------------------------------------------------------------------
+
+
+def test_roots_and_ordinary_commits_keep_revision_order_and_select_reads(repo):
+    root = oid(repo)
+    second = commit(repo, "second\n\nbody", {"a.md": b"one\ntwo\n"})
+    third = commit(repo, "third", {"a.md": b"one\nthree\n", "empty": b""})
+    commands: list[tuple[str, ...]] = []
+    batches = added.read_added(
+        reader(repo, commands),
+        revisions=("--reverse", "HEAD"),
+        want=("headers", "message", "lines", "paths"),
+    )
+    assert [batch.commit for batch in batches] == [root, second, third]
+    assert batches[0].lines == (("README.md", 1, "hello"),)
+    assert batches[1].message == "second\n\nbody\n"
+    assert batches[1].lines == (("a.md", 1, "one"), ("a.md", 2, "two"))
+    assert batches[2].paths == ((2, "empty"),)
+    assert all(batch.files == () for batch in batches)
+    assert any(command[1] == "rev-list" for command in commands)
+    assert not any("diff-tree" in command for command in commands)
+
+
+def test_want_headers_runs_no_patch_and_want_files_runs_no_patch(repo):
+    commit_id = commit(repo, "message", {"note.md": b"one\n"})
+    header_commands: list[tuple[str, ...]] = []
+    [headers] = added.read_added(
+        reader(repo, header_commands), commits=(commit_id,), want=("headers",)
+    )
+    assert dict(headers.headers)["author"].startswith("operator <")
+    assert headers.message == "" and headers.lines == () and headers.files == ()
+    assert any("cat-file" in command for command in header_commands)
+    assert not any(
+        command[1] in ("log", "diff", "diff-tree") for command in header_commands
+    )
+
+    file_commands: list[tuple[str, ...]] = []
+    [files] = added.read_added(
+        reader(repo, file_commands), commits=(commit_id,), want=("files",)
+    )
+    assert [path for path, _ in files.files] == ["note.md"]
+    assert not any(command[1] in ("log", "diff") for command in file_commands)
+    assert sum(command[1] == "diff-tree" for command in file_commands) == 1
+    assert "--stdin" in next(
+        command for command in file_commands if "diff-tree" in command
+    )
+
+
+def test_removed_lines_typechanges_empty_files_and_renames_are_not_hidden(repo):
+    first = commit(
+        repo,
+        "files",
+        {
+            "old.md": b"one\ntwo\n",
+            "remove.md": b"one\ntwo\n",
+            "type": b"target\n",
+        },
+    )
+    del first
+    raw_git(repo, "mv", "old.md", "renamed.md", check=True)
+    (repo / "remove.md").write_bytes(b"one\n")
+    (repo / "type").unlink()
+    (repo / "type").symlink_to("target")
+    (repo / "empty.md").write_bytes(b"")
+    raw_git(repo, "add", "-A", check=True)
+    raw_git(repo, "commit", "-q", "-m", "shape", check=True)
+    [batch] = added.read_added(
+        reader(repo), commits=(oid(repo),), want=("lines", "paths", "files")
+    )
+    assert ("renamed.md", 1, "one") in batch.lines
+    assert ("renamed.md", 2, "two") in batch.lines
+    assert batch.paths == ((1, "empty.md"), (4, "renamed.md"), (6, "type"))
+    paths = [path for path, _ in batch.files]
+    assert "remove.md" in paths and "type" in paths and "renamed.md" in paths
+    assert not any(path == "remove.md" for path, _, _ in batch.lines)
+
+
+def test_binary_content_ignores_textconv_and_external_diff(repo):
+    (repo / ".gitattributes").write_text("*.bin diff=show\n", encoding="utf-8")
+    raw_git(repo, "config", "diff.show.textconv", "printf converted", check=True)
+    raw_git(repo, "config", "diff.show.command", "printf external", check=True)
+    (repo / "raw.bin").write_bytes(b"before\x00after\n")
+    raw_git(repo, "add", ".gitattributes", "raw.bin", check=True)
+    raw_git(repo, "commit", "-q", "-m", "binary", check=True)
+    [batch] = added.read_added(reader(repo), commits=(oid(repo),), want=("lines",))
+    assert batch.lines == (
+        (".gitattributes", 1, "*.bin diff=show"),
+        ("raw.bin", 1, "before\x00after"),
+    )
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows paths cannot hold undecodable bytes"
+)
+def test_a_non_utf8_git_path_keeps_its_bytes(repo):
+    path = os.fsdecode(b"raw-\xff.md")
+    with open(repo / path, "wb") as fh:
+        fh.write(b"line\n")
+    raw_git(repo, "add", "-A", check=True)
+    raw_git(repo, "commit", "-q", "-m", "raw path", check=True)
+    [batch] = added.read_added(
+        reader(repo), commits=(oid(repo),), want=("lines", "paths", "files")
+    )
+    assert batch.lines == ((path, 1, "line"),)
+    assert batch.paths == ((1, path),)
+    assert [name for name, _ in batch.files] == [path]
+
+
+def test_replacement_refs_never_replace_what_a_push_sends(repo):
+    original = commit(repo, "original", {"value.txt": b"original\n"})
+    branch(repo, "stand-in", f"{original}^")
+    replacement = commit(repo, "replacement", {"value.txt": b"replacement\n"})
+    raw_git(repo, "replace", original, replacement, check=True)
+    [batch] = added.read_added(
+        reader(repo), commits=(original,), want=("message", "lines")
+    )
+    assert batch.message == "original\n"
+    assert batch.lines == (("value.txt", 1, "original"),)
+
+
+# -- merges -------------------------------------------------------------------------------
+
+
+def test_a_merge_keeps_only_its_own_lines_and_new_paths_with_numbering_gaps(repo):
+    base = oid(repo)
+    branch(repo, "side", base)
+    side = commit(repo, "side", {"a-side.md": b"from side\n", "conflict.md": b"side\n"})
+    branch(repo, "main", base)
+    commit(repo, "main", {"conflict.md": b"main\n"})
+    done = raw_git(repo, "merge", "--no-ff", "--no-commit", side)
+    assert done.returncode != 0
+    (repo / "conflict.md").write_bytes(b"resolved\n")
+    (repo / "z-merge.md").write_bytes(b"merge only\n")
+    raw_git(repo, "add", "-A", check=True)
+    raw_git(repo, "commit", "-q", "-m", "merge", check=True)
+    merge = oid(repo)
+    [batch] = added.read_added(
+        reader(repo), commits=(merge,), want=("lines", "paths", "files")
+    )
+    assert batch.lines == (
+        ("conflict.md", 1, "resolved"),
+        ("z-merge.md", 1, "merge only"),
+    )
+    # a-side.md is first in the first-parent patch but already exists in the other parent.
+    assert batch.paths == ((3, "z-merge.md"),)
+    assert sum(path == "z-merge.md" for path, _ in batch.files) == 2
+
+
+def test_an_octopus_is_compared_with_every_parent(repo):
+    base = oid(repo)
+    branch(repo, "one", base)
+    commit(repo, "one", {"one.md": b"one\n"})
+    branch(repo, "two", base)
+    commit(repo, "two", {"two.md": b"two\n"})
+    branch(repo, "main", base)
+    raw_git(repo, "merge", "-q", "--no-ff", "one", "two", "-m", "octopus", check=True)
+    merge = oid(repo)
+    parents = (
+        raw_git(repo, "show", "-s", "--format=%P", merge, check=True)
+        .stdout.decode()
+        .split()
+    )
+    assert len(parents) == 3
+    [batch] = added.read_added(
+        reader(repo), commits=(merge,), want=("lines", "paths", "files")
+    )
+    assert batch.lines == () and batch.paths == ()
+    assert {path for path, _ in batch.files} == {"one.md", "two.md"}
+
+
+# -- pre-push and index sources ------------------------------------------------------------
+
+
+def test_ref_updates_union_several_tips_in_first_seen_order_and_skip_a_delete(repo):
+    base = oid(repo)
+    first = commit(repo, "first", {"first.md": b"first\n"})
+    second = commit(repo, "second", {"second.md": b"second\n"})
+    branch(repo, "side", base)
+    side = commit(repo, "side", {"side.md": b"side\n"})
+    zero = "0" * 40
+    updates = (
+        SimpleNamespace(local_sha=second, remote_sha=first),
+        SimpleNamespace(local_sha=side, remote_sha=zero),
+        SimpleNamespace(local_sha=zero, remote_sha=second),
+    )
+    batches = added.read_added(
+        reader(repo), remote="", updates=updates, want=("message",)
+    )
+    expected = [second]
+    for commit_id in (
+        raw_git(repo, added.NO_REPLACE, "rev-list", side, check=True)
+        .stdout.decode()
+        .split()
+    ):
+        if commit_id not in expected:
+            expected.append(commit_id)
+    assert [batch.commit for batch in batches] == expected
+
+
+def test_an_unborn_index_and_literal_path_filter_return_lines_paths_and_files(tmp_path):
+    repo = tmp_path / "unborn"
+    raw_git(tmp_path, "init", "-q", str(repo), check=True)
+    (repo / "pick[1].md").write_bytes(b"picked\n")
+    (repo / "pick1.md").write_bytes(b"other\n")
+    raw_git(repo, "add", "-A", check=True)
+    [batch] = added.read_added(
+        reader(repo),
+        index=True,
+        paths=("pick[1].md",),
+        want=("lines", "paths", "files"),
+    )
+    assert batch.commit is None
+    assert batch.lines == (("pick[1].md", 1, "picked"),)
+    assert batch.paths == ((1, "pick[1].md"),)
+    assert [path for path, _ in batch.files] == ["pick[1].md"]
+
+
+def test_an_index_with_a_further_base_keeps_only_lines_added_against_both(repo):
+    base = oid(repo)
+    branch(repo, "side", base)
+    side = commit(repo, "side", {"side.md": b"side\n"})
+    branch(repo, "main", base)
+    commit(repo, "main", {"main.md": b"main\n"})
+    raw_git(repo, "merge", "--no-ff", "--no-commit", side, check=True)
+    (repo / "own.md").write_bytes(b"own\n")
+    raw_git(repo, "add", "own.md", check=True)
+    [batch] = added.read_added(
+        reader(repo), index=True, bases=(side,), want=("lines", "paths")
+    )
+    assert batch.lines == (("own.md", 1, "own"),)
+    assert batch.paths == ((1, "own.md"),)
+
+
+# -- commit objects, encodings and failures ------------------------------------------------
+
+
+def test_headers_match_commit_object_order_and_message_round_trips(repo):
+    tree = oid(repo, "HEAD^{tree}")
+    parent = oid(repo)
+    headers = [
+        f"tree {tree}".encode(),
+        f"parent {parent}".encode(),
+        "author André <andre@example.test> 1700000000 +0000".encode("latin-1"),
+        "committer André <andre@example.test> 1700000000 +0000".encode("latin-1"),
+        b"gpgsig -----BEGIN PGP SIGNATURE-----",
+        b" pretend-signature",
+        b" -----END PGP SIGNATURE-----",
+        b"mergetag object 1111111111111111111111111111111111111111",
+        b" type commit",
+        b"mergetag object 2222222222222222222222222222222222222222",
+        b" type commit",
+        b"encoding ISO-8859-1",
+    ]
+    commit_id = object_commit(repo, headers, "café\r\ntrailing\r\n".encode("latin-1"))
+    [batch] = added.read_added(
+        reader(repo), commits=(commit_id,), want=("headers", "message")
+    )
+    names = [name for name, _ in batch.headers]
+    assert names == [
+        "author",
+        "committer",
+        "gpgsig",
+        "mergetag",
+        "mergetag",
+        "encoding",
+    ]
+    values = [value for name, value in batch.headers if name in ("gpgsig", "mergetag")]
+    assert values == [
+        "-----BEGIN PGP SIGNATURE-----\npretend-signature\n-----END PGP SIGNATURE-----",
+        "object 1111111111111111111111111111111111111111\ntype commit",
+        "object 2222222222222222222222222222222222222222\ntype commit",
+    ]
+    assert batch.message == "café\r\ntrailing\r\n"
+    author = dict(batch.headers)["author"]
+    expected = (
+        raw_git(
+            repo,
+            "log",
+            "-1",
+            "--encoding=UTF-8",
+            "--format=%an <%ae>",
+            commit_id,
+            check=True,
+        )
+        .stdout.decode("utf-8")
+        .strip()
+    )
+    assert added.identity(author, "ISO-8859-1", "UTF-8") == expected
+
+
+@pytest.mark.parametrize("encoding", ["not-an-encoding", "US-ASCII"])
+def test_unknown_or_wrong_commit_encoding_keeps_bytes_with_replacement(repo, encoding):
+    tree = oid(repo, "HEAD^{tree}")
+    headers = [
+        f"tree {tree}".encode(),
+        b"author raw\xff <raw@example.test> 1700000000 +0000",
+        b"committer raw\xff <raw@example.test> 1700000000 +0000",
+        f"encoding {encoding}".encode(),
+    ]
+    commit_id = object_commit(repo, headers, b"message \xff\n")
+    [batch] = added.read_added(
+        reader(repo), commits=(commit_id,), want=("headers", "message")
+    )
+    author = dict(batch.headers)["author"]
+    assert "\ufffd" in author and "\ufffd" in batch.message
+    assert "\ufffd" in added.identity(author, encoding, "UTF-8")
+
+
+def test_every_git_failure_raises_the_readers_error():
+    def broken(*args, stdin_data=None, binary=True):
+        del stdin_data, binary
+        return subprocess.CompletedProcess(args, 23, b"", b"fatal: broke\n")
+
+    with pytest.raises(added.ReadError, match="git rev-list failed: fatal: broke"):
+        added.read_added(broken, revisions=("HEAD",), want=())
+
+
+def test_the_source_and_want_are_checked_before_a_read(repo):
+    with pytest.raises(ValueError, match="exactly one source"):
+        added.read_added(reader(repo), want=())
+    with pytest.raises(ValueError, match="exactly one source"):
+        added.read_added(reader(repo), commits=(), index=True, want=())
+    with pytest.raises(ValueError, match="does not know part"):
+        added.read_added(reader(repo), commits=(), want=("policy",))
