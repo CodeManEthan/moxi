@@ -12,14 +12,15 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import types
 from pathlib import Path
 
 import pytest
-from moxi import _win
+from moxi import _win, proc
 
-from moxi_dev import tick, timed, timed_record, timed_show
+from moxi_dev import scope, tick, timed, timed_record, timed_show
 from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
                               TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
 from test_check import LAYOUT, git, write_workspace
@@ -123,6 +124,24 @@ def test_every_test_passing_or_skipping_exits_0_and_keeps_the_record(repo):
     assert data["tests"]["tests/test_b.py::test_b"]["1"]["package"] == "comms"
 
 
+def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
+    calls = []
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda: proc.Policy(tests=True))
+    monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
+
+    class Child:
+        def wait(self):
+            return 7
+
+    monkeypatch.setattr(timed.proc, "spawn",
+                        lambda command, **kwargs: calls.append((command, kwargs)) or Child())
+    assert timed._timed_outer(["--no-record"]) == 7
+    command, kwargs = calls[0]
+    assert command == [sys.executable, "-m", "moxi_dev", "timed", "--no-record"]
+    assert (kwargs["cap"].high_mib, kwargs["cap"].max_mib,
+            kwargs["cap"].group, kwargs["cap"].name) == (5312, 6848, "tests", "run")
+
+
 def test_a_failure_exits_1_and_a_not_measured_test_exits_3(repo):
     failing = {"moxi": (1, {"t::a": entry("failed", failure="assert 3 < 2")})}
     assert go(repo, Stand(failing)).code == 1
@@ -217,18 +236,19 @@ class Jobs:
         self.stand, self.refuse, self.fail = stand, refuse, fail
         self.made = []
 
-    def __call__(self, name):
+    def __call__(self, name, memory_mib=None):
         place = int(name.rsplit("-", 1)[1])
         if place == self.refuse:
             raise FileExistsError(17, "a job with this name exists", name)
-        job = StandJob(self, name, place)
+        job = StandJob(self, name, place, memory_mib)
         self.made.append(job)
         return job
 
 
 class StandJob:
-    def __init__(self, jobs, name, place):
+    def __init__(self, jobs, name, place, memory_mib):
         self.jobs, self.name, self.place = jobs, name, place
+        self.memory_mib = memory_mib
         self.starts, self.closed = [], False
 
     def start(self, args, **popen_kwargs):
@@ -289,11 +309,27 @@ def test_on_windows_a_session_that_can_t_be_put_in_its_job_exits_2_and_starts_no
     assert not (record_dir(repo) / "box").exists()
 
 
+def test_on_windows_the_timed_cap_limits_each_session_job(repo, windows, monkeypatch):
+    stand = Stand(PLAN)
+    jobs = windows(stand)
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
+    assert go(repo, stand).code == 0
+    assert {job.memory_mib for job in jobs.made} == {scope.default_max_mib(1)}
+
+
 def test_a_session_job_is_named_and_ends_its_processes_when_closed(monkeypatch):
     made = []
     monkeypatch.setattr(_win, "Job", lambda **kw: made.append(kw) or "job")
     assert timed.session_job("Local\\moxi-dev-timed-9-1") == "job"
     assert made == [{"name": "Local\\moxi-dev-timed-9-1", "kill_on_close": True}]
+
+
+def test_a_session_job_with_a_cap_has_a_completion_port_limit(monkeypatch):
+    made = []
+    monkeypatch.setattr(_win, "Job", lambda **kw: made.append(kw) or "job")
+    assert timed.session_job("Local\\moxi-dev-timed-9-1", 6848) == "job"
+    assert made == [{"name": "Local\\moxi-dev-timed-9-1", "kill_on_close": True,
+                     "memory_mib": 6848}]
 
 
 def test_off_windows_the_sessions_get_no_job_name(repo):

@@ -12,7 +12,12 @@ copied from a synced source (`moxi_dev.tick`). Outside git the root is the neare
 directory up whose `pyproject.toml` declares the uv workspace, the commit is the one in
 `.moxi-dev/timed/commit.json`, which only a tick writes once the tree verified against its
 stamp, and the record needs `--record-dir`; with no `commit.json` or no `--record-dir` the
-run exits 2 before measuring. In order:
+run exits 2 before measuring. With `memory_cap.tests` true, the measuring verb first
+restarts as one bound core run cap in `tests`, at one worker's figures. On Windows each
+session's existing Job Object carries the same memory limit and its completion-port
+watch. A cap that cannot start exits 2 and measures nothing. The setting ships false;
+with `memory_cap.required`, an off test cap or `MOXI_TEST_MEMORY_MAX_MIB=none` is refused.
+In order:
 
 1. Take the run lock, before anything else touches the tree: `.run-lock` in
    `<git common dir>/moxi-dev/timed/` in a clone, or in the tree's own
@@ -81,7 +86,9 @@ from pathlib import Path
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import check, temp, timed_record
+from moxi import config, proc
+
+from . import check, scope, temp, timed_record
 from .durations import fcntl, msvcrt
 from .testing import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
                       TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
@@ -103,12 +110,15 @@ WINDOWS = os.name == "nt"
 SESSION_JOB = "Local\\moxi-dev-timed-"
 
 
-def session_job(name: str) -> Any:
+def session_job(name: str, memory_mib: int | None = None) -> Any:
     """A new Job Object named `name` that ends every process it holds when it is closed;
     `OSError` (`FileExistsError` for a name in use) when it can't be made. Tests replace
     it."""
     from moxi import _win
-    return _win.Job(name=name, kill_on_close=True)
+    options = {"name": name, "kill_on_close": True}
+    if memory_mib is not None:
+        options["memory_mib"] = memory_mib
+    return _win.Job(**options)
 
 
 class TimedError(Exception):
@@ -394,8 +404,10 @@ def run_timed(start: Path, opts: Options, *, env: Mapping[str, str] | None = Non
                              "pass it")
         factor = slack_of(env)
         fd = lock_run(tree.lock_path, env)
-        _Run(tree, opts, env, run, probe, result, record_dir, factor).steps()
-    except (TimedError, check.CheckError) as exc:
+        policy = proc.cap_policy(env)
+        memory_mib = scope.default_max_mib(1) if WINDOWS and policy.tests else None
+        _Run(tree, opts, env, run, probe, result, record_dir, factor, memory_mib).steps()
+    except (TimedError, check.CheckError, config.ConfigError) as exc:
         print(f"moxi-dev timed: {exc}", file=sys.stderr, flush=True)
         result.code = 2
     finally:
@@ -415,6 +427,7 @@ class _Run:
     result: Result
     record_dir: Path
     factor: float
+    memory_mib: int | None = None
 
     def steps(self) -> None:
         tree, opts, result = self.tree, self.opts, self.result
@@ -530,7 +543,7 @@ class _Run:
         name = f"{SESSION_JOB}{os.getpid()}-{place}"
         why = f"the pytest session of {package.dir} couldn't be put in its job"
         try:
-            job = session_job(name)
+            job = session_job(name, self.memory_mib)
         except OSError as exc:
             raise TimedError(f"{why}: {exc}") from exc
         try:
@@ -609,6 +622,13 @@ def main(argv: list[str]) -> int:
         from . import schedule
         return schedule.schedule_main(rest) if verb == "schedule" \
             else schedule.unschedule_main(rest)
+    try:
+        capped = _timed_outer(argv)
+    except (config.ConfigError, proc.CapError, scope.ScopeError) as exc:
+        print(f"moxi-dev timed: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if capped is not None:
+        return capped
     args = _parser().parse_args(argv)
     opts = Options(machine=args.machine or timed_record.default_machine(),
                    wait_s=args.wait_s, line=args.idle_line, findings=args.finding,
@@ -618,3 +638,30 @@ def main(argv: list[str]) -> int:
     result = run_timed(Path.cwd(), opts)
     print(result.line(), flush=True)
     return result.code
+
+
+def _timed_outer(argv: Sequence[str]) -> int | None:
+    """Start the whole timed run in one configured run cap; None means in place."""
+    policy = proc.cap_policy()
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        return None
+    if not policy.tests:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   "(memory_cap.required); set memory_cap.tests = true")
+        return None
+    found = scope.figures(os.environ, 1)
+    if found is None:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
+                                   "is not allowed")
+        return None
+    child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(),
+                       cap=scope.core_cap(found, name="run", held=held))
+    if isinstance(child, int):
+        raise RuntimeError("a non-detached capped start returned no child")
+    code = child.wait()
+    return 128 - code if code < 0 else code

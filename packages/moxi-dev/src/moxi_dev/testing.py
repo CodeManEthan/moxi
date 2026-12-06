@@ -6,6 +6,15 @@ is disabled:
 
     pytest_plugins = ["moxi_dev.testing"]
 
+Before configure changes the run environment, a top-level controller whose
+`memory_cap.tests` setting is true re-runs its exact `sys.orig_argv` under a core run cap
+at the figures for its xdist worker count. A run already under a run cap, an xdist worker
+and a nested or fenced run never re-run; a job cap alone is not a run cap. The child keeps
+the same directory, environment and terminal, including `MOXI_TEST_TEMP`, and its pytest
+header names the cap that holds it. A cap that cannot start returns exit 2 and runs no
+test. The setting ships false. With `memory_cap.required`, a top-level run with the test
+cap off, or with `MOXI_TEST_MEMORY_MAX_MIB=none`, is refused.
+
 The fence, around every test (the autouse fixture `_moxi_dev_fence`; the plain `fence`
 fixture returns its value):
 
@@ -376,14 +385,14 @@ from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
 import pytest
-from moxi import _harness_rows, modules, names, writes
+from moxi import _harness_rows, config as core_config, modules, names, proc, writes
 from moxi.files import LOCK_FD_ENV
 from moxi.paths import (ANCHOR_HOME_ENV, HOME_ENV, REAL_PLACES_ENV,
                         publish_real_places, register_fence)
 from moxi.proc import LIFELINE_ENV, RUN_TAG_ENV
 from moxi.terminal import STARTED_BY_ENV
 
-from moxi_dev import temp
+from moxi_dev import scope, temp
 from moxi_dev.temp import FENCED_ENV as FENCED_ENV
 from moxi_dev.temp import TEMP_ENV as TEMP_ENV
 
@@ -1550,6 +1559,68 @@ def _workers(config: pytest.Config) -> int:
     return 1
 
 
+def _memory_header(held: proc.HeldCap | None = None) -> str | None:
+    """The one pytest header line naming the run cap that actually holds it."""
+    held = proc.capped_here() if held is None else held
+    if held is None or held.kind != "run":
+        return None
+    figures = [f"max {held.max_mib} MiB"]
+    if held.high_mib is not None:
+        figures.append(f"high {held.high_mib} MiB")
+    where = held.unit or held.where
+    line = f"moxi-dev memory: {held.backend} {where} ({', '.join(figures)})"
+    if held.above is not None:
+        above = held.above
+        line += f", inside {above.unit or above.where} ({above.max_mib} MiB)"
+    return line
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> int | None:
+    """Re-run a top-level controller under its configured run cap before configure."""
+    if hasattr(config, "workerinput") or not temp.top_level(os.environ):
+        return None
+    try:
+        policy = proc.cap_policy()
+    except core_config.ConfigError as exc:
+        print(f"moxi-dev memory: {exc}", file=sys.stderr, flush=True)
+        return 2
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        return None
+    if not policy.tests:
+        if policy.required:
+            print("moxi-dev memory: this machine requires a memory cap "
+                  "(memory_cap.required); set memory_cap.tests = true",
+                  file=sys.stderr, flush=True)
+            return 2
+        return None
+    try:
+        found = scope.figures(os.environ, _workers(config))
+    except scope.ScopeError as exc:
+        print(f"moxi-dev memory: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if found is None:
+        if policy.required:
+            print("moxi-dev memory: this machine requires a memory cap "
+                  f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none is not allowed",
+                  file=sys.stderr, flush=True)
+            return 2
+        return None
+    try:
+        child = proc.spawn(sys.orig_argv, lifeline="watch", env=os.environ,
+                           cwd=Path.cwd(), cap=scope.core_cap(found, name="test", held=held))
+    except (OSError, ValueError) as exc:
+        print(f"moxi-dev memory: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if isinstance(child, int):
+        print("moxi-dev memory: the capped pytest start returned no child",
+              file=sys.stderr, flush=True)
+        return 2
+    code = child.wait()
+    return 128 - code if code < 0 else code
+
+
 class _TempRun:
     """Where one pytest process keeps its temp, and its cleanup (module doc, Temp
     files)."""
@@ -1613,6 +1684,9 @@ class _TempRun:
 
     def pytest_report_header(self, config: pytest.Config) -> list[str]:
         lines = [f"moxi-dev temp: {self.choice.header()}"]
+        memory = _memory_header()
+        if memory is not None:
+            lines.insert(0, memory)
         removed = self.swept.line() if self.swept is not None else None
         if removed:
             lines.append(f"moxi-dev temp: {removed}")

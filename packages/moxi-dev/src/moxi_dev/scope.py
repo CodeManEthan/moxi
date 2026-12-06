@@ -1,8 +1,8 @@
-"""The memory scope a check runs in: one `systemd-run --user --scope` per run, capped.
+"""The memory cap a check runs in, with the existing Linux scope kept behind its switch.
 
-`moxi-dev check` (any form but `--only`) and `moxi-dev cap` run their work in a transient
-scope of the user manager, so a runaway is throttled at MemoryHigh, then ended, and the
-rest of the machine goes on. Two processes take part:
+`moxi-dev check` (the test-running form) and `moxi-dev cap` run their work under one
+memory cap, so a runaway is throttled at MemoryHigh where the backend supports it, then
+ended, and the rest of the machine goes on. Two processes take part:
 
 - **The outer** is the process the caller started. It reads the figures and the skip
   rules, starts the scope with `systemd-run`, then watches the scope's cgroup once a
@@ -12,6 +12,13 @@ rest of the machine goes on. Two processes take part:
   `/proc/self/cgroup` names the same unit (`inner_unit`); a marker that doesn't match is
   dropped and the check acts as an outer.
 
+With `memory_cap.dev_scopes` true, or whenever `memory_cap.required` needs a host escape
+replaced, the outer starts through `moxi.proc`: a systemd scope on Linux, a Job Object on
+Windows, or a watching process elsewhere. Its run group is `checks` only when the cap
+actually above the outer is an admitted check in `moxi-checks.slice`; otherwise `tests`.
+It is bound to the outer and ends with it. With `dev_scopes` false and `required` false,
+the existing Linux scope command, names, sampling and skips below stay unchanged.
+
 The figures. By default MemoryHigh is `BASE_MIB + PER_WORKER_MIB × N`, N the check's
 worker count, and MemoryMax is MemoryHigh plus `ROOM_MIB`. `MOXI_TEST_MEMORY_HIGH_MIB`
 and `MOXI_TEST_MEMORY_MAX_MIB`, whole numbers of MiB of at least 64, each replace its
@@ -20,12 +27,13 @@ exit 2. `MOXI_TEST_MEMORY_MAX_MIB=none` runs with no scope. The figures are coun
 U, the scope's unreclaimable charge: `anon + shmem + kernel - slab_reclaimable` from its
 `memory.stat`, never below 0.
 
-No scope is made, and the work runs in place, where (the first that holds gives the
+On the existing path no scope is made, and the work runs in place, where (the first that holds gives the
 reason) `MOXI_TEST_MEMORY_MAX_MIB` is `none`; this is not Linux; `CI` is set and is not
 `false` or `0`; `systemd-run` or `systemctl` is not on PATH; the user manager can't be
 reached or its version, or the client's, can't be read; or the user manager's cgroup
 does not delegate the memory controller (`skip_reason`). Past those, a scope that can't
-be made exits 2 and never falls back to an uncapped run.
+be made exits 2 and never falls back to an uncapped run. With `memory_cap.required`,
+`none` is refused and the host skips use the core's job or watch backend instead.
 
 The scope's properties follow what the systemd in use understands: MemoryMax and
 `MemorySwapMax=0` always; MemoryHigh where the user manager's `memory.stat` has the four
@@ -60,6 +68,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Protocol, Sequence
+
+from moxi import proc
 
 #: The default figures, in MiB. Measured as the largest unreclaimable charge (U, below)
 #: of an unlimited full check sampled once a second, at 8 and at 16 workers; MemoryHigh at
@@ -98,6 +108,9 @@ MEMORY_MAX_ENV = "MOXI_TEST_MEMORY_MAX_MIB"
 #: The scope's unit, set for the work the scope runs.
 SCOPE_ENV = "MOXI_DEV_SCOPE"  # noqa: MX2 -- moxi-dev's own scope marker; no other package reads it
 WORKERS_ENV = "MOXI_TEST_WORKERS"
+#: Marks work `moxi-dev` started through the core cap on systems where a cgroup marker
+#: cannot identify the inner process (Windows and the watching backend).
+CORE_SCOPE_ENV = "MOXI_TEST_CORE_SCOPE"
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 PROC_CGROUP = Path("/proc/self/cgroup")
@@ -229,6 +242,25 @@ def below_default(found: Figures) -> str | None:
             f"at {workers}; expect a kill, or lower {WORKERS_ENV}")
 
 
+def run_group(held: proc.HeldCap | None = None) -> str:
+    """The group for a new run: `checks` only under an admitted check run."""
+    held = proc.capped_here() if held is None else held
+    return "checks" if held is not None and held.kind == "run" \
+        and held.group == "checks" else "tests"
+
+
+def core_cap(found: Figures, *, name: str,
+             held: proc.HeldCap | None = None) -> proc.Cap:
+    """The core run cap carrying moxi-dev's figures and the actual admission group."""
+    return proc.Cap(found.max_mib, high_mib=found.high_mib,
+                    group=run_group(held), kind="run", name=name)
+
+
+def core_inner(env: Mapping[str, str]) -> str | None:
+    """The core-scope marker in `env`, or None when this is not its inner work."""
+    return env.get(CORE_SCOPE_ENV) or None
+
+
 # --- the host: skip rules and versions -------------------------------------------------
 
 # Runs a command and returns its exit code and stdout; tests replace it.
@@ -310,38 +342,19 @@ def read_stat(path: Path) -> dict[str, int]:
 
 
 def find_host(system: System) -> Host | str:
-    """The host's systemd, or the reason no scope is made there (the skip rules after
-    `none`, in order)."""
+    """The core planner's scope host, or the legacy reason no dev scope is made."""
     if not system.platform.startswith("linux"):
         return "not Linux"
     if _is_ci(system.env):
         return "CI"
-    if not (system.which("systemd-run") and system.which("systemctl")):
-        return "no systemd-run"
-    code, said = system.systemctl("show", "--property=Version", "--value")
-    if code != 0:
-        return "no systemd user manager"
-    manager = re.match(r"\s*(\d+)", said)
-    code, said = system.output(["systemd-run", "--version"])
-    first = said.splitlines()[0] if code == 0 and said.strip() else ""
-    client = re.match(r"systemd (\d+)", first)
-    if not (manager and client):
-        return "systemd version unreadable"
-    code, group = system.systemctl("show", "--property=ControlGroup", "--value")
-    manager_dir = system.cgroup_dir(group) if code == 0 and group.strip() else None
-    try:
-        delegated = (manager_dir is not None and "memory" in
-                     (manager_dir / "cgroup.subtree_control").read_text().split())
-    except OSError:
-        delegated = False
-    if not delegated:
-        return "the user manager has no memory controller"
-    try:
-        line_figures = all(key in read_stat(manager_dir / "memory.stat") for key in U_KEYS)
-    except OSError:
-        line_figures = False
-    return Host(client=int(client.group(1)), manager=int(manager.group(1)),
-                line_figures=line_figures)
+    plan = proc.cap_plan(proc.Cap(MIN_MIB, waiter=False), system=system)
+    if plan.backend == "scope":
+        assert plan.host is not None
+        return Host(client=plan.host.client, manager=plan.host.manager,
+                    line_figures=plan.host.line_figures)
+    prefix, suffix = "no scope (", ") and not Windows: a watch"
+    return plan.why[len(prefix):-len(suffix)] if plan.why.startswith(prefix) \
+        and plan.why.endswith(suffix) else plan.why
 
 
 def skip_reason(found: Figures | None, host: Host | str) -> str | None:
@@ -706,6 +719,7 @@ class Outer:
     host: Host
     system: System
     description: str
+    plan: object | None = None
     say: Callable[[str], None] = print
     spawn: Spawn = _spawn
     waiter: Callable[[], Waiter] = Waiter
@@ -716,6 +730,13 @@ class Outer:
     watch: Watch = field(init=False)
 
     def __post_init__(self) -> None:
+        if self.plan is not None:
+            self.unit = getattr(self.plan, "unit", "")
+            core_host = getattr(self.plan, "host", None)
+            if core_host is not None:
+                self.host = core_host
+            else:
+                self.host = Host(client=999, manager=999, line_figures=False)
         self.unit = self.unit or new_unit(self.kind)
         self.watch = Watch(self.found.line_bytes if self.host.line_figures else None,
                            group_kill=not self.host.oom_policy)
@@ -741,6 +762,8 @@ class Outer:
     def wait_gone(self) -> bool:
         """Whether the unit is gone, every process in it ended, within `SETTLE_S`: its
         `ActiveState` reads neither active nor on its way in or out."""
+        if self.plan is not None and getattr(self.plan, "backend", None) != "scope":
+            return True
         deadline = self.clock() + SETTLE_S
         while True:
             code, said = self.system.systemctl("show", "--property=ActiveState", "--value",
@@ -752,6 +775,17 @@ class Outer:
             self.pause(0.1)
 
     def _run(self, env: Mapping[str, str]) -> Outcome:
+        if self.plan is not None:
+            waiter = self.waiter()
+            try:
+                child = proc.spawn(self.command, lifeline="watch",
+                                   env={**env, SCOPE_ENV: self.unit,
+                                        CORE_SCOPE_ENV: self.kind}, cap=self.plan)
+                if isinstance(child, int):
+                    raise RuntimeError("a non-detached capped start returned no child")
+                return self._follow_started(child, waiter)
+            finally:
+                waiter.close()
         started_r, started_w = os.pipe()
         waiter = self.waiter()
         try:
@@ -781,10 +815,16 @@ class Outer:
                       f"its message is above); {MEMORY_MAX_ENV}=none runs the {self.what} "
                       f"uncapped")
             return Outcome(2, "not capped (the scope could not be made)")
-        code, group = self.system.systemctl("show", "--property=ControlGroup", "--value",
-                                            self.unit)
-        if code == 0 and group.strip():
-            self.cgroup_dir = self.system.cgroup_dir(group)
+        return self._follow_started(child, waiter)
+
+    def _follow_started(self, child: Child, waiter: Waiter) -> Outcome:
+        """Follow work that has started under either the old scope or a core cap."""
+        is_scope = self.plan is None or getattr(self.plan, "backend", None) == "scope"
+        if is_scope:
+            code, group = self.system.systemctl("show", "--property=ControlGroup", "--value",
+                                                self.unit)
+            if code == 0 and group.strip():
+                self.cgroup_dir = self.system.cgroup_dir(group)
         decision = None
         while child.poll() is None:
             signum, _ = waiter.wait(1.0)
@@ -799,7 +839,7 @@ class Outer:
             self._kill_scope()
             child.wait()
         rc = child.returncode
-        if decision == "oom" or rc == -signal.SIGKILL:
+        if is_scope and (decision == "oom" or rc == -signal.SIGKILL):
             killed = self._killed(forced=decision == "oom")
             if killed is not None:
                 return killed
@@ -904,6 +944,10 @@ class Outer:
         """The work exited with a code: end what it left in the scope."""
         group = self.cgroup_dir
         if group is not None and self.kind == "cap":
+            if self.plan is not None:
+                # The core binder's guard polls its run pid at 0.2 s only where pidfds
+                # are unavailable. Let that guard leave before counting real leftovers.
+                self.pause(0.25)
             count = end_leftovers(group)
             if count:
                 self.tell(ended_line(count, self.what))

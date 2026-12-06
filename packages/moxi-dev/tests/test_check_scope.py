@@ -9,8 +9,10 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from moxi import proc
 
 from moxi_dev import cap, check, scope, temp
 from moxi_dev.scope import MIB, Host, Outcome
@@ -113,6 +115,31 @@ def test_the_outer_starts_the_same_check_as_an_inner_and_prints_nothing_after_it
     assert made.command == [sys.executable, "-m", "moxi_dev", "check", "--base", "main"]
     assert (made.found.high_mib, made.found.max_mib) == (8000, 9536)
     assert capsys.readouterr().out == "" and in_repo.calls == []
+
+
+@pytest.mark.parametrize("held, group", [
+    (proc.HeldCap("scope", "run", "/check", 7168, group="checks"), "checks"),
+    (proc.HeldCap("scope", "job", "/job", 4608, group="jobs"), "tests"),
+    (None, "tests"),
+])
+def test_core_check_scopes_follow_the_actual_admission_group(
+        in_repo, outer, monkeypatch, held, group):
+    monkeypatch.setattr(check.proc, "cap_policy", lambda env=None:
+                        proc.Policy(dev_scopes=True))
+    monkeypatch.setattr(check.proc, "capped_here", lambda: held)
+    monkeypatch.setattr(check.proc, "cap_plan", lambda cap, env=None:
+                        SimpleNamespace(cap=cap, backend="scope", unit="moxi-check-a.scope",
+                                        host=HOST))
+    assert check.main([]) == 0
+    assert outer.made[0].plan.cap.group == group
+
+
+def test_static_inside_an_admitted_check_makes_no_second_scope(
+        in_repo, monkeypatch):
+    held = proc.HeldCap("scope", "run", "/check", 7168, group="checks")
+    monkeypatch.setattr(check.proc, "capped_here", lambda: held)
+    monkeypatch.setattr(check.proc, "spawn", no_outer)
+    assert check.main(["--static"]) == 0
 
 
 def test_the_outer_says_a_max_below_the_default_first(in_repo, outer, monkeypatch, capsys):
@@ -240,6 +267,7 @@ def test_the_inner_runs_the_check_ends_its_leftovers_and_names_its_memory(
 
 def test_the_marker_is_dropped_from_the_suites():
     assert scope.SCOPE_ENV in check.SUITE_DROPPED_ENV
+    assert scope.CORE_SCOPE_ENV in check.SUITE_DROPPED_ENV
 
 
 # --- moxi-dev cap ----------------------------------------------------------------------
@@ -253,6 +281,57 @@ def test_cap_runs_the_command_in_its_own_scope_and_prints_its_memory_last(outer,
     assert capsys.readouterr().out.splitlines()[-1] == (
         "moxi-dev cap: memory peak 0.8G, held 0.6G, line 7.4G, high 7.8G, max 9.3G, "
         "stalled 0.0s")
+
+
+def test_cap_workers_sets_the_figures_for_that_worker_count(outer):
+    assert cap.main(["--workers", "2", "--", "true"]) == 0
+    assert (outer.made[0].found.high_mib, outer.made[0].found.max_mib) == (5696, 7232)
+
+
+def test_cap_workers_refuses_a_non_positive_count(capsys):
+    assert cap.main(["--workers", "0", "--", "true"]) == 2
+    assert "--workers takes a whole number above 0" in capsys.readouterr().err
+
+
+def test_required_none_is_refused_before_a_cap_command_runs(monkeypatch, capsys):
+    monkeypatch.setattr(cap.proc, "cap_policy", lambda env=None:
+                        proc.Policy(required=True))
+    monkeypatch.setenv(scope.MEMORY_MAX_ENV, "none")
+    monkeypatch.setattr(cap, "_plain", no_outer)
+    assert cap.main(["true"]) == 2
+    assert "none is not allowed" in capsys.readouterr().err
+
+
+def test_required_replaces_the_ci_skip_with_the_core_watch(outer, monkeypatch):
+    plan = SimpleNamespace(backend="watch", unit="", host=None,
+                           cap=proc.Cap(6848, high_mib=5312, name="dev"))
+    monkeypatch.setattr(cap.proc, "cap_policy", lambda env=None:
+                        proc.Policy(required=True))
+    monkeypatch.setattr(cap.proc, "cap_plan", lambda asked, env=None: plan)
+    monkeypatch.setattr(scope, "find_host", no_outer)
+    assert cap.main(["true"]) == 0
+    assert outer.made[0].plan is plan
+
+
+def test_a_failed_core_check_scope_exits_2_and_runs_no_step(
+        in_repo, monkeypatch, capsys):
+    monkeypatch.setattr(check.proc, "cap_policy", lambda env=None:
+                        proc.Policy(dev_scopes=True))
+    monkeypatch.setattr(check.proc, "capped_here", lambda: None)
+    monkeypatch.setattr(check.proc, "cap_plan", lambda asked, env=None:
+                        SimpleNamespace(backend="watch", unit="", host=None, cap=asked))
+
+    class Refused:
+        def __init__(self, **kwargs):
+            pass
+
+        def run(self, env):
+            raise proc.CapError("the watch could not start")
+
+    monkeypatch.setattr(scope, "Outer", Refused)
+    assert check.main([]) == 2
+    assert in_repo.calls == []
+    assert "the watch could not start" in capsys.readouterr().err
 
 
 def test_cap_with_no_scope_runs_in_place_and_says_why(monkeypatch, capsys):

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- With `memory_cap.tests` on, the pytest plugin re-runs every top-level test run under
+  the core's memory cap at its worker-count figures, and `moxi-dev timed` runs under the
+  one-worker cap. `check --static` and `--only` use `memory_cap.static_max_mib`.
+  `memory_cap.dev_scopes` moves `check` and `cap` to the same cross-platform core cap,
+  bound to their outer process and grouped by actual check admission; `cap --workers N`
+  chooses its figures. All switches and figures still ship off. With
+  `memory_cap.required`, the old `none`, CI and host escapes cannot start work uncapped.
 - Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
   the check's static, stamp, lint and touched-package test work as short memory-capped
   parts, with power-of-two test shards, bounded runs and detached completion for work
