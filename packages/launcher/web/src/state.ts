@@ -11,7 +11,7 @@
 // another session's state places a new one. It reads the route again when its tab is shown.
 
 import { css, html, LitElement, nothing } from "lit";
-import { api, subscribe } from "/m/ui/client.js";
+import { api, subscribe, times } from "/m/ui/client.js";
 
 import { Feed, SessionPick } from "./feed.ts";
 import type { States } from "./feed.ts";
@@ -72,7 +72,7 @@ export class LauncherState extends LitElement {
   render() {
     const feed = this.#feed;
     if (feed === null) return nothing;
-    const view = stateView(feed, this.#pick.session, this.#pick.request);
+    const view = stateView(feed, this.#pick.session, times, this.#pick.request);
     if (view.state === "gone") return nothing;
     return html`<span class="state ${view.tone}" tabindex="0" title=${view.title ?? nothing}
       data-state=${view.state} data-red=${String(view.red)} data-word=${view.word ?? nothing}

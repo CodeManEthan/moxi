@@ -874,6 +874,8 @@ OWNED = {
     "not a JSON object", "text must be str", "cap needs a marker", "seconds must be > 0",
     # the one byte `emit` adds
     "\n",
+    # the signal the wall needs, which `run` looks for before it arms one
+    "SIGALRM",
 }
 
 
