@@ -820,7 +820,7 @@ export const UNDATED = "No date";
 export const SHOW = "Show";
 export const HIDE = "Hide";
 export const NO_SESSIONS = "No sessions yet.";
-export const NO_SESSIONS_SENTENCE = "Moxi lists every Claude Code, Codex and OpenCode session on this machine, "
+export const NO_SESSIONS_SENTENCE = "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, "
   + "whether it was started here or in a terminal. It looked and found none.";
 export const START_ONE = "Start one from Home";
 export const NO_MATCH = "No sessions match.";

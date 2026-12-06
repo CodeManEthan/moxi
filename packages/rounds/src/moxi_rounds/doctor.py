@@ -49,13 +49,16 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   process that wrote no holder record, and for an orphan's run, one whose rounds
   process is gone while it still runs (`check_line.orphan`), naming its pid; and for a
   ticket not touched for `check_line.TICKET_STALE_S`.
-- lanes: one row per lane, `lane <name>`, by a real round trip (`sending.probe`): ssh
-  with the lane's own words and options to `<moxi> rounds serve --probe` there, a
-  payload of every byte value, then stdin's end. `ok` when the payload came back as
-  sent with its end seen, git is there and each preflight line of each project that
-  names the lane passes in a scratch folder there, naming the far machine, its version,
-  CPUs, available memory, git, and its check lock's holders (with the machine each came
-  from) and line. Else `warn`, naming the first that failed: no ssh client here, the
+- lanes: one row per lane a project names, `lane <name>`. A lane whose machine can't be
+  used (`settings.lane_absent`: not in the machines record, its `reach` none, the record
+  unreadable) is a `warn` with the reason and the `moxi machines` fix; with machines not
+  installed one `lanes` row warns that no lane is used. Else a real round trip
+  (`sending.probe`): ssh with machines' words for the session to `<moxi> rounds serve
+  --probe` there, a payload of every byte value, then stdin's end. `ok` when the payload
+  came back as sent with its end seen, git is there and each preflight line of each
+  project that names the lane passes in a scratch folder there, naming the far machine,
+  its version, CPUs, available memory, git, and its check lock's holders (with the
+  machine each came from) and line. Else `warn`, naming the first that failed: no ssh client here, the
   host not reached, `serve` missing there, of another version or failing to start (with
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line. It never fails: a lane that is down costs only its
@@ -436,10 +439,32 @@ def _lanes() -> Iterator[Row]:
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
         return
-    for name in settings["lanes"]:
+    named = _named_lanes(settings)
+    if not named:
+        return
+    if own.machines_api() is None:
+        yield Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
+                  f"(the projects name {', '.join(named)})", "moxi install machines")
+        return
+    for name in named:
         lane = own.lane(settings, name)
-        if lane is not None:
-            yield _lane(name, lane, _preflights(settings, name))
+        if lane is None:
+            reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+            yield Row(MODULE, f"lane {name}", "warn", reason, fix)
+            continue
+        yield _lane(name, lane, _preflights(settings, name))
+
+
+def _named_lanes(settings) -> list[str]:
+    """Every lane a project names, once each, in the order the projects name them."""
+    from . import settings as own
+
+    named: list[str] = []
+    for repo in settings["projects"]:
+        for name in own.project_lanes(settings, repo):
+            if name not in named:
+                named.append(name)
+    return named
 
 
 def _preflights(settings, name: str) -> dict[str, list[str]]:
@@ -460,11 +485,16 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
     """The lane `name`'s row, by the doctor's probe."""
     from . import sending
 
-    row, client = f"lane {name}", lane["ssh"][0]
-    if shutil.which(client) is None:
-        return Row(MODULE, row, "warn", f"no ssh client on PATH: {client!r}, the first of "
-                   f"[lanes.{name}]'s ssh words, is not there, so {lane['host']} can't be "
-                   "reached", f"install OpenSSH's client, or set ssh in [lanes.{name}]")
+    from . import settings as own
+
+    row, machine = f"lane {name}", lane["machine"]
+    api = own.machines_api()
+    if not api.client_found(machine):
+        client = machine.ssh[0]
+        fix = api.unreached(machine, error=FileNotFoundError(client)).fix
+        return Row(MODULE, row, "warn", f"no ssh client here: {client!r}, the first of "
+                   f"the machine {machine.name}'s ssh words, is neither on PATH nor a file, "
+                   f"so {lane['host']} can't be reached", fix)
     try:
         found = sending.probe(name, lane, preflight)
     except sending.LaneError as exc:
@@ -476,7 +506,8 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
         return Row(MODULE, row, "warn", "the ssh session here does not carry binary "
                    f"stdin or its end: {differed}; {said}",
                    f"use an ssh client and server for {lane['host']} that pass stdin as "
-                   f"it is and pass on its end, or set ssh in [lanes.{name}]")
+                   f"it is and pass on its end, or moxi machines set {machine.name} "
+                   "--ssh <words>")
     if not found.get("git"):
         return Row(MODULE, row, "warn", f"no git on {far}, which a lane's run needs there; "
                    f"{said}", f"install git on {far}, on the PATH its ssh sessions get")

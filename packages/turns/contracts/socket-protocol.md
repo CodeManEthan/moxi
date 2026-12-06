@@ -859,11 +859,13 @@ a turn of its own when none runs.
 
 `report {text}` hands a child session's report to its own endpoint, which keeps it as the
 candidate of the invocation it owes a report for, replacing an earlier one, for the check
-at the session's next Stop. It answers `{held: true, reason: "report held: the check
-runs when you stop. Stop now.", invocation}`, or `{held: false, reason: "no-report-owed", invocation}` when the session
-owes no report now (no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or
-ended). Nothing is sent anywhere by this call. `text` is non-empty and at most 200000
-characters. `moxi turns report` calls it.
+at the session's next Stop. It answers `{held: true, reason, invocation}`, with `reason`
+`"report held: the check runs when you stop. Stop now."`, or, in a Claude Code fork,
+`"report held: the check runs when you stop. End with one word."`. It answers
+`{held: false, reason: "no-report-owed", invocation}` when the session owes no report now
+(no `MOXI_TURNS_REPORT` stamp, or its report was already accepted or ended). Nothing is
+sent anywhere by this call. `text` is non-empty and at most 200000 characters. The
+`moxi turns report` command calls it.
 
 ## Notifications
 

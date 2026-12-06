@@ -2,6 +2,16 @@
 
 ## 0.1.5 (unreleased)
 
+- `moxi launcher queue add --urgent` marks a job urgent: the pick takes it ahead of
+  every job in its group that is not urgent, while `queue first` ranks still order the
+  jobs inside each group. `--again` copies the mark, and `queue list` and `queue show`
+  say `urgent`.
+- Rotation entries may select a usage account. Queued launches apply only that harness's
+  account home, stamp the account id, use it for room checks, and bracket each run with
+  usage's passive job observation. Launcher config refuses the usage state-home locator
+  in either relaunch environment list, and the doctor reports usage-store agreement.
+  A fork base compares its entry's usage account with its rows, so a base built under one
+  account is not forked under another.
 - Shown times follow the core time settings: the log, the exit log, the past-sessions
   list, a session's state, holds, the run queue (its page and the fork base's budget
   notice included), `log --machine` and `log --all-machines`, and a launch's name are in
@@ -196,6 +206,12 @@
 
 ## 0.1.4 (unreleased)
 
+- Every queue terminal, failure, hold, stall and chain notice now goes to comms'
+  configured queue owner while retaining a de-duplicated named copy. Queue add accepts
+  no named recipient when an owner is configured, and otherwise still refuses it.
+- A manual hold writes and attempts an immediate notice and one reminder after the
+  existing stall interval. Queue events and Home's queue block expose owner/copy results;
+  terminal jobs remain retained while their owner notice is unresolved.
 - On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
   row's kind reads `child`), on the harness its preset names or its parent's, whose context
   (`none`, the firing `prompt`, or the parent's `recent-turns`) goes ahead of its brief
