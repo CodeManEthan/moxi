@@ -6,7 +6,10 @@ stand. Every key is read at its use, so an edit takes effect at the next command
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`. It reads the text against the schema, then holds it to rounds' own rules
 (`check`): `flows`, `models` and `projects` are tables the schema gives no item type, so
-what a flow and a project table may hold is checked here.
+what a flow and a project table may hold is checked here. Where the core requires memory
+caps (`memory_cap.required`), `check_text` alone also refuses a project's check or
+`ci.local` table with no `memory_mib`; `load` does not, so every other command reads the
+file as it stands.
 
 A setting is read for a round or for a build. `round_setting` reads one of `ROUND_KEYS`
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
@@ -84,6 +87,7 @@ def check_text(text: str) -> None:
     from moxi import config
 
     checked = check(config.check_text(MODULE, schema(), text))
+    _check_required_memory(checked)
     if _under_doctor():
         return
     for line in lane_notes(checked):
@@ -137,7 +141,6 @@ def check(settings):
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
                                  table[LANES_KEY], settings["lanes"])
-    _check_required_memory(settings)
     _check_rounds_dirs_apart(settings)
     return settings
 
@@ -490,10 +493,16 @@ def _check_memory_mib(file, where, value) -> None:
 def _check_required_memory(settings) -> None:
     """Where the core requires caps, every configured local check has its MemoryMax.
     The project's lane tables fall back to its check's figure, so they need no second
-    figure."""
-    from moxi import proc
+    figure. Only `check_text` runs this, not `load`: a missing figure refuses the check
+    that would run without it (`checking.check_cap`), not every rounds command. A core
+    file that can't give its policy is left to the core's own check, which names it."""
+    from moxi import config, proc
 
-    if not proc.cap_policy().required:
+    try:
+        required = proc.cap_policy().required
+    except config.ConfigError:
+        return
+    if not required:
         return
     for name, project in settings["projects"].items():
         tables = [("check", project.get("check"))]

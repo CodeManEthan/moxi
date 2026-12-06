@@ -128,7 +128,6 @@ import functools
 import os
 import re
 import shlex
-import signal
 import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -170,6 +169,11 @@ _OUTPUT_NAME = re.compile(r"check-([0-9]+)\.log")
 _PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
 #: Windows' STATUS_NO_MEMORY, which a capped job uses to end every process in it.
 _WINDOWS_NO_MEMORY = 0xC0000017
+#: The line a watch (`moxi.capwatch`) prints on its run's stderr before it ends the run
+#: for memory, and how much of the run's output's end is read for it.
+_WATCH_MEMORY_END = re.compile(rb"^moxi capwatch: ended the run \(pid [0-9]+\) for memory:",
+                               re.MULTILINE)
+_WATCH_TAIL_BYTES = 64 * 1024
 
 
 # -- what a gate compares ----------------------------------------------------------------
@@ -812,9 +816,11 @@ def check_cap(memory_mib: int | None, *, env=None):
     return None
 
 
-def cap_fields(plan, code: int | None) -> dict:
+def cap_fields(plan, code: int | None, output: Path | None = None) -> dict:
     """What a check record says of `plan`: its figure, and a memory end where the
-    backend reports one."""
+    backend reports one. A watch reports it only in the run's output, `output`: it ends
+    the run's tree with SIGTERM and then SIGKILL, so the run reads ended by a signal,
+    and the watch's own line near the output's end says the end was memory."""
     if plan is None:
         return {}
     found = {"cap_mib": plan.cap.max_mib}
@@ -829,11 +835,22 @@ def cap_fields(plan, code: int | None) -> dict:
             found["cap_end"] = "memory"
     elif plan.backend == "job" and code == _WINDOWS_NO_MEMORY:
         found["cap_end"] = "memory"
-    elif plan.backend == "watch" and code == -signal.SIGKILL:
-        # A watch ends its root with SIGKILL only after memory or waiter loss. Its
-        # waiter is this live process here, so this end was memory.
+    elif (plan.backend == "watch" and code is not None and code < 0
+          and output is not None and _watch_ended_for_memory(output)):
         found["cap_end"] = "memory"
     return found
+
+
+def _watch_ended_for_memory(output: Path) -> bool:
+    """Whether the end of the run's output `output` holds the watch's memory line."""
+    try:
+        with open(output, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _WATCH_TAIL_BYTES))
+            tail = fh.read()
+    except OSError:
+        return False
+    return _WATCH_MEMORY_END.search(tail) is not None
 
 
 def check(name: str, stage: str, *, by: str, step: str | None = None,
@@ -1061,7 +1078,7 @@ def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
                                     timeout_s=timeout_s, fix=fix, cap=plan)
-        return code, duration_s, output, taken, cap_fields(plan, code)
+        return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
 def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
@@ -1093,7 +1110,7 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
                                     timeout_s=found.timeout_s, fix=fix, cap=plan)
-        return code, duration_s, output, taken, cap_fields(plan, code)
+        return code, duration_s, output, taken, cap_fields(plan, code, output)
     return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
                                initial_why=why, one_cycle=not held.wait)
 
@@ -1138,7 +1155,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     output = output or _output_file(found.scratch)
     code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
                                 timeout_s=found.timeout_s, fix=fix, cap=plan)
-    return code, duration_s, output, taken, cap_fields(plan, code)
+    return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
 def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:

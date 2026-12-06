@@ -736,7 +736,8 @@ class _Session:
             streamer.stop()
             raise self.final(frames.RESULT, {
                 "exit_code": code, "duration_s": duration_s, "host": host_name(),
-                **checking.lock_fields(taken), **checking.cap_fields(cap, code)})
+                **checking.lock_fields(taken),
+                **checking.cap_fields(cap, code, tree_log(tree))})
 
     def place(self, stack: ExitStack, request: Request, lock_path: Path,
               tree: Path) -> check_line.Taken:

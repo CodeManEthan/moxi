@@ -93,6 +93,29 @@ def test_required_caps_refuse_a_configured_run_with_no_memory_mib(monkeypatch, w
     assert error.fix == "give memory_mib: 1.2 x the most memory one run holds"
 
 
+def test_required_caps_leave_every_other_command_reading_a_check_with_no_memory_mib(
+        write_config, add_project, capsys):
+    from moxi_rounds.cli import main
+
+    add_project("proj-a")
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    write_config(project())
+
+    read = settings.load()
+
+    assert "memory_mib" not in read["projects"]["proj-a"]["check"]
+    assert main(["list"]) == 0
+    assert "memory_mib" not in capsys.readouterr().err
+
+
+def test_a_core_cap_figure_below_zero_leaves_rounds_settings_alone(write_config):
+    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+    write_config(project())
+
+    settings.load()
+    settings.check_text(project())
+
+
 def test_memory_mibs_doc_names_the_sizing_rule():
     assert "1.2 times" in settings.schema().keys["projects"].doc
     assert "next 256 MiB" in settings.schema().keys["projects"].doc

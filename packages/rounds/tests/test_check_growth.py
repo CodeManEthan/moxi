@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_slots import fields, lock
@@ -135,6 +136,31 @@ def test_a_windows_job_memory_end_is_recorded():
 
     assert checking.cap_fields(plan, 0xC0000017) == {
         "cap_mib": 128, "cap_end": "memory"}
+
+
+WATCH_LINE = (b"moxi capwatch: ended the run (pid 4242) for memory: it and its "
+              b"descendants held 512 MiB, past its 128 MiB cap, in 2 samples a second "
+              b"apart\n")
+
+
+@pytest.mark.parametrize("code", [-15, -9])
+def test_a_watch_memory_end_is_read_from_the_runs_output(tmp_path, code):
+    plan = SimpleNamespace(cap=proc.Cap(128), backend="watch")
+    output = tmp_path / "check.log"
+    output.write_bytes(b"x" * 100_000 + b"\n" + WATCH_LINE)
+
+    assert checking.cap_fields(plan, code, output) == {"cap_mib": 128, "cap_end": "memory"}
+
+
+@pytest.mark.parametrize(("code", "said"), [(-9, b"killed\n"), (1, WATCH_LINE),
+                                            (None, WATCH_LINE)])
+def test_a_watch_run_with_no_memory_end_records_only_its_figure(tmp_path, code, said):
+    plan = SimpleNamespace(cap=proc.Cap(128), backend="watch")
+    output = tmp_path / "check.log"
+    output.write_bytes(said)
+
+    assert checking.cap_fields(plan, code, output) == {"cap_mib": 128}
+    assert checking.cap_fields(plan, code, tmp_path / "gone.log") == {"cap_mib": 128}
 
 
 def test_a_run_too_short_to_sample_remembers_no_peak(fenced, tmp_path):

@@ -189,7 +189,8 @@ class QueueCi:
                 code = 127
             duration_s = round(time.monotonic() - began, 1)
         return Local(argv, code, duration_s, str(self.local_log),
-                     {**checking.lock_fields(taken), **checking.cap_fields(cap, code)})
+                     {**checking.lock_fields(taken),
+                      **checking.cap_fields(cap, code, self.local_log)})
 
     def read(self, place: Path, commit: str) -> Read:
         return self._read(place, commit, is_candidate=True)

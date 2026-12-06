@@ -383,6 +383,23 @@ def test_a_capped_run_records_its_figure(build, declare, config_file):
     assert "cap_end" not in event
 
 
+@POSIX
+def test_a_check_a_watch_ends_for_memory_records_the_memory_end(build, declare,
+                                                                 config_file):
+    path, _tree, _made = build
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    assert proc.cap_plan(proc.Cap(128)).backend == "watch"
+    declare("import time\nheld = b'x' * (512 << 20)\ntime.sleep(60)\n", timeout_s=60)
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(
+        " }\n", ", memory_mib = 128 }\n"), encoding="utf-8")
+
+    assert not checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["exit_code"] < 0
+    assert (event["cap_mib"], event["cap_end"]) == (128, "memory")
+
+
 def test_a_required_check_with_no_memory_figure_refuses_before_the_lock(
         build, declare):
     path, _tree, _made = build
