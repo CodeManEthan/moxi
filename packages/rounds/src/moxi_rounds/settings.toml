@@ -266,6 +266,15 @@ label = "Free memory a second check needs"
 line = "0 sums each run's memory_mib."
 unit = "MiB"
 
+[check_lock.stall_notice_minutes]
+type = "int"
+default = 120
+doc = "Minutes a moxi rounds check, or a lander's ci.local run, may wait in this machine's check line before it tells its round's lead (a lander's run: the project's director) once, through comms: how many wait ahead of it, what runs, a run that may be hung, and each lane its wait found unreachable. From 10 to 1440."
+read = "use"
+label = "Wait in the check line before the lead is told"
+line = "10 to 1440. Told once per wait."
+unit = "minutes"
+
 [check_lock.reserve_growth]
 type = "bool"
 default = false
