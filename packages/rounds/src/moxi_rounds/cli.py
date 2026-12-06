@@ -506,7 +506,8 @@ def _declare_rule(verbs) -> None:
             "--supersedes it replaces it, and the ITEM revoke:C<n> takes it back. "
             "The ITEM skip:STEP says a step is not done, skip-action:B<n>=ID that "
             "finish does not run one finish action for a stage and treats it as done, "
-            "and flow:NAME moves the round to another flow. credit:B<n> credits to "
+            "skip-precheck:B<n> that the stage's check runs without the pre-check's "
+            "gate, and flow:NAME moves the round to another flow. credit:B<n> credits to "
             "a build what its target gained by a fast-forward. unstage:B<n> takes a "
             "stage out of the plan, and "
             "unafter:B<n>=B<m> takes one stage off what another waits for. "
@@ -530,7 +531,9 @@ def _declare_rule(verbs) -> None:
                              "skip:STEP:B<n> for a step of one stage (docket, "
                              "check, verify-build, a step of your own); "
                              "skip-action:B<n>=ID, the finish action ID that finish "
-                             "does not run for B<n> and treats as done; flow:NAME, "
+                             "does not run for B<n> and treats as done; "
+                             "skip-precheck:B<n>, the stage whose check runs "
+                             "without the pre-check's gate; flow:NAME, "
                              "the flow the round follows from then on; "
                              "credit:B<n>, the head of B<n>'s open build credited "
                              "as its work, for a build unclear because its target "
@@ -2423,8 +2426,8 @@ def _declare_queue(verbs) -> None:
     parser.add_argument("--resume", action="store_true",
                         help="lift the repo's pause, once what paused it is dealt with")
     parser.add_argument("--drop-undelivered", action="store_true",
-                        help="record stale undelivered notices as dropped, without deleting "
-                             "the queue log")
+                        help="resolve every listed undelivered notice as dropped, without "
+                             "deleting the queue log")
     _writes(parser)
 
 
@@ -2457,7 +2460,7 @@ def _queue(args, out) -> int:
         if args.drop_undelivered:
             actor = _actor(args)
             queue = queue_file.read(repo)
-            old = telling.stale(queue)
+            old = telling.unresolved(queue)
             for one in old:
                 queue_file.append(repo, {
                     "event": queue_file.TOLD, "key": one.get("key"), "to": one.get("to"),

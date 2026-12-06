@@ -66,14 +66,20 @@ class Teller:
         self.retried: list = []
         self.refuse: set[str] = set()
         self.raise_with: BaseException | None = None
+        self.owner = ""
 
-    def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+    def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+             retry_reserved, why_nobody):
         if self.raise_with is not None:
             raise self.raise_with
         self.calls.append({"module": module_name, "key": key, "split": split,
+                           "to_queue_owner": to_queue_owner,
                            "retry_reserved": retry_reserved})
         sends = []
-        for one in to:
+        recipients = list(dict.fromkeys(([self.queue_owner()]
+                                         if to_queue_owner and self.queue_owner() else [])
+                                        + list(to or [])))
+        for one in recipients:
             if one in self.refuse:
                 sends.append(SimpleNamespace(to=[one], state="refused", code="unknown-name",
                                              why="no such name"))
@@ -86,6 +92,9 @@ class Teller:
     def retry_told(self, module_name, *, prefix):
         self.retried.append((module_name, prefix))
         return ()
+
+    def queue_owner(self):
+        return self.owner
 
 
 Comms = Teller
@@ -1975,6 +1984,72 @@ def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
     assert [t for _, _, t in comms.sent if "wait on" in t and "job(s)" in t] == []
 
 
+def test_a_manual_hold_tells_immediately_and_reminds_once_until_release(
+        usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    teller = Teller()
+    teller.owner = "owner"
+    queue.hold("j", reason="waiting on review", teller=teller)
+    assert [(to[0], text) for _, to, text in teller.sent] == [
+        ("owner", "queue: j: j held by hand: waiting on review."),
+        ("lead", "queue: j: j held by hand: waiting on review."),
+    ]
+    conn = store.connect()
+    try:
+        held = queue_store.last_event(conn, find("j").seq, "held")
+    finally:
+        conn.close()
+    start = store.parse_time(held.at)
+    run_tick(usage, comms=teller, at=start + timedelta(minutes=61))
+    run_tick(usage, comms=teller, at=start + timedelta(minutes=62))
+    reminders = [text for _, _, text in teller.sent if "remains held" in text]
+    assert reminders == [
+        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+        "queue: j: j remains held by hand after 60 minutes: waiting on review.",
+    ]
+
+    queue.release("j")
+    queue.hold("j", reason="waiting again", teller=teller)
+    assert sum("held by hand: waiting again" in text for _, _, text in teller.sent) == 2
+
+
+def test_the_owner_is_primary_and_deduplicated_with_a_named_copy(
+        usage, brief, tmp_path):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    teller.owner = "lead"
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq)
+                if event.kind == "notice"]
+    assert [(to, text) for _, to, text in teller.sent] == [
+        (["lead"], notice.detail["text"]),
+    ]
+    assert notice.told["resolved"] is True
+    assert notice.told["owner"] == {"name": "lead", "state": "sent"}
+    assert notice.told["copies"] == []
+    assert "; owner lead sent" in queue_store.event_line(notice)
+
+
+@pytest.mark.parametrize(("refused", "resolved"), [
+    ("lead", True),
+    ("owner", False),
+])
+def test_owner_delivery_controls_resolution_while_named_failures_stay_history(
+        usage, brief, tmp_path, refused, resolved):
+    job = launched(usage, brief, tmp_path)
+    end_row(job.request_id, 3)
+    teller = Teller()
+    teller.owner = "owner"
+    teller.refuse = {refused}
+    run_tick(usage, comms=teller)
+    [notice] = [event for event in queue_store_events(job.seq)
+                if event.kind == "notice"]
+    assert notice.told["state"] == "incomplete"
+    assert notice.told["resolved"] is resolved
+
+
 def test_the_cause_holds_codes_and_names_not_words():
     assert tick.cause(["no-room a1: 5h at 93% (room expected 14:20)", "full b1",
                        "row-refused c1: effort"]) == ["no-room a1", "full b1",
@@ -2080,9 +2155,13 @@ def test_each_notice_is_told_once_through_the_teller_keyed_by_its_event(usage, b
     for call, notice in zip(teller.calls, notices, strict=True):
         assert call == {"module": "launcher",
                         "key": ("queue", str(notice.id), notice.at),
-                        "split": True, "retry_reserved": True}
+                        "split": True, "to_queue_owner": True,
+                        "retry_reserved": True}
         assert notice.told == {
-            "key": ["queue", str(notice.id), notice.at], "state": "sent"}
+            "key": ["queue", str(notice.id), notice.at], "state": "sent",
+            "resolved": True,
+            "owner": {"name": "", "state": "not-configured"},
+            "copies": [{"name": "lead", "state": "sent"}]}
     assert teller.retried == [("launcher", ("queue",))]
     run_tick(usage, comms=teller)
     assert len(teller.calls) == 1 and len(teller.retried) == 2
@@ -2124,7 +2203,7 @@ def test_a_tell_that_raises_before_its_key_is_told_at_the_next_tick(usage, brief
     assert len(teller.calls) == 1 and [sent[1] for sent in teller.sent] == [["lead"]]
 
 
-def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_path):
+def test_a_name_the_teller_refuses_outright_stays_an_open_notice(usage, brief, tmp_path):
     job = launched(usage, brief, tmp_path)
     end_row(job.request_id, 3)
     teller = Teller()
@@ -2133,8 +2212,9 @@ def test_a_name_the_teller_refuses_outright_counts_as_told(usage, brief, tmp_pat
     events = queue_store_events(job.seq)
     assert [event.detail["words"] for event in events
             if event.kind == "notice-refused"] == ["bad name"]
-    assert [event.told["state"] for event in events if event.kind == "notice"] == [
-        "refused"]
+    [notice] = [event for event in events if event.kind == "notice"]
+    assert notice.told["state"] == "incomplete"
+    assert notice.told["resolved"] is False
 
 
 def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
@@ -2151,7 +2231,7 @@ def test_without_a_teller_notices_are_kept_not_sent(usage, brief, tmp_path):
 
 
 def test_the_teller_seam_loads_comms_teller_interface():
-    assert tick.TELLER_INTERFACE == 4
+    assert tick.TELLER_INTERFACE == 5
     found = tick.teller_api()
     assert found is not None
     assert callable(found.tell) and callable(found.retry_told)
@@ -2165,11 +2245,13 @@ def test_one_bad_name_does_not_drop_the_notice_for_the_rest(usage, brief, tmp_pa
     end_row(find("j").request_id, 2)
 
     class Picky(Teller):
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             if "bad name" in to:
                 raise ValueError("a name comms refuses")
             return super().tell(module_name, name, key, to, text, split=split,
-                                retry_reserved=retry_reserved)
+                                to_queue_owner=to_queue_owner,
+                                retry_reserved=retry_reserved, why_nobody=why_nobody)
 
     teller = Picky()
     run_tick(usage, comms=teller)
@@ -2193,11 +2275,13 @@ def test_a_retried_name_of_a_notice_told_name_by_name_keeps_the_notice_whole(
     end_row(find("j").request_id, 2)
 
     class Picky(Teller):
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             if "bad name" in to:
                 raise ValueError("a name comms refuses")
             told = super().tell(module_name, name, key, to, text, split=split,
-                                retry_reserved=retry_reserved)
+                                to_queue_owner=to_queue_owner,
+                                retry_reserved=retry_reserved, why_nobody=why_nobody)
             if "lead" in to:
                 return SimpleNamespace(key=key, state="trying", sends=[
                     SimpleNamespace(to=["lead"], state="trying", code="offline", why=None)])
@@ -2236,7 +2320,8 @@ def test_a_send_still_trying_is_read_again_from_the_teller(usage, brief, tmp_pat
             super().__init__()
             self.ended = False
 
-        def tell(self, module_name, name, key, to, text, *, split, retry_reserved):
+        def tell(self, module_name, name, key, to, text, *, split, to_queue_owner,
+                 retry_reserved, why_nobody):
             self.calls.append({"key": key})
             return SimpleNamespace(key=key, state="trying", sends=[
                 SimpleNamespace(to=list(to), state="trying", code="offline", why=None)])
@@ -3003,12 +3088,13 @@ def test_a_swept_jobs_hand_offs_go_and_its_minted_id_starts_clean(usage, brief, 
     write_rotation(("a1", HARNESS_A, 1))
     work = tmp_path / "work"
     work.mkdir()
-    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), caller_cwd=str(tmp_path)))
+    queue.add(queue.Asked(brief_file=str(brief), cwd=str(work), notify="lead",
+                          caller_cwd=str(tmp_path)))
     run_tick(usage)
     old = find("job-1")
     path = tick.handoff_path(old, old.last_run)
     _end_job("job-1")
-    run_tick(usage)
+    run_tick(usage, comms=Teller())
     assert find("job-1").state == "done"
     path.write_text("state: blocked: old\n")
     # A job still in the store keeps its folder, its id compared without case.
