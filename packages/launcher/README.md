@@ -67,6 +67,20 @@ on the command line, and default to empty. Empty inherits the invoking environme
 setting either row leaves that environment unchanged. Native children and nested Moxi
 launches inherit the resolved roots, and replay and fork keep them.
 
+**Context compaction.** The launcher turns automatic compaction off for each launch by
+default. Claude gets a per-run settings layer with automatic and idle compaction off;
+at the context window it refuses a request as too long. Codex has no true off switch,
+so the launcher reads the selected model from Codex's `models_cache.json`, launches it
+at its full cached context window and moves automatic compaction to that window's edge.
+The launcher never writes either harness's configuration. If it cannot read a Codex
+model's window, it keeps the model's default window, moves compaction beyond any listed
+window and warns. A harness with no per-run control Moxi knows still launches and warns.
+
+Set `moxi config set launcher compaction.enabled true` to keep every harness's own
+compaction default. While compaction is off, a launch cannot set
+`recycle_on_expiry = "compact"`; use `clear`, leave expiry recycling off, or turn
+compaction on.
+
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
 yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi

@@ -22,6 +22,14 @@
   the object's `cold_failed` says why the cold-lead half failed. A tick that takes the queue's lock writes
   `queue-tick.json`. `queue.enabled`'s doc and the doctor's new `queue` row name
   `watch.enabled`.
+- Automatic context compaction is off by default for launches. Claude gets
+  `DISABLE_AUTO_COMPACT=1` plus per-run `autoCompactEnabled: false` and
+  `idleCompaction: false` settings. Codex has no true off switch, so each launch uses
+  its model's full context window from Codex's models cache and compacts only at the
+  window edge. A harness with no known per-run control still launches and warns.
+- `compaction.enabled = true` restores every harness's own compaction defaults.
+  `recycle_on_expiry = compact` is refused while compaction is off.
+
 - The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
   TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
   headless, with the first turn as its message. Its rows are `model`, `agent`,

@@ -13,6 +13,7 @@ import pytest
 from moxi import exit as codes
 from moxi import modules
 from moxi.config import ConfigError
+from moxi.paths import Layout
 
 from moxi_launcher import catalog, presets
 from moxi_launcher.catalog import NeedsModule
@@ -943,6 +944,10 @@ def test_the_exit_rule_needs_comms(monkeypatch):
                                         ("recycle_on_expiry", "compact")])
 def test_the_cache_timer_rows_are_left_out_of_a_headless_launch_with_an_identity(
         monkeypatch, row, value):
+    if value == "compact":
+        path = Layout("launcher").config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
     monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
                           brief="b", **{row: value})

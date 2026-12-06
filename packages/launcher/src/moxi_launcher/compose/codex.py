@@ -77,7 +77,10 @@ the host forks a thread: a fork in another mode is refused.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
+
+from moxi import harnesses as harness_table
 
 from .. import catalog
 from . import common
@@ -85,9 +88,15 @@ from .common import Composition, Context, NoBrief, NotYet
 
 HARNESS = "codex"
 #: The rows in the order they are composed, per mode.
-ORDER = ("update_check", "cwd", "model", "sandbox", "approval", "skip_git_check",
-         "profile", "search", "add_dir", "config", "trust_cwd")
-HOST_ORDER = ("cwd", "model", "sandbox", "update_check", "add_dir", "config", "trust_cwd")
+ORDER = ("update_check",
+         "model_auto_compact_token_limit",
+         "model_context_window",
+         "cwd", "model", "sandbox", "approval", "skip_git_check", "profile", "search",
+         "add_dir", "config", "trust_cwd")
+HOST_ORDER = ("cwd", "model", "sandbox", "update_check",
+              "model_auto_compact_token_limit",
+              "model_context_window",
+              "add_dir", "config", "trust_cwd")
 #: The row whose spelling passes the folder's trust level.
 TRUST_ROW = "trust_cwd"
 #: The value a Codex launch records its folder's trust under: the case and the level.
@@ -97,6 +106,33 @@ HOST_MISSING = ("turns' Codex host can't start here (it is not installed, turns 
                 "its codex extra, or this system has no Unix sockets for it), so this "
                 "headless Codex launch runs as codex exec: turns can't reach it, and no "
                 "steer goes into its turn")
+MODELS_CACHE = "models_cache.json"
+COMPACTION_LIMIT = 10_000_000
+
+
+def context_window(model: object, env: Mapping[str, str]) -> int | None:
+    """The full context window Codex's models cache gives `model`, or None when the
+    launch names no model or the cache cannot give it one."""
+    if not model:
+        return None
+    home = harness_table.own_dir(HARNESS, env)
+    assert home is not None
+    try:
+        parsed = json.loads((home / MODELS_CACHE).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    models = parsed.get("models") if isinstance(parsed, dict) else None
+    if not isinstance(models, list):
+        return None
+    for entry in models:
+        if not isinstance(entry, dict) or entry.get("slug") != model:
+            continue
+        for name in ("max_context_window", "context_window"):
+            value = entry.get(name)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return value
+        return None
+    return None
 
 
 def comms_identity(values: Mapping[str, object], ctx: Context) -> str | None:
@@ -186,7 +222,21 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         warnings.append("this Codex launch can't carry the seat's instructions: a Codex "
                         "seat gets them from turns' Codex host")
 
+    context_window_value = 0
+    compaction_limit = 0
+    if not ctx.compaction_enabled:
+        if ctx.codex_context_window is None:
+            compaction_limit = COMPACTION_LIMIT
+            model = str(values.get("model") or "<default>")
+            warnings.append(f"Codex window not raised: model {model} is not in Codex's "
+                            "models cache")
+        else:
+            context_window_value = ctx.codex_context_window
+            compaction_limit = ctx.codex_context_window
+
     owned = {"cwd": cwd, "update_check": True,
+             "model_context_window": context_window_value,
+             "model_auto_compact_token_limit": compaction_limit,
              "skip_git_check": bool(values.get("scratch")) and mode_ == "exec"}
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_wrapper_flags(HARNESS, identity, extra)
@@ -241,7 +291,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        target=str(values.get("target") or "terminal"), argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, first=first,
                        brief=ctx.brief,
-                       not_applied=not_applied, warnings=tuple(warnings))
+                       not_applied=not_applied, warnings=tuple(warnings),
+                       compaction_controlled=not ctx.compaction_enabled)
 
 
 def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
@@ -260,6 +311,17 @@ def _resumable(mode_: str, identity: str | None, ctx: Context) -> None:
                      "install moxi-turns with its codex extra, or use codex resume")
 
 
-__all__ = ["HARNESS", "HOST_MISSING", "HOST_ORDER", "ORDER", "TRUST", "TRUST_ROW",
-           "comms_identity",
-           "compose", "mode"]
+__all__ = [
+    "COMPACTION_LIMIT",
+    "HARNESS",
+    "HOST_MISSING",
+    "HOST_ORDER",
+    "MODELS_CACHE",
+    "ORDER",
+    "TRUST",
+    "TRUST_ROW",
+    "comms_identity",
+    "compose",
+    "context_window",
+    "mode",
+]

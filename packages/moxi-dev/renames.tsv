@@ -1698,6 +1698,7 @@ launcher	packages/launcher/tests/test_catalog.py	-	name	test_launcher_rows_are_l
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_the_trust_override_names_the_launch_directory_as_a_toml_key	test_the_trust_override_names_the_launch_dir_as_a_toml_key
 launcher	packages/launcher/tests/test_catalog.py	FakeHarness.__init__	kwonly	fails	fails
 launcher	packages/launcher/tests/test_catalog.py	FakeHarness.__init__	kwonly	missing	missing
+launcher	packages/launcher/tests/test_catalog.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_cli.py	-	name	test_handoff_dir_prints_the_folder_of_this_sessions_key	test_handoff_dir_prints_the_dir_of_this_sessions_key
 launcher	packages/launcher/tests/test_cli.py	-	name	test_handoffs_of_a_key_read_the_folder_of_its_newest_launch	test_handoffs_of_a_key_read_the_dir_of_its_newest_launch
 launcher	packages/launcher/tests/test_cli.py	-	name	test_handoffs_of_a_key_with_no_launch_read_this_directorys_folder	test_handoffs_of_a_key_with_no_launch_read_this_directorys_dir
