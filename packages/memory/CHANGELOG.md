@@ -16,10 +16,10 @@
   is interface 2 and `export`.
 - An export takes a fork's own turns: a session launched as a fork gives only its rows
   and tails whose time is at or after the launcher's record of the fork's first launch,
-  so the parent's turns it copied stay out (a resumed fork keeps its first time). The
-  `launcher` extra now requires moxi-launcher 0.1.5, whose interface 6 gives that time.
-  Without the launcher, with an older one, or for a fork it no longer knows, the fork is
-  left out whole and counted, and the export still runs.
+  so the parent's turns it copied stay out (a resumed fork keeps its first time). It
+  needs moxi-launcher 0.1.5, whose interface 6 gives that time. Without the launcher,
+  with an older one, or for a fork it no longer knows, the fork is left out whole and
+  counted, and the export still runs.
 - `moxi memory import DIR` builds the index from an export instead of from transcripts,
   refusing an export format or a `redact` version it can't read, and sets the new
   `import.from`; while that is set the ingest child does nothing, and `moxi memory ingest`

@@ -337,7 +337,7 @@ def test_a_fork_made_by_hand_has_no_kind_and_is_exported_whole(world):
     assert texts_of(world["out"], FORK_ID) == [text for _, text in (*COPIED, *OWN)]
 
 
-def test_the_launcher_extra_asks_for_the_launcher_with_fork_points():
+def test_the_launcher_extra_admits_the_launcher_with_fork_points():
     from importlib.metadata import requires
 
     from packaging.requirements import Requirement
@@ -345,8 +345,7 @@ def test_the_launcher_extra_asks_for_the_launcher_with_fork_points():
     [req] = [req for req in map(Requirement, requires("moxi-memory"))
              if req.name == "moxi-launcher" and req.marker
              and req.marker.evaluate({"extra": "launcher"})]
-    assert "0.1.4" not in req.specifier and "0.1.5" in req.specifier
-    assert "0.2.0" not in req.specifier
+    assert "0.1.5" in req.specifier and "0.2.0" not in req.specifier
     assert export.LEFT_KINDS == (table.SCRATCH, table.CHILD)
 
 

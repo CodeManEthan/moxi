@@ -269,8 +269,7 @@ Which sessions:
 - A session launched as a fork holds a copy of its parent's turns, which keep the parent's
   times, so it gives only its own turns: the rows whose time is at or after the moment the
   launcher wrote the fork's first launch row (a resumed fork keeps that first moment).
-  The launcher gives that moment (`fork_points`, launcher 0.1.5, which the `launcher`
-  extra requires). Without the launcher, with an older one, or for a fork it no longer
+  The launcher gives that moment (`fork_points`, moxi-launcher 0.1.5 or later). Without the launcher, with an older one, or for a fork it no longer
   knows, the fork is left out whole and counted, and the export goes on. A fork made by
   hand inside a harness has no launch row and is exported whole, as any session.
 
