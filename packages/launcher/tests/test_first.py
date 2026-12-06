@@ -54,14 +54,18 @@ def conn():
 
 
 def launch(conn, request_id="r-1", *, harness="claude", state="started", brief=BRIEF,
-           handoff=None, argv=None, pid=None, mode=None, by="ada", target="terminal"):
+           handoff=None, handoff_to=None, fork_of=None, argv=None, pid=None, mode=None,
+           by="ada", target="terminal"):
     """A launch row as the launcher leaves it before its first turn."""
     mode = mode or ("interactive" if harness == "claude" else "host")
+    values = {"mode": mode}
+    if handoff_to is not None:
+        values["handoff_to"] = handoff_to
     store.insert(conn, request_id=request_id, by=by, harness=harness,
-                 target=target, cwd="/work", values={"mode": mode},
+                 target=target, cwd="/work", values=values,
                  argv=argv or [harness, "--permission-mode", "default"], env={},
                  posture="go", session_id=CLAUDE_ID if harness == "claude" else None,
-                 brief=brief, handoff_path=handoff)
+                 brief=brief, handoff_path=handoff, fork_of=fork_of)
     if state != "spawning":
         for step in ("started", "ready", "sending", "first-sent"):
             store.set_state(conn, request_id, step)
@@ -205,6 +209,13 @@ def test_delivered(turns, conn):
     assert [c["timeout"] for c in turns.calls("wait_started")] == [120]
     assert outcomes(conn) == [{"outcome": "started", "ref": "launcher:r-1",
                                "delivery": "d-1", "turn_id": "t-1"}]
+
+
+def test_an_empty_fork_handoff_target_adds_no_instruction(turns, conn):
+    launch(conn, handoff_to="", fork_of="0b1c2d3e-4f50-4617-8899-aabbccddeeff")
+    assert send(conn).outcome == "sent"
+    [given] = turns.calls("deliver")
+    assert given["text"] == "Brief from launcher, launched by ada\n\n" + BRIEF
 
 
 def test_a_relaunch_s_handoff_goes_under_the_relaunch_header(turns, conn, tmp_path):
