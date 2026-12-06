@@ -3471,6 +3471,7 @@ moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_add_to_members	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_add_to_sources	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_array_tokens	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/rename.py	_relative	kwonly	package	package
+moxi-dev	packages/moxi-dev/src/moxi_dev/scope.py	self._done.set()	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/stamp.py	_git	name	input	stdin_data
 moxi-dev	packages/moxi-dev/src/moxi_dev/testing.py	"""uv's cache and installed-Python directories, as uv finds them from `environ`;	keep	environ	environ
 moxi-dev	packages/moxi-dev/src/moxi_dev/testing.py	"HOME": ".",	keep	HOME	HOME
