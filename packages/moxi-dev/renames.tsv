@@ -2369,6 +2369,15 @@ loadout	packages/loadout/tests/test_writes.py	test_remove_takes_the_item_out_of_
 loadout	packages/loadout/tests/test_writes.py	test_set_mode_writes_the_global_mode	name	folder	loadout_dir
 loadout	packages/loadout/tests/test_writes.py	test_writes_go_to_the_configured_folder	name	folder	loadout_dir
 loadout	packages/loadout/tests/test_writes.py	test_writes_hold_the_one_manifest_lock	name	folder	loadout_dir
+memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("export", help="write one project's past sessions to its export "	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	help="the project's root folder (default: the top of the git work tree "	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	help="the export folder (default: the root's in config export.dirs)")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	help="write the files only; commit and push nothing")	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p = verbs.add_parser("import", help="build the index from a project's export",	keep	help	help
+memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("export_dir", metavar="DIR", help="the export folder")	keep	help	help
+memory	packages/memory/src/moxi_memory/ingest.py	kind = link.api.launch_kind(session_id, timeout=KIND_WAIT)	use	timeout=	timeout_s=
+memory	packages/memory/src/moxi_memory/listener.py	self.done.set()	keep	set	set
+memory	packages/memory/tests/test_doctor.py	NAMES = ["index", "ingest", "folders", "sets", "export", "start", "sessions", "links", "retention",	keep	folders	folders
 memory	packages/memory/src/moxi_memory/cli.py	"search", help="search past sessions",	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("words", metavar="WORDS", help="what to search for")	keep	help	help
 memory	packages/memory/src/moxi_memory/cli.py	p.add_argument("--project", metavar="P", help="only sessions of project label P")	keep	help	help
@@ -7952,6 +7961,27 @@ loadout	packages/loadout/src/moxi_loadout/strays.py	kind_dir.mkdir(parents=True,
 loadout	packages/loadout/src/moxi_loadout/strays.py	__all__ = ["KIND_DIRS", "AGENT_SUFFIX", "Stray", "Refused", "place_dirs", "find", "stray_at",	keep	find	find
 memory	packages/memory/tests/test_delivered.py	session_id=f"0190b000-0000-7000-8000-{n:012d}", start=START)	keep	start	start
 memory	packages/memory/tests/test_delivered.py	assert set(writers()) == {"typed by the person"}	keep	set	set
+memory	packages/memory/src/moxi_memory/api.py	raises for a case it refuses: `Exported.ok` is false, `refused` says why, and `lines`	keep	refused	refused
+memory	packages/memory/src/moxi_memory/export.py	`ok` is false when it was refused (`refused` says why) or, once pushing, when its	keep	refused	refused
+memory	packages/memory/src/moxi_memory/export.py	if any(other != root and _inside(other, root) and _inside(place, other)	keep	any	any
+memory	packages/memory/src/moxi_memory/export.py	return any(column[1] == "main_cwd"	keep	any	any
+memory	packages/memory/src/moxi_memory/importer.py	raise bad("not an object")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad(f"tier {tier!r}")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad(f"no {name}")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad(f"{name} is not text")	keep	bad	bad
+memory	packages/memory/src/moxi_memory/importer.py	raise bad("time is not a number")	keep	bad	bad
+memory	packages/memory/tests/test_export.py	path.parent.mkdir(parents=True, exist_ok=True)	keep	exist_ok	exist_ok
+memory	packages/memory/tests/test_export.py	assert any("1 in a nested project" in line for line in done.lines)	keep	any	any
+memory	packages/memory/tests/test_export.py	assert any("1 with no folder recorded" in line for line in done.lines)	keep	any	any
+memory	packages/memory/tests/test_export.py	assert not any("acmecorp" in line for line in done.lines)	keep	any	any
+memory	packages/memory/tests/test_export.py	assert not done.ok and "nothing was written" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "export.dirs" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "clone" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "--root" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert "refused" in capsys.readouterr().out	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "top of a git clone" in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and why in done.refused	keep	refused	refused
+memory	packages/memory/tests/test_export.py	assert not done.ok and "line" in done.refused and "no harness" in done.refused	keep	refused	refused
 projects	packages/projects/tests/test_questions.py	return site.contribution("fake", ASKS.format(preset=preset or {}, fail=fail))	keep	fail	fail
 projects	packages/projects/tests/test_questions.py	assert set(json.loads(out)) == set(api.get("web").as_dict())	keep	set	set
 projects	packages/projects/tests/test_questions.py	site.contribution("bad", source)	keep	bad	bad
