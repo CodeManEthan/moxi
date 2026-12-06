@@ -28,10 +28,12 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.summary and "\n" not in found.summary
 
 
-def test_the_optional_modules_are_ui_notes_turns_comms_repo_and_the_connectors_three():
+def test_the_optional_modules_are_ui_notes_turns_comms_repo_machines_and_the_connectors():
     found = modules.load("rounds")
-    assert sorted(dict(found.optional)) == ["comms", "connector", "launcher", "notes",
-                                            "repo", "secrets", "sessions", "turns", "ui"]
+    assert sorted(dict(found.optional)) == ["comms", "connector", "launcher", "machines",
+                                            "notes", "repo", "secrets", "sessions", "turns",
+                                            "ui"]
+    assert "--lane is refused" in dict(found.optional)["machines"]
     assert dict(found.optional)["ui"] == (
         "The rounds page in the browser UI shell: every open round as a line of its "
         "steps.")

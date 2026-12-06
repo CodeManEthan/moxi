@@ -272,9 +272,6 @@ def _never(what: str):
 
 
 LANE = textwrap.dedent("""
-    [lanes.far]
-    host = "far-test"
-    ssh = ["ssh", "far-test"]
     [projects.proj-a.lanes.far]
 """)
 
@@ -286,9 +283,10 @@ CI = ('ci = { workflows = [".github/workflows/ci.yml"], local = "none", '
     ("scoped", {}), ("full", {"full": True}), ("urgent", {"urgent": True}),
     ("no-wait", {"wait": False}), ("lane", {"lane": "far"}), ("lanes", {}),
     ("ci", {})])
-def test_the_gate_refuses_before_any_place_lane_or_push(build, gate, monkeypatch, how,
-                                                        given):
+def test_the_gate_refuses_before_any_place_lane_or_push(build, gate, monkeypatch,
+                                                        machines_record, how, given):
     path, _tree, _made = build
+    machines_record.add("far", host="far-test")
     if how == "scoped":
         scoped = json.dumps(shlex.join([*CHECK, "{base}"]))
         gate.configure(project='land = "queue"\n', extra=f", scoped = {scoped}")
