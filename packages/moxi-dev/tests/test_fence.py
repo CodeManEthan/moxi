@@ -970,6 +970,35 @@ print("switch", before == sys.dont_write_bytecode, int(code))
     assert "switch True 0" in result.outlines, result.outlines + result.errlines
 
 
+def test_a_run_inside_a_test_leaves_byte_code_off_for_the_outer_run(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing", "pytester"]\n')
+    pytester.makepyfile(test_outer='''
+import sys
+
+
+def test_runs_a_run_inside(pytester):
+    pytester.makeconftest('pytest_plugins = ["moxi_dev.testing"]\\n')
+    pytester.makepyfile(test_inner="def test_inner():\\n    pass\\n")
+    pytester.runpytest_inprocess("-p", "no:cacheprovider").assert_outcomes(passed=1)
+    assert sys.dont_write_bytecode
+
+
+def test_after_the_inner_run():
+    assert sys.dont_write_bytecode
+''')
+    pytester.makepyfile(run_it=f'''
+import sys
+import pytest
+
+sys.dont_write_bytecode = False
+code = pytest.main(["-p", "no:cacheprovider", "--basetemp", {str(pytester.path / "bt")!r},
+                    "test_outer.py"])
+print("switch", sys.dont_write_bytecode, int(code))
+''')
+    result = pytester.run(sys.executable, "run_it.py")
+    assert "switch False 0" in result.outlines, result.outlines + result.errlines
+
+
 @POSIX
 def test_a_write_into_a_pycache_outside_the_tmp_fails(outside):
     where, _ = outside
