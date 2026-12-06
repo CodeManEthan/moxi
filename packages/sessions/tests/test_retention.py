@@ -20,7 +20,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     if core_paths._WINDOWS:
         monkeypatch.setenv("USERPROFILE", str(home))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "GROK_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
 
@@ -44,7 +44,8 @@ def codex_config(home, text: str) -> str:
 
 
 def test_one_answer_per_harness_in_order(home):
-    assert [item.harness for item in retention()] == ["claude", "codex", "opencode"]
+    assert [item.harness for item in retention()] == [
+        "claude", "codex", "opencode", "muse", "grok", "antigravity"]
     assert "except an ended Claude Code shell's kept output tail" in kept.HEAD
 
 
@@ -205,7 +206,8 @@ def test_the_doctor_row_is_ok_with_each_harness_said(home):
     assert (row.module, row.name, row.state) == ("sessions", "retention", "ok")
     assert row.detail.startswith("Claude Code: cleanupPeriodDays 36500 days; Codex: no age "
                                  "limit, compression not set (off)")
-    assert row.detail.endswith("OpenCode: no setting read")
+    assert row.detail.endswith("Grok Build: cleanup not set, sessions kept; "
+                               "Antigravity: no setting read")
     assert [r for r in doctor.rows() if r.name == "retention"] == [row]
 
 

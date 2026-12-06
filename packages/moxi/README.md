@@ -63,7 +63,8 @@ commands:
   suggests yes. With no one at the keyboard (no terminal on standard input, or a run
   inside an agent's session) nothing is asked, written or recorded: each key keeps its
   default, one line counts the choices left for the Settings page or `moxi config set`,
-  and a later install at a terminal asks them.
+  and a later install at a terminal asks them. A question whose setting `needs` a module
+  that isn't installed waits for that module: it isn't asked or counted until then.
 - `moxi uninstall <module>` runs the module's teardown, then removes its daemons and
   timers, its skills and its package. Its config file is kept, and so are its stores
   unless `--purge` is given (`--yes` answers its questions).
@@ -86,6 +87,13 @@ commands:
   --json` print one object, `{changed, problem, fix, units}`, in place of their lines.
   Run inside an agent's session, a `set` or `unset` that would turn a module's timer on
   is refused (exit 3): turning a timer on is for the person at the keyboard.
+- Each key that is one of the module's install questions carries `install` in `show
+  --json`: the question, whether it is answered and whether it is suggested on. A key
+  counts as answered when an install recorded it or the config file sets it, the same
+  test that keeps an install from asking it, and `show` itself records nothing. `moxi
+  config answer <module> <key> on|off` answers one from outside an install, as the
+  Settings page does: it sets the key as `moxi config set` does and records it, so no
+  install asks it again. A key that is not an install question is refused (exit 3).
 - A module may keep one TOML table of rows in a file of its own, which it reads, checks
   and writes itself, and name it in its announcement's `CONFIG_TABLES`
   (`{"defaults": "package.module:NAME"}`, listed by `moxi modules --json` as
