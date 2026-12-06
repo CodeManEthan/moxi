@@ -416,8 +416,8 @@ def coordinator_clock(monkeypatch, tmp_path, *, fail_first: bool) -> tuple[list,
     ticket = tmp_path / "ticket.json"
     stop_at = 30.5 if fail_first else 10.5
     result = (0, 0.0, tmp_path / "out", object())
-    monkeypatch.setattr(checking.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(checking.time, "sleep", lambda wait_s: clock.__setitem__(
+    monkeypatch.setattr(checking, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(checking, "_sleep", lambda wait_s: clock.__setitem__(
         0, clock[0] + wait_s))
     monkeypatch.setattr(sending, "PollSession", Poll)
     monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
@@ -492,8 +492,8 @@ def test_a_plain_wait_gives_its_alert_each_unreachable_lane_at_each_poll(
     ticket = tmp_path / "ticket.json"
     result = (0, 0.0, tmp_path / "out", object())
     polled: list[tuple[float, Path, dict]] = []
-    monkeypatch.setattr(checking.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(checking.time, "sleep", lambda wait_s: clock.__setitem__(
+    monkeypatch.setattr(checking, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(checking, "_sleep", lambda wait_s: clock.__setitem__(
         0, clock[0] + wait_s))
     monkeypatch.setattr(sending, "PollSession", Poll)
     monkeypatch.setattr(checking, "_lane_request", lambda *_args, **_kwargs: (
