@@ -1377,6 +1377,9 @@ def _fold(args, out) -> int:
         print(line, file=out)
     for one in frozen.oversized:
         print(sizing.oversized_line(one, frozen.slice_minutes), file=out)
+    for one in frozen.over_cap:
+        for line in sizing.over_cap_lines(one, frozen.caps):
+            print(line, file=out)
     _warn_of(frozen.failed, args.prog, args.verb)
     return codes.OK
 
@@ -1575,6 +1578,9 @@ def _commission(args, out) -> int:
         print(line, file=out)
     for one in made.oversized:
         print(sizing.oversized_line(one, made.slice_minutes), file=out)
+    for one in made.over_cap:
+        for line in sizing.over_cap_lines(one, made.caps):
+            print(line, file=out)
     _warn_of(made.failed, args.prog, args.verb)
     if made.act_line is not None:
         print(made.act_line, file=out, flush=True)

@@ -26,6 +26,8 @@ DEFAULTS = {
     "defaults.dormant_days": 30,
     "defaults.slice_minutes": 45,
     "defaults.sitting_at": 10,
+    "defaults.stage_files": 0,
+    "defaults.stage_packages": 0,
     "defaults.disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                             ".mypy_cache", "node_modules", "*.egg-info"],
     "defaults.batches_at_once": 1,
@@ -48,7 +50,10 @@ TYPES = {
     "defaults.trace": "bool", "defaults.check_on": "enum", "defaults.director": "string",
     "defaults.idle_days": "int",
     "defaults.dormant_days": "int", "defaults.slice_minutes": "int",
-    "defaults.sitting_at": "int", "defaults.disposable": "list",
+    "defaults.sitting_at": "int",
+    "defaults.stage_files": "int",
+    "defaults.stage_packages": "int",
+    "defaults.disposable": "list",
     "defaults.batches_at_once": "int", "defaults.brief": "list",
     "defaults.role_brief": "table",
     "sweep.armed": "bool",
@@ -139,7 +144,9 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.idle_days = 14    [default]",
                  "defaults.dormant_days = 30    [default]",
                  "defaults.slice_minutes = 45    [default]",
-                 "defaults.sitting_at = 10    [default]"):
+                 "defaults.sitting_at = 10    [default]",
+                 "defaults.stage_files = 0    [default]",
+                 "defaults.stage_packages = 0    [default]"):
         assert line in text.splitlines(), line
 
 
@@ -166,6 +173,8 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
     assert {name: row["unit"] for name, row in rows.items() if row["unit"]} == {
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
         "defaults.slice_minutes": "minutes", "defaults.sitting_at": "open questions",
+        "defaults.stage_files": "files",
+        "defaults.stage_packages": "packages",
         "sweep.grace_hours": "hours", "check_lock.need_mib": "MiB"}
     assert [(choice["value"], choice["words"]) for choice in
             rows["defaults.ratify"]["choices"]] == [

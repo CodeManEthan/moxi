@@ -352,6 +352,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import hashlib
 import faulthandler
 import functools
 import ipaddress
@@ -445,6 +446,18 @@ TIMED_LOCK_FD_ENV = "MOXI_TEST_TIMED_LOCK_FD"
 TIMED_LOCK_TOKEN_ENV = "MOXI_TEST_TIMED_LOCK_TOKEN"
 #: Tiers this run never puts back, comma-separated (module doc, Selection).
 LEAVE_OUT_ENV = "MOXI_TEST_LEAVE_OUT"
+#: `k/n`: keep the tests whose stable node-id hash has residue `k - 1` modulo `n`.
+SHARD_ENV = "MOXI_TEST_SHARD"
+#: Every kit variable that chooses which collected tests a run keeps. Commands that
+#: start suites clear these before setting their own selection.
+SELECTION_ENV = (
+    CHANGED_ENV,
+    FINDING_ENV,
+    LEAVE_OUT_ENV,
+    SHARD_ENV,
+    TIERS_ENV,
+    TIMED_ENV,
+)
 #: The directory each process of a run writes its stacks to (module doc, Stacks).
 STACKS_ENV = "MOXI_TEST_STACKS"
 #: When, in seconds since the epoch, the processes write them (module doc, Stacks).
@@ -1013,6 +1026,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # fenced test sees the fenced one, so the outer run's selection never reaches it.
     config.stash[_SELECTION] = selection(os.environ)
     config.pluginmanager.register(_TimedSplit(), "moxi-dev-timed")
+    config.pluginmanager.register(_ShardCount(), "moxi-dev-shard-count")
     asked = idle(os.environ)
     if asked is not None:
         config.stash[_GATE] = gate = _Gate(config, asked)
@@ -1172,6 +1186,7 @@ class Selection:
     findings: frozenset[str] = frozenset()
     timed: str = ""                     # "", "hold" or "only"
     left_out: frozenset[str] = frozenset()   # tiers never put back
+    shard: tuple[int, int] | None = None      # one-based k, power-of-two n
 
     def lifts(self, item: pytest.Item) -> bool:
         """Whether this run puts `item` back: a `browser`, `slow` or `build` test, never
@@ -1220,8 +1235,24 @@ def selection(env: Mapping[str, str]) -> Selection:
     if bad:
         raise pytest.UsageError(f"{LEAVE_OUT_ENV} names tiers of {', '.join(LIFTABLE)}, "
                                 f"comma-separated; {', '.join(map(repr, bad))} is not one")
+    shard = _shard(env.get(SHARD_ENV, "").strip())
     return Selection(all_tiers=tiers == "all", changed=changed, findings=frozenset(names),
-                     timed=timed, left_out=frozenset(left_out))
+                     timed=timed, left_out=frozenset(left_out), shard=shard)
+
+
+def _shard(raw: str) -> tuple[int, int] | None:
+    """The one-based shard in `raw`; a bad value is a pytest usage error."""
+    if not raw:
+        return None
+    try:
+        k_text, n_text = raw.split("/", 1)
+        k, n = int(k_text), int(n_text)
+    except (TypeError, ValueError):
+        k = n = 0
+    if n < 1 or n & (n - 1) or not 1 <= k <= n:
+        raise pytest.UsageError(
+            f"{SHARD_ENV} is k/n with n a power of two and k from 1 to n; it is {raw!r}")
+    return k, n
 
 
 def findings_of(item: pytest.Item) -> set[str]:
@@ -1333,6 +1364,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if dropped:
             config.hook.pytest_deselected(items=dropped)
             items[:] = keep
+    if chosen.shard is not None:
+        k, n = chosen.shard
+        keep = [item for item in items
+                if int.from_bytes(hashlib.sha256(item.nodeid.encode()).digest(), "big") % n
+                == k - 1]
+        kept_ids = {id(item) for item in keep}
+        dropped = [item for item in items if id(item) not in kept_ids]
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
+            items[:] = keep
     lifted = False
     for item in items:
         if chosen.lifts(item):
@@ -1343,6 +1384,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 _HELD = pytest.StashKey[list[str]]()
+_SHARD_KEY = "moxi_dev_shard_selected"
+_SHARD_SELECTED = pytest.StashKey[int]()
 
 
 class _TimedSplit:
@@ -1369,6 +1412,35 @@ class _TimedSplit:
                 config.workeroutput[_HELD_KEY] = held
 
 
+class _ShardCount:
+    """Counts the tests a shard runs, once every selection (the kit's, `-m`, `-k`, the
+    timed hold) is made, and writes the count into the run's durations file at once, so a
+    run ended at its bound still says how many tests it held."""
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_collection_modifyitems(self, config: pytest.Config,
+                                      items: list[pytest.Item]) -> Any:
+        result = yield
+        chosen = config.stash.get(_SELECTION, None)
+        if chosen is None or chosen.shard is None:
+            return result
+        config.stash[_SHARD_SELECTED] = len(items)
+        if hasattr(config, "workeroutput"):
+            config.workeroutput[_SHARD_KEY] = len(items)
+        given = os.environ.get(DURATIONS_ENV)
+        if given:
+            # Each xdist worker writes the same count; the run's end writes the whole file.
+            path = Path(given)
+            k, n = chosen.shard
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part = path.with_name(f"{path.name}.{os.getpid()}.part")
+            part.write_text(json.dumps({"format": 1, "selected": len(items),
+                                        "shard": f"{k}/{n}"}, sort_keys=True) + "\n",
+                            encoding="utf-8")
+            os.replace(part, path)
+        return result
+
+
 # --- durations -------------------------------------------------------------------------
 
 class _Durations:
@@ -1378,12 +1450,16 @@ class _Durations:
         self.config = config
         self.tests: dict[str, dict[str, Any]] = {}
         self.held: set[str] = set()
+        self.selected: int | None = None
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: Any) -> None:
         """An xdist worker is done: keep the tests it held back."""
         output = getattr(node, "workeroutput", None) or {}
         self.held.update(output.get(_HELD_KEY) or ())
+        selected = output.get(_SHARD_KEY)
+        if isinstance(selected, int):
+            self.selected = selected if self.selected is None else max(self.selected, selected)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         entry = self.tests.setdefault(report.nodeid, {})
@@ -1419,6 +1495,11 @@ class _Durations:
         part = path.with_name(path.name + ".part")
         body: dict[str, Any] = {"format": 1, "tests": self.tests}
         chosen = self.config.stash.get(_SELECTION, None)
+        if chosen is not None and chosen.shard is not None:
+            k, n = chosen.shard
+            body["shard"] = f"{k}/{n}"
+            body["selected"] = (self.selected if self.selected is not None
+                                else self.config.stash.get(_SHARD_SELECTED, 0))
         if chosen is not None and chosen.timed == "hold":
             body["held"] = sorted(self.held | set(self.config.stash.get(_HELD, [])))
         gate = self.config.stash.get(_GATE, None)
@@ -2708,7 +2789,8 @@ __all__ = ["ANCHOR_HOME_ENV", "CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV",
            "KEPT_ENV", "LEAVE_OUT_ENV", "LIFTED", "LIVE_ENV", "MARKERS", "NOT_MEASURED",
            "PARENT_GRACE_S", "PARENT_PID_ENV", "PARENT_POLL_S", "PROC_STAT",
            "PROC_WAIT_S", "REAL_SUPERVISOR_ENV", "RECORD_FORMAT", "RUN_PID_ENV",
-           "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV", "Seam", "Selection", "TIERS", "TIERS_ENV",
+           "SELECTION_ENV", "SHARD_ENV", "SHUTDOWN_POLL", "STACKS_AT_ENV", "STACKS_ENV",
+           "Seam", "Selection", "TIERS", "TIERS_ENV",
            "TIMED", "TIMED_CLOCKS", "TIMED_ENV", "TIMED_LOCK_FD_ENV", "TIMED_SLACK_ENV",
            "WINDOWS_HOMES", "WINDOWS_KEPT_ENV", "FAR_ZONES", "arm_stacks",
            "assert_no_raw_times", "change_time_settings", "console_script", "far_clock",
