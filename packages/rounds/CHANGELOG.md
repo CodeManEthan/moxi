@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- A queue project's scoped check can declare `check.pick`, a short package-list
+  command run in the worktree before the check takes a ticket. It reuses `ci.reach`'s
+  runner and failure words, records a successful pick in the ticket, holder and
+  `check.ran`, and never fails the check when the pick cannot be read. Full checks,
+  command steps and `ci.local` runs do not run it; no project declares one by default.
 - A `ci.workflows` entry's `stands_for` key may be a matrix pattern
   (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
   to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of
