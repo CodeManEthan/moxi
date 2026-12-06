@@ -199,24 +199,34 @@ def _built_on(stage) -> str:
 
 def keeps_what_it_is_of(state: states.State,
                         block: design_block.DesignBlock) -> list[Problem]:
-    """A recorded stage's repo, branch and child round never change: a block that
-    gives its id another of them is refused."""
+    """A recorded stage's repo, branch, child round and `render_pages` never change: a
+    block that gives its id another of them is refused."""
     left = questions.left_stages(state)
     problems = []
     for stage in block.stages:
         have = find(state, stage.id)
         if have is None or stage.id in left:
             continue
+        moved = None
         for key in ("repo", "branch", "round"):
-            if getattr(have, key) != getattr(stage, key):
-                problems.append(Problem(
-                    stage.line_of(key),
-                    f"{stage.id} is recorded as {_built_on(have)}, and the block "
-                    f"declares it as {_built_on(stage)}: a stage's {key} never "
-                    "changes, and different work is a new id",
-                    f"declare {stage.id} as it is recorded, and the other work as a "
-                    "[[stage]] under an id the round has not used"))
-                break
+            if moved is None and getattr(have, key) != getattr(stage, key):
+                moved = key
+        if moved is not None:
+            problems.append(Problem(
+                stage.line_of(moved),
+                f"{stage.id} is recorded as {_built_on(have)}, and the block "
+                f"declares it as {_built_on(stage)}: a stage's {moved} never "
+                "changes, and different work is a new id",
+                f"declare {stage.id} as it is recorded, and the other work as a "
+                "[[stage]] under an id the round has not used"))
+        elif tuple(have.render_pages) != tuple(stage.render_pages):
+            problems.append(Problem(
+                stage.line_of("render_pages"),
+                f"{stage.id} is recorded with render_pages {list(have.render_pages)}, "
+                f"and the block gives it {list(stage.render_pages)}: a stage's pages "
+                "are recorded with it and never change",
+                f"give {stage.id} the render_pages it is recorded with, and other "
+                "pages to a [[stage]] under an id the round has not used"))
     return problems
 
 
