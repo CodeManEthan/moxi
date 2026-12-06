@@ -38,14 +38,23 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    forks an eligible base, holds `base-building <job>`, or starts fresh naming why on its
    run (`fresh_because`); a base job made there is walked at once, at the job's place,
    and walks only its own entry;
-6. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
+6. asks the memory gate (`moxi.memgate.admit`) before each launch, a launch made again
+   with its request id included, without waiting for its lock: a held launch waits
+   `memory-gate <reason>: <words>` and is tried again at the next tick (`jobcap.need_mib`
+   says what each launch needs; with `memory_gate.reserve_mib` 0, as shipped, the gate
+   admits every launch). A job whose last run was lost waits `scope-lives <unit>` while
+   that run's job scope still holds a process once the reaper has run, so it never runs
+   twice. While a run lives each tick keeps its job scope's highest use on its row
+   (`peak_mib`); a lost run whose scope was bound to its waiter ends with
+   `cause = "waiter-gone"`;
+7. launches it: on a job's first run its `--pre-merge` refs merged first (a conflict is
    left for the run; another failure, or a merge past `MERGE_WAIT_S`, which is ended and
    aborted, ends the job `failed` `pre-merge-failed`, told); the request id minted and
    stored on the job (`launching`) before the launcher's `launch` is called, the run's
    hand-off file cleared, the declaration on the first run only. A refusal before the
    launch row, a hand-off folder that can't be made, or a launch row that fails, ends the
    job `failed`, told;
-7. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
+8. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
    (`person-only`, `harness-not-in-rotation`). A job held by hand, behind its `after`
@@ -54,7 +63,7 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    `NO_ENTRY_FIRST_MINUTES`, then again every `NO_ENTRY_EVERY_MINUTES` while it still
    waits on it, each kept once by its hour's key; the notice names what holds it and the
    entries out of rotation that would take its work, or that none would;
-8. asks each running job except a fork-base build to wrap up, once per run, when its
+9. asks each running job except a fork-base build to wrap up, once per run, when its
    entry's rule answers `wrap` (a wrap mark over): one steer through turns
    (`wrapup.ask`), which a run turns can't reach doesn't get.
 
@@ -150,8 +159,8 @@ from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
 
-from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
-               waiter)
+from . import (catalog, jobcap, live, presets, queue, queue_store, room, rotation, store,
+               targets, waiter)
 from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -171,6 +180,10 @@ SLOT_POLL_S = 5.0
 #: lost: a launch is made under the queue's lock, so a tick that finds one past this saw
 #: the process making it die.
 SPAWN_GRACE_S = 120.0
+#: A job's wait while the memory gate holds its launch, and while its lost run's job
+#: scope still holds a process.
+MEMORY_GATE = "memory-gate"
+SCOPE_LIVES = "scope-lives"
 #: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
 STALL_MINUTES = (10, 1440)
 KEEP_DAYS = (1, 365)
@@ -375,6 +388,8 @@ class _Tick:
         self.entries: list[rotation.Entry] = []
         self.refused: dict[str, list[str]] = {}
         self.held_places: dict[str, str] = {}
+        # The job the memory gate held last, and why.
+        self.gate_held: tuple[queue_store.Job | None, list[str]] = (None, [])
 
     # -- steps ---------------------------------------------------------------------------
 
@@ -445,18 +460,23 @@ class _Tick:
                     self.lines.append(f"{job.job_id}: launching again once the queue "
                                       "is on")
                     return
+                admission = self._admit(job)
+                if admission is None:
+                    return
                 if job.is_command:
                     self.lines.append(f"{job.job_id}: launching command again with its "
                                       "request id")
-                    self._start_command(job, request_id=request_id)
+                    self._admitted(admission, self._start_command(job,
+                                                                  request_id=request_id))
                     return
                 item = next((e for e in self.entries if e.name == run.get("entry")), None)
                 if item is None:
+                    self._admitted(admission, None)
                     self._fail(job, "entry-gone", f"its entry {run.get('entry')} is no "
                                "longer in presets.toml", expect=("launching",))
                     return
                 self.lines.append(f"{job.job_id}: launching again with its request id")
-                self._start(job, item, request_id=request_id)
+                self._admitted(admission, self._start(job, item, request_id=request_id))
                 return
             new = settle(self.conn, job, None, {"lost": True}, room_api=self.room_api,
                          env=self.env, at=self.at)
@@ -479,8 +499,13 @@ class _Tick:
             job = queue_store.update(self.conn, job.seq, expect=("launching",),
                                      state="running") or job
         end = end_of(self.conn, row)
+        if end is None:
+            jobcap.keep_peak(self.conn, row)
         if end is None and waiter.past_bound(row) and not waiter_alive(row):
             end = end_at_bound(self.conn, row)
+        if end is not None and end.get("lost") and _bound_scope(row):
+            # Its scope ended with its waiter: the binder, or the reaper behind it.
+            end = {**end, "cause": jobcap.WAITER_GONE}
         if end is not None:
             self._settled(settle(self.conn, job, row, end, room_api=self.room_api,
                                  env=self.env, at=self.at))
@@ -556,7 +581,11 @@ class _Tick:
                     job = self._waits(job, reasons)
                     stalled.append((job, reasons))
                     continue
-                started = self._start_command(job)
+                admission = self._admit(job)
+                if admission is None:
+                    stalled.append(self.gate_held)
+                    continue
+                started = self._admitted(admission, self._start_command(job))
                 if started is not None and started.state in ("launching", "running"):
                     commands_running += 1
                     if started.place:
@@ -575,9 +604,10 @@ class _Tick:
                 base_reasons, base_item = self._walk(decided.job, running)
                 if base_item is None:
                     self._waits(decided.job, base_reasons)
-                else:
-                    self._started(self._start(decided.job, base_item), base_item,
-                                  running, held_places)
+                elif (admission := self._admit(decided.job)) is not None:
+                    self._started(self._admitted(admission,
+                                                 self._start(decided.job, base_item)),
+                                  base_item, running, held_places)
             if decided is not None and decided.kind in ("hold", "made"):
                 held_for = decided.job.job_id if decided.job is not None else (
                     decided.base.job_id if decided.base is not None else "-")
@@ -585,11 +615,15 @@ class _Tick:
                 job = self._waits(job, reasons)
                 stalled.append((job, reasons))
                 continue
+            admission = self._admit(job)
+            if admission is None:
+                stalled.append(self.gate_held)
+                continue
             started = self._start(
                 job, item,
                 fork=decided.base if decided is not None and decided.kind == "fork" else None,
                 fresh_because=decided.why if decided is not None else ())
-            self._started(started, item, running, held_places)
+            self._started(self._admitted(admission, started), item, running, held_places)
         self._stalls(stalled)
 
     def _wrap_ups(self) -> None:
@@ -627,6 +661,9 @@ class _Tick:
     def _holds(self, job: queue_store.Job, held_places: Mapping[str, str]) -> list[str]:
         out: list[str] = []
         out += self._after(job)
+        left = self._scope_left(job)
+        if left:
+            out.append(f"{SCOPE_LIVES} {left}")
         place = job.place or job_place(job, env=self.env)
         busy = _busy(place, job, held_places) if place else None
         if busy:
@@ -676,6 +713,55 @@ class _Tick:
             queue_store.update(self.conn, job.seq,
                                settings={**job.settings, "after": bindings})
         return out
+
+    def _scope_left(self, job: queue_store.Job) -> str | None:
+        """The job scope of `job`'s lost last run while it still holds a process after the
+        reaper has run: its run is launched again only once that scope is gone, so a job
+        never runs twice at once."""
+        run = job.last_run or {}
+        if (run.get("end") or {}).get("outcome") != "lost" or not run.get("request_id"):
+            return None
+        return jobcap.scope_left(store.get(self.conn, str(run["request_id"])))
+
+    def _admit(self, job: queue_store.Job) -> Any:
+        """The memory gate's admission of a launch of `job` now (`moxi.memgate.admit`),
+        or None when the gate holds it: its reason is kept as the job's wait and the
+        tick says why. A gate that can't read its settings or the memory holds it."""
+        from moxi import memgate, proc
+
+        try:
+            gate_need = proc.cap_policy(self.env).job_need_mib
+        except ConfigError:
+            gate_need = 0
+        need = jobcap.need_mib(job, settings=self.settings, gate_need=gate_need)
+        try:
+            found = memgate.admit(need, wait_s=0, env=self.env)
+        except (ConfigError, OSError) as exc:
+            found = SimpleNamespace(admitted=False, reason="unread",
+                                    words=f"the gate can't read its settings: {_words(exc)}")
+        if found.admitted:
+            return found
+        self.lines.append(f"{job.job_id}: held by the memory gate ({found.words})")
+        reasons = [f"{MEMORY_GATE} {found.reason}: {found.words}"]
+        self.gate_held = (self._waits(job, reasons), reasons)
+        return None
+
+    def _admitted(self, admission: Any, started: queue_store.Job | None
+                  ) -> queue_store.Job | None:
+        """Free the gate's lock an admission holds once its launch has failed, or has
+        started in a job scope the gate now counts; a launch with no scope keeps it
+        until the gate's own release, so its start shows in the available memory."""
+        from moxi import memgate
+
+        if getattr(admission, "lease", None) is None:
+            return started
+        if started is None or started.state not in ("launching", "running"):
+            memgate.release(admission, env=self.env)
+            return started
+        row = store.get(self.conn, started.request_id) if started.request_id else None
+        if jobcap.lives(str((jobcap.cap_of(row) or {}).get("cgroup") or "")):
+            memgate.release(admission, env=self.env)
+        return started
 
     def _walk(self, job: queue_store.Job, running: Mapping[str, int]
               ) -> tuple[list[str], rotation.Entry | None]:
@@ -1374,6 +1460,12 @@ def _younger_than(row: store.LaunchRow, seconds: float) -> bool:
     return (datetime.now(timezone.utc) - written).total_seconds() < seconds
 
 
+def _bound_scope(row: store.LaunchRow) -> bool:
+    """Whether launch `row` ran in a job scope bound to its waiter."""
+    cap = jobcap.cap_of(row)
+    return cap is not None and cap.get("backend") in ("scope", "job")
+
+
 def waiter_alive(row: store.LaunchRow) -> bool:
     """Whether the waiter launch `row` records still runs; False when it records none."""
     from moxi import proc
@@ -1552,6 +1644,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["error"] = turn_result.error
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
+        if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
+            run["end"]["cause"] = end["cause"]
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
     if turn_result is not None and turn_result.brief_completed:

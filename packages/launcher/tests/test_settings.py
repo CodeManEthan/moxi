@@ -57,6 +57,10 @@ DEFAULTS = {
     "watch.queue_failed_runs": 3,
     "watch.cold_notice_minutes": 10,
     "watch.queue_stop_to": [],
+    "memory.job_max_mib": 0,
+    "memory.job_swap_mib": 0,
+    "memory.session_max_mib": 0,
+    "memory.session_swap_mib": 0,
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -123,6 +127,8 @@ GROUPS = {
               "queue.notify_default", "watch.enabled", "watch.queue_stop_minutes",
               "watch.queue_failed_runs", "watch.cold_notice_minutes",
               "watch.queue_stop_to"],
+    "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
+                    "memory.session_swap_mib"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}
@@ -190,6 +196,8 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):
             assert key["unit"] == "nudges", name
+        elif name.endswith("_mib"):
+            assert key["unit"] == "MiB", name
         else:
             assert key["unit"] is None, name
 

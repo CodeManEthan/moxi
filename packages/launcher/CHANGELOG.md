@@ -2,6 +2,25 @@
 
 ## 0.1.5 (unreleased)
 
+- Job scopes and the memory gate. With `memory.job_swap_mib` above 0, each queued run's
+  harness starts in a job scope of its own (`moxi-job-*.scope` in `moxi-jobs.slice`),
+  bound to its waiter, at `memory.job_max_mib` and `memory.job_swap_mib`; with
+  `memory.session_swap_mib` above 0, each other headless or terminal launch does the same
+  at `memory.session_*` in `moxi-sessions.slice`. Past its MemoryMax the kernel ends the
+  scope's largest process, usually a test the agent runs (`OOMPolicy=continue`). A cap
+  that is on and can't be made, a machine with no job-scope backend (macOS, Linux
+  without a user manager, WSL2), and, with the core's `memory_cap.required` on, a launch
+  with no cap or a job scope with no MemoryMax, end the row `failed`, `spawn-failed`,
+  saying why. The row keeps the cap and the queue's tick keeps the scope's highest use
+  (`peak_mib`); `moxi launcher show` prints both as `memory:`. An `ended` event counts the
+  kernel's kills in the scope (`oom_kills`) and names an end by the cap
+  (`cause = "memory"`); a lost run whose scope ended with its waiter reads
+  `cause = "waiter-gone"`. Each queue launch, a launch made again included, asks the
+  core's memory gate first and waits `memory-gate` while it holds; a lost run is launched
+  again only once its job scope is gone (`scope-lives`). Every new setting ships 0, and
+  the gate ships off, so nothing changes until a config turns them on. The launcher needs
+  moxi 0.1.14, whose `moxi.memgate` is the gate.
+
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
   asked by `moxi install` under the core's rules, suggesting no, in place of the
