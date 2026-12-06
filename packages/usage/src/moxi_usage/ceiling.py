@@ -25,6 +25,13 @@ what the post-ceiling allowlist (`moxi_usage.allowlist`) accepts. The latch is o
 so it holds after a compaction shrinks the context and after the endpoint starts again.
 Both texts may name `{growth}`, `{current}` and `{hard}`.
 
+**Scopes.** `ceiling.scopes` rows match an agent's first prompt from a line's start; a
+matched agent takes the row's `warn_at` and `stop_at`, `<k>x` multiples turned into
+tokens from its own calls, latches at a request past `stop_at` or a compaction past
+`warn_at`, and with the row's `stop_at_commit` at its first commit after `warn_at`, read
+as the stop guard reads it (`moxi_usage.stop.CommitWatch`) from the agent's own record
+and the `HEAD` of the folder each of its calls runs in.
+
 **Markers** are files under `STATE/usage/ceiling/<session_id>/<agent_id>/`, `warn-<n>`
 and `hard-<n>` for the thresholds `n` in force, made private with `moxi.files`. Making
 an agent's directory first sweeps agent directories older than `ceiling.max_age_days`.
@@ -58,15 +65,17 @@ _DAY = 86400.0
 class Scope:
     """One first-prompt rule for a seat subagent."""
 
-    __slots__ = ("name", "match", "warn_at", "stop_at", "allow_commands")
+    __slots__ = ("name", "match", "warn_at", "stop_at", "allow_commands", "stop_at_commit")
 
     def __init__(self, *, name: str, match, warn_at: str, stop_at: str,
-                 allow_commands: tuple[tuple[str, ...], ...] = ()):
+                 allow_commands: tuple[tuple[str, ...], ...] = (),
+                 stop_at_commit: bool = False):
         self.name = name
         self.match = match
         self.warn_at = warn_at
         self.stop_at = stop_at
         self.allow_commands = allow_commands
+        self.stop_at_commit = stop_at_commit
 
 
 class Rules:
@@ -140,7 +149,7 @@ def rules_of(settings, *, file=None) -> Rules:
 
     from .thresholds import multiple
 
-    allowed = {"allow_commands", "match", "name", "stop_at", "warn_at"}
+    allowed = {"allow_commands", "match", "name", "stop_at", "stop_at_commit", "warn_at"}
     for n, row in enumerate(settings["ceiling.scopes"], start=1):
         key = "ceiling.scopes"
         if not isinstance(row, dict):
@@ -173,8 +182,13 @@ def rules_of(settings, *, file=None) -> Rules:
             raise ConfigError(where, key, f"entry {n} has stop_at {stop_at!r}",
                               "give a multiple past warn_at")
         scope_commands = command_rows(row.get("allow_commands", []), key)
+        at_commit = row.get("stop_at_commit", False)
+        if not isinstance(at_commit, bool):
+            raise ConfigError(where, key, f"entry {n} has stop_at_commit {at_commit!r}",
+                              "give true or false")
         scopes.append(Scope(name=clean_name, match=compiled, warn_at=warn_at,
-                            stop_at=stop_at, allow_commands=scope_commands))
+                            stop_at=stop_at, allow_commands=scope_commands,
+                            stop_at_commit=at_commit))
         names.add(clean_name)
     return Rules(enabled=bool(settings[SWITCH]), warn=int(settings["ceiling.warn_tokens"]),
                  hard=int(settings["ceiling.hard_tokens"]),
@@ -227,7 +241,7 @@ class _Agent:
 
     __slots__ = ("source", "baseline", "latched", "warned", "cursor", "fold",
                  "open_ids", "context_window", "provider", "prompt", "scope",
-                 "scope_checked", "handoff_root", "history_start", "lock")
+                 "scope_checked", "handoff_root", "history_start", "commits", "lock")
 
     def __init__(self):
         self.source = None
@@ -246,6 +260,7 @@ class _Agent:
         self.scope_checked = False
         self.handoff_root: str | None = None
         self.history_start: int | None = None
+        self.commits = None
         self.lock = _thread.allocate_lock()
 
 
@@ -394,13 +409,22 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     from . import thresholds
     from .mark import bound_thresholds
 
+    switch = any(scope.stop_at_commit for scope in r.scopes)
+    watch, head = None, None
+    if switch and (agent.scope.stop_at_commit if agent.scope is not None
+                   else not agent.scope_checked):
+        from .stop import CommitWatch, read_head
+
+        watch = agent.commits = agent.commits or CommitWatch()
+        head = read_head(getattr(call, "cwd", None))
+        watch.before_call(getattr(call, "tool_use_id", None), head)
     source = agent.source
     if source is None:
         source = agent.source = _agent_source(sessions, call, harness, session_id, agent_id)
     if source is None:
         return None
-    batch = sessions.records_since(source, agent.cursor,
-                                   kinds=("marker", "message", "request"))
+    kinds = ("marker", "message", "request") + (("tool_call",) if switch else ())
+    batch = sessions.records_since(source, agent.cursor, kinds=kinds)
     if batch.reset:
         agent.cursor = None
         agent.fold = thresholds.Fold()
@@ -410,6 +434,8 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
         agent.scope_checked = False
         agent.handoff_root = None
         agent.history_start = None
+        if agent.commits is not None:
+            agent.commits.restart()
     hard_crossed = False
     compacted_past_warn = False
 
@@ -448,16 +474,30 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
                 compacted_past_warn = (compacted_past_warn
                                        or warn is not None and before >= warn)
             continue
-        if record.kind != "request" or record.synthetic is True:
+        watching = agent.commits if agent.scope is not None \
+            and agent.scope.stop_at_commit else None
+        if record.kind == "tool_call":
+            if watching is not None:
+                watching.call(record.call_id)
+            continue
+        if record.kind != "request":
+            continue
+        if record.synthetic is True:
+            if watching is not None:
+                watching.request(None)
             continue
         request_id = record.request_id
         final = record.final is not False
         if request_id in agent.open_ids:
             if final:
                 agent.open_ids.discard(request_id)
+            if watching is not None:
+                watching.request(None)
             continue
         folded = thresholds.call_of(record)
         if folded is None or (folded.cache_read is None and not final):
+            if watching is not None and final:
+                watching.request(None)
             continue
         agent.fold.add(folded)
         if not final:
@@ -472,6 +512,10 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
             point = point_for(agent.scope)
             hard = point.marks[agent.scope.stop_at].tokens
             hard_crossed = hard_crossed or hard is not None and folded.context >= hard
+            if watching is not None and not watching.crossed:
+                warn = point.marks[agent.scope.warn_at].tokens
+                watching.request((folded.context, warn, point.model)
+                                 if warn is not None and folded.context >= warn else None)
     for request_id in batch.closed:
         agent.open_ids.discard(request_id)
     agent.cursor = batch.cursor
@@ -485,9 +529,11 @@ def _scope_read(agent: _Agent, call, r: Rules, harness: str, session_id: str,
     point = point_for(scope)
     warn = point.marks[scope.warn_at].tokens
     hard = point.marks[scope.stop_at].tokens
+    committed = (scope.stop_at_commit and agent.commits is not None
+                 and agent.commits.moved(head))
     return {"current": agent.fold.last_context, "warn": warn, "hard": hard,
             "hard_crossed": hard_crossed, "compacted": compacted_past_warn,
-            "model": point.model}
+            "committed": committed, "model": point.model}
 
 
 def _select_scope(agent: _Agent, r: Rules) -> None:
@@ -524,7 +570,7 @@ def _scope_decide(agent: _Agent, call, r: Rules, where, reading: dict, *, now: f
         return _wrap_up(call, r, agent.latched[1], None, scope=scope,
                         handoff_root=agent.handoff_root)
     if hard is not None and (reading["hard_crossed"] or reading["compacted"]
-                             or current >= hard):
+                             or reading["committed"] or current >= hard):
         body = {"growth": growth, "current": current, "baseline": agent.baseline,
                 "at": now, "scope": scope.name}
         if where is not None:

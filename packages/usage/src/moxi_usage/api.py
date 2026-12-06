@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 11, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 12, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -27,7 +27,9 @@ in the window was read. A caller that reads skill loads loads usage with `interf
 Interface 11 is interface 10 plus the stop's hand-in, marked below: `STOP_ROOT_ENV`,
 `hand_in` with `HandIn` and `HandInStep`, and `stop_state` with `StopState`. A caller
 that stamps a round folder for a stopped session, or reads a run's hand-in, loads usage
-with `interface=11`.
+with `interface=11`. Interface 12 is interface 11 plus `STOP_AT_COMMIT_ENV`, the name of
+the commit switch's stamp, marked below. A caller that stamps the switch loads usage with
+`interface=12`.
 
 Model facts (`moxi_usage.models`):
 
@@ -155,7 +157,9 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   mark and the self-relaunch handoff folder. Interface 9 adds `STOP_HANDOFF_ENV` and
   `STOP_WAY_OUT_ENV` for a queue stop's exact hand-off file and purpose.
   Under interface 11, `STOP_ROOT_ENV`: the one round folder a stopped session may also
-  write its `.md` notes in.
+  write its `.md` notes in. Under interface 12, `STOP_AT_COMMIT_ENV`: the commit switch;
+  stamped `1` on a marked launch, the stop latches at the run's first commit after its
+  stop mark (`MOXI_USAGE_WARN_AT`).
 
 The stop's hand-in (`moxi_usage.stop`), under interface 11:
 
@@ -279,8 +283,15 @@ _HOMES: dict[str, str] = {
         "WARN_AT_ENV",
     ), "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
-    **dict.fromkeys(("HandIn", "HandInStep", "STOP_ROOT_ENV", "StopState", "hand_in",
-                     "stop_state"), "stop"),
+    **dict.fromkeys((
+        "HandIn",
+        "HandInStep",
+        "STOP_AT_COMMIT_ENV",
+        "STOP_ROOT_ENV",
+        "StopState",
+        "hand_in",
+        "stop_state",
+    ), "stop"),
     "Crossing": "mark",
 }
 

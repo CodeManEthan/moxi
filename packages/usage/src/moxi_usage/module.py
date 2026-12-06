@@ -15,7 +15,8 @@
 #: the last 30 days and whether every transcript was read. Interface 11 is 10 plus the
 #: stop's hand-in: `STOP_ROOT_ENV`, the round folder a
 #: stopped session may still write in, `hand_in`, the hand-in steps a run's record shows,
-#: and `stop_state`, whether a run has passed its stop mark. A caller that needs a name
+#: and `stop_state`, whether a run has passed its stop mark. Interface 12 is 11 plus
+#: `STOP_AT_COMMIT_ENV`, the commit switch's stamp. A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -29,6 +30,7 @@ INTERFACES = frozenset({
     9,
     10,
     11,
+    12,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -56,6 +58,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
+                                 "after the stop mark",
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
@@ -70,6 +74,8 @@ SESSION_ENV = {
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
+    "MOXI_USAGE_STOP_AT_COMMIT": "launcher stamp: 1 latches the stop at the first commit "
+                                 "after the stop mark",
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
