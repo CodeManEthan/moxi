@@ -119,9 +119,11 @@ TYPES = _types(
     # the pointer to the message (`record`). The question changes in no other way.
     EventType("question.put", ("id", "record"), required=("id", "record")),
     # A stage joined the plan: its id, the repo and branch it builds on or the child
-    # round it stands for, the stages it comes after, and its slices.
+    # round it stands for, the stages it comes after, its slices, and the pages its
+    # build's shots always take in (`render_pages`, each `<module>[:<route>]`), written
+    # only when it names some.
     EventType("stage.declared",
-              ("id", "repo", "branch", "round", "after", "slices", "why")),
+              ("id", "repo", "branch", "round", "after", "slices", "why", "render_pages")),
     # A stage changed: it waits for more stages (`after`, the ones added), which a
     # mark writes. A stage waits for fewer, or leaves the plan, by the operator's
     # ruling or by a verdict that applies it, and each of those is its own event:
@@ -161,10 +163,12 @@ TYPES = _types(
     # and each private file it copied into the worktree (`brought`: `path`, `from`,
     # `sha256`), written only when it copied one. `started_in` is the session the
     # commission ran in, `{harness, session, act, sole}` as a claim records them,
-    # written only when turns found one.
+    # written only when turns found one. `render` is the repo's render settings as they
+    # stood then, `{enabled, paths, widths, dark_widths, pages, max_pages,
+    # command_set}`, `command_set` saying whether the project gave a render command.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
-               "builder", "record", "host", "build", "brought", "started_in")),
+               "builder", "record", "host", "build", "brought", "started_in", "render")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the

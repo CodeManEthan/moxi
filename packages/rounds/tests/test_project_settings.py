@@ -158,7 +158,8 @@ def test_two_tables_that_name_one_project_in_two_cases_are_refused():
 def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
-        "check_on", "disposable", "director", "brief", "batches_at_once"} >= {
+        "check_on", "disposable", "director", "brief", "batches_at_once"} | {
+        f"{settings.RENDER_KEY}.{key}" for key in settings.RENDER_KEYS} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 

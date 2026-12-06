@@ -81,3 +81,10 @@ def test_a_change_of_lead_needs_the_new_lead_and_may_name_the_one_before():
     events.check("lead.changed", {"lead": "atlas"})
     with pytest.raises(ValueError, match="lead.changed needs lead"):
         events.check("lead.changed", {"was": "kestrel"})
+
+
+def test_a_commission_records_its_render_settings_and_a_stage_its_pages():
+    render = {"enabled": True, "paths": ["*.css"], "widths": [390], "dark_widths": [],
+              "pages": [], "max_pages": 6, "command_set": False}
+    events.check("build.commissioned", {"stage": "B1", "render": render})
+    events.check("stage.declared", {"id": "B1", "render_pages": ["rounds"]})
