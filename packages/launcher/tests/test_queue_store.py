@@ -271,7 +271,7 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [

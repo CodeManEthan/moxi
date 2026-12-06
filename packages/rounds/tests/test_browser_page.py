@@ -4,14 +4,15 @@ rounds and projects: a small install. The tests of the board's layout run on it 
 again on a full install, every module this environment has. One test per job of the
 page: the contract check; no style the shell's policy refuses; what waits on the
 operator and the walk through it; a question with its options and passage from its
-marker; a failed check's red job, run and output file; a build in a git repo, on the
+marker; a question's references after its origin's passage; a failed check's red job, run and output file; a build in a git repo, on the
 small flow, with its state and its check failed at the tip; a build's verdict; a strip
 card and its stage's tabs; a strip card's step, or the step that failed, with no act
 word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
-flow's board whole at desk width; an unreadable round's reason inside the board when it
-scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
+flow's board whole at desk width; a busy operator's board with no text or control cut off
+at desk and phone widths, the band of pages hidden and shown; an unreadable round's
+reason inside the board when it scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
 card and the key; where-it-is codes with their words, and the key's list of them; an
 round card's newest rulings, each with the operator's words and what it answers; an
 address that opens its popover; a ruling of a round with no docket, under its line, its
@@ -32,7 +33,7 @@ from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, notices, opening, queue_file, ruling, telling
+from moxi_rounds import asking, notices, opening, options, queue_file, ruling, telling
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -168,6 +169,19 @@ def test_a_question_opens_from_its_marker_with_its_options_and_passage(shell, ui
     expect(pop.get_by_role("textbox", name="Or answer in your own words")).to_be_visible()
     expect(pop.get_by_role("button", name="Add to answers")).to_be_disabled()
     expect(pop).to_contain_text("1 of 2")
+
+
+def test_a_questions_references_show_after_its_origins_passage(shell, ui_page):
+    with page_kit.under(shell):
+        options.fill(BUSY, "Q1", by="scout", see=["file:design.md#rule", "comms:41"])
+    panel = open_panel(ui_page)
+    mark(panel, "docket").click()
+    pop = popover(panel)
+    see = pop.get_by_text("See: file:design.md#rule, comms:41.")
+    expect(see).to_be_visible()
+    expect(pop.locator(".passage")).to_contain_text("Q1 is asked here")
+    body = pop.locator(".body").inner_text()
+    assert body.index("From design.md") < body.index("Q1 is asked here") < body.index("See:")
 
 
 def test_the_page_sets_no_style_the_shells_policy_refuses(shell, ui_page):
@@ -511,6 +525,82 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
                  + panel.locator(".box .line .age").all()):
         box = cell.bounding_box()
         assert box["x"] + box["width"] <= shown["x"] + shown["width"] + 0.5, box
+    assert panel.evaluate(ELLIPSES) == []
+
+
+#: Rounds on the full flow shaped as a busy operator's are, in three projects: names and
+#: branches of the length theirs run to and a little longer, rounds of four to six
+#: stages, and one round whose where it is holds four codes, its questions and builds in
+#: three states. Each round's stages, the last one not yet commissioned.
+BUSY_BOARD = {
+    "gardeners-plant-up/plant-up-schedule": {"B2": "schedule-plant-up-pages", "B3": "schedule-reminders",
+                                             "B4": "schedule-kit"},
+    "kestrel/lantern-ledgers-and-shelf": {"B1": "lantern-ledge-kinds", "B2": "lantern-ledge-rows",
+                                          "B3": "lantern-ledge-pickers", "B4": "lantern-ledge-tabs",
+                                          "B5": "lantern-ledge-list-screen-layout",
+                                          "B6": "lantern-ledge-docs"},
+    "kestrel/relay-unlisted-candle": {"B1": "relay-unlisted-start", "B2": "relay-unlisted-reads",
+                                      "B4": "relay-every-os-core-parts-now", "B5": "relay-unlisted-docs"},
+    "osprey/patrolling-release-jobs": {"B2": "patrolling-release-notes", "B3": "patrolling-tags",
+                                       "B5": "patrolling-release-full-jobs-all", "B6": "patrolling-docs"},
+    "kestrel/subterranean-parcel": {"B1": "parcel-reads", "B2": "gate-limits", "B3": "parcel-writes",
+                                    "B4": "unlisted-turns"},
+}
+#: The round whose where it is holds four codes.
+FOUR_CODES = "kestrel/subterranean-parcel"
+
+
+def seed_busy_board(own):
+    """`BUSY_BOARD` under `own`'s home."""
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        roots = {project: page_kit.add_project(project, home / f"{project}-notes")
+                 for project in ("kestrel", "osprey", "gardeners-plant-up")}
+        # The four-code round's B2 in git, so its check runs at its branch's tip.
+        page_kit.git(roots["kestrel"], "init", "-q", "-b", "main")
+        base = page_kit.commit(roots["kestrel"], "README")
+        page_kit.git(roots["kestrel"], "switch", "-q", "-c", "gate-limits")
+        tip = page_kit.commit(roots["kestrel"], "work")
+        page_kit.git(roots["kestrel"], "switch", "-q", "main")
+        for name, stages in BUSY_BOARD.items():
+            opening.open_round(name, description="a busy round on the full flow", by="planner",
+                               flow="full")
+            project, slug = name.split("/")
+            rounds_dir = home / f"{project}-notes" / "rounds" / slug
+            page_kit.design(rounds_dir, name, "\n".join(
+                f'[[stage]]\nid = "{stage}"\nrepo = "{project}"\nbranch = "{branch}"\n'
+                "after = []\n" for stage, branch in stages.items()))
+            for stage, branch in list(stages.items())[:-1]:
+                in_git = name == FOUR_CODES and stage == "B2"
+                page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo=project,
+                                branch=branch, base=base if in_git else page_kit.BASE,
+                                target="main", builder="builder-1", build="0123456789abcdef",
+                                worktree="/w/" + stage)
+        four = home / "kestrel-notes" / "rounds" / "subterranean-parcel"
+        for question in ("Which gates does the parcel keep?", "Does a turn end at the limit?"):
+            asking.ask(FOUR_CODES, question, by="scout", origin=page_kit.PTR)
+        page_kit.append(four, "verdict.recorded", kind="build", verdict="fold-first", stage="B1",
+                        head=page_kit.TIP, by="checker", model="m", report="report-1.md",
+                        findings=[{"id": "F1", "severity": "major", "state": "open",
+                                   "text": "The parcel reads the wrong file."}])
+        page_kit.append(four, "check.ran", stage="B2", step="check", commit=tip,
+                        argv=["false"], exit_code=1, duration_s=2.5, output="/scratch/check-2.log")
+
+
+def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, ui_contexts,
+                                                    ui_clip_check):
+    # A shell of its own, holding only the busy board's rounds.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    line = panel.locator(".line").filter(
+        has=page.locator(f'moxi-ui-rail[data-round="{FOUR_CODES}"][data-line="0"]'))
+    expect(line.locator(".phrase .code")).to_have_count(4)
+    # Every text and control whole at three desk widths and a phone's, with the shell's
+    # band of pages hidden, shown, and hidden and shown again.
+    ui_clip_check(page)
     assert panel.evaluate(ELLIPSES) == []
 
 

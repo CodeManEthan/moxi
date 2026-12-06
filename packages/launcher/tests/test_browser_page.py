@@ -91,7 +91,7 @@ def seed_command(shell, job_id: str) -> None:
 # --- the contract ---------------------------------------------------------------------------
 
 def test_the_panel_keeps_the_contract(ui_shell, ui_page, ui_component_check):
-    check = ui_component_check(ui_page, "launcher", "page")
+    check = ui_component_check(ui_page, "launcher", "page", allow=("usage",))
     assert check.element == "moxi-launcher-page"
     assert any(url.endswith("/m/launcher/api/catalog") for url in check.requests), check.requests
 
@@ -377,6 +377,37 @@ def test_a_plain_harness_draws_the_rows_it_cant_carry_off_with_why(ui_shell, ui_
     instructions = form.locator('.field[data-name="instructions"]')
     expect(instructions).not_to_have_class(re.compile(r"\boff\b"))
     expect(instructions.locator(".off-line")).to_have_count(0)
+
+
+def test_a_muse_slot_launch_shows_trust_cwd_fixed_on_the_form(ui_shell, ui_page, tmp_path):
+    panel = kit.open_panel(ui_page)
+    form = panel.locator("moxi-ui-form")
+    kit.control(form, "harness").select_option("muse")
+    trust = kit.control(form, "trust_cwd")
+    trust_field = form.locator('.field[data-name="trust_cwd"]')
+    expect(trust).to_be_attached()
+    # In terminal target, trust_cwd stays unchecked and open to edit.
+    expect(trust).not_to_be_checked()
+    expect(trust).not_to_be_disabled()
+    expect(trust_field.locator(".off-line")).to_have_count(0)
+    # Even after toggling in terminal, switching to slot shows the fixed value checked and off.
+    trust.check()
+    trust.uncheck()
+    kit.control(form, "target").select_option("slot")
+    expect(trust).to_be_checked()
+    expect(trust).to_be_disabled()
+    expect(trust_field).to_have_class(re.compile(r"\boff\b"))
+    expect(trust_field.locator(".off-line")).to_have_text("fixed for slot launches")
+    kit.control(form, "cwd").fill(str(tmp_path))
+    shown = preview(panel)
+    expect(shown.locator('[data-field="argv"]')).to_contain_text("--trust-workspace")
+    expect(shown.locator('[data-code="not-taken"]')).to_have_count(0)
+    expect(trust_field.locator(".msg.error")).to_have_count(0)
+    # Switching back to terminal reopens trust_cwd.
+    kit.control(form, "target").select_option("terminal")
+    expect(trust).not_to_be_disabled()
+    expect(trust).not_to_be_checked()
+    expect(trust_field.locator(".off-line")).to_have_count(0)
 
 
 def test_the_preview_names_what_a_launch_takes_out_of_the_harness_env(

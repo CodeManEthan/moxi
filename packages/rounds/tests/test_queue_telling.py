@@ -25,12 +25,19 @@ class FakeComms:
         self.outcome: dict[str, str] = {}
         self.delivery: dict[str, str] = {}
         self.states: dict[str, str] = {}
-        self.owner = ""
+        self.queue_owner_name = ""
         self.told: dict[tuple[str, ...], SimpleNamespace] = {}
         self.fail_before_record = False
+        self.owners: dict[str, str | None] = {}
 
     def queue_owner(self):
-        return self.owner
+        return self.queue_owner_name
+
+    def owner(self, session_id):
+        found = self.owners.get(session_id)
+        if found == "raises":
+            raise RuntimeError("daemon unreachable")
+        return SimpleNamespace(session_id=session_id, identity=found)
 
     def identity_state(self, name):
         state = self.states.get(name, "held")
@@ -66,7 +73,7 @@ class FakeComms:
         if key in self.told:
             return self.told[key]
         names = list(dict.fromkeys([*(to or []), *(
-            [self.owner] if to_queue_owner and self.owner else [])]))
+            [self.queue_owner_name] if to_queue_owner and self.queue_owner_name else [])]))
         sends = tuple(self._send(module_name, name, who, text) for who in names)
         state = "trying" if any(one.state == "trying" for one in sends) else "told"
         told = SimpleNamespace(key=key, text=text, fields=fields or {}, sends=sends,
@@ -194,7 +201,7 @@ def test_the_queue_owner_is_always_told_and_is_deduplicated_from_named_copies(
         repo, ready, lander_pass, comms):
     ready()
     leads.mark(ROUND, "owner-a", by="planner")
-    comms.owner = "owner-a"
+    comms.queue_owner_name = "owner-a"
     comms.states["coder"] = "free"
     lander_pass()
     lander_pass()
@@ -289,7 +296,7 @@ def test_a_unique_rank_tells_the_suspect_and_the_rest_once_each(
     assert len(told("diagnosis")) == 4
 
 
-def test_each_member_tested_alone_is_told_once(repo, ready, fake, lander_pass, comms):
+def test_each_member_of_a_halved_batch_is_told_once(repo, ready, fake, lander_pass, comms):
     ready()
     ready(OTHER, branch="other", file="other.txt")
     leads.mark(ROUND, "lead-a", by="planner")
@@ -298,15 +305,45 @@ def test_each_member_tested_alone_is_told_once(repo, ready, fake, lander_pass, c
     fake.words[repo.rev("main")] = ci.GREEN
 
     lander_pass(0.0)
+    parent = queue().running()
     lander_pass(0.0)
     lander_pass(batching.ABSENT_S)
     fake.word = ci.PENDING
     lander_pass(batching.ABSENT_S + 1)
 
-    for lead in ("lead-a", "lead-b"):
-        assert notices(comms, lead, "is being tested alone because no recorded "
-                       "failure names one build") == 1
-    assert len(told("each-alone")) == 4
+    for lead, half in (("lead-a", 1), ("lead-b", 2)):
+        assert notices(comms, lead, f"is being tested in half {half} of red batch "
+                       f"{parent.id} (1 of 2 builds) because no recorded failure names "
+                       "one build; a half that passes lands, and a half that fails is "
+                       "narrowed again.") == 1
+    assert len(told("halved")) == 4
+    assert told("each-alone") == []
+
+
+def test_a_halving_of_a_half_tells_nobody(repo, ready, fake, lander_pass, comms):
+    names = [f"proj-a/r{index}-round" for index in range(1, 5)]
+    for index, name in enumerate(names, start=1):
+        ready(name, branch=f"b{index}", file=f"m{index}.txt")
+        leads.mark(name, f"lead-{index}", by="planner")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    first, second = queue().running_batches()
+    assert first.role == batching.HALF
+    assert len(told("halved")) == 8
+    sent = len(comms.sent)
+    fake.word = ci.PENDING
+    fake.words[str(first.candidate)] = ci.RED
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    lander_pass(4 * batching.ABSENT_S)
+
+    assert queue().batch(first.id).why == batching.HALVED_WHY
+    assert len(told("halved")) == 8 and len(comms.sent) == sent
+    assert notices(comms, "lead-1", "is being tested in half") == 1
 
 
 def test_a_builder_not_held_is_not_told_and_nothing_is_recorded_for_it(
@@ -525,7 +562,7 @@ def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
 
 def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(repo,
                                                                                comms):
-    comms.owner = "owner-a"
+    comms.queue_owner_name = "owner-a"
     comms.fail_before_record = True
     first = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
     [failed] = first.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
@@ -542,7 +579,7 @@ def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(re
 
 def test_a_fresh_pass_reconciles_a_completed_teller_record_after_a_local_crash(repo,
                                                                                 comms):
-    comms.owner = "owner-a"
+    comms.queue_owner_name = "owner-a"
     source = "landed:one"
     teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
     told_result = comms.tell(
@@ -563,7 +600,7 @@ def test_a_fresh_pass_reconciles_a_completed_teller_record_after_a_local_crash(r
 
 
 def test_a_fresh_pass_recovers_named_copies_written_without_comms(repo, comms):
-    comms.owner = "owner-a"
+    comms.queue_owner_name = "owner-a"
     first = telling.Teller("proj-a", comms=None, say=lambda _line: None)
     [failed] = first.tell_many(["lead-copy"], "landed", "landed:one", "B1 landed.")
     assert failed["delivery"] == telling.NOT_SENT
@@ -601,7 +638,7 @@ def test_a_timer_retry_that_ends_a_member_notice_goes_to_the_director(
 
 
 def test_expired_teller_records_do_not_resend_owner_copies(repo, comms):
-    comms.owner = "owner-a"
+    comms.queue_owner_name = "owner-a"
     comms.outcome["lead-a"] = "unsent"
     teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
     teller.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
@@ -619,7 +656,7 @@ def test_expired_teller_records_do_not_resend_owner_copies(repo, comms):
     assert teller.retry() == []
     assert len(comms.to("owner-a")) == 1
 
-    comms.owner = ""
+    comms.queue_owner_name = ""
     teller.tell_many([], "paused", "paused:one", "Queue paused.",
                      why_nobody="no director set")
     before = len(queue_file.read("proj-a").told)
@@ -826,7 +863,7 @@ def test_legacy_failure_is_handed_to_the_first_owner_once_and_stays_unresolved(
                                            text="the full old notice"))
     queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
                                            member=(ROUND, "B2")))
-    comms.owner = "owner-a"
+    comms.queue_owner_name = "owner-a"
 
     assert telling.handover("proj-a", comms=comms) == 1
     assert telling.handover("proj-a", comms=comms) == 1
@@ -929,3 +966,84 @@ def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal()
         "(credential: no token)",
         "    fix: the lander holds no comms token: moxi doctor comms",
     ]
+
+
+# -- queued build and updated builder telling --------------------------------------------
+
+def test_a_queued_build_is_told_through_the_comms_name_bound_to_its_claim_session(
+        repo, ready, lander_pass, comms, tmp_path, monkeypatch):
+    from moxi_rounds import acts, claiming, step_workers
+
+    monkeypatch.setattr(acts, "start_settler", lambda **_given: False)
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+    claiming.claim(ROUND, "B1", by="worker", role="builder",
+                   caller_=acts.Caller("claude", "sess-q1", sole=True))
+    comms.owners["sess-q1"] = "worker-q1"
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert {to for _module, _name, to, _text in comms.sent} == {
+        ("worker-q1",), ("lead-a",)}
+    assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}
+
+
+def test_a_queued_build_with_no_claim_tells_no_builder_and_says_so(
+        repo, ready, lander_pass, comms, tmp_path, write_config):
+    from moxi_rounds import step_workers
+
+    write_config(config_text(table='director = "dir-a"\n'))
+    ready()
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [to for _m, _n, to, _t in comms.sent] == [("dir-a",)]
+    assert "queued build: no builder claim yet" in comms.to("dir-a")[0]
+
+
+def test_a_queued_build_with_unbound_claim_session_tells_no_builder_and_says_so(
+        repo, ready, lander_pass, comms, tmp_path, write_config, monkeypatch):
+    from moxi_rounds import acts, claiming, step_workers
+
+    monkeypatch.setattr(acts, "start_settler", lambda **_given: False)
+    write_config(config_text(table='director = "dir-a"\n'))
+    ready()
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+    claiming.claim(ROUND, "B1", by="worker", role="builder",
+                   caller_=acts.Caller("claude", "sess-headless", sole=True))
+    comms.owners["sess-headless"] = None
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [to for _m, _n, to, _t in comms.sent] == [("dir-a",)]
+    assert "queued build: no comms name bound to session sess-headless" in comms.to(
+        "dir-a")[0]
+
+
+def test_a_build_marked_with_a_new_worker_is_told_at_the_new_name(
+        repo, ready, lander_pass, comms):
+    from moxi_rounds import step_workers
+
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    step_workers.mark(ROUND, "build", stage="B1", worker="alice", by="planner")
+
+    lander_pass()
+    lander_pass()
+
+    assert {to for _module, _name, to, _text in comms.sent} == {("alice",), ("lead-a",)}
+    assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}

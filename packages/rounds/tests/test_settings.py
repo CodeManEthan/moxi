@@ -37,6 +37,7 @@ DEFAULTS = {
     "notices.timer": True,
     "check_lock.at_once": 1,
     "check_lock.need_mib": 0,
+    "check_lock.reserve_growth": False,
     "lanes": {},
     "watched_paths_guard.enabled": False,
     "projects": {},
@@ -54,6 +55,7 @@ TYPES = {
     "sweep.armed": "bool",
     "sweep.at_start": "bool", "sweep.grace_hours": "int", "notices.timer": "bool",
     "check_lock.at_once": "int", "check_lock.need_mib": "int",
+    "check_lock.reserve_growth": "bool",
     "lanes": "table", "watched_paths_guard.enabled": "bool", "projects": "table",
 }
 

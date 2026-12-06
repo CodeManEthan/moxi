@@ -688,7 +688,7 @@ def test_a_replay_keeps_the_children_its_source_launch_recorded(
     assert row("r2").values["children"] == original.values["children"]
 
 
-def test_a_fork_drops_the_children_its_source_launch_recorded(
+def test_a_fork_made_by_hand_keeps_the_children_its_source_launch_recorded(
         work, harness, no_exec, child_presets):
     asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
                           session_id=SID, actor="ann", children=("probe",))
@@ -696,7 +696,7 @@ def test_a_fork_drops_the_children_its_source_launch_recorded(
     original = row()
     api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
                              actor="ann"))
-    assert "children" not in row("r2").values
+    assert row("r2").values["children"] == original.values["children"]
 
 
 @pytest.mark.parametrize("reason, code", [

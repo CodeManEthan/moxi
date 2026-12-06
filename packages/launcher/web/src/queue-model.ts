@@ -1,0 +1,561 @@
+// Pure data parsing and view helpers for the run queue block (`queue.ts`). No DOM and no
+// Lit here, so Node tests can drive every rule directly.
+//
+// The page never sorts rotation entries or queued jobs: it displays them in the exact
+// order `/api/queue` and the `queue` topic deliver from `queue list`, and never invents
+// any usage number that usage's last answer did not give.
+
+import type { Refusal } from "./feed.ts";
+
+/** usage's last room answer for one rotation entry. */
+export interface QueueAnswer {
+  has_room: boolean;
+  wrap: boolean;
+  reason: string;
+  why: string;
+  window: string | null;
+  used_percent: number | null;
+  room_at: string | null;
+  room_expected: string | null;
+  at: string | null;
+}
+
+/** One rotation entry in rotation order, from `queue list`'s data. */
+export interface QueueEntry {
+  name: string;
+  harness: string;
+  in_rotation: boolean;
+  preset: string | null;
+  max_running: number;
+  running: number;
+  wall_clock_s: number;
+  target: string;
+  accepts: string[] | null;
+  has_rule: boolean;
+  pulled: boolean;
+  answer: QueueAnswer | null;
+  refused: string[];
+  warnings: string[];
+  wrap_marks_note: string | null;
+}
+
+/** One job in the run queue. A command job has harness `command` and its first three
+ * quoted argv words in `summary`. `group` is `running`, `waiting` or `ended`. */
+export interface QueueJob {
+  seq: number;
+  job_id: string;
+  group: "running" | "waiting" | "ended";
+  state: string;
+  reason: string | null;
+  work: string;
+  harness: string;
+  harnesses: string[] | null;
+  summary: string | null;
+  cwd: string;
+  entry: string | null;
+  position: number | null;
+  moved_first: boolean;
+  model: string | null;
+  run_harness: string | null;
+  since: string | null;
+  ends_by: string | null;
+  bound_s: number | null;
+  bound_from: string | null;
+  request_id: string | null;
+  session_id: string | null;
+  ended_by_hand: boolean;
+  created_at: string;
+  updated_at: string;
+  ended_at: string | null;
+  notices: QueueNotice[];
+}
+
+/** One terminal or hold notice of a queued job: its told state, owner and copy
+ * outcomes, and whether it is resolved. */
+export interface QueueNotice {
+  kind: string;
+  state: string;
+  resolved: boolean;
+  owner: { name?: string | null; state?: string | null };
+  copies: { name: string; state: string }[];
+}
+
+/** The value of `/api/queue` and the `queue` topic. */
+export interface QueueJobs {
+  state: "up" | "error";
+  detail: string | null;
+  entries: QueueEntry[];
+  presets_error: string | null;
+  walked: number;
+  jobs: QueueJob[];
+}
+
+export interface QueueSetting {
+  name: string;
+  value: string;
+}
+
+export interface QueueRun {
+  n: number | null;
+  request_id: string | null;
+  session_id: string | null;
+  entry: string | null;
+  harness: string | null;
+  model: string | null;
+  target: string | null;
+  bound_s: number | null;
+  bound_from: string | null;
+  ends_by: string | null;
+  bound_words: string | null;
+  outcome: string | null;
+  end_reason: string | null;
+  exit_status: string | null;
+  ended_by_hand: boolean;
+  run_log: string | null;
+  handoff_path: string | null;
+  handoff_first_line: string | null;
+  handoff_note: string | null;
+}
+
+export interface QueueEvent {
+  id: number;
+  at: string;
+  kind: string;
+  line: string;
+  detail: string;
+}
+
+export interface QueueJobDetail {
+  seq: number;
+  job_id: string;
+  state: string;
+  reason: string | null;
+  work: string;
+  harness: string;
+  harnesses: string[] | null;
+  chain: string;
+  notify: string | null;
+  cwd: string;
+  actor: string;
+  entry: string | null;
+  created_at: string;
+  updated_at: string;
+  ended_at: string | null;
+  position: number | null;
+  walked: number;
+  moved_first: boolean;
+  first_rank: number | null;
+  wall_clock_note: string;
+  argv: string[] | null;
+  settings: QueueSetting[];
+  brief: string | null;
+  runs: QueueRun[];
+  events: QueueEvent[];
+}
+
+export interface QueueDetailAnswer {
+  state: "up" | "error";
+  detail: string | null;
+  item: QueueJobDetail | null;
+  refused: Refusal | null;
+}
+
+export interface QueuePlace {
+  module: string;
+  route: string;
+  label: string;
+}
+
+export interface QueueActAnswer {
+  refused: Refusal | null;
+  lines: string[];
+}
+
+export interface QueueTickAnswer {
+  refused: Refusal | null;
+  outcome: string;
+  enabled: boolean | null;
+  lines: string[];
+}
+
+type Fields = Record<string, unknown>;
+
+const ENDED_STATES = new Set(["done", "failed", "removed"]);
+const RUNNING_STATES = new Set(["launching", "running"]);
+
+function isTable(value: unknown): value is Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function texts(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function intOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) ? value : null;
+}
+
+function numOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function parseRefusal(value: unknown): Refusal | null {
+  if (!isTable(value) || typeof value.code !== "string" || typeof value.problem !== "string") return null;
+  return {
+    code: value.code,
+    row: text(value.row),
+    problem: value.problem,
+    hint: text(value.hint) ?? "",
+  };
+}
+
+function parseAnswer(value: unknown): QueueAnswer | null {
+  if (!isTable(value)) return null;
+  return {
+    has_room: value.has_room === true,
+    wrap: value.wrap === true,
+    reason: text(value.reason) ?? "",
+    why: text(value.why) ?? "",
+    window: text(value.window),
+    used_percent: numOrNull(value.used_percent),
+    room_at: text(value.room_at),
+    room_expected: text(value.room_expected),
+    at: text(value.at),
+  };
+}
+
+function parseEntry(value: unknown): QueueEntry | null {
+  if (!isTable(value) || typeof value.name !== "string" || typeof value.harness !== "string") return null;
+  return {
+    name: value.name,
+    harness: value.harness,
+    in_rotation: value.in_rotation !== false,
+    preset: text(value.preset),
+    max_running: intOrNull(value.max_running) ?? 1,
+    running: intOrNull(value.running) ?? 0,
+    wall_clock_s: intOrNull(value.wall_clock_s) ?? 14400,
+    target: text(value.target) ?? "headless",
+    accepts: Array.isArray(value.accepts) ? texts(value.accepts) : null,
+    has_rule: value.has_rule === true,
+    pulled: value.pulled === true,
+    answer: parseAnswer(value.answer),
+    refused: texts(value.refused),
+    warnings: texts(value.warnings),
+    wrap_marks_note: text(value.wrap_marks_note),
+  };
+}
+
+function groupOf(rawGroup: unknown, state: string): "running" | "waiting" | "ended" {
+  if (rawGroup === "running" || rawGroup === "waiting" || rawGroup === "ended") return rawGroup;
+  if (RUNNING_STATES.has(state)) return "running";
+  if (ENDED_STATES.has(state)) return "ended";
+  return "waiting";
+}
+
+function parseNotice(value: unknown): QueueNotice | null {
+  if (!isTable(value) || typeof value.kind !== "string" || typeof value.state !== "string") return null;
+  const owner = isTable(value.owner) ? value.owner : {};
+  const copies = Array.isArray(value.copies) ? value.copies : [];
+  return {
+    kind: value.kind,
+    state: value.state,
+    resolved: value.resolved === true,
+    owner: { name: text(owner.name), state: text(owner.state) },
+    copies: copies.flatMap((copy) => isTable(copy) && typeof copy.name === "string"
+      && typeof copy.state === "string" ? [{ name: copy.name, state: copy.state }] : []),
+  };
+}
+
+function parseJob(value: unknown, index: number): QueueJob | null {
+  if (!isTable(value) || typeof value.job_id !== "string"
+      || typeof value.state !== "string" || typeof value.harness !== "string") {
+    return null;
+  }
+  return {
+    seq: intOrNull(value.seq) ?? index + 1,
+    job_id: value.job_id,
+    group: groupOf(value.group, value.state),
+    state: value.state,
+    reason: text(value.reason),
+    work: text(value.work) ?? "build",
+    harness: value.harness,
+    harnesses: Array.isArray(value.harnesses) ? texts(value.harnesses) : null,
+    summary: text(value.summary),
+    cwd: text(value.cwd) ?? "",
+    entry: text(value.entry),
+    position: intOrNull(value.position),
+    moved_first: value.moved_first === true,
+    model: text(value.model),
+    run_harness: text(value.run_harness),
+    since: text(value.since),
+    ends_by: text(value.ends_by),
+    bound_s: intOrNull(value.bound_s),
+    bound_from: text(value.bound_from),
+    request_id: text(value.request_id),
+    session_id: text(value.session_id),
+    ended_by_hand: value.ended_by_hand === true,
+    created_at: text(value.created_at) ?? "",
+    updated_at: text(value.updated_at) ?? "",
+    ended_at: text(value.ended_at),
+    notices: Array.isArray(value.notices)
+      ? value.notices.map(parseNotice).filter((item): item is QueueNotice => item !== null)
+      : [],
+  };
+}
+
+/** The value of `/api/queue` or the `queue` topic, or null when malformed.
+ * Preserves the exact entry and job order delivered by the server. */
+export function parseQueueData(data: unknown): QueueJobs | null {
+  if (!isTable(data)) return null;
+  const { state, detail } = data;
+  if (detail !== null && detail !== undefined && typeof detail !== "string") return null;
+  if (state !== "up" && state !== "error") return null;
+  if (state === "error") {
+    return { state: "error", detail: detail ?? null, entries: [], presets_error: null,
+             walked: 0, jobs: [] };
+  }
+  if (!Array.isArray(data.jobs)) return null;
+  const entries = Array.isArray(data.entries)
+    ? data.entries.map(parseEntry).filter((item): item is QueueEntry => item !== null)
+    : [];
+  const jobs = data.jobs.map(parseJob).filter((item): item is QueueJob => item !== null);
+  return {
+    state: "up",
+    detail: null,
+    entries,
+    presets_error: text(data.presets_error),
+    walked: intOrNull(data.walked) ?? 0,
+    jobs,
+  };
+}
+
+function parseRun(value: unknown): QueueRun | null {
+  if (!isTable(value)) return null;
+  return {
+    n: intOrNull(value.n),
+    request_id: text(value.request_id),
+    session_id: text(value.session_id),
+    entry: text(value.entry),
+    harness: text(value.harness),
+    model: text(value.model),
+    target: text(value.target),
+    bound_s: intOrNull(value.bound_s),
+    bound_from: text(value.bound_from),
+    ends_by: text(value.ends_by),
+    bound_words: text(value.bound_words),
+    outcome: text(value.outcome),
+    end_reason: text(value.end_reason),
+    exit_status: text(value.exit_status),
+    ended_by_hand: value.ended_by_hand === true,
+    run_log: text(value.run_log),
+    handoff_path: text(value.handoff_path),
+    handoff_first_line: text(value.handoff_first_line),
+    handoff_note: text(value.handoff_note),
+  };
+}
+
+function parseEvent(value: unknown): QueueEvent | null {
+  if (!isTable(value) || typeof value.kind !== "string" || typeof value.at !== "string") return null;
+  return {
+    id: intOrNull(value.id) ?? 0,
+    at: value.at,
+    kind: value.kind,
+    line: text(value.line) ?? "",
+    detail: text(value.detail) ?? "{}",
+  };
+}
+
+/** The value of `/api/queue-job`, or null when malformed. */
+export function parseQueueDetail(data: unknown): QueueDetailAnswer | null {
+  if (!isTable(data)) return null;
+  const { state, detail } = data;
+  if (detail !== null && detail !== undefined && typeof detail !== "string") return null;
+  if (state !== "up" && state !== "error") return null;
+  if (state === "error") {
+    return { state: "error", detail: detail ?? null, item: null, refused: null };
+  }
+  const refused = parseRefusal(data.refused);
+  const raw = data.item;
+  if (!isTable(raw) || typeof raw.job_id !== "string" || typeof raw.state !== "string") {
+    return { state: "up", detail: null, item: null, refused };
+  }
+  const settings: QueueSetting[] = Array.isArray(raw.settings)
+    ? raw.settings
+        .filter((row): row is Fields => isTable(row) && typeof row.name === "string" && typeof row.value === "string")
+        .map((row) => ({ name: row.name as string, value: row.value as string }))
+    : [];
+  const runs = Array.isArray(raw.runs)
+    ? raw.runs.map(parseRun).filter((item): item is QueueRun => item !== null)
+    : [];
+  const events = Array.isArray(raw.events)
+    ? raw.events.map(parseEvent).filter((item): item is QueueEvent => item !== null)
+    : [];
+  return {
+    state: "up",
+    detail: null,
+    refused,
+    item: {
+      seq: intOrNull(raw.seq) ?? 0,
+      job_id: raw.job_id,
+      state: raw.state,
+      reason: text(raw.reason),
+      work: text(raw.work) ?? "build",
+      harness: text(raw.harness) ?? "any",
+      harnesses: Array.isArray(raw.harnesses) ? texts(raw.harnesses) : null,
+      chain: text(raw.chain) ?? raw.job_id,
+      notify: text(raw.notify),
+      cwd: text(raw.cwd) ?? "",
+      actor: text(raw.actor) ?? "",
+      entry: text(raw.entry),
+      created_at: text(raw.created_at) ?? "",
+      updated_at: text(raw.updated_at) ?? "",
+      ended_at: text(raw.ended_at),
+      position: intOrNull(raw.position),
+      walked: intOrNull(raw.walked) ?? 0,
+      moved_first: raw.moved_first === true,
+      first_rank: intOrNull(raw.first_rank),
+      wall_clock_note: text(raw.wall_clock_note) ?? "",
+      argv: Array.isArray(raw.argv) ? texts(raw.argv) : null,
+      settings,
+      brief: text(raw.brief),
+      runs,
+      events,
+    },
+  };
+}
+
+/** Splits jobs into running, waiting and ended without ever re-sorting any group. */
+export function groupJobs(jobs: readonly QueueJob[]): {
+  running: QueueJob[];
+  waiting: QueueJob[];
+  ended: QueueJob[];
+} {
+  const running: QueueJob[] = [];
+  const waiting: QueueJob[] = [];
+  const ended: QueueJob[] = [];
+  for (const job of jobs) {
+    if (job.group === "running") running.push(job);
+    else if (job.group === "ended") ended.push(job);
+    else waiting.push(job);
+  }
+  return { running, waiting, ended };
+}
+
+/** One entry's wall-clock bound formatted cleanly without changing its seconds value. */
+export function wallClockText(seconds: number): string {
+  if (seconds >= 3600 && seconds % 3600 === 0) return `${seconds / 3600}h (${seconds} s)`;
+  if (seconds >= 60 && seconds % 60 === 0) return `${seconds / 60}m (${seconds} s)`;
+  return `${seconds} s`;
+}
+
+/** One running job's wall-clock bound, source and ends-by time, from `queue list`'s data. */
+export function runBoundText(
+  job: Pick<QueueJob, "ends_by" | "bound_s" | "bound_from">,
+): string {
+  const endsBy = shortStamp(job.ends_by);
+  const bound = job.bound_s !== null
+    ? `${wallClockText(job.bound_s)}${job.bound_from ? ` from ${job.bound_from}` : ""}`
+    : null;
+  if (endsBy && bound) return `ends by ${endsBy} (${bound})`;
+  if (endsBy) return `ends by ${endsBy}`;
+  if (bound) return `wall clock ${bound}`;
+  return "";
+}
+
+/** One rotation entry's usage answer line, showing only what usage gave (`unread` when
+ * none), `room expected` from `room_at`, and the early-clear note for harnesses usage
+ * cannot pull. */
+export function entryRoomText(entry: QueueEntry): string {
+  const answer = entry.answer;
+  if (answer === null) return "unread";
+  let line = answer.has_room
+    ? (answer.why && answer.why !== "room" ? `room · ${answer.why}` : "room")
+    : `no room: ${answer.why || answer.reason}`;
+  const expected = answer.room_expected ?? answer.room_at;
+  if (expected) {
+    line += `, room expected ${expected}`;
+    if (!entry.pulled) {
+      line += " (early clear shows after a run by hand)";
+    }
+  }
+  return line;
+}
+
+/** The harness or command label shown on a job row. */
+export function jobKindText(job: Pick<QueueJob, "harness" | "harnesses" | "summary">): string {
+  if (job.harness === "command") {
+    return `command${job.summary ? ` · ${job.summary}` : ""}`;
+  }
+  if (job.harnesses && job.harnesses.length > 0) {
+    return job.harnesses.join(", ");
+  }
+  return job.harness || "any";
+}
+
+/** One waiting job's position line, directly from `queue list`'s data. */
+export function positionText(job: Pick<QueueJob, "position">, walked: number): string {
+  if (job.position === null) return "no position";
+  return walked > 0 ? `position ${job.position} of ${walked}` : `position ${job.position}`;
+}
+
+/** Compact UTC timestamp display (`YYYY-MM-DD HH:MMZ`) for `since`, `ends_by` and `ended_at`. */
+export function shortStamp(iso: string | null): string {
+  if (!iso) return "";
+  const clean = iso.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(clean);
+  if (match) return `${match[1]} ${match[2]}Z`;
+  return clean;
+}
+
+/** Where a running job's session link goes: sessions' transcript when sessions is
+ * installed and the session id is known, else Home's launch row for its request id. */
+export function sessionLink(
+  run: { request_id: string | null; session_id: string | null; harness: string | null },
+  sessionsInstalled: boolean,
+): QueuePlace | null {
+  if (sessionsInstalled && run.session_id && run.harness && run.harness !== "command") {
+    return {
+      module: "sessions",
+      route: [run.harness, run.session_id].map(encodeURIComponent).join("/"),
+      label: "Open session",
+    };
+  }
+  if (run.request_id) {
+    return {
+      module: "ui",
+      route: `#launch-${encodeURIComponent(run.request_id)}`,
+      label: "Open launch",
+    };
+  }
+  return null;
+}
+
+export function placeHref(place: QueuePlace): string {
+  return place.route.startsWith("#")
+    ? `/m/${place.module}/${place.route}`
+    : `/m/${place.module}/${place.route}`;
+}
+
+/** Parses `/api/queue-hold`, `/api/queue-release` or `/api/queue-remove`. */
+export function parseQueueAct(data: unknown): QueueActAnswer | null {
+  if (!isTable(data)) return null;
+  return {
+    refused: parseRefusal(data.refused),
+    lines: texts(data.lines),
+  };
+}
+
+/** Parses `/api/queue-tick`. */
+export function parseQueueTick(data: unknown): QueueTickAnswer | null {
+  if (!isTable(data) || typeof data.outcome !== "string") return null;
+  return {
+    refused: parseRefusal(data.refused),
+    outcome: data.outcome,
+    enabled: typeof data.enabled === "boolean" ? data.enabled : null,
+    lines: texts(data.lines),
+  };
+}

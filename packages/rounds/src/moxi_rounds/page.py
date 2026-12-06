@@ -119,9 +119,9 @@ MARK = lb.Out("table", nullable=True, items={
 #: A question or a decision as what waits on the operator gives it. `blocks` is the
 #: stages it holds; `blocks_word` is `all` or `none` where the item says that in place of
 #: a list; `prepared` is a question's newest prepared answer, null when it has none;
-#: `since` an open question's rulings made since it was asked, and `replied` a reply of
-#: the operator's not yet paired with it. The keys after `at` are present only where the
-#: item has them.
+#: `since` an open question's rulings made since it was asked, `replied` a reply of
+#: the operator's not yet paired with it, and `see` a question's references. The keys
+#: after `at` are present only where the item has them.
 ENTRY = lb.Out("table", items={
     "holder": TEXT, "id": TEXT, "text": _s("scrub"), "from": _s("scrub"),
     "blocks": WORDS, "blocks_word": _s(), "state": _s(), "by": _s(), "at": _s(),
@@ -129,7 +129,7 @@ ENTRY = lb.Out("table", items={
     "moved_from": _s(), "stage": _s(), "weight": _s(),
     "forecloses": lb.Out("bool", nullable=True), "alone": lb.Out("bool", nullable=True),
     "not_put": _s(), "prepared": PREPARED, "since": SINCE, "answered": MARK,
-    "replied": MARK,
+    "replied": MARK, "see": _list(lb.Out("string", mark="scrub")),
 })
 
 #: A job for the operator: the round that holds it, its id (`B<n>.W<k>`), its stage and
