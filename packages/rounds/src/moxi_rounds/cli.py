@@ -230,8 +230,10 @@ nothing would be lost, and with no merge only the scratch folder. Run with no ro
 a build's worktree, it finishes that build. In a repo whose `land` is `queue` it merges
 nothing: it reads the same gates but the target's, the check met by the scoped local
 check, and joins the repo's queue at the tip, printing its position; the repo's lander
-merges it. `--urgent` joins it ahead of every member that is not urgent, and `--leave`
-takes it out of the queue at once.
+merges it. `--urgent` marks the build urgent: it joins ahead of every member that is not
+urgent, now and at every later finish until it lands or is dropped, and a member already
+waiting at the tip is made urgent where it stands. `--leave` takes it out of the queue at
+once.
 `mark ROUND thread:NAME --close` or `--accept-risk`, with `--record` naming where the
 lead wrote why, is the lead's decision on a thread of the design's verification, made
 once the last two verdicts each sent the design back and it was frozen since: no
@@ -1967,10 +1969,12 @@ def _declare_finish(verbs) -> None:
                              "it did; taken for no other action")
     queued = parser.add_mutually_exclusive_group()
     queued.add_argument("--urgent", action="store_true",
-                        help="in a repo that lands through its queue, join as an urgent "
-                             "member, for a fix to a red target: ahead of every member "
-                             "that is not urgent, and batched even while the queue is "
-                             "paused")
+                        help="in a repo that lands through its queue, mark the build "
+                             "urgent, for a fix to a red target: it joins ahead of every "
+                             "member that is not urgent, and is batched even while the "
+                             "queue is paused, at this join and every later one until it "
+                             "lands or is dropped; a member already waiting at the tip "
+                             "is made urgent where it stands")
     queued.add_argument("--leave", action="store_true",
                         help="in a repo that lands through its queue, take the build "
                              "out of the queue at once")
@@ -2070,8 +2074,11 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
     started = lander.start(joined.repo)
     if joined.moved is not None:
         print(f"left the queue at {joined.moved[:12]}: the branch moved", file=out)
-    how = "already queued" if joined.already else "queued"
+    how = ("made urgent where it waits" if joined.made_urgent
+           else "already queued" if joined.already else "queued")
     urgent = ", urgent" if joined.urgent else ""
+    if joined.urgent and joined.marked and not args.urgent:
+        urgent += " (the build is marked urgent until it lands or is dropped)"
     print(f"{how}: position {joined.position}{urgent}, {joined.name} {joined.stage} at "
           f"{joined.tip[:12]}; the lander merges it, and moxi rounds next names what "
           "becomes of it", file=out)
@@ -2434,7 +2441,7 @@ def _declare_queue(verbs) -> None:
 def _queue(args, out) -> int:
     import time
 
-    from . import lander, queue_file, queue_view, telling
+    from . import joining, lander, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -2476,7 +2483,9 @@ def _queue(args, out) -> int:
                                      started=None if started is None else started.how,
                                      now_s=time.time(),
                                      batches_at_once=own.build_setting(
-                                         settings, repo, "batches_at_once")):
+                                         settings, repo, "batches_at_once"),
+                                     still_urgent=lambda name, stage: joining.still_urgent(
+                                         name, stage, settings=settings)):
             print(line, file=out)
     return codes.OK
 

@@ -15,12 +15,14 @@ takes any object with the same methods, so a test gives it a stand-in.
   waiting lines go to `say`, and a wait calls the alert `new_alert` makes for it
   (`check_wait.Alert`) at each poll. The command runs with the place's tag, its first
   process named in the holder record, its memory sampled into it (`check_line.sampling`),
-  and everything it started is ended before the place is let go. The `Local` it gives
-  names the place it held (`Local.held`).
+  and everything it started is ended before the place is let go. With
+  `memory_cap.checks`, it runs in a check cap at `memory_mib`, planned before the place
+  is taken. The `Local` it gives names the place and cap it held (`Local.held`).
 - `retest(place, values, report)` runs the setting's focused retest command from
   `place`, expanding the standalone `{tests}` word and writing its output to
   `retest.log`. It removes `report` first and holds the same check line as `local`,
-  admitted by `ci.retest.memory_mib`. Its result names how the process ended.
+  admitted by `ci.retest.memory_mib` and capped at it as `local` is. Its result names
+  how the process ended.
 - `read(place, commit)` reads a candidate's CI at `commit` as `check` reads it
   (`ci.read_runs`), by the workflows the setting gives candidates
   (`ci.Declared.candidate_workflows`), as one `Read`: the whole reading, `cancelled`
@@ -57,7 +59,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from moxi import proc
+from moxi import config, files, proc
 
 from . import check_line, checking, ci, gitreads, retesting
 from . import failures as failing
@@ -182,6 +184,12 @@ class QueueCi:
                   memory_mib: int | None, step: str, output: Path,
                   values: Mapping[str, object],
                   limit_s: float | None = None) -> _HeldRun:
+        try:
+            cap = checking.check_cap(memory_mib, env=self.env)
+        except (OSError, config.ConfigError) as exc:
+            what = "local CI" if step == ci.LOCAL else "the focused retest"
+            files.atomic_write(output, f"{what} could not be started: {exc}\n", mode=0o600)
+            return _HeldRun(argv, 127, "could not start", 0.0, str(output), {})
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": step,
                   "repo": values.get("repo")}
@@ -204,7 +212,7 @@ class QueueCi:
                                     env=gitreads.git_env(), cwd=place, output=output,
                                     tag=taken.tag,
                                     on_start=partial(check_line.name_first, taken.path),
-                                    end_leftovers=True)
+                                    end_leftovers=True, cap=cap)
                 code: int | None = done.returncode
                 ended = "signal" if code < 0 else "exit"
             except subprocess.TimeoutExpired:
@@ -212,10 +220,12 @@ class QueueCi:
             except OSError:
                 code, ended = 127, "could not start"
             duration_s = round(time.monotonic() - began, 1)
-        if ended in ("exit", "signal") and _memory_end(output, output_start):
+        capped = checking.cap_fields(cap, code, output)
+        if ended in ("exit", "signal") and (capped.get("cap_end") == "memory"
+                                            or _memory_end(output, output_start)):
             ended = "memory"
         return _HeldRun(argv, code, ended, duration_s, str(output),
-                        checking.lock_fields(taken))
+                        {**checking.lock_fields(taken), **capped})
 
     def local(self, place: Path, values: Mapping[str, str]) -> Local | None:
         if self.found.local is None:
@@ -301,7 +311,7 @@ class QueueCi:
                     *gh_repo(self.found)]
             log = _said(argv, cwd=place, timeout_s=PUSH_TIMEOUT_S)
             if log.code != 0:
-                raise ci.ReadFailed(argv, f"exited {log.code}")
+                raise ci.ReadFailed(argv, f"exited {log.code}", said=log.said)
             found.extend(failing.of_run(failed, failing.tests_of_log(log.said),
                                         stands_for))
         return found

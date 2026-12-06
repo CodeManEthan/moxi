@@ -1257,9 +1257,18 @@ one merge is refused, since the lander only merges. When the gates hold, finish 
 `join` to the repo's queue file and `queue.join` (the tip, the target's head, whether it
 is urgent) to the round's log, prints the build's position, and returns. A build already
 queued at its tip joins nothing new; one queued at an older tip leaves as moved and
-joins again at the back. `finish --urgent` joins ahead of every member that is not
+joins again at the back. `finish --urgent` marks the build urgent (`queue.urgent` in
+the round's log, with who passed it) and joins it ahead of every member that is not
 urgent; urgent members are batched only with each other, and even while the queue is
-paused. `finish --leave` takes the build out at once, and says so when it was inside a
+paused. The mark belongs to the build, not to one join: every later finish of it joins
+urgent, with `--urgent` or without, through an ejection, a move of its branch, a split, a
+pause and every check again, until it lands or is dropped. `finish --urgent` on a build
+already waiting at its tip and not urgent makes that member urgent where it stands, so it
+is taken ahead of every member that is not. While the mark holds, `show` gives the
+build's queue line with who marked it, `next` and `queue` say it stays urgent when it is
+out of the queue (`queue` lists it under `urgent, out of the queue`), and the lander's
+notices of its ejection or of a red batch it is in say it stays urgent and that its fix
+job is queued with `moxi launcher queue add --urgent`. `finish --leave` takes the build out at once, and says so when it was inside a
 running batch, which the lander builds again without it. A direct finish in a queue
 project is refused: `land is queue: finish enqueues`.
 
@@ -1312,7 +1321,12 @@ once, while other jobs of the run still go.
 A push refusal that names a member's tip or path ejects it; one that names none is tried
 again once, then pauses the queue. A cancelled run is rerun once and an absent one
 pushed again once under the next number; a second of either pauses the queue, as do
-five failed reads in a row. A repo with no `ci` setting pauses its queue. When the run is
+five failed reads in a row. A read whose command says a server error (an HTTP status of
+500 to 599, or its name, such as `HTTP 502: Server Error`) does not count: the lander
+waits a minute, then two, then four, and reads again, for up to the project's
+`ci_server_error_minutes` (15 by default); the next server error after that pauses the
+queue, saying the CI host kept answering with one. A read that goes, at any word but red,
+ends a run of failed reads. A repo with no `ci` setting pauses its queue. When the run is
 green and `ci.local` passed, the lander takes the repo's finish lock and reads again:
 the target still at the candidate's base, the checkout that has it clean, and each
 member still in the batch at its tip with every finish gate but the check, drift and
@@ -1824,6 +1838,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.trace` | `false` | run the trace check when a design is frozen |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
+| `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |
 | `defaults.brief` | `[]` | lines every build's commission block carries, in every project, before the project's own `brief` lines; a project's `brief` adds to them, it doesn't replace them; shipped empty, and the config check refuses a value that is not a list of strings |
 | `defaults.role_brief` | `{}` | lines the briefs `moxi rounds brief` writes carry for each role, a table of `build`, `fix`, `merge` and `check`, each a list of strings, before the project's own `role_brief` lines for the role, which add to them; shipped empty |
 | `projects` | `{}` | per-project tables, `[projects.<key>]`, which may set `dir`, `flow`, `trace` and `idle_days` for that project, and its own `checklist`, `watched_paths` and `verifier_brief` (see A project's checklist), and `lanes`, the lanes it sends checks to (see Lanes) |

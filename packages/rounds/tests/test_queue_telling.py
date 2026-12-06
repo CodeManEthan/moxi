@@ -13,7 +13,8 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
     FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
     repo)
 
-from moxi_rounds import batching, ci, lander, leads, module, queue_file, queue_view, telling
+from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
+                         telling)
 from moxi_rounds.cli import main
 
 
@@ -523,6 +524,89 @@ def test_a_member_ejected_for_a_conflict_is_told_when_its_blocker_lands(
     lander_pass()
     assert len(told("blocker")) == len(blocked)
 
+
+
+#: What a notice about an urgent member adds.
+STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
+         "--urgent, until it lands or is dropped; queue its fix job with moxi launcher "
+         "queue add --urgent.")
+
+
+def urgent(ready, *names: str, **made) -> None:
+    """Each of `names` made ready (with `made`, for the first) and joined urgent."""
+    for at, name in enumerate(names):
+        ready(name, **({"joins": False} | (made if at == 0 else
+                                           {"branch": "other", "file": "other.txt"})))
+        joining.join(name, "B1", by="fixer", urgent=True)
+
+
+def says_it_stays_urgent(about: str) -> None:
+    notices = told(about)
+    assert notices and all(one["text"].endswith(STAYS) for one in notices)
+
+
+def test_an_urgent_members_held_notice_says_it_stays_urgent(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    urgent(ready, ROUND)
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[main_head] = ci.RED
+    fake.failed_at[main_head] = [{"job": "setup", "test": None}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    says_it_stays_urgent("held")
+
+
+def test_an_urgent_members_confirmation_notice_says_it_stays_urgent(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    urgent(ready, ROUND)
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "tests/test_a.py::test_one"}]
+    fake.words[main_head] = ci.GREEN
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    says_it_stays_urgent("confirmation")
+
+
+def test_urgent_members_diagnosis_notices_say_they_stay_urgent(
+        repo, ready, fake, lander_pass, comms):
+    urgent(ready, ROUND, OTHER)
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "work.txt::test_one"}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert {(one["member"][0], one["key"].split(":")[2]) for one in told("diagnosis")} == {
+        (ROUND, "suspect"), (OTHER, "rest")}
+    says_it_stays_urgent("diagnosis")
+
+
+def test_urgent_members_of_a_halved_batch_are_told_they_stay_urgent(
+        repo, ready, fake, lander_pass, comms):
+    urgent(ready, ROUND, OTHER)
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert {one["member"][0] for one in told("halved")} == {ROUND, OTHER}
+    says_it_stays_urgent("halved")
+
+
+def test_an_urgent_member_told_its_blocker_landed_is_told_it_stays_urgent(
+        repo, ready, lander_pass, comms):
+    for name, text in ((ROUND, "the first\n"), (OTHER, "the second\n")):
+        ready(name, branch="work" if name == ROUND else "other", file="same.txt",
+              text=text, joins=False)
+        joining.join(name, "B1", by="fixer", urgent=True)
+    lander_pass()
+    assert queue().member(OTHER, "B1").blocker == f"{ROUND} B1"
+    lander_pass()
+    says_it_stays_urgent("blocker")
 
 # -- the queue's news --------------------------------------------------------------------
 

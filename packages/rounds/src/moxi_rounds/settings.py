@@ -6,7 +6,10 @@ stand. Every key is read at its use, so an edit takes effect at the next command
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`. It reads the text against the schema, then holds it to rounds' own rules
 (`check`): `flows`, `models` and `projects` are tables the schema gives no item type, so
-what a flow and a project table may hold is checked here.
+what a flow and a project table may hold is checked here. Where the core requires memory
+caps (`memory_cap.required`), `check_text` alone also refuses a project's check or
+`ci.local` table with no `memory_mib`; `load` does not, so every other command reads the
+file as it stands.
 
 A setting is read for a round or for a build. `round_setting` reads one of `ROUND_KEYS`
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
@@ -95,6 +98,7 @@ def check_text(text: str) -> None:
     from moxi import config
 
     checked = check(config.check_text(MODULE, schema(), text))
+    _check_required_memory(checked)
     if _under_doctor():
         return
     for line in (*lane_notes(checked), *machine_notes(checked)):
@@ -130,6 +134,8 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
+                                settings["defaults.ci_server_error_minutes"])
     _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
@@ -172,7 +178,8 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
-              "director", "private_files", "generated_files", "batches_at_once", "role_brief")
+              "director", "private_files", "generated_files", "batches_at_once",
+              "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -211,6 +218,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The core's two `memory_cap` keys a check's cap reads.
+_CHECK_POLICY_KEYS = ("memory_cap.required", "memory_cap.checks")
 #: The least and the most minutes `check_lock.stall_notice_minutes` takes.
 STALL_NOTICE_MINUTES = (10, 1440)
 
@@ -493,6 +502,9 @@ def _check_project(file, name, table) -> None:
     if "batches_at_once" in table:
         _check_batches_at_once(file, f"{key}.batches_at_once",
                                table["batches_at_once"])
+    if "ci_server_error_minutes" in table:
+        _check_server_error_minutes(file, f"{key}.ci_server_error_minutes",
+                                    table["ci_server_error_minutes"])
     if "role_brief" in table:
         _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
@@ -581,6 +593,13 @@ def _check_batches_at_once(file, where, value) -> None:
                           "give how many merge-queue batches may run at once: 1 or more")
 
 
+def _check_server_error_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many minutes a lander reads a candidate's CI again "
+                          "through server errors before it pauses: 0 or more")
+
+
 def _check_stall_minutes(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or not 10 <= value <= 1440:
         raise ConfigError(file, where,
@@ -636,14 +655,61 @@ def _check_stall_notice(file, where, value) -> None:
 
 
 def _check_memory_mib(file, where, value) -> None:
-    """A check's `memory_mib`: the most memory one run of its command holds, a whole
-    number of MiB, at least `MEMORY_MIB_MIN`."""
+    """A check's `memory_mib`: 1.2 times the most memory one run of its command holds,
+    rounded up to the next 256 MiB, as a whole number of MiB at least
+    `MEMORY_MIB_MIN`."""
     if isinstance(value, bool) or not isinstance(value, int) or value < MEMORY_MIB_MIN:
         raise ConfigError(file, where,
                           f"is {value!r}, not a whole number of at least {MEMORY_MIB_MIN}",
-                          "give the most memory one run of the command holds, in MiB "
+                          "give memory_mib: 1.2 x the most memory one run holds, in MiB "
                           "(the MemoryMax its cap enforces), or leave it out to run the "
                           "command only alone")
+
+
+def _check_required_memory(settings) -> None:
+    """Where the core requires caps, every configured local check has its MemoryMax.
+    The project's lane tables fall back to its check's figure, so they need no second
+    figure. Only `check_text` runs this, not `load`: a missing figure refuses the check
+    that would run without it (`checking.check_cap`), not every rounds command. A core
+    file that can't give its policy is left to the core's own check, which names it."""
+    from moxi import config, proc
+
+    try:
+        required = proc.cap_policy().required
+    except config.ConfigError:
+        return
+    if not required:
+        return
+    for name, project in settings["projects"].items():
+        tables = [("check", project.get("check"))]
+        ci = project.get("ci")
+        if isinstance(ci, dict) and ci.get("local") != "none":
+            tables.append(("ci.local", ci.get("local")))
+        for label, table in tables:
+            if isinstance(table, dict) and "memory_mib" not in table:
+                raise ConfigError(
+                    settings.file, f"projects.{name}.{label}.memory_mib",
+                    "is missing while memory_cap.required is true",
+                    "give memory_mib: 1.2 x the most memory one run holds")
+
+
+def check_cap_policy(env=None):
+    """The core's cap policy (`moxi.proc.cap_policy`) as a check's cap reads it. A
+    figure the core refuses that a check's cap doesn't read, such as
+    `memory_cap.static_max_mib` below 0, leaves the check reading only
+    `memory_cap.required` and `memory_cap.checks`; the doctor names the bad figure.
+    Any other `ConfigError` is raised."""
+    from moxi import config, proc
+
+    try:
+        return proc.cap_policy(env)
+    except ConfigError as exc:
+        if exc.key is None or not exc.key.startswith("memory_cap.") \
+                or exc.key in _CHECK_POLICY_KEYS:
+            raise
+    read = config.load("moxi", Schema.from_resource("moxi", "settings.toml"), env=env)
+    return proc.Policy(required=read["memory_cap.required"],
+                       checks=read["memory_cap.checks"])
 
 
 def _check_lanes(file, value) -> None:
@@ -1624,6 +1690,7 @@ __all__ = [
     "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
+    "check_cap_policy",
     "check_text",
     "fill_memory",
     "finish_actions",
