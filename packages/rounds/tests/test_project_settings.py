@@ -172,7 +172,8 @@ def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
         "check_on", "disposable", "director", "brief", "batches_at_once",
-        "ci_server_error_minutes", "role_brief"} >= {
+        "ci_server_error_minutes", "role_brief"} | {
+        f"{settings.RENDER_KEY}.{key}" for key in settings.RENDER_KEYS} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 

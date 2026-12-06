@@ -20,6 +20,10 @@ way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
+`render_settings` reads the render table of a build's repo: each key of `defaults.render`
+from the project's `[projects.<key>.render]` first, key by key, and its `brief`, which
+only a project's render table holds. A render page is named `<module>` or
+`<module>:<route>` (`page_problem`).
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
 no project, so they are read as they stand (`settings["sweep.armed"]`).
 
@@ -143,6 +147,9 @@ def check(settings):
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    for key in RENDER_KEYS:
+        _RENDER_CHECKS[key](settings.file, f"defaults.{RENDER_KEY}.{key}",
+                            settings[f"defaults.{RENDER_KEY}.{key}"])
     _check_role_brief(settings.file, "defaults.role_brief", settings["defaults.role_brief"])
     _check_lanes(settings.file, settings["lanes"])
     named: dict[str, str] = {}
@@ -187,6 +194,16 @@ PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
 BRIEF_ROLES = ("build", "fix", "merge", "check")
 #: A project's own table of the lanes it sends checks to, `[projects.<key>.lanes.<name>]`.
 LANES_KEY = "lanes"
+#: The table of the render settings, `[defaults.render]` and a project's
+#: `[projects.<key>.render]`.
+RENDER_KEY = "render"
+#: The keys of `defaults.render`, each of which a project's render table may set too.
+RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
+               "timeout_s")
+#: The keys only a project's render table holds, each with what it reads when left out.
+RENDER_PROJECT_KEYS = {"brief": ()}
+#: How a render page is named, in words, for a refusal to say.
+PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
 LANE_KEYS = ("shared_lock",)
 PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "preflight")
@@ -270,6 +287,41 @@ def build_setting(settings, repo: str, key: str):
                        *own_lines.get(role, ())] for role in BRIEF_ROLES}
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
+
+
+def render_settings(settings, repo: str) -> dict:
+    """The render settings of the project `repo`, a copy: each key of `RENDER_KEYS` from
+    the project's `[projects.<key>.render]` table, else from `defaults.render`, and each
+    of `RENDER_PROJECT_KEYS` from the project's table, else what it reads when left out.
+    """
+    import copy
+
+    own_table = project_table(settings, repo).get(RENDER_KEY)
+    own_table = own_table if isinstance(own_table, Mapping) else {}
+    found = {key: own_table[key] if key in own_table
+             else settings[f"defaults.{RENDER_KEY}.{key}"] for key in RENDER_KEYS}
+    found.update({key: own_table.get(key, unset)
+                  for key, unset in RENDER_PROJECT_KEYS.items()})
+    return {key: list(value) if isinstance(value, (list, tuple)) else value
+            for key, value in copy.deepcopy(found).items()}
+
+
+def has_render_command(settings, repo: str) -> bool:
+    """Whether the project `repo`'s own render table gives a `command`."""
+    own_table = project_table(settings, repo).get(RENDER_KEY)
+    return isinstance(own_table, Mapping) and bool(own_table.get("command"))
+
+
+def page_problem(page) -> str | None:
+    """What makes `page` no render page's name, or None when nothing does. A page is
+    named `<module>`, or `<module>:<route>` for one view of it: the module is letters,
+    digits, `.`, `_` and `-`, starting with a letter or a digit, and the route is
+    text with no space or control character in it."""
+    if not isinstance(page, str):
+        return f"is {flows.kind_of(page)}, not a page's name"
+    if not _PAGE.fullmatch(page):
+        return f"is {page!r}, which is not {PAGE_FORM}"
+    return None
 
 
 def generated_files(settings, repo: str) -> dict | None:
@@ -460,11 +512,15 @@ def _check_project(file, name, table) -> None:
         where = f"{key}.{other}"
         if other == LANES_KEY:
             continue
+        if other == RENDER_KEY:
+            _check_project_render(file, where, value)
+            continue
         if other not in ROUND_KEYS and other not in BUILD_KEYS and other not in PROJECT_KEYS:
             raise ConfigError(
                 file, where, "is not a key of a project table",
                 "remove it; a project table takes "
-                + ", ".join((*ROUND_KEYS, *BUILD_KEYS, *PROJECT_KEYS, LANES_KEY)))
+                + ", ".join((*ROUND_KEYS, *BUILD_KEYS, *PROJECT_KEYS, LANES_KEY,
+                             RENDER_KEY)))
         if other in _PROJECT_ONLY or other in PROJECT_KEYS:
             _PROJECT_CHECKS[other](file, where, value)
         elif other != "dir":
@@ -532,6 +588,67 @@ def _check_as_default(file, where, name, value) -> None:
         raise ConfigError(file, where,
                           f"is {flows.kind_of(value)}, not {_KIND_WORDS[kind]}",
                           f"give {_KIND_WORDS[kind]}, as defaults.{name} takes")
+
+
+def _check_project_render(file, where, value) -> None:
+    """Hold a project's `[projects.<key>.render]` table to the keys it may set and to
+    what each of them takes."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write the project's render settings as a [{where}] table")
+    for key, given in value.items():
+        if key not in _RENDER_CHECKS:
+            raise ConfigError(
+                file, f"{where}.{key}", "is not a key of a project's render table",
+                "remove it; a project's render table takes "
+                + ", ".join((*RENDER_KEYS, *RENDER_PROJECT_KEYS)))
+        _RENDER_CHECKS[key](file, f"{where}.{key}", given)
+
+
+def _check_render_paths(file, where, value) -> None:
+    _check_drift_ignore(file, where, value, every="so every commit would change a page")
+
+
+def _check_widths(file, where, value, *, empty_ok: bool) -> None:
+    """A list of viewport widths in CSS pixels: whole numbers from 1 up, each once;
+    `empty_ok` says the list may be empty."""
+    if not isinstance(value, list) or not all(
+            isinstance(item, int) and not isinstance(item, bool) for item in value):
+        raise ConfigError(file, where, "is not a list of whole numbers",
+                          "give each width in CSS pixels, as [390, 1280]")
+    if not value and not empty_ok:
+        raise ConfigError(file, where, "is empty, so no page would be shot",
+                          "give at least one width in CSS pixels, as [390, 1280]")
+    for item in value:
+        if item < 1:
+            raise ConfigError(file, where, f"holds {item}, below 1",
+                              "give each width in CSS pixels, from 1 up")
+    twice = [item for item in dict.fromkeys(value) if value.count(item) > 1]
+    if twice:
+        raise ConfigError(file, where, f"holds {twice[0]} twice",
+                          "give each width once")
+
+
+def _check_pages(file, where, value) -> None:
+    _check_strings(file, where, value)
+    for page in value:
+        problem = page_problem(page)
+        if problem is not None:
+            raise ConfigError(file, where, f"holds a page that {problem}",
+                              f"name each page {PAGE_FORM}, as rounds or "
+                              "rounds:proj-a/search")
+    twice = [page for page in dict.fromkeys(value) if value.count(page) > 1]
+    if twice:
+        raise ConfigError(file, where, f"names {twice[0]} twice", "name each page once")
+
+
+def _check_whole(file, where, value, *, least: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not an int",
+                          f"give a whole number, at least {least}")
+    if value < least:
+        raise ConfigError(file, where, f"is {value}, below {least}",
+                          f"give a whole number, at least {least}")
 
 
 def _check_sitting_at(file, where, value) -> None:
@@ -1654,6 +1771,22 @@ _PROJECT_CHECKS = {
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
 
+#: How each key of a render table is checked, `defaults.render`'s and a project's.
+_RENDER_CHECKS = {
+    "enabled": _check_bool,
+    "paths": _check_render_paths,
+    "widths": lambda file, where, value: _check_widths(file, where, value,
+                                                       empty_ok=False),
+    "dark_widths": lambda file, where, value: _check_widths(file, where, value,
+                                                            empty_ok=True),
+    "pages": _check_pages,
+    "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
+    "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
+    "brief": _check_strings}
+
+#: A render page's name: a module, and after a `:` the route of one view of it.
+_PAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[^\s\x00-\x1f\x7f]+)?")
+
 _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 
@@ -1679,11 +1812,15 @@ __all__ = [
     "MERGE",
     "MODULE",
     "MOVED_LANE_KEYS",
+    "PAGE_FORM",
     "PRECHECK_KEYS",
     "PROJECT_CHECK_KEYS",
     "PROJECT_KEYS",
     "PROJECT_LANE_KEYS",
     "PUSH",
+    "RENDER_KEY",
+    "RENDER_KEYS",
+    "RENDER_PROJECT_KEYS",
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
@@ -1696,6 +1833,7 @@ __all__ = [
     "finish_actions",
     "generated_files",
     "has_notes_dir",
+    "has_render_command",
     "lane",
     "lane_absent",
     "lane_notes",
@@ -1704,9 +1842,11 @@ __all__ = [
     "machines_api",
     "memory_mib",
     "move_fix",
+    "page_problem",
     "project_lanes",
     "project_setting",
     "project_table",
+    "render_settings",
     "round_setting",
     "schema",
 ]
