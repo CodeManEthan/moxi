@@ -116,6 +116,24 @@ def test_a_core_cap_figure_below_zero_leaves_rounds_settings_alone(write_config)
     settings.check_text(project())
 
 
+@pytest.mark.parametrize("key", ["memory_cap.static_max_mib", "memory_cap.tests_max_mib"])
+def test_a_core_cap_figure_a_check_does_not_read_leaves_its_caps_off(key):
+    config.set_value("moxi", key, -2, by="test")
+
+    assert checking.check_cap(None) is None
+    assert checking.check_cap(512) is None
+
+
+def test_a_bad_core_figure_leaves_the_check_cap_and_requirement_in_force():
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    config.set_value("moxi", "memory_cap.static_max_mib", -2, by="test")
+
+    with pytest.raises(proc.CapError, match="declares no memory_mib"):
+        checking.check_cap(None)
+    assert checking.check_cap(512).cap.max_mib == 512
+
+
 def test_memory_mibs_doc_names_the_sizing_rule():
     assert "1.2 times" in settings.schema().keys["projects"].doc
     assert "next 256 MiB" in settings.schema().keys["projects"].doc

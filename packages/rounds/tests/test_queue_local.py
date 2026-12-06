@@ -13,7 +13,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-from moxi import proc
+from moxi import config, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_run_ends import POSIX, command, ident, leftover, signalled
 from test_check_slots import hold
@@ -211,6 +211,31 @@ def test_a_cap_refusal_runs_nothing_and_takes_no_lock(fenced, tmp_path, monkeypa
     assert "no cap backend" in Path(done.output).read_text(encoding="utf-8")
     assert not checking.lock_file().parent.exists() or check_line.tickets(
         checking.lock_file()) == []
+
+
+def test_a_core_config_a_cap_cant_be_read_from_runs_nothing_and_takes_no_lock(
+        fenced, tmp_path, monkeypatch):
+    def unreadable(memory_mib, *, env=None):
+        raise config.ConfigError("moxi.toml", "memory_cap.checks", "is not true or false",
+                                 "set it to true or false")
+
+    monkeypatch.setattr(checking, "check_cap", unreadable)
+    done = local_ci(tmp_path, "raise SystemExit('ran')", memory_mib=150).local(
+        tmp_path, VALUES)
+
+    assert done.exit_code == 127 and done.held == {}
+    assert "is not true or false" in Path(done.output).read_text(encoding="utf-8")
+    assert not checking.lock_file().parent.exists() or check_line.tickets(
+        checking.lock_file()) == []
+
+
+def test_a_core_cap_figure_the_local_run_does_not_read_leaves_it_running(
+        fenced, tmp_path):
+    config.set_value("moxi", "memory_cap.static_max_mib", -2, by="test")
+
+    done = local_ci(tmp_path, "pass", memory_mib=150).local(tmp_path, VALUES)
+
+    assert done.exit_code == 0 and "cap_mib" not in done.held
 
 
 def test_a_local_of_none_takes_no_place(fenced, tmp_path):

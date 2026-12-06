@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from moxi import files, proc
+from moxi import config, files, proc
 
 from . import check_line, checking, ci, gitreads
 from . import failures as failing
@@ -161,7 +161,7 @@ class QueueCi:
             argv = tuple(word.replace("{base}", filled) for word in argv)
         try:
             cap = checking.check_cap(self.found.local_memory_mib, env=self.env)
-        except OSError as exc:
+        except (OSError, config.ConfigError) as exc:
             files.atomic_write(self.local_log, f"local CI could not be started: {exc}\n",
                                mode=0o600)
             return Local(argv, 127, 0.0, str(self.local_log))

@@ -807,7 +807,7 @@ def check_cap(memory_mib: int | None, *, env=None):
     check caps are off. Plan it before the check takes a lock place, so a machine with
     no cap backend refuses without entering the line. With caps required, a check with
     no figure is refused, and a check cap that is off needs a cap already above it."""
-    policy = proc.cap_policy(env)
+    policy = own.check_cap_policy(env)
     if memory_mib is None:
         if policy.required:
             raise proc.CapError("this machine requires a memory cap "

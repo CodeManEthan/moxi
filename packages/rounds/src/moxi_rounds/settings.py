@@ -197,6 +197,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The core's two `memory_cap` keys a check's cap reads.
+_CHECK_POLICY_KEYS = ("memory_cap.required", "memory_cap.checks")
 #: The least and the most minutes `check_lock.stall_notice_minutes` takes.
 STALL_NOTICE_MINUTES = (10, 1440)
 
@@ -552,6 +554,25 @@ def _check_required_memory(settings) -> None:
                     settings.file, f"projects.{name}.{label}.memory_mib",
                     "is missing while memory_cap.required is true",
                     "give memory_mib: 1.2 x the most memory one run holds")
+
+
+def check_cap_policy(env=None):
+    """The core's cap policy (`moxi.proc.cap_policy`) as a check's cap reads it. A
+    figure the core refuses that a check's cap doesn't read, such as
+    `memory_cap.static_max_mib` below 0, leaves the check reading only
+    `memory_cap.required` and `memory_cap.checks`; the doctor names the bad figure.
+    Any other `ConfigError` is raised."""
+    from moxi import config, proc
+
+    try:
+        return proc.cap_policy(env)
+    except ConfigError as exc:
+        if exc.key is None or not exc.key.startswith("memory_cap.") \
+                or exc.key in _CHECK_POLICY_KEYS:
+            raise
+    read = config.load("moxi", Schema.from_resource("moxi", "settings.toml"), env=env)
+    return proc.Policy(required=read["memory_cap.required"],
+                       checks=read["memory_cap.checks"])
 
 
 def _check_lanes(file, value) -> None:
@@ -1422,6 +1443,7 @@ __all__ = [
     "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
+    "check_cap_policy",
     "check_text",
     "fill_memory",
     "finish_actions",
