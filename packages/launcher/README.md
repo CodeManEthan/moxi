@@ -1536,6 +1536,39 @@ on any system, and Codex's shell tool, which runs PowerShell on Windows, is read
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
 
+## The scope-leave guard
+
+Where Moxi runs an agent under a memory cap, the agent can still take work out of that
+cap on purpose: start it in a user unit of its own with `systemd-run --user`, start a user
+service with `systemctl --user start`, or `ssh` back into the same machine. The
+scope-leave guard, `launcher.scope-leave`, is a turns guard that refuses those calls when
+it can read them. Before an agent's shell call runs (Claude Code's `Bash` and `PowerShell`
+tools, Codex's `Bash`, in a main session or a subagent), it reads the call through turns'
+shell reader, as the wake guard does, and refuses:
+
+- `systemd-run --user` whose slice (`--slice`, or `--property Slice=`) isn't a
+  `moxi-*.slice`, or that names none;
+- `systemctl --user start` of a unit whose name doesn't start with `moxi-`;
+- `ssh` to this machine: `localhost` and other loopback names and addresses, this
+  machine's host name, or one of its own addresses.
+
+Each refusal says why and how to run the work under its cap instead. `systemd-run` or
+`systemctl` sent to another machine with `--host`, and `ssh` to another machine, pass.
+It reads the text inside `bash -c`, a heredoc, a substitution, the command `uv run`,
+`xargs` or `tmux new-window` hands on, and a script file the call runs by a shell's name
+(`bash x.sh`, `source x`, `pwsh -File x.ps1`) or by a path ending in `.sh` or `.ps1`,
+three levels deep. It can't read a script past that depth, one the same call writes, or
+one found on `PATH`; a PowerShell script dot-sourced with `. .\script.ps1`;
+`Start-Process` commands assembled with `-FilePath` or `-ArgumentList`; `python -c`,
+`node -e` or any program that starts processes itself; a command built at run time
+(`eval`, a variable, an alias or a function); a compiled program; or anything run
+outside a tool call, such as a git hook. Those run. So it turns away the plain cases,
+not an agent set on leaving its cap.
+
+It ships off; turn it on with `moxi config set launcher scope_guard.enabled true`, which
+takes effect from each session's next start, or name `launcher.scope-leave` on turns'
+`guards.run`.
+
 ## Declaring a launch
 
 Before an agent launches another agent, it can run one step that says why:
@@ -1591,14 +1624,36 @@ session's next start, or name `launcher.declare` on turns' `guards.run`.
 
 ## The run queue
 
+With comms installed, every queued job must have either the configured comms queue owner
+or a named `--notify` recipient. The queue owner receives every terminal, failure, hold,
+stall and chain notice; the named recipient remains a de-duplicated copy. A manual hold
+writes and attempts its notice immediately, then writes one reminder if that same hold
+is still open after `queue.stall_notice_minutes` (60 by default). Releasing and holding
+again starts a new reminder clock.
+
+Notice obligations and their owner/copy results are queue events, so `queue show --json`
+and Home's queue block keep them visible when a send fails or comms is unavailable.
+Terminal jobs are retained past the normal queue sweep until the owner obligation is
+resolved.
+
 The run queue holds agent launches and commands waiting their turn. An agent job is a
 brief plus the launch settings passed beside it, never as headers inside it:
 
     moxi launcher queue add --brief-file fix-typo.md --cwd ~/work/site --notify site-lead
     queued fix-typo-1 (work build, any harness); 2 ahead of it
 
-The brief's text is copied in at add, so a later edit of the file changes nothing. The
-settings, each a flag of `queue add`:
+The brief's text is copied in at add, so a later edit of the file changes nothing.
+
+Each `[rotation.NAME]` table in `presets.toml` may set `usage_account = "ID"`. The id
+must be a usage account of that entry's harness. The queue applies only that harness's
+own-directory variable for the selected account, removes the variable for its default
+home, and stamps `MOXI_USAGE_ACCOUNT` on the launch. With two configured accounts for a
+harness, every entry of that harness must name one. An account-bearing entry is refused
+when usage or the account is unavailable; an accountless entry keeps working without
+usage. Every selected run is bracketed in usage's passive job log from before launch
+until settlement, and its room checks use the same account.
+
+The settings, each a flag of `queue add`:
 
 | flag | default | what |
 |---|---|---|
@@ -1621,6 +1676,7 @@ settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+| `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base, holds for one or counts toward building one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 
 ### Command jobs
@@ -1692,6 +1748,16 @@ other setting and reserves no entry or folder. A reason can still hold a moved j
 the pick walks on to the jobs behind it. A held job keeps its rank but has no position;
 after release, it returns where its rank puts it. `--clear` removes a job's rank and puts
 it back in added order. `--again` copies no rank.
+
+**Urgent jobs.** `queue add --urgent` marks a job urgent, for a fix that must not wait
+behind the rest (a build marked urgent in moxi rounds asks for its fix job this way).
+Within its group, continuing or waiting, the pick takes every urgent job before any job
+that is not, and `queue first` ranks still order the urgent jobs among themselves and
+the rest among themselves: a job moved first that is not urgent comes after every urgent
+one. A continuation still comes before every waiting job. The mark is the `urgent`
+setting, written at add and copied by `--again`; nothing else sets or clears it, and the
+launcher reads no other module's state for it. `queue list` and `queue show` say
+`urgent` for such a job.
 
 The command refuses an unknown id (`no-job`), an id named twice (`named-twice`), a
 launching or running job on a move (`not-waiting`), and an ended job (`ended`). A refusal
@@ -1786,7 +1852,8 @@ the job:
   missing (a fork needs its context warning), in another repository, or when a row it
   would launch differs from the base's (its own `--model`, `--effort`, `--add-dir`,
   preset and the like; brief, folder, hand-off, posture, warning, budget and name are the
-  job's own and may differ);
+  job's own and may differ). The entry's `usage_account` counts as such a row: a base
+  built under one account is not forked under another;
 - forks an eligible base: the run is the job's own request, with its own request id,
   bound, hand-off file, warning and settle, and records `fork_of` and its own
   `session_id`. A fork the launcher refuses (`reuse-mismatch`,
@@ -2623,9 +2690,11 @@ Set with `moxi config set launcher <key> <value>`:
   sign in with a token or key in the environment (`CLAUDE_CODE_OAUTH_TOKEN`,
   `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, a provider's keys), list it here: the launcher
   never records a credential, so without this a relaunched or resumed session starts
-  signed out.
+  signed out. `MOXI_USAGE_STATE_HOME` is refused here: all usage readers and writers on
+  a machine share one canonical store.
 - `relaunch.director_pass_env` (empty): the same for a director's relaunch, read from
-  the director's environment. Empty, nothing of the director's reaches the session.
+  the director's environment. Empty, nothing of the director's reaches the session;
+  `MOXI_USAGE_STATE_HOME` is refused here too.
 - `relaunch.notice_retry_s` (30): how long a refused notice is tried again.
 - `wake_guard.enabled` (on): whether the wake guard runs where cache is installed (see
   "The wake guard").
@@ -2646,6 +2715,8 @@ Set with `moxi config set launcher <key> <value>`:
   "Declaring a launch").
 - `declare_guard.enabled` (off): whether the declare guard runs (see "Declaring a
   launch").
+- `scope_guard.enabled` (off): whether the scope-leave guard runs (see "The scope-leave
+  guard").
 - `name.template` (`<date>-<time>-<project>-<agent>`) and `name.templates` (empty):
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").

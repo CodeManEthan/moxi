@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
-from moxi import proc
+from moxi import config, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_rounds import check_line, checking, frames, paths, serving
@@ -306,9 +306,11 @@ def test_a_request_missing_a_field_is_refused_before_any_place_is_taken(far, wor
 
 def test_a_run_takes_the_far_place_then_the_commit_and_runs_in_a_tree_of_its_own(
         far, work, tmp_path):
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
     holder = check_line.holder_file(far.lock)
     one = far()
-    one.send(frames.REQUEST, request(work, [PY, "-c", FACTS, "{root}", str(holder)]))
+    one.send(frames.REQUEST, request(work, [PY, "-c", FACTS, "{root}", str(holder)],
+                                     memory_mib=128))
     placed, seen = one.until(frames.PLACED)
     assert seen == [] and placed == {"check_lock": 1}
     refs = send_all(one, work, tmp_path, brought=[secret()])
@@ -318,6 +320,7 @@ def test_a_run_takes_the_far_place_then_the_commit_and_runs_in_a_tree_of_its_own
     assert one.end() == 0
     assert result["exit_code"] == 0 and result["host"] == serving.host_name()
     assert result["check_lock"] == 1
+    assert result["cap_mib"] == 128 and "cap_end" not in result
     found = facts(one)
     assert b"the check ran" in one.output
     assert os.path.realpath(found["cwd"]) == os.path.realpath(found["root"])

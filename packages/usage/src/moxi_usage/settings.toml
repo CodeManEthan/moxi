@@ -10,6 +10,15 @@ label = "More Claude Code folders to read"
 line = "Such as a backup of an older computer's ~/.claude."
 common = true
 
+[usage_account]
+type = "list"
+default = []
+doc = "Usage accounts, each a [[usage_account]] row with a stable id, display name, harness, home (default or a harness home), optional default, and optional plan table. Source roots for one harness may not overlap."
+read = "use"
+label = "Usage accounts"
+line = "A source root, not the process or store, decides which account owns usage."
+common = true
+
 [model]
 type = "list"
 default = []
@@ -79,6 +88,16 @@ doc = "Days of limits readings kept; 1 or more, since the readings cannot be reb
 read = "use"
 label = "Keep limit readings for"
 line = "They cannot be rebuilt."
+group = "Limits"
+unit = "days"
+
+[points.history_days]
+type = "int"
+default = 90
+doc = "Days of ended usage-account job observations and closed derived rates kept; 1 or more."
+read = "use"
+label = "Keep usage-point job observations for"
+line = "Raw limit readings keep their separate limits history."
 group = "Limits"
 unit = "days"
 

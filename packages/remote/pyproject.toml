@@ -7,10 +7,10 @@ requires-python = ">=3.12"
 license = "MIT"
 authors = [{ name = "CodeManEthan", email = "codemanethan@gmail.com" }]
 keywords = ["moxi", "remote"]
-# The repository's full CI run covers Linux, macOS and Windows. Add
-# "Environment :: Console" once the module has a command.
+# The repository's full CI run covers Linux, macOS and Windows.
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",

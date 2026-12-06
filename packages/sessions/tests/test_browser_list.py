@@ -543,7 +543,7 @@ def test_a_machine_with_no_session_says_so_and_draws_no_field_or_filter(bare_she
     view = open_list(page)
     expect(view.locator('[data-line="empty"]')).to_have_text("No sessions yet.")
     expect(view.locator('[data-line="empty-sentence"]')).to_have_text(
-        "Moxi lists every Claude Code, Codex and OpenCode session on this machine, whether it was started "
+        "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, whether it was started "
         "here or in a terminal. It looked and found none.")
     for absent in ('[data-part="find"]', '[data-part="filters"]', '[data-line="count"]', "section", "moxi-ui-row",
                    '[data-line="unread"]', '[data-line="unlisted"]'):

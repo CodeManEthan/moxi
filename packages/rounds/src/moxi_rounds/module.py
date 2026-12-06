@@ -5,7 +5,7 @@ It offers interfaces 1 and 2, the read API in `moxi_rounds.api` (interface 2 add
 UI shell, and with the connector the questions section of the connector's startup tool.
 """
 
-ANNOUNCES = 1
+ANNOUNCES = 3
 INTERFACES = frozenset({1, 2})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
@@ -35,6 +35,9 @@ OPTIONAL = {
                  "while either can't run, the section is off.",
     "secrets": "The chat redaction every line of the startup section passes through, with "
                "its personal-data set. Without it the section is off.",
+    "machines": "Lanes: a project's check sent to another machine of the machines record "
+                "over ssh. Without it no lane is used, a plain check runs here, and "
+                "--lane is refused.",
     "sessions": "Settles which agent of a session ran a claim or a commission from the "
                 "session's own records, and cuts local paths before the startup section "
                 "shows them. Without it a build records the session only and the "
@@ -61,6 +64,10 @@ SESSION_ENV = {}
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text.
 CONFIG_CHECK = "moxi_rounds.settings:check_text"
+#: One short pass retries pending lander notices and finds unchanged round obligations.
+TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
+                       "switch": "notices.timer",
+                       "doc": "retry queue notices and tell the owner about stalled rounds"}}
 #: The module's own doctor checks: git, each project's rounds folder, each log, the
 #: index, CI, finish locks and the sweep's dry run.
 DOCTOR = "moxi_rounds.doctor:rows"
@@ -84,6 +91,9 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
           "sweeps": {"root": "state", "path": "sweep.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": False,
                      "lazy": True},
+          "notices": {"root": "state", "path": "notices.jsonl", "kind": "jsonl",
+                      "private": True, "retention": "keep", "rebuildable": False,
+                      "lazy": True},
           "trials": {"root": "cache", "path": "trial.jsonl", "kind": "jsonl",
                      "private": True, "retention": "2M", "rebuildable": True,
                      "lazy": True}}
