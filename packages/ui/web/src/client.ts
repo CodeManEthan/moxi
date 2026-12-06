@@ -57,6 +57,7 @@ import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
+import { reviewOf } from "./review-model.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
 import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
 
@@ -1264,5 +1265,9 @@ if (document.getElementById("moxi-shell") !== null) {
     state: (module) => push.hub.state(module),
     setNavigator: (fn) => { showPanel = fn; },
     gate,
+    review: async () => {
+      const answer = await api("ui", "api/settings/review");
+      return reviewOf(answer.status, answer.data);
+    },
   });
 }
