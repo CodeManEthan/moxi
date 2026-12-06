@@ -31,7 +31,7 @@ from moxi import modules
 #: The usage interface that offers `room`, `check_rule` and `windows`: the number usage
 #: takes for them. None: no usage interface is named, so every entry with a rule reads
 #: `usage-missing` and `presets check` says so.
-USAGE_INTERFACE: int | None = 11
+USAGE_INTERFACE: int | None = 12
 #: How long one call to usage may take, in seconds.
 ASK_S = 10.0
 USAGE_MISSING = "usage-missing"

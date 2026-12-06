@@ -521,6 +521,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
         "MOXI_USAGE_STOP_AT",
         "MOXI_USAGE_STOP_HANDOFF",
         "MOXI_USAGE_STOP_HANDOFFS",
+        "MOXI_USAGE_STOP_ROOT",
         "MOXI_USAGE_STOP_WAY_OUT",
         "MOXI_USAGE_WARN_AT",
     }

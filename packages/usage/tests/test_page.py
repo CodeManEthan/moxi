@@ -374,16 +374,19 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_11_and_no_other():
+def test_usage_offers_interfaces_1_to_12_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=12).ok
-    # what interface 11 adds: the passive job protocol and account helpers
+    assert not modules.load("usage", interface=13).ok
+    # what interface 11 adds is the stop's hand-in: the round folder's stamp and two reads
+    assert api.STOP_ROOT_ENV == "MOXI_USAGE_STOP_ROOT"
+    assert callable(api.hand_in) and callable(api.stop_state)
+    # what interface 12 adds: the passive job protocol and account helpers
     assert callable(api.begin_job) and callable(api.finish_job)
     assert callable(api.account_home) and callable(api.state_home)
     assert api.ACCOUNT_ENV == "MOXI_USAGE_ACCOUNT"

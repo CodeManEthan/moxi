@@ -893,6 +893,8 @@ def _passed_on_problem(where: str, key: str, value: object,
             elif key == CONFIG:
                 catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
+            elif key == "settings":
+                catalog.refuse_posture_settings(harness, str(value))
         except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None

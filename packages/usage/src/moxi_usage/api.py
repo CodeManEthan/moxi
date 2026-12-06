@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 11, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 12, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -24,11 +24,15 @@ Interface 9 adds the queue stop's stamps and way-out value, `session_readers`, a
 Interface 10 is interface 9 plus the `skills` report kind and `skills_answer`, marked
 below: how often each skill was loaded in the last 30 days, and whether every transcript
 in the window was read. A caller that reads skill loads loads usage with `interface=10`.
-Interface 11 is interface 10 plus the passive job-observation protocol and its launcher
+Interface 11 is interface 10 plus the stop's hand-in, marked below: `STOP_ROOT_ENV`,
+`hand_in` with `HandIn` and `HandInStep`, and `stop_state` with `StopState`. A caller
+that stamps a round folder for a stopped session, or reads a run's hand-in, loads usage
+with `interface=11`.
+Interface 12 is interface 11 plus the passive job-observation protocol and its launcher
 account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`,
 `state_home`, `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
 A caller that selects a usage account or brackets a queued run loads usage with
-`interface=11`.
+`interface=12`.
 
 Model facts (`moxi_usage.models`):
 
@@ -106,7 +110,7 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
 * `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
   for Claude and Codex, `7d` for Grok), or none when it has no reader.
 
-Passive job observations (under interface 11; `moxi_usage.jobs`):
+Passive job observations (under interface 12; `moxi_usage.jobs`):
 
 * `begin_job(run_id, entry, harness, usage_account, work, model, started_at)`: record a
   queue run's stable identity, account source-root proof, plan epoch and nearest window
@@ -119,7 +123,7 @@ Passive job observations (under interface 11; `moxi_usage.jobs`):
   failed read remains a recorded end and an unavailable or error state; repeating the
   same call retries safely.
 
-Launcher account selection (under interface 11; `moxi_usage.client`):
+Launcher account selection (under interface 12; `moxi_usage.client`):
 
 * `account_home(harness, usage_account=None)`: the selected account id, source root and
   non-secret harness-home variable/value. A harness with two configured accounts needs
@@ -178,6 +182,26 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   and the crossing. Under interface 3, `STOP_AT_ENV` and `STOP_HANDOFFS_ENV`: the stop's
   mark and the self-relaunch handoff folder. Interface 9 adds `STOP_HANDOFF_ENV` and
   `STOP_WAY_OUT_ENV` for a queue stop's exact hand-off file and purpose.
+  Under interface 11, `STOP_ROOT_ENV`: the one round folder a stopped session may also
+  write its `.md` notes in.
+
+The stop's hand-in (`moxi_usage.stop`), under interface 11:
+
+* `hand_in(session_id, *, harness, stamps=None, cwd=None, record_path=None, env=None,
+  session_roots=None)`: the hand-in steps the run's record shows, as `HandIn`: each
+  `HandInStep` (a call the stop would let a stopped run make, read by the stop's own
+  allowlist with the run's hand-in roots from `stamps` and its commands) with its start,
+  its end when the record holds its result, and its own limit in seconds when its words
+  name one (a `timeout` duration, `moxi rounds check`'s `--timeout-s`, else 3600 s for
+  the check); `open_steps` and `last_end`. A `Read`, `Skill`, `ToolSearch` or a call the
+  stop would refuse is no step. `seen` is false, with the reason, for a harness whose
+  tool names the allowlist doesn't know, a record with no tool calls, or one none of
+  whose calls the allowlist knows by name: the caller can't tell a run's hand-in there.
+* `stop_state(session_id, *, harness, stamps=None, record_path=None, env=None,
+  session_roots=None)`: whether the run has passed its stop mark, as `StopState`:
+  `latched` (its stop's latch is written), `past_mark` (latched, or the record holds a
+  request at or past the stop mark, the `MOXI_USAGE_WARN_AT` mark `stamps` gives, in
+  tokens at the session's own restart point), the newest context and the mark's tokens.
 
 Reports (`moxi_usage.reports`):
 
@@ -282,6 +306,8 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
     **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
                      "STATE_HOME_ENV"), "client"),
+    **dict.fromkeys(("HandIn", "HandInStep", "STOP_ROOT_ENV", "StopState", "hand_in",
+                     "stop_state"), "stop"),
     "Crossing": "mark",
 }
 

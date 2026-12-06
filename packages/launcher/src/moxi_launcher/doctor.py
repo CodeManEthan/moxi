@@ -95,7 +95,7 @@ def usage_store_row() -> Row:
     """Whether this launcher's last queue tick saw usage's canonical store."""
     api = usage_client.api()
     if api is None or not hasattr(api, "state_home"):
-        return Row(MODULE, "usage.store", "off", "usage interface 11 is not installed")
+        return Row(MODULE, "usage.store", "off", "usage interface 12 is not installed")
     current = str(api.state_home())
     recorded = usage_client.recorded_state_home()
     if recorded is None:

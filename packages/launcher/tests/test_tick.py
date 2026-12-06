@@ -993,7 +993,7 @@ def test_a_queue_run_is_stamped_home_selected_and_bracketed(brief, tmp_path):
 
 def test_an_accountless_run_keeps_its_harness_home_and_skips_usage(
         brief, tmp_path, monkeypatch):
-    real_usage = modules.load("usage", interface=11).api
+    real_usage = modules.load("usage", interface=12).api
 
     backup = tmp_path / "claude-backup"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(backup))

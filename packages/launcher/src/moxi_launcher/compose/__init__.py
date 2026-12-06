@@ -131,7 +131,7 @@ def context(values: Mapping[str, object], *, request_id: str,
     user_settings = None
     if (not compaction_enabled and harness == "claude") or common.skip_key_owed(
             harness, common.with_defaults(harness, values)):
-        given = common.settings_value(values.get(catalog.EXTRA) or ())
+        given = common.given_settings(values)
         if given is not None:
             user_settings = common.read_settings(given, str(values.get("cwd") or "."))
 

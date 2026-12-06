@@ -506,6 +506,8 @@ call has grown to k times the least it can be, so `1x`, `1.5x` and `2x` are the 
 the launch's handoff folder as `MOXI_USAGE_STOP_HANDOFFS`. A queue stop instead carries
 `MOXI_USAGE_STOP_WAY_OUT=queue` and its exact run hand-off file as
 `MOXI_USAGE_STOP_HANDOFF`; usage takes that file's parent as the sole hand-off root.
+Either carries, for a run whose launch names one, its round folder as
+`MOXI_USAGE_STOP_ROOT`.
 
 The first time the main session's context is at or above the stop mark, the stop fires:
 usage writes a latch, `STATE/usage/stop/<harness>-<session>.json`, and tells the model in
@@ -518,7 +520,9 @@ call is held even when the after-tool listener did not run.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's status, diff, add and commit forms in its working directory;
-writing, editing and reading (with a `limit`) `.md` files under the handoff folder;
+writing, editing and reading (with a `limit`) `.md` files under the handoff folder and
+under the round folder (when it names an existing folder), and Codex's `apply_patch` of
+such files;
 `moxi repo rules`; comms' tools and `moxi comms send`, `reply`, `agents`, `whoami`,
 `history` and `remove` on the shell; `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
@@ -532,13 +536,47 @@ forks; any other, Claude Code's own bundled skills among them, is refused. A plu
 skill, `<plugin>:<name>`, is looked for only in the plugin's installed copies, as Claude
 Code lists them, never among other skills of the same bare name, and is refused when
 the plugin isn't found.
-A refusal gives `stop.deny_text`, its `{mark}` and `{folder}` filled in, and the reason
-in brackets. The guard runs only in a session whose launch set a stop mark, and
-only on Claude; a subagent's calls are not stopped, since only the main session's calls
-grow the context the stop measures.
 
-A queue stop keeps the same git, Markdown hand-off and comms wrap-up operations, but its
-words tell the model to return for the queue's next run. It permits neither `moxi
+`stop.allow_commands` (none by default) lists more commands a stopped session may run,
+each as a whole command's words, in the worker ceiling's word lists: `<handoff>` stands
+for a `.md` file under the handoff or round folder, any other `<...>` word for one name
+word, and `<work-paths>` for one or more paths, each under the folder the command runs in
+and none starting with `-`. A command with a word more or fewer is refused, so a listed
+test command's `timeout` words bound every run of it:
+
+```toml
+[stop]
+allow_commands = [
+  ["timeout", "-s", "INT", "-k", "30", "170", "uv", "run", "pytest", "<work-paths>"],
+  ["moxi", "rounds", "check"],
+]
+```
+
+A refusal gives `stop.deny_text`, its `{mark}` and `{folder}` filled in, and the reason
+in brackets. The guard runs only in a session whose launch set a stop mark, on Claude
+and on Codex (its shell calls, `apply_patch`, and comms' tools by their `mcp__comms__`
+names; Codex has no `Skill` or `ToolSearch`); a subagent's calls are not stopped, since
+only the main session's calls grow the context the stop measures.
+
+Two reads serve a caller outside the session, such as a queue that ends a stopped run
+once it stops handing in. `hand_in` reads a run's record for its hand-in steps: each call
+the stop would let it make once stopped (a write of its notes, a git form, a comms call, a
+listed command), judged with the run's own stamps and `stop.allow_commands`, with its
+start, its end once the record holds its result, and its own limit when its words name
+one (a `timeout` duration, `moxi rounds check`'s `--timeout-s`, else 3600 s for the
+check). A `Read` and a refused call are no step. A call runs in the folder the caller
+names, else the one its record gives: a Claude line's own, on Codex the newest
+`session_meta` or `turn_context` line's before it. On a harness whose tool names usage
+doesn't know, in a record with no tool calls, one none of whose calls it knows by name,
+one with any code-mode `exec` call on Codex (the calls its script makes are not recorded
+one by one), or one with a call that has no folder to run in, it answers that it can't
+see.
+`stop_state` says whether a run has passed its stop mark: its latch is written, or its
+record holds a request at or past its warn-at mark in tokens at its own restart point.
+
+A queue stop keeps the same git, Markdown hand-off, comms and listed-command wrap-up,
+its hand-off folder being its hand-off file's, but its words tell the model to return for
+the queue's next run. It permits neither `moxi
 launcher handoff dir` nor `moxi launcher relaunch --self`; the queue already supplied
 the exact hand-off file and owns the way out. The self-relaunch mode and its configurable
 words are unchanged.
@@ -1346,7 +1384,7 @@ for row in now.rows:
     row.age_s, row.seen_at                     # age from the last report of the figures
     row.full_at                                # None when there is no projection
 
-account = api.account_home("claude", "backup")  # interface 11, for an optional launcher
+account = api.account_home("claude", "backup")  # interface 12, for an optional launcher
 account.variable, account.value, account.source_root
 api.state_home()                               # this process's canonical usage store
 
@@ -1405,6 +1443,11 @@ found = api.report("skills", tz="UTC")         # the last 30 days of skill loads
 api.skills_answer(found)                       # {tz, days, rows, sessions, complete, ...}
 
 # interface 11: modules.load("usage", interface=11)
+api.STOP_ROOT_ENV                              # "MOXI_USAGE_STOP_ROOT"
+api.hand_in(session_id, harness="codex")
+api.stop_state(session_id, harness="codex")
+
+# interface 12: modules.load("usage", interface=12)
 account = api.account_home("claude", "backup")  # AccountHome; ACCOUNT_ENV names its stamp
 start = api.begin_job(run_id, entry, "claude", account.usage_account_id, work, model,
                       started_at)
@@ -1412,7 +1455,7 @@ api.finish_job(start, ended_at, "done", session_id)  # JobResult
 api.room("claude", rule, usage_account=account.usage_account_id)
 ```
 
-usage offers interfaces 1 to 11. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 12. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -1430,7 +1473,10 @@ Interface 9 adds the exact queue hand-off and stop-purpose stamp names,
 timestamps independently.
 Interface 10 adds the `skills` report kind and `skills_answer`, its answer as
 one object (see Skill loads).
-Interface 11 adds the passive job-observation protocol and the launcher account contract:
+Interface 11 adds the stop's hand-in: `STOP_ROOT_ENV`, the stamp of the round folder a
+stopped session may write in, `hand_in` (`HandIn`, `HandInStep`) and `stop_state`
+(`StopState`), each described under The stop.
+Interface 12 adds the passive job-observation protocol and the launcher account contract:
 `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`,
 `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`

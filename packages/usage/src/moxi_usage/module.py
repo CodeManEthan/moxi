@@ -13,6 +13,9 @@
 #: root. Interface 9 adds the queue stop's stamps and public fired-purpose reading.
 #: Interface 10 adds the `skills` report kind and `skills_answer`: each skill's loads in
 #: the last 30 days and whether every transcript was read. Interface 11 is 10 plus the
+#: stop's hand-in: `STOP_ROOT_ENV`, the round folder a
+#: stopped session may still write in, `hand_in`, the hand-in steps a run's record shows,
+#: and `stop_state`, whether a run has passed its stop mark. Interface 12 is 11 plus the
 #: passive job-observation protocol and launcher account contract: `begin_job`,
 #: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
 #: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. A caller that needs a name
@@ -29,6 +32,7 @@ INTERFACES = frozenset({
     9,
     10,
     11,
+    12,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -62,6 +66,8 @@ INTERNAL_ENV = {
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
     "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
     "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }
@@ -75,6 +81,8 @@ SESSION_ENV = {
     "MOXI_USAGE_STOP_HANDOFF": "launcher stamp: a queue run's exact hand-off file",
     "MOXI_USAGE_STOP_HANDOFFS": "launcher stamp: the handoff folder a stopped session may "
                                 "still write in",
+    "MOXI_USAGE_STOP_ROOT": "launcher stamp: the round folder a stopped session may still "
+                            "write in",
     "MOXI_USAGE_STOP_WAY_OUT": "launcher stamp: queue when the queue owns the next run",
     "MOXI_USAGE_WARN_AT": "launcher stamp: the launch's warn-at mark",
 }

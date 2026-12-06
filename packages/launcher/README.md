@@ -54,9 +54,24 @@ way: Claude's `--dangerously-skip-permissions` and a `--settings` JSON string wi
 `permissions` mode, allow or deny list; Codex's
 `--dangerously-bypass-approvals-and-sandbox` and `--approve-for-me` (and their hidden
 aliases `--yolo` and `--not-so-yolo`), and a config override (passed on, or a `--config`
-item) keyed `sandbox_mode` or `approval_policy`. A settings file, or a Codex profile, is
-not checked: what it sets is up to you. (A bypass slot launch reads your settings file to
-merge it into its own; see below.)
+item) keyed `sandbox_mode` or `approval_policy`. An inline `settings` row is checked the
+same way as a passed-on `--settings` JSON object. A settings file, or a Codex profile, is
+not checked: what it sets is up to you. (A Claude launch that writes a settings file of
+its own reads yours and merges it in: every launch while compaction is off, the default,
+and a bypass slot launch always; see below.)
+
+Claude presets can set `settings` to a settings file or inline JSON and
+`strict_mcp_config = true` to load only the servers named by their `mcp_config` row. A
+`~` in a settings file's name is expanded for Claude. A launch gives its settings once: a
+`settings` row together with a passed-on `--settings` (in `extra_flags` or after `--`) is
+refused, since Claude reads only one of them. Antigravity's `settings` row has the same
+name, so a `settings` value in `[defaults]` reaches Antigravity launches too, as their
+default (no `--off-posture` needed) and passed as written, with no `~` expansion. Put a
+Claude-only settings file in a seat or project preset.
+Codex presets can switch off an account MCP server with a `config` item such as
+`mcp_servers.memory.enabled=false`. The switch is carried in interactive, exec and turns'
+host modes. Codex profiles remain available only in interactive and exec modes: turns'
+host has no profile flag, so a chosen profile there is refused rather than ignored.
 
 `--profile-dir DIR` sets the selected harness's published profile variable in the
 launch only. A harness that publishes none refuses the row. `--usage-state-home DIR`
@@ -356,6 +371,8 @@ permission_mode = "acceptEdits"
 [seat.planner]                 # a seat: a saved setup for a standing agent
 harness = "claude"
 model = "opus"
+settings = "~/agents/planner-settings.json"
+strict_mcp_config = true
 instructions_file = "~/agents/planner.md"
 home = "~/work/site"           # a path, or a project key with projects installed
 
