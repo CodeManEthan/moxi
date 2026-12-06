@@ -1,5 +1,7 @@
-"""The check lock's settings: `check_lock.at_once`, `check_lock.need_mib` and
-`check_lock.reserve_growth`, read again by a waiting run (`checking.LockLimits`), and
+"""The check lock's settings: `check_lock.at_once`, `check_lock.need_mib`,
+`check_lock.reserve_growth`, `check_lock.by_package`, its two headroom figures
+(`reserve_mib`, `growth_mib`) and its peak figures (`peak_runs`, `peak_min_runs`), read
+again by a waiting run (`checking.LockLimits`), and
 `memory_mib` in a project's `check` and in its `ci.local`, which fills `{memory_mib}` in
 that table's own command lines."""
 
@@ -192,3 +194,52 @@ def test_reserve_growth_reads_false_by_default_and_refuses_a_non_bool(write_conf
     assert checking.lock_limits(settings.load()).reserve_growth is True
     error = refusal('[check_lock]\nreserve_growth = "yes"\n')
     assert error.key == "check_lock.reserve_growth"
+
+
+def test_the_estimate_keys_read_their_defaults_and_as_set(write_config):
+    write_config("")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_package, found.reserve_mib, found.growth_mib, found.peak_runs,
+            found.peak_min_runs) == (False, 0, 0, 20, 5)
+    assert checking.lock_limits({}) == check_line.Limits(at_once=1, need_mib=0)
+
+    write_config("[check_lock]\nby_package = true\nreserve_mib = 4096\ngrowth_mib = 4608\n"
+                 "peak_runs = 3\npeak_min_runs = 2\n")
+    found = checking.lock_limits(settings.load())
+    assert (found.by_package, found.reserve_mib, found.growth_mib, found.peak_runs,
+            found.peak_min_runs) == (True, 4096, 4608, 3, 2)
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("reserve_mib = -1", "check_lock.reserve_mib", "at least 0"),
+    ("growth_mib = -1", "check_lock.growth_mib", "at least 0"),
+    ("growth_mib = true", "check_lock.growth_mib", None),
+    ("peak_runs = 0", "check_lock.peak_runs", "at least 1"),
+    ("peak_min_runs = 0", "check_lock.peak_min_runs", "at least 1"),
+    ("peak_runs = 4\npeak_min_runs = 5", "check_lock.peak_min_runs",
+     "above check_lock.peak_runs (4)"),
+    ("peak_min_runs = 21", "check_lock.peak_min_runs", "above check_lock.peak_runs (20)"),
+    ('by_package = "yes"', "check_lock.by_package", None),
+])
+def test_the_estimate_keys_refuse_what_cant_be_read(text, key, problem):
+    error = refusal(f"[check_lock]\n{text}\n")
+    assert error.key == key
+    assert problem is None or problem in error.problem
+
+
+def test_the_estimate_keys_are_read_again_at_each_poll(write_config):
+    write_config("[check_lock]\nat_once = 2\nneed_mib = 14336\n")
+    limits = checking.LockLimits(settings.load())
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\nby_package = true\n"
+            "reserve_mib = 4096\ngrowth_mib = 4608\npeak_runs = 3\npeak_min_runs = 2\n")
+    assert limits() == check_line.Limits(at_once=2, need_mib=14336, by_package=True,
+                                         reserve_mib=4096, growth_mib=4608, peak_runs=3,
+                                         peak_min_runs=2)
+
+    rewrite(write_config, "[check_lock]\nat_once = 2\nneed_mib = 14336\npeak_runs = 3\n"
+            "peak_min_runs = 4\n")
+    found = limits()
+    assert (found.by_package, found.peak_runs, found.peak_min_runs) == (True, 3, 2)
+    assert "check_lock.peak_min_runs" in found.problem
