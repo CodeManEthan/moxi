@@ -357,6 +357,33 @@ def test_a_queue_project_s_scoped_check_goes_with_its_base_filled(build, lanes, 
     assert lanes.out(event)["words"] == ["scoped", repo.rev("main")]
 
 
+def test_a_scoped_check_that_goes_to_a_lane_carries_its_pick(
+        build, lanes, holder, monkeypatch):
+    path, _tree, _made = build
+    pick = shlex.join([PY, "-c", "print('{\"packages\": [\"a\"]}')"])
+    lanes.configure(project='land = "queue"', scoped=True,
+                    check=f", pick = {{ command = {json.dumps(pick)} }}")
+    tickets: list[dict] = []
+    original_take = check_line.take
+
+    def take(lock_path, fields):
+        tickets.append(dict(fields))
+        return original_take(lock_path, fields)
+
+    monkeypatch.setattr(check_line, "take", take)
+    held = holder(checking.lock_file())
+
+    done = checking.check(ROUND, "B1", by="coder")
+    held.stdin.close()
+
+    [ticket] = tickets
+    assert ticket["lanes"] == ["far"]
+    assert (ticket["pick"], ticket["pick_folder"]) == (["a"], "{name}")
+    [event] = ran(path)
+    assert done.passed and event["lane"] == "far"
+    assert (event["pick"], event["pick_folder"]) == (["a"], "{name}")
+
+
 # -- the lane's words --------------------------------------------------------------------
 
 def test_the_lane_s_memory_is_its_table_s_else_the_check_s_else_kept(write_config):
