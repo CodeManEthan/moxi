@@ -17,7 +17,11 @@ another directory inside a git worktree. `--no-tree` starts with an empty `tree`
 directory.
 
 Words after `--` reach the far process as words, byte for byte; on Windows each word is
-quoted on the program's command line by the C runtime's rules. `--line` instead runs one
+quoted on the program's command line by the C runtime's rules. A Windows `.cmd` or `.bat`
+target is the exception: cmd reads its command line, and the C runtime leaves a word with
+no space or quote bare, so `&` or `|` in such a word splits the command and `%NAME%`
+expands. Send words like that to a `.cmd` or `.bat` target through `--line`, quoted for cmd
+yourself. `--line` runs one
 line in the far shell, for a pipeline or redirection. `--env KEY=VALUE` sets a value
 there. In any word, line or environment value, `{work}` becomes the full work directory
 on the far machine.
