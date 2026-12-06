@@ -46,9 +46,13 @@ var yt=globalThis,kt=yt.ShadowRoot&&(yt.ShadyCSS===void 0||yt.ShadyCSS.nativeSha
   .labels .cols { display: flex; }
   .labels .col { width: var(--moxi-rail-cell); text-align: center; flex: none; white-space: nowrap; }
   /* A cell's parts wrap onto a second row, each whole, when its column is narrower than
-     its text: the project under the round's name, the branch under the stage id. */
+     its text: the project under the round's name, the branch under the stage id. A branch
+     narrower still wraps after its hyphens, so the stage column, the board's widest text,
+     doesn't hold the board's least width to its longest branch: a board of long branches
+     then fits a desk-width page whatever fonts set them, its age inside the board. */
   .stagecell { box-sizing: border-box; padding: 0 4px; display: flex; flex-wrap: wrap; gap: 0 6px;
                align-items: center; align-content: center; white-space: nowrap; }
+  .stagecell .branch { white-space: normal; overflow-wrap: normal; }
   .name { position: sticky; left: 0; z-index: 1; background: inherit; white-space: nowrap; padding: 0 8px 0 4px;
           align-self: stretch; display: flex; flex-wrap: wrap; column-gap: 6px; align-items: center;
           align-content: center; }
@@ -58,7 +62,6 @@ var yt=globalThis,kt=yt.ShadowRoot&&(yt.ShadyCSS===void 0||yt.ShadyCSS.nativeSha
   .phrase { padding-left: 6px; }
   .phrase .code { white-space: nowrap; }
   .age { text-align: right; color: var(--moxi-text-dim); padding: 0 4px; white-space: nowrap; }
-  .line .age { margin-right: 2px; }
   /* A long name or branch on two lines: two 13 px lines inside the line's height. */
   .two { display: inline-flex; flex-direction: column; font-size: 13px; line-height: 16px; text-align: left; }
   /* A board line is at least 4 px taller than its 34 px rail, which it centres, so a line's ▼ (1 px over

@@ -11,7 +11,8 @@ word; the card staying open with its build when the strip moves; the folds of a
 many-stage round; a stage's name beside its line's rail, never on it; a long name and
 branch whole on two lines, with no ellipsis on the board, strip or phone; the full
 flow's board whole at desk width; a busy operator's board with no text or control cut off
-at desk and phone widths, the band of pages hidden and shown; an unreadable round's
+at desk and phone widths, the band of pages hidden and shown; the busy board's columns
+leaving room at desk width for fonts wider than this machine's; an unreadable round's
 reason inside the board when it scrolls; a current step's ▼ clear of the line above; each round in one box; a round's
 card and the key; where-it-is codes with their words, and the key's list of them; an
 round card's newest rulings, each with the operator's words and what it answers; an
@@ -606,6 +607,32 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install_options, 
     # band of pages hidden, shown, and hidden and shown again.
     ui_clip_check(page)
     assert panel.evaluate(ELLIPSES) == []
+
+
+#: The busy board's shown width, its grid's least width, and its columns at that width.
+GRID_ROOM = """(page) => {
+  const board = page.shadowRoot.querySelector(".board");
+  const inner = board.querySelector(".inner");
+  inner.style.width = "min-content";
+  const least = inner.getBoundingClientRect().width;
+  const columns = getComputedStyle(inner).gridTemplateColumns;
+  inner.style.width = "";
+  return { shown: board.clientWidth, least, columns };
+}"""
+
+
+def test_a_busy_boards_columns_fit_a_desk_page_with_room_to_spare(ui_shells, install_options,
+                                                                  ui_contexts):
+    # Another machine's fonts set the board's text wider than this one's, by about 21 px
+    # on the busy board, so at the narrowest desk width the clip check walks the grid's
+    # least width leaves room for that.
+    own = ui_shells(**install_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_panel(page)
+    expect(panel.locator(".box")).to_have_count(len(BUSY_BOARD))
+    room = panel.evaluate(GRID_ROOM)
+    assert room["shown"] - room["least"] >= 24, room
 
 
 #: Each board line's top and bottom, its ▼ boxes and its step words' boxes, through each
