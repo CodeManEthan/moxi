@@ -103,7 +103,7 @@ def run_rule(rule: Path, rows: list[dict], today: str, harness_names: dict,
         "node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
         *(Path(m).resolve().as_uri() for m in (rule, HARNESS_NAMES, TIMES)),
         json.dumps([rows, today, harness_names, settings]),
-    ], capture_output=True, text=True, timeout=60, check=True).stdout
+    ], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True).stdout
     return json.loads(out)
 
 
@@ -117,7 +117,7 @@ export function rowName(row, today, times) {
     where: null,
   };
 }
-""")
+""", encoding="utf-8")
     rows = [{"folder": "atlas", "started": 1_794_079_980}]
     assert run_rule(rule, rows, "2026-11-07", {}, {"zone": "UTC", "clock": "12-hour"}) == [
         {"name": "atlas · started today 7:33 PM", "where": None},

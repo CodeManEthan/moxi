@@ -72,6 +72,7 @@ sqlite3 is imported on first use, so importing this module costs nothing until a
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 import re
 from collections.abc import Iterable, Iterator, Mapping
@@ -155,6 +156,40 @@ def _sqlite():
 
 # --- the connection ---------------------------------------------------------------------
 
+def _plain_windows_path(path: str) -> str:
+    """A long-form drive or UNC path as the ordinary path it names.
+
+    A long form that depends on its literal spelling stays long: taking off its prefix
+    would then name another file.
+    """
+    if not path.startswith("\\\\?\\"):
+        return path
+    rest = path[4:]
+    if rest[:4].upper() == "UNC\\":
+        named = "\\\\" + rest[4:]
+    elif rest[:1].isalpha() and rest[1:3] == ":\\":
+        named = rest
+    else:
+        return path
+    return named if ntpath.normpath(named) == named else path
+
+
+def _read_only_uri(path: Path) -> str:
+    """SQLite's read-only URI for `path`, including Windows long and UNC forms."""
+    path = path.absolute()
+    if os.name != "nt":
+        return path.as_uri() + "?mode=ro"
+    from urllib.parse import quote
+
+    text = _plain_windows_path(str(path))
+    if text.startswith("\\\\"):
+        # Keep the UNC name in the URI path. A `file://server/...` authority is not a
+        # UNC name to SQLite when the server is `localhost`; SQLite discards that
+        # authority and opens a local `/share/...` path instead.
+        return "file://" + quote(text.replace("\\", "/"), safe="/:") + "?mode=ro"
+    return Path(text).as_uri() + "?mode=ro"
+
+
 def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None,
               _source: str | None) -> int:
     """The authorizer every connection runs under: the reads, pragmas, transaction
@@ -183,7 +218,7 @@ def connect(path: str | Path):
     if not os.access(path, os.R_OK):
         raise Unreadable(f"the OpenCode database {path} cannot be read")
     try:
-        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True,
+        conn = sqlite3.connect(_read_only_uri(path), uri=True,
                                timeout=BUSY_MS / 1000, isolation_level=None)
     except sqlite3.Error as exc:
         raise Unreadable(f"the OpenCode database {path} could not be opened ({exc})") from exc
