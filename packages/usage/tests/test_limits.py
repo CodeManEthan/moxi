@@ -227,7 +227,8 @@ def test_the_main_windows_are_always_rows_and_say_why_they_are_empty():
     assert [(r.harness, r.label, r.state) for r in result.rows] == [
         ("claude", "5h", "unavailable"), ("claude", "7d", "unavailable"),
         ("claude", "7d opus", "fresh"),
-        ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable")]
+        ("codex", "5h", "unavailable"), ("codex", "7d", "unavailable"),
+        ("grok", "7d", "unavailable")]
     assert row(result, "codex", "5h").reason == ("no Codex reading of this window in the "
                                                  "last 8 days")
 

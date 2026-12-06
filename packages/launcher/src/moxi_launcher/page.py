@@ -1,4 +1,4 @@
-"""The launcher's page: the routes its page server answers, declared as data.
+"""The launcher's page server: the routes it answers, declared as data.
 
     GET  /api/catalog   the rows a launch may set on this install, per harness, as the
                         UI shell's form reads them
@@ -53,7 +53,8 @@
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/queue     the run queue's rotation entries and jobs (running, waiting in pick
-                        order, last ended), from `queue list`'s data
+                        order, last ended), from `queue list`'s data, with each job's
+                        terminal and hold notices' owner, copies and resolution state
     GET  /api/queue-job one queued job's settings, brief, runs, hand-offs and events
     POST /api/queue-hold
                         hold a waiting or continuing queued job by hand
@@ -82,13 +83,13 @@ carry no recorded value and no brief. `/api/running` is the gateway's, so the ph
 can read it: it sends no path (a launch's folder goes as its last segment, a name) and
 marks the text of a session's latest message `redact`.
 
-The page's assets are what the repository's web build writes from `packages/launcher/web/`
-into this package's `web/` folder: the panel and the four components the announcement
-declares (`page.js`, `prompt.js`, `running.js`, `sessions.js`, `state.js`), committed
-with their sources.
+The page server's assets are what the repository's web build writes from
+`packages/launcher/web/` into this package's `web/` folder: the script of each component
+the announcement declares, committed with their sources. The launcher has no panel of its
+own: its components are placed on Home and on other modules' pages.
 
-The browser UI shell starts the page server on the first request for the launcher's page,
-and loopback stops it when it has been idle. Only that server and loopback's export command
+The browser UI shell starts the page server on the first request for one of the launcher's
+scripts or routes, and loopback stops it when it has been idle. Only that server and loopback's export command
 import this module, each in a process of its own: nothing in the launcher's announcement,
 API, CLI or console scripts does. The launcher's distribution doesn't require ui, which
 comes with the `ui` extra, so this module reaches loopback, ui's page-server base, only
@@ -103,7 +104,7 @@ from . import catalog, children, names
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 Out, Field = lb.Out, lb.Field
@@ -431,7 +432,8 @@ QUEUE_ENTRY = _table(
 )
 #: One run-queue job. `summary` is a command job's first three argv words, quoted for
 #: this system, and null for an agent job. `group` is `running`, `waiting` or `ended`,
-#: kept in `queue list`'s order.
+#: kept in `queue list`'s order. `notices` holds each terminal and hold notice's owner,
+#: copies and resolution state.
 QUEUE_JOB = _table(
     seq=Out("int"), job_id=_text(), group=_text(), state=_text(),
     reason=_text(nullable=True), work=_text(), harness=_text(),
@@ -445,6 +447,11 @@ QUEUE_JOB = _table(
     request_id=_text(nullable=True), session_id=_text(nullable=True),
     ended_by_hand=Out("bool"),
     created_at=_text(), updated_at=_text(), ended_at=_text(nullable=True),
+    notices=Out("list", items=_table(kind=_text(), state=_text(), resolved=Out("bool"),
+                                     owner=_table(name=_text(nullable=True),
+                                                  state=_text(nullable=True)),
+                                     copies=Out("list", items=_table(name=_text(),
+                                                                     state=_text())))),
 )
 QUEUE = {**STANDING, "entries": Out("list", items=QUEUE_ENTRY),
          "presets_error": _text(nullable=True), "walked": Out("int"),

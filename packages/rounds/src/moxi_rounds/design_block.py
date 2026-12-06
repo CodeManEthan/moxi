@@ -38,11 +38,18 @@ as = "carried"
 [[commitment]]
 id = "R1"
 text = "A search never reads a note that was deleted."
+
+[[expect]]
+metric = "red-rate"        # landed, check-to-land, red-rate, runner-wait or run-length
+way = "down"               # up or down
 ```
 
 The top-level `checklist` lists the marks of the checklist items that apply, a bare id
 for an item of the home project and `<key>:<id>` for another project's; whether each
 names an item is checked when the design is frozen, against the config.
+
+An `[[expect]]` row names a build-throughput figure the work expects to move, and which
+way (`moxi rounds throughput --round`). Nothing requires one.
 
 A build stage may declare its size: `files`, how many files it adds or changes, and
 `packages`, the packages it changes. Both are the design's own count, by its own rule of
@@ -54,7 +61,7 @@ A question may also carry `[question.prepared]`, an answer prepared for it, with
 
 **What is checked here** is what the block shows on its own: every key and its value,
 that an id is used once among the entries of its kind (a slice's among its stage's
-slices), that a stage is a build (`repo` and `branch`) or a round and not both, that a
+slices, an expected effect's metric among the expected effects), that a stage is a build (`repo` and `branch`) or a round and not both, that a
 stage does not wait for itself, that a question's options are two to four, and that a
 prepared answer recommends one of the options it speaks of and speaks of each once. A trace row and a commitment
 may share an id: the row is where the design says what became of that commitment.
@@ -87,6 +94,10 @@ CARRIED = "carried"
 AMENDED = "amended"
 CUT = "cut"
 TRACED = (CARRIED, AMENDED, CUT)
+
+#: The build-throughput figures an expected effect may name, and the ways it may move.
+METRICS = ("landed", "check-to-land", "red-rate", "runner-wait", "run-length")
+WAYS = ("up", "down")
 
 #: How sure a prepared answer is of what it recommends.
 SURE = ("low", "medium", "high")
@@ -194,6 +205,14 @@ class Commitment(Entry):
     where: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class Expect(Entry):
+    """A build-throughput figure the work expects to move, and which way."""
+
+    metric: str
+    way: str
+
+
 @dataclass(frozen=True)
 class DesignBlock:
     """A design's data block as read: the `file`, the `line` its block opens on, the
@@ -210,6 +229,8 @@ class DesignBlock:
     checklist: tuple[str, ...] | None = None
     #: The line the `checklist` key is on, the block's own when it has none.
     checklist_line: int = 0
+    #: The expected effects on build throughput, in the block's order.
+    expects: tuple[Expect, ...] = ()
 
 
 # The schema.
@@ -354,6 +375,12 @@ COMMITMENT = Table("commitment", "one for each thing the design commits to", (
     line("where", "the section of the design that keeps it", required=False),
 ))
 
+EXPECT = Table("expect", "optional: one for each build-throughput figure the work expects "
+               "to move", (
+    word("metric", METRICS, "the figure it expects to move"),
+    word("way", WAYS, "which way it expects it to move"),
+))
+
 #: The schema of the block's top.
 def _marks(value: object) -> str | None:
     if not isinstance(value, list) or not all(
@@ -366,7 +393,7 @@ CHECKLIST = datablock.Key(
     "checklist", _marks, '["<item id>", "<key>:<item id>"], or [] for none',
     "the checklist items this work touches; [] for none", blank="[]", required=False)
 
-SCHEMA = Table("", keys=(CHECKLIST,), tables=(QUESTION, STAGE, TRACE, COMMITMENT))
+SCHEMA = Table("", keys=(CHECKLIST,), tables=(QUESTION, STAGE, TRACE, COMMITMENT, EXPECT))
 
 #: A stage's keys in each of its two forms: a build, and a round in place of one.
 _BUILD = ("id", "repo", "branch", "after", "why", "files", "packages", "slice")
@@ -418,7 +445,10 @@ def read(file: Path | str) -> DesignBlock:
                        **_placed(found, ("commitment", number), one))
             for number, one in enumerate(data.get("commitment", ()))),
         checklist=None if "checklist" not in data else tuple(data["checklist"]),
-        checklist_line=found.line_of("checklist"))
+        checklist_line=found.line_of("checklist"),
+        expects=tuple(Expect(metric=one["metric"], way=one["way"],
+                             **_placed(found, ("expect", number), one))
+                      for number, one in enumerate(data.get("expect", ()))))
 
 
 def _between(found: Found) -> list[Problem]:
@@ -431,6 +461,7 @@ def _between(found: Found) -> list[Problem]:
                                 "twice", f"mark {mark} once"))
     for name in ("question", "stage", "trace", "commitment"):
         problems += _twice(found, (name,), data.get(name, ()), "id", f"`[[{name}]]`")
+    problems += _twice(found, ("expect",), data.get("expect", ()), "metric", "`[[expect]]`")
     for number, question in enumerate(data.get("question", ())):
         prepared = question.get("prepared")
         if prepared is not None:
@@ -565,7 +596,8 @@ def _trace(found: Found, number: int, one: dict) -> Trace:
 
 
 __all__ = ["WHAT", "NONE", "ALL", "CARRIED", "AMENDED", "CUT", "TRACED", "SURE",
-           "COMMITMENT_ID", "TRACE_ID", "SLICE_ID", "PreparedOption", "Prepared",
-           "Question", "Slice", "Stage", "Trace", "Commitment", "DesignBlock",
-           "QUESTION", "STAGE", "TRACE", "COMMITMENT", "CHECKLIST", "SCHEMA", "PREPARED",
+           "COMMITMENT_ID", "TRACE_ID", "SLICE_ID", "METRICS", "WAYS", "PreparedOption",
+           "Prepared", "Question", "Slice", "Stage", "Trace", "Commitment", "Expect",
+           "DesignBlock", "QUESTION", "STAGE", "TRACE", "COMMITMENT", "EXPECT", "CHECKLIST",
+           "SCHEMA", "PREPARED",
            "PREPARED_OPTION", "empty", "read", "prepared_between", "prepared_of"]

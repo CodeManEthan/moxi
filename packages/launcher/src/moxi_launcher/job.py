@@ -5,7 +5,7 @@
     moxi-launcher-job expiry SESSION      # an expiry ask, started by cache's timer
     moxi-launcher-job keep-warm SESSION   # a keep-warm ask, started by cache's timer
     moxi-launcher-job compact RUN         # retired: ends a compact-at-limit run, acts on nothing
-    moxi-launcher-job launch REQUEST      # a launch the page asked for, by its request id
+    moxi-launcher-job launch REQUEST      # a launch asked of the page server, by its request id
 
 Internal, never typed. A relaunch and a repair are spawned as slots jobs
 (`relaunch-<run>`, `repair-<run>`) by `moxi launcher relaunch`. A slots job is a child of
@@ -120,8 +120,8 @@ session's transcript when it wrote none.
 Each run ends with its outcome and tells whom `notices` says. As it starts, each job
 deletes ended runs older than `records.keep_days`.
 
-**The page's launch** is no run: its record is its launch row. The launcher's page
-server writes what the page asked for as a request file,
+**A launch through the page server** is no run: its record is its launch row. The
+launcher's page server writes what it was asked for as a request file,
 `STATE/runs/<request id>.request.json` (0600, made only if it is not there, so a ticket
 starts one job), and spawns `moxi-launcher-job launch <request id>` detached. The file
 names its act, `launch` or `resume`. For `launch` the job runs `api.launch` with the
@@ -158,6 +158,7 @@ from pathlib import Path
 from typing import Any
 
 from moxi import files
+from moxi import times
 
 from . import catalog, notices, parks, quiet, slots, store, targets
 
@@ -823,8 +824,8 @@ class RelaunchJob:
         else None."""
         if self.act_after is None or self.wall() >= self.act_after:
             return None
-        return quiet.Hold("rate", f"turns' pace holds the exit until "
-                                  f"{_stamp(self.act_after)}")
+        return quiet.Hold("rate", "turns' pace holds the exit until "
+                                  f"{times.moment(self.act_after)}")
 
     def end_if_changed(self) -> None:
         """The run acts only on the conversation that armed it: a session whose current id
@@ -1373,7 +1374,7 @@ JOBS: dict[str, type[RelaunchJob]] = {"relaunch": RelaunchJob, "repair": RepairJ
 DONE = ("relaunched", "cleared", "compacted", "nudged")
 
 
-# -- the page's launch ---------------------------------------------------------------------
+# -- a launch through the page server ------------------------------------------------------
 
 
 class NoPlace(catalog.Refused):
@@ -1629,8 +1630,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     its run; 1 for any other end; 2 for bad arguments."""
     parser = argparse.ArgumentParser(
         prog="moxi-launcher-job",
-        description="Internal: run one of the launcher's detached runs, or a launch the "
-                    "page asked for, to its end.")
+        description="Internal: run one of the launcher's detached runs, or a launch asked "
+                    "of the page server, to its end.")
     parser.add_argument("kind", choices=KINDS, help="the run's kind")
     parser.add_argument("arg", metavar="ARG",
                         help="the run's id; for expiry and keep-warm, the session's id; "

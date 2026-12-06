@@ -1,11 +1,11 @@
-"""`moxi-dev cap [--] CMD [ARG...]`: run one command in a memory scope of its own.
+"""`moxi-dev cap [--workers N] [--] CMD [ARG...]`: run one command under a memory cap.
 
-The scope is made by the same mechanism as `moxi-dev check`'s (`moxi_dev.scope`): the
-same figures (`MOXI_TEST_MEMORY_HIGH_MIB` and `MOXI_TEST_MEMORY_MAX_MIB`, else the default
-for the worker count `moxi-dev check` would use), the same skip rules, version rules,
-line watch and signal handling, in a unit named `moxi-dev-cap-<12 hex>.scope`. The
-command gets `MOXI_DEV_SCOPE` naming that unit, so a `moxi-dev check` inside it runs as
-that scope's inner and makes no second scope. The command's words are passed as they are.
+The cap uses the same mechanism as `moxi-dev check` (`moxi_dev.scope`): the same figures
+(`MOXI_TEST_MEMORY_HIGH_MIB` and `MOXI_TEST_MEMORY_MAX_MIB`, else the default for
+`--workers N`, or the worker count `moxi-dev check` would use), line watch and signal
+handling. On the existing path its unit is `moxi-dev-cap-<12 hex>.scope`; the command
+gets `MOXI_DEV_SCOPE` naming it, so a `moxi-dev check` inside runs as that scope's inner
+and makes no second scope. The command's words are passed as they are.
 
 A command under the cap is a check: it gets its tests' temp on disk
 (`moxi_dev.temp.for_check`), and when the cap changed or kept back a memory choice it
@@ -20,7 +20,11 @@ lines as the check's, with `moxi-dev cap:` in front, and exits 1; a bad figure o
 any process left in the scope and prints `moxi-dev cap: ended 2 processes the command left
 running`, and then, last, one line: `moxi-dev cap: memory peak 0.8G, held 0.6G, line
 7.4G, high 7.8G, max 9.3G, stalled 0.0s`, or `moxi-dev cap: memory not capped (CI)` where
-it ran with no scope.
+it ran with no scope. Which cap it starts follows `moxi_dev.scope.choose`: with
+`memory_cap.dev_scopes` true, where the skip rules find a host, it uses the core's cap,
+grouped by the actual check admission and bound to this outer process; with
+`memory_cap.required` true, `none` is refused and a host skip starts the core's cap
+(a scope, a Job Object or a watch) in place of running uncapped.
 """
 
 from __future__ import annotations
@@ -32,10 +36,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
+from moxi import config, proc
+
 from . import scope, temp
 from .check import CheckError, worker_args
 
-USAGE = "usage: moxi-dev cap [--] CMD [ARG...]"
+USAGE = "usage: moxi-dev cap [--workers N] [--] CMD [ARG...]"
 
 
 def _say(text: str) -> None:
@@ -85,17 +91,23 @@ def memory_setting(env: Mapping[str, str], workers: int
 
 
 def run(command: Sequence[str], env: Mapping[str, str], *, kind: str,
-        description: str, say: Callable[[str], None] = _say) -> Capped:
+        description: str, workers: int | None = None,
+        say: Callable[[str], None] = _say) -> Capped:
     """Run `command` through cap's scope, temp and sweep sequence."""
-    workers = int(worker_args(env)[1])
+    workers = int(worker_args(env)[1]) if workers is None else workers
     found = scope.figures(env, workers)
+    policy = scope.read_policy(env, say=lambda text: say(f"moxi-dev {kind}: {text}"))
+    if found is None and policy.required:
+        raise scope.ScopeError("this machine requires a memory cap "
+                               f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
+                               "is not allowed")
     checked_env, why_temp = temp.for_check(env)
     if why_temp:
         did = (f"gave the command {temp.TEMP_ENV}={temp.DISK}"
                if checked_env != dict(env) else f"left {temp.TEMP_ENV} as it was")
         say(f"moxi-dev {kind}: {did}: {why_temp}")
     system = scope.System(env=checked_env)
-    host = scope.find_host(system) if found is not None else None
+    plan, host = scope.choose(found, system, policy, name="dev")
     why = scope.skip_reason(found, host)
     if why is not None:
         code = _plain(command, checked_env)
@@ -107,7 +119,7 @@ def run(command: Sequence[str], env: Mapping[str, str], *, kind: str,
     if warning:
         say(f"moxi-dev {kind}: {warning}")
     outer = scope.Outer(kind="cap", command=list(command), found=found, host=host,
-                        system=system, description=description, say=say)
+                        system=system, description=description, plan=plan, say=say)
     outcome = outer.run(checked_env)
     if outcome.is_gone:
         removed = _sweep().line()
@@ -123,14 +135,21 @@ def main(argv: list[str]) -> int:
     if argv[:1] in (["-h"], ["--help"]):
         print(USAGE + "\n\n" + (__doc__ or "").split("\n\n", 1)[1].strip())
         return 0
+    workers = None
+    if argv[:1] == ["--workers"]:
+        if len(argv) < 2 or not argv[1].isdigit() or int(argv[1]) < 1:
+            print("moxi-dev cap: --workers takes a whole number above 0", file=sys.stderr)
+            return 2
+        workers, argv = int(argv[1]), argv[2:]
     command = argv[1:] if argv[:1] == ["--"] else list(argv)
     if not command:
         print(USAGE, file=sys.stderr)
         return 2
     try:
         outcome = run(command, os.environ, kind="cap",
-                      description=f"moxi-dev cap in {Path.cwd()}")
-    except (CheckError, scope.ScopeError, temp.TempError) as exc:
+                      description=f"moxi-dev cap in {Path.cwd()}", workers=workers)
+    except (CheckError, config.ConfigError, proc.CapError, scope.ScopeError,
+            temp.TempError) as exc:
         print(f"moxi-dev cap: {exc}", file=sys.stderr, flush=True)
         return 2
     if outcome.signum is not None:

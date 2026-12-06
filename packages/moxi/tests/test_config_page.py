@@ -267,8 +267,9 @@ def test_show_json_of_the_core_carries_its_page_fields(capsys):
     assert list(keys) == ["skills.form", "skills.harnesses", "harnesses",
                           "memory_cap.checks", "memory_cap.dev_scopes",
                           "memory_cap.required", "memory_cap.static_max_mib",
-                          "memory_cap.tests", "memory_cap.tests_max_mib", "time.zone",
-                          "time.clock"]
+                          "memory_cap.tests", "memory_cap.tests_max_mib",
+                          "memory_gate.job_need_mib", "memory_gate.psi_some_avg60_max",
+                          "memory_gate.reserve_mib", "time.zone", "time.clock"]
     assert keys["skills.harnesses"]["common"] is True
     assert keys["skills.form"]["choices"] == [{"value": v, "words": v}
                                               for v in ("auto", "link", "copy")]
