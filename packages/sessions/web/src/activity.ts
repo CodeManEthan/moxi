@@ -537,7 +537,7 @@ const isCall = (row: Row): row is Row & { call_id: string } =>
 
 /** A kept hook result's item. */
 const keptItem = (hook: KeptHook): Extract<ThreadItem, { type: "kept" }> =>
-  ({ type: "kept", key: `kept:${hook.tool_use_id}:${hook.at}`, at: hook.at, kind: "hook", hook });
+  ({ type: "kept", key: `kept:${hook.tool_use_id}:${hook.at}`, at: hook.at, kind: "hook", hook }); // noqa: MX7 -- a stable item key
 
 /** Each kept hook result whose call is among the records read, by the index of the record
  * it follows: the call's last record (its result where that is read, else the call). */
@@ -796,4 +796,3 @@ export function bgWords(agent: Entry, ended: boolean): string {
   const what = typeof agent.description === "string" && agent.description !== "" ? ` · ${agent.description}` : "";
   return `Subagent started · ${type}${what}`;
 }
-

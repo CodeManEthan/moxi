@@ -1842,7 +1842,7 @@ def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = N
 
 def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
                  model: str | None, work_dir: Keys) -> None:
-    given = [name for name, value in (("since", since), ("until", until),
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
                                       ("harness", harness),
                                       ("project", project), ("folder", work_dir),
                                       ("model", model))

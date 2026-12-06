@@ -42,8 +42,6 @@ packages/launcher/web/src/name-model.ts: case "mm": return hours ? two(now.getMi
 packages/launcher/web/src/name-model.ts: case "dd": return two(now.getDate());
 packages/launcher/web/src/name-model.ts: case "hh": return two(now.getHours());
 packages/launcher/web/src/name-model.ts: default: return two(now.getSeconds());
-packages/launcher/web/src/page.ts: <p class="dim">${row.when}${row.preset ? ` · ${row.preset}` : ""} · launch ${row.request}</p>
-packages/launcher/web/src/page.ts: <p class="dim">${row.when}${row.session ? ` · session ${row.session}` : ""}</p>
 packages/launcher/web/src/place-model.ts: return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 packages/launcher/web/src/preview.ts: ${preview.expires_at ? html`<p class="dim">This preview can be launched until ${when(preview.expires_at)}.</p>` : nothing}` : nothing}
 packages/launcher/web/src/prompt-model.ts: export const HOUR: Clock = (at) => at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });

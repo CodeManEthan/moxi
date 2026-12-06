@@ -798,7 +798,7 @@ def step_claim_line(one: Mapping, *, format_times: bool = False) -> str:
     """One round-step claim in words; its time stays UTC ISO unless format_times."""
     launch = f", launch {one['launch']}" if one.get("launch") else ""
     at = times.moment(one["at"]) if format_times else one["at"]
-    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"
+    return f"{one['step']} ({one['role']}): {agent_words(one)}, claimed at {at}{launch}"  # noqa: MX7 -- at is formatted or retained record text
 
 
 def drop_lines(one: dict) -> list[str]:

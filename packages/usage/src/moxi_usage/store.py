@@ -762,7 +762,7 @@ def load_row(load: Any, *, lane: str, path: str) -> LoadRow:
     else may claim it. A name that is not text is NULL."""
     load_id = str(load.id or "")
     if load.via == UNSURE:
-        place = ",".join(f"{name}={load.at[name]}" for name in sorted(load.at or {}))
+        place = ",".join(f"{name}={load.at[name]}" for name in sorted(load.at or {}))  # noqa: MX7 -- at maps source positions
         key = unsure_key(load.harness, load_id, place, lane=lane, path=path)
     else:
         key = load_key(load.harness, load_id, lane=lane, path=path)

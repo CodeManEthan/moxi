@@ -1104,7 +1104,8 @@ def _one_rule(package, work, members):
 
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
                  "ruff not run | renames not run | release not run | pronouns not run | "
-                 "machine not run | stamps not run | web not run | sync pass | lint pass")
+                 "machine not run | times not run | stamps not run | web not run | "
+                 "sync pass | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(

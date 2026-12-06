@@ -1213,7 +1213,7 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     local, at, domain = str(row.identity).partition("@")
     tag = "".join(c for c in str(request.request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
-    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
 def _forked(request: ReplayRequest) -> Replayed:

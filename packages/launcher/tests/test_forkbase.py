@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import times as moxi_times
+from moxi_dev.testing import time_settings
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, cli, forkbase, live, presets, queue, queue_store,
@@ -788,6 +790,7 @@ def add_build(world: World, state: str, minutes: int, generation_of=None) -> Non
 
 
 def test_a_spent_budget_sends_jobs_fresh_with_one_notice(world):
+    time_settings("Asia/Kolkata", "12-hour")
     world.write(table=world.table(builds_per_day=2))
     add_build(world, "ready", 0, generation_of="old")
     add_build(world, "ready", 10, generation_of="older")
@@ -803,6 +806,8 @@ def test_a_spent_budget_sends_jobs_fresh_with_one_notice(world):
     finally:
         conn.close()
     assert len(notes) == 1 and "2 first" in notes[0].detail["text"]
+    leaves = (T0 + timedelta(days=1)).timestamp()
+    assert f"until {moxi_times.moment(leaves)}, when the oldest build leaves" in notes[0].detail["text"]
 
 
 @pytest.mark.parametrize(("failures", "minutes_after", "made"), [

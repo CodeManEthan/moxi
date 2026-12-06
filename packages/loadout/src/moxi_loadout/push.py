@@ -75,6 +75,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi import times
 from moxi_loadout import pushscan
 from moxi_loadout.pushscan import Hit
 
@@ -218,7 +219,7 @@ class Result:
         if self.hits and self.allow_file:
             out.append(f"a hit that is no secret: add its line to {self.allow_file} (path, "
                        "rule, fingerprint, date, why, tab-separated), then push again:")
-            today = time.strftime("%Y-%m-%d", time.localtime(self.at))
+            today = times.day(self.at)
             for h in dict.fromkeys((h.path, h.rule, h.fingerprint) for h in self.hits):
                 out.append("  " + "\t".join((*h, today, "<why it is no secret>")))
         return out
@@ -381,7 +382,7 @@ class PushState:
 
 
 def _when(at: float) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+    return times.moment(at)
 
 
 def push_state(*, timeout_s: float = 3.0) -> PushState:
