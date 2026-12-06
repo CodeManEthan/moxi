@@ -501,12 +501,24 @@ id = "B1"
 repo = "alpha"
 branch = "search-index"
 after = []
+files = 6               # optional: the files it adds or changes, as the design counts them
+packages = ["search"]   # optional: the packages it changes, as the design names them
 
   [[stage.slice]]
   id = "1a"
   what = "the index and its reader"
   minutes = 40
 ```
+
+`files` and `packages` are the design's own count of the stage's size, by the
+project's own rule of what a file and a package are; rounds measures no diff. Where a
+project caps one stage (`stage_files`, `stage_packages`; 0, the default, is no cap),
+`fold` warns of each stage that declares more than a cap, as in `warning: stage B3
+declares 20 files; the project caps a stage at 15 (stage_files)`, and, while a cap is
+set, of each build stage that declares no count for it. `commission` repeats the
+warning for its stage, from the newest frozen version that declares it, with the caps
+as they are set then. Neither refuses anything: the design pass applies the cap. A
+stage declared by `commission --repo --branch` has no count and gets no warning.
 
 A stage's repo and branch never change: different work takes a new id. A stage leaves
 the plan by the operator's ruling, `unstage:B<n>`, or by a publishable verdict on a
@@ -1277,16 +1289,19 @@ that runs only what the members change; the target's full run is then pushed onl
 a red candidate needs it, or after a landing while main is red (**Main afterwards**).
 In moxi, `ci.yml` ignores the branches `ci/queue-*`, and `queue.yml` runs on them: its
 `pick` job reads the target's head from the 12 hex digits in the branch's name, prints
-the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line and those it hands the
-browser matrix on a `picked for browser (*):` line, and hands them on; the matrix runs
-only theirs and is skipped when there are none; `scoped` runs `moxi-dev check
---with-dependents --base` that head; `web` runs as on any `ci/` branch. No job of it is named `linux`, so a
+the packages `moxi-dev check --pick --with-dependents` picks on a `picked:` line, those it hands the
+browser matrix on a `picked for browser (*):` line and those it hands the scoped matrix
+on a `picked for scoped (*):` line, and hands them on; each matrix runs only theirs and
+is skipped when there are none; `scoped-tree` runs the lock check and `moxi-dev check
+--static` over the tree; each `scoped (<package>)` job runs `moxi-dev check
+--with-dependents --base` that head `--package` its package; `web` runs as on any `ci/`
+branch. No job of it is named `linux`, so a
 candidate's run never meets the check `main` waits for. `reach`, when set, is that
 same scope: the command whose packages are what a candidate's run checks. For moxi it
 is the pick command `queue.yml` already runs, `moxi-dev check --pick
 --with-dependents --base {base}`. A project with no `reach` never carries. The project reads it with a
-second entry, whose `stands_for` says that the scoped job's failures are compared with
-the full run's `linux` job:
+second entry, whose `stands_for` says that the scoped jobs' failures are compared with
+the full run's `linux` job, the package jobs by a matrix pattern:
 
 ```toml
 [projects.moxi.ci]
@@ -1294,8 +1309,9 @@ workflows = [
   { path = ".github/workflows/ci.yml", jobs = ["linux", "web (ubuntu-latest)"],
     matrix = ["browser (*)"] },
   { path = ".github/workflows/queue.yml", reads_candidates = true, pick = "pick",
-    jobs = ["pick", "scoped", "web (ubuntu-latest)"], matrix = ["browser (*)"],
-    stands_for = { scoped = "linux" } },
+    jobs = ["pick", "scoped-tree", "web (ubuntu-latest)"],
+    matrix = ["browser (*)", "scoped (*)"],
+    stands_for = { "scoped-tree" = "linux", "scoped (*)" = "linux" } },
 ]
 ```
 
@@ -1769,7 +1785,9 @@ it may name its run's `pick` job, one of its `jobs`, which picks the others that
 "The merge queue"); and `stands_for`, a table of job names, maps a job of its run to
 the job of the target's full run its failures are compared with
 (`stands_for = { scoped = "linux" }`; a job it leaves out is compared with the job of
-its own name). A build's check and the target's full run are read by the
+its own name). A key may be a matrix pattern, `*` standing for any text
+(`"scoped (*)" = "linux"`): a job's own name is looked up first, then the first pattern
+it matches, in the table's order. A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
 Its words take the build placeholders above. When the lander runs `ci.local`, it also
 fills `{base}` with the candidate's base, or with the new head for a carried candidate.
@@ -1872,6 +1890,8 @@ ratification view puts to the operator. It also takes
 `defaults.check_on` (`merged`: a build's tip must hold the target to finish; `tip`:
 only where CI alone met the check), `defaults.slice_minutes` (45: over it, `fold` and
 `commission` warn of a slice and `mark --brief` refuses its brief),
+`defaults.stage_files` and `defaults.stage_packages` (0, no cap: over either, `fold`
+and `commission` warn of a stage, refusing nothing; below 0 is refused),
 `defaults.disposable` (the name globs of ignored paths a worktree's removal may lose;
 an entry that is empty, holds a `/`, or would match every name is refused), and in a
 project's table `finish`, the list of finish actions, `keep_branch`, which keeps a
