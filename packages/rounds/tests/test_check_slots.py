@@ -285,6 +285,34 @@ def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
     other.stdin.close()
 
 
+def test_a_wait_with_a_total_limit_ends_there_though_the_line_keeps_moving(
+        fenced, holder, monkeypatch):
+    other = hold(holder, 1, record=False)
+    now = 0.0
+    behind: list = []
+
+    def sleep(_seconds):
+        nonlocal now
+        now += 0.4
+        assert now < 10.0, "the wait ran past its total limit"
+        if behind:
+            check_line.remove(behind.pop())
+        else:
+            behind.append(check_line.take(lock(), fields("proj-a/behind")))
+
+    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
+    monkeypatch.setattr(check_line.time, "sleep", sleep)
+
+    with pytest.raises(check_line.NotFree) as caught:
+        with check_line.slot(lock(), fields(), first=True, stall_s=1.0, limit_s=2.0):
+            pass
+
+    assert caught.value.timed_out and 2.0 <= now < 2.8
+    assert caught.value.words.startswith("check line still busy after 2 s while ")
+    assert [one.path for one in check_line.tickets(lock())] == behind
+    other.stdin.close()
+
+
 def test_a_third_waiter_reads_holder_and_run_progress_past_the_stall_limit(
         fenced, holder, monkeypatch):
     first = check_line.take(lock(), fields("proj-a/first"))

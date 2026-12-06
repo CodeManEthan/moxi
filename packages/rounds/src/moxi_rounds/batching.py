@@ -1091,8 +1091,8 @@ class _Pass:
             for group in groups:
                 run, results, problem, busy = self.retest_group(
                     batch, batch.main, "main", try_n, group)
-                if busy:
-                    if self.retest_waited_out(batch):
+                if busy is not None:
+                    if self.retest_waited_out(batch, busy):
                         return self.record_retest(batch, tests, runs,
                                                   why="the check line stayed busy")
                     return None
@@ -1113,8 +1113,8 @@ class _Pass:
         for group in groups:
             run, results, problem, busy = self.retest_group(
                 batch, str(batch.candidate), "candidate", 1, group)
-            if busy:
-                if self.retest_waited_out(batch):
+            if busy is not None:
+                if self.retest_waited_out(batch, busy):
                     return self.record_retest(batch, tests, runs,
                                               why="the check line stayed busy")
                 return None
@@ -1173,8 +1173,10 @@ class _Pass:
 
     def retest_group(self, batch: queue_file.Batch, commit: str, at: str, try_n: int,
                      group: dict) -> tuple[dict | None, dict[str, str | None],
-                                           str | None, bool]:
-        """Run one retest group. The last value says the check line was busy."""
+                                           str | None, float | None]:
+        """Run one retest group. The last value, when the check line was busy, is when
+        this wait for it began; it waits no longer than what is left of the batch's
+        `ABSENT_S` since its first such wait."""
         declared = None if self.declared is None else self.declared.retest
         if declared is None:
             raise ValueError("the project declares no retest")
@@ -1188,11 +1190,16 @@ class _Pass:
         words = retesting.argv(declared.command, {**values, "report": str(report.absolute())},
                                group["tests"])
         if retesting.too_long(words):
-            return None, {}, "the ids are too long for one command line", False
+            return None, {}, "the ids are too long for one command line", None
+        began = self.clock()
+        waited = self.retest_wait(batch)
+        left = ABSENT_S if waited is None else ABSENT_S - (
+            began - float(waited.get("at_s") or 0))
         try:
-            ran = self.ci.retest(self.place / str(group["dir"]), values, report)
+            ran = self.ci.retest(self.place / str(group["dir"]), values, report,
+                                 wait_s=max(left, 0.0))
         except check_line.NotFree:
-            return None, {}, None, True
+            return None, {}, None, began
         results, report_state = retesting.read_report(report, group["tests"])
         record = {"at": at, "try": try_n, "commit": commit, "dir": group["dir"],
                   "job": group["job"], "argv": list(ran.argv),
@@ -1205,27 +1212,34 @@ class _Pass:
                    "signal": "a run ended by a signal",
                    "could not start": "a run could not start"}.get(
                        ran.ended, "a run could not start")
-            return record, {}, why, False
+            return record, {}, why, None
         if any(result == retesting.SKIPPED for result in results.values()):
-            return record, results, "a test was skipped", False
+            return record, results, "a test was skipped", None
         if any(result is None for result in results.values()):
-            return record, results, "no result for a test", False
-        return record, results, None, False
+            return record, results, "no result for a test", None
+        return record, results, None, None
 
-    def retest_waited_out(self, batch: queue_file.Batch) -> bool:
-        """Record the focused retest's check-line wait, or say it has lasted too long."""
+    def retest_wait(self, batch: queue_file.Batch) -> dict | None:
+        """The batch's first recorded wait for the check line for its retest."""
         reason = f"the check line, for the retest at {batch.main[:12]}"
         queue = queue_file.read(self.repo, self.env)
-        waited = next((one for one in reversed(queue.events)
-                       if one.get("event") == queue_file.WAITING
-                       and one.get("batch") == batch.id and one.get("reason") == reason),
-                      None)
-        if waited is not None and self.clock() - float(waited.get("at_s") or 0) >= ABSENT_S:
+        return next((one for one in reversed(queue.events)
+                     if one.get("event") == queue_file.WAITING
+                     and one.get("batch") == batch.id and one.get("reason") == reason),
+                    None)
+
+    def retest_waited_out(self, batch: queue_file.Batch, began: float) -> bool:
+        """Record the focused retest's check-line wait, begun at ``began``, or say it
+        has lasted too long."""
+        waited = self.retest_wait(batch)
+        since = began if waited is None else float(waited.get("at_s") or 0)
+        if self.clock() - since >= ABSENT_S:
             return True
         if waited is None:
             queue_file.append(self.repo, {"event": queue_file.WAITING,
-                                          "reason": reason, "batch": batch.id,
-                                          "at_s": self.clock()}, self.env)
+                                          "reason": f"the check line, for the retest at "
+                                                    f"{batch.main[:12]}",
+                                          "batch": batch.id, "at_s": began}, self.env)
         return False
 
     def record_retest(self, batch: queue_file.Batch, tests: list[dict], runs: list[dict],

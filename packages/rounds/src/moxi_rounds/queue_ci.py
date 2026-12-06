@@ -176,14 +176,15 @@ class QueueCi:
 
     def _held_run(self, place: Path, argv: tuple[str, ...], *, timeout_s: float,
                   memory_mib: int | None, step: str, output: Path,
-                  values: Mapping[str, object], stall_s: float | None = None) -> _HeldRun:
+                  values: Mapping[str, object],
+                  limit_s: float | None = None) -> _HeldRun:
         fields = {**check_line.me(), "round": values.get("round"),
                   "stage": values.get("stage"), "step": step,
                   "repo": values.get("repo")}
         with check_line.slot(checking.lock_file(self.env), fields,
                              memory_mib=memory_mib, limits=self.limits,
                              first=True, say=self.say, available=check_line.available_mib,
-                             stall_s=check_line.STALL_S if stall_s is None else stall_s) as taken:
+                             limit_s=limit_s) as taken:
             check_line.update_holder(taken.path, output=str(output))
             began = time.monotonic()
             try:
@@ -222,9 +223,12 @@ class QueueCi:
                              output=self.local_log, values=values)
         return Local(ran.argv, ran.exit_code, ran.duration_s, ran.output, ran.held)
 
-    def retest(self, place: Path, values: Mapping[str, object], report: Path) -> RetestRun:
+    def retest(self, place: Path, values: Mapping[str, object], report: Path, *,
+               wait_s: float | None = None) -> RetestRun:
         """Run the declared focused retest from ``place``. The caller supplies its
-        ``tests``, job, directory and root in ``values``."""
+        ``tests``, job, directory and root in ``values``. It waits first in line for
+        the check line, as ``local`` does, and with ``wait_s`` raises
+        ``check_line.NotFree`` once it has waited that long, however the line moves."""
         declared = self.found.retest
         if declared is None:
             raise ValueError("the project declares no retest")
@@ -241,7 +245,8 @@ class QueueCi:
                              str(self.local_log.with_name("retest.log")), {})
         ran = self._held_run(place, argv, timeout_s=declared.timeout_s,
                              memory_mib=declared.memory_mib, step="queue.retest",
-                             output=self.local_log.with_name("retest.log"), values=values)
+                             output=self.local_log.with_name("retest.log"), values=values,
+                             limit_s=wait_s)
         return RetestRun(ran.argv, ran.exit_code, ran.ended, ran.duration_s, ran.output,
                          ran.held)
 

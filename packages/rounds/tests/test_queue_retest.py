@@ -29,20 +29,26 @@ def configure_retest(configure, repo, setting: str = RETEST_SETTING) -> str:
     return repo.rev("main")
 
 
-def install_retest(fake, plans: list[dict | str]) -> list[dict]:
-    """Give ``fake`` a retest method whose calls consume JUnit or end plans."""
+def install_retest(fake, plans: list[dict | str],
+                   clock: list[float] | None = None) -> list[dict]:
+    """Give ``fake`` a retest method whose calls consume JUnit or end plans. A
+    ``waited`` plan moves ``clock`` on by the wait it was given, then finds the line
+    still busy."""
     calls: list[dict] = []
 
-    def run(place: Path, values: dict, report: Path) -> queue_ci.RetestRun:
+    def run(place: Path, values: dict, report: Path, *,
+            wait_s: float | None = None) -> queue_ci.RetestRun:
         commit = subprocess.run(
             ["git", "-C", str(place), "rev-parse", "HEAD"], capture_output=True,
             text=True, check=True).stdout.strip()
         plan = plans.pop(0)
-        calls.append({"commit": commit, **values})
+        calls.append({"commit": commit, "wait_s": wait_s, **values})
         argv = ("fake", *(str(one) for one in values["tests"]), f"--xml={report}")
         if isinstance(plan, str):
-            if plan == "busy":
-                raise check_line.NotFree("the check line is held")
+            if plan == "waited" and clock is not None and wait_s is not None:
+                clock[0] += wait_s
+            if plan in ("busy", "waited"):
+                raise check_line.NotFree("the check line is held", timed_out=True)
             return queue_ci.RetestRun(argv, None if plan == "time" else -9, plan,
                                       0.1, "retest.log", {"check_lock": 1})
         report.parent.mkdir(parents=True, exist_ok=True)
@@ -335,6 +341,59 @@ def test_a_busy_check_line_falls_back_after_absent_s_and_never_retests_that_batc
     assert any(one.get("kind") == batching.COMPARISON
                and one.get("state") == "requested"
                for one in queue().batch(batch.id).runs)
+
+
+def test_a_retest_waits_for_the_check_line_only_what_is_left_of_absent_s(
+        repo, ready, fake, configure):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    clock = [0.0]
+    calls = install_retest(fake, ["busy", "waited"], clock)
+
+    def lander_pass(now: float) -> None:
+        clock[0] = now
+        batching.step("proj-a", candidate_ci=fake, comms=None, say=lambda _line: None,
+                      clock=lambda: clock[0])
+
+    drive_red(lander_pass)
+    batch = queue().running()
+    waiting = next(one for one in reversed(queue().events)
+                   if one.get("event") == queue_file.WAITING)
+    assert waiting["at_s"] == batching.ABSENT_S
+
+    lander_pass(batching.ABSENT_S + 100)
+
+    assert [one["wait_s"] for one in calls] == [batching.ABSENT_S, batching.ABSENT_S - 100]
+    retest = next(one for one in queue().batch(batch.id).runs
+                  if one.get("kind") == batching.RETEST)
+    assert retest["why"] == "the check line stayed busy"
+    assert any(one.get("kind") == batching.COMPARISON
+               and one.get("state") == "requested"
+               for one in queue().batch(batch.id).runs)
+
+
+def test_a_first_wait_that_runs_out_falls_back_in_that_pass_dated_from_its_start(
+        repo, ready, fake, configure):
+    configure_retest(configure, repo)
+    ready()
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    clock = [0.0]
+    calls = install_retest(fake, ["waited"], clock)
+
+    def lander_pass(now: float) -> None:
+        clock[0] = now
+        batching.step("proj-a", candidate_ci=fake, comms=None, say=lambda _line: None,
+                      clock=lambda: clock[0])
+
+    drive_red(lander_pass)
+
+    assert [one["wait_s"] for one in calls] == [batching.ABSENT_S]
+    batch = queue().batches[0]
+    retest = next(one for one in batch.runs if one.get("kind") == batching.RETEST)
+    assert retest["why"] == "the check line stayed busy"
+    assert any(one.get("kind") == batching.COMPARISON
+               and one.get("state") == "requested" for one in batch.runs)
 
 
 def test_two_jobs_for_one_test_write_one_flaky_excuse(

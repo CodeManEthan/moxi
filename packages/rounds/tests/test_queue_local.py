@@ -10,7 +10,10 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
+
+import pytest
 
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
@@ -227,6 +230,28 @@ def test_a_retest_waits_first_in_line_for_the_check_line(fenced, holder, tmp_pat
     assert done.ended == "exit" and done.held == {"check_lock": 1}
     assert report.read_text(encoding="utf-8") == "<testsuite />"
     assert [one.path for one in check_line.tickets(lock)] == [earlier]
+
+
+def test_a_retest_given_wait_s_stops_waiting_for_a_held_line_there(
+        fenced, holder, tmp_path):
+    lock = checking.lock_file()
+    held = holder(lock)
+    queue = retest_ci(tmp_path, (PY, "-c", "pass", "{report}", "{tests}"))
+    release = threading.Timer(20.0, held.stdin.close)
+    release.start()
+    began = time.monotonic()
+
+    try:
+        with pytest.raises(check_line.NotFree) as caught:
+            queue.retest(tmp_path, {**VALUES, "tests": ["tests/test_a.py::test_one"],
+                                    "job": "scoped", "dir": ".", "root": str(tmp_path)},
+                         tmp_path / "report.xml", wait_s=0.5)
+    finally:
+        release.cancel()
+        held.stdin.close()
+
+    assert caught.value.timed_out and 0.5 <= time.monotonic() - began < 20
+    assert check_line.tickets(lock) == []
 
 
 def test_a_retest_records_time_signal_and_start_ends_even_when_a_report_was_left(

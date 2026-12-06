@@ -1331,7 +1331,9 @@ the test passes at both commits, the lander records why and takes the full-run p
 the same pass. With no `retest` table this step is off.
 
 Each focused run holds the machine's check line, first in line, and ends at the table's
-`timeout_s`. A test that fails only one of the two base runs is also recorded as flaky
+`timeout_s`. A batch waits for the line at most ten minutes in all, counted from its
+first wait; then the lander records that the line stayed busy and takes the full-run
+path. A test that fails only one of the two base runs is also recorded as flaky
 at main when its batch is excused. Its second excuse in seven days puts it on the flake
 list and tells the director once. `moxi rounds queue --repo KEY` prints that list; seven
 days with no new excuse take a test off it.
