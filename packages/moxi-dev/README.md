@@ -240,11 +240,10 @@ any step. Two runs that give one list to each run the whole suite between them, 
 test file added later runs in the leave-out one. A run of part of a suite keeps no
 durations record.
 
-The repository's `ci.yml` splits the Windows check this way, so each of its jobs
-finishes inside its limit, side by side: `other (windows-latest)` runs `--full
---leave-out rounds`, and `rounds-windows` runs `--full --package rounds` in two legs,
-`rounds-windows (first)` with a list of `--test-file`s and `rounds-windows (rest)`
-with the same list as `--leave-out-test-file`s.
+The repository's `ci.yml` splits both Windows and macOS this way, so each job finishes
+inside its limit. Its shared `other` matrix checks fixed package groups with `--package`.
+`rounds-windows` and `rounds-macos` check rounds in legs: every leg before `rest` names
+its `--test-file`s, and `rest` gives their union as `--leave-out-test-file`s.
 
 The merge queue uses the narrower `--with-dependents --package NAME` form. It first
 picks as `--with-dependents` does and keeps only the named packages, by their folders

@@ -98,7 +98,8 @@ package name stops it there, before any step runs. Then, in order:
    `--leave-out`). A selection that leaves nothing checks as an empty pick does. The
    lock and the whole-tree static steps run whatever the selection; the steps below
    run for the selected packages only, and the summary's `packages:` names them. A
-   Windows CI job runs a part of the workspace this way, each inside its own time limit.
+   Windows and macOS CI group jobs run parts of the workspace this way, each inside its
+   own time limit.
 
    `--test-file FILE` and `--leave-out-test-file FILE` split one package's suite by
    file, with exactly one `--package`: each FILE is a test file's name in the package's

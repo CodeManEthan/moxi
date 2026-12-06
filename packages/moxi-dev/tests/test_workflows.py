@@ -174,10 +174,12 @@ def test_a_pushed_branch_checks_with_the_dependents_and_the_full_check_takes_no_
     full = {name: [line for line in block.splitlines() if "moxi-dev check --full" in line]
             for name, block in jobs("ci.yml").items()}
     full = {name: lines for name, lines in full.items() if lines}
-    # Windows splits the full check over two jobs: rounds alone, in two halves, and the
-    # rest.
     assert {name: len(lines) for name, lines in full.items()} == {
-        "linux": 1, "other": 2, "rounds-windows": 2}
+        "linux": 1,
+        "other": 1,
+        "rounds-windows": len(matrix_values(jobs("ci.yml")["rounds-windows"], "leg")),
+        "rounds-macos": len(matrix_values(jobs("ci.yml")["rounds-macos"], "leg")),
+    }
     assert not any("--with-dependents" in line for lines in full.values() for line in lines)
 
 
@@ -270,7 +272,7 @@ def test_a_candidate_s_run_does_not_let_main_move(monkeypatch):
     assert _main_ci(monkeypatch, [*names, "linux"]) == []
 
 
-# --- the Windows check, split over two jobs, rounds' in two legs --------------------------
+# --- the Windows and macOS package groups and rounds legs ---------------------------------
 
 def steps(block: str) -> list[str]:
     """A job's steps, each its lines as written, comments between them left out."""
@@ -303,120 +305,185 @@ def values(args: list[str], option: str) -> list[str]:
     return [args[at + 1] for at, one in enumerate(args) if one == option]
 
 
-def rounds_halves() -> dict[str, list[str]]:
-    """Each rounds-windows leg's check arguments, by the leg's `half`."""
-    found = {}
-    for step in steps(jobs("ci.yml")["rounds-windows"]):
-        if check_args(step) is not None:
-            half = re.search(r"^        if: matrix\.half == '(\w+)'$", step, re.MULTILINE)
-            assert half is not None, step
-            found[half.group(1)] = check_args(step)
+def matrix_values(block: str, key: str) -> list[str]:
+    """The plain values in matrix list `key`, in order."""
+    line = re.search(rf"^        {re.escape(key)}: \[([^\]]*)\]$", block, re.MULTILINE)
+    assert line is not None, (key, block)
+    return [one.strip() for one in line.group(1).split(",")]
+
+
+def group_rows() -> dict[str, dict[str, object]]:
+    """The other matrix's include rows by group, with their package lists and bounds."""
+    found: dict[str, dict[str, object]] = {}
+    current = None
+    for line in jobs("ci.yml")["other"].splitlines():
+        group = re.fullmatch(r"          - group: (\S+)", line)
+        if group:
+            current = group.group(1)
+            found[current] = {}
+            continue
+        if current is None:
+            continue
+        packages = re.fullmatch(r"            packages: \[([^\]]+)\]", line)
+        bound = re.fullmatch(r"            bound: [\"']?(\d+)[\"']?", line)
+        if packages:
+            found[current]["packages"] = [
+                one.strip() for one in packages.group(1).split(",")]
+        elif bound:
+            found[current]["bound"] = int(bound.group(1))
+        elif not line.startswith("            "):
+            current = None
+    assert list(found) == matrix_values(jobs("ci.yml")["other"], "group")
+    assert all("packages" in row for row in found.values())
     return found
 
 
-def test_each_package_s_windows_check_runs_in_exactly_one_of_two_jobs():
+def group_packages() -> dict[str, list[str]]:
+    """The other matrix's packages by group, in matrix order."""
+    return {group: row["packages"] for group, row in group_rows().items()}
+
+
+def group_bounds() -> dict[str, int]:
+    """The bounds matrix include entries set for groups; absent groups use the default."""
+    return {group: row["bound"] for group, row in group_rows().items()
+            if "bound" in row}
+
+
+def rounds_args(job: str) -> dict[str, list[str]]:
+    """Each of a rounds job's matrix legs' check arguments."""
+    found = {}
+    for step in steps(jobs("ci.yml")[job]):
+        if check_args(step) is not None:
+            leg = re.search(r"^        if: matrix\.leg == '([^']+)'$", step, re.MULTILINE)
+            assert leg is not None, step
+            found[leg.group(1)] = check_args(step)
+    return found
+
+
+def test_each_package_runs_in_exactly_one_group_or_rounds_job_per_system():
     ci = jobs("ci.yml")
-    other = {runner_os(step): check_args(step) for step in steps(ci["other"])
-             if check_args(step) is not None}
-    assert other == {"Windows": ["--full", "--leave-out", "rounds"], "macOS": ["--full"]}
-    halves = rounds_halves()
-    assert sorted(halves) == ["first", "rest"]
-    for args in halves.values():
-        assert args[:3] == ["--full", "--package", "rounds"]
-    selected = values(halves["first"], "--package")
-    assert selected == values(other["Windows"], "--leave-out")
-    workspace = check.load_workspace(REPO)
-    assert [package.dir for package in check.chosen_packages(workspace, selected)] \
-        == selected, "each name is a workspace package's folder"
+    other = ci["other"]
+    assert matrix_values(other, "os") == ["windows-latest", "macos-latest"]
+    assert "    name: other (${{ matrix.os }}, ${{ matrix.group }})" in other
+    groups = group_packages()
+    grouped = [name for names in groups.values() for name in names]
+    workspace = [package.dir for package in check.load_workspace(REPO)]
+    assert set(grouped) | {"rounds"} == set(workspace)
+    assert len(grouped) == len(set(grouped)) and "rounds" not in grouped
+    for names in groups.values():
+        assert names == [name for name in workspace if name in names]
+    [group_step] = [step for step in steps(other) if check_args(step) is not None]
+    assert check_args(group_step)[:2] == ["--full", "--package"]
+    assert "${{ join(matrix.packages, ' --package ') }}" in group_step
+    assert not ({"--leave-out", "--test-file", "--leave-out-test-file"}
+                & set(check_args(group_step)))
+    for job in ("rounds-windows", "rounds-macos"):
+        assert f"    name: {job} (${{{{ matrix.leg }}}})" in ci[job]
+        assert list(rounds_args(job)) == matrix_values(ci[job], "leg")
+        for args in rounds_args(job).values():
+            assert args[:3] == ["--full", "--package", "rounds"]
 
 
-def test_rounds_two_legs_run_every_test_file_of_its_suite_once_between_them():
-    """`first` names its files and `rest` leaves out exactly those, so every file runs in
-    one leg, a file added later in `rest`."""
-    halves = rounds_halves()
-    first = values(halves["first"], "--test-file")
-    assert first and halves["first"] == ["--full", "--package", "rounds",
-                                         *(one for name in first
-                                           for one in ("--test-file", name))]
-    assert halves["rest"] == ["--full", "--package", "rounds",
-                              *(one for name in first
-                                for one in ("--leave-out-test-file", name))]
-    [rounds] = check.chosen_packages(check.load_workspace(REPO), ["rounds"])
-    assert check.test_file_args(rounds, first) == [
-        str(Path("tests", name)) for name in first], "each is a rounds test file"
-    assert len(set(first)) == len(first)
+def test_each_rounds_job_s_legs_partition_its_test_files_without_fixing_the_legs():
+    all_files = {path.name for path in (REPO / "packages" / "rounds" / "tests").glob(
+        "test_*.py")}
+    assert all_files
+    for job in ("rounds-windows", "rounds-macos"):
+        by_leg = rounds_args(job)
+        legs = matrix_values(jobs("ci.yml")[job], "leg")
+        assert list(by_leg) == legs and "rest" in legs
+        named: set[str] = set()
+        for leg in legs:
+            args = by_leg[leg]
+            if leg == "rest":
+                continue
+            files = values(args, "--test-file")
+            assert files and not (named & set(files))
+            assert args == ["--full", "--package", "rounds",
+                            *(one for name in files for one in ("--test-file", name))]
+            named.update(files)
+        rest = by_leg["rest"]
+        left_out = values(rest, "--leave-out-test-file")
+        assert set(left_out) == named
+        assert rest == ["--full", "--package", "rounds",
+                        *(one for name in left_out
+                          for one in ("--leave-out-test-file", name))]
+        assert named <= all_files
+        assert named | (all_files - named) == all_files
 
 
-def test_rounds_windows_legs_are_its_halves_alone():
-    """GitHub names a leg by its matrix values, and the release gate reads names exactly."""
-    matrix = re.search(r"^      matrix:\n((?:        .*\n)+)",
-                       jobs("ci.yml")["rounds-windows"] + "\n", re.MULTILINE).group(1)
-    assert matrix == "        half: [first, rest]\n"
-    assert "fail-fast: false" in jobs("ci.yml")["rounds-windows"]
-
-
-def test_rounds_windows_runs_on_other_s_terms():
+def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     ci = jobs("ci.yml")
-    other, rounds = ci["other"], ci["rounds-windows"]
-    for key in ("if", "continue-on-error", "timeout-minutes"):
-        assert setting(rounds, key) == setting(other, key)
-    assert setting(rounds, "runs-on") == "windows-latest"
-    windows_before_check = [step for step in steps(other)
-                            if runner_os(step) != "macOS" and check_args(step) is None]
-    rounds_steps = steps(rounds)
-    check_at = next(at for at, step in enumerate(rounds_steps)
-                    if check_args(step) is not None)
-    assert rounds_steps[:check_at] == windows_before_check
-    assert all(check_args(step) is not None
-               for step in rounds_steps[check_at:check_at + 2])
+    other = ci["other"]
+    for job, system in (("rounds-windows", "windows-latest"),
+                        ("rounds-macos", "macos-latest")):
+        block = ci[job]
+        for key in ("if", "continue-on-error", "timeout-minutes"):
+            assert setting(block, key) == setting(other, key)
+        assert setting(block, "runs-on") == system
+        before_check = steps(block)[:next(
+            at for at, step in enumerate(steps(block)) if check_args(step) is not None)]
+        assert any("actions/checkout@" in step for step in before_check)
+        assert any("astral-sh/setup-uv@" in step for step in before_check)
+        assert any("uv sync --locked" in step for step in before_check)
+        if system == "macos-latest":
+            tmux = "brew install tmux"  # noqa: MX6 -- the macOS runner's command
+            assert any(tmux in step for step in before_check)
+            assert any('echo "TMPDIR=/tmp"' in step for step in before_check)
 
 
-#: What a Windows check job spends outside its tests: checkout, uv, the sync and the
-#: check's own steps before them (about 290 s on the runner), and the steps after.
-WINDOWS_OUTSIDE_TESTS_S = 360
+#: What a check job spends outside its tests: checkout, uv, the sync and the check's own
+#: steps before them (about 290 s on the runner), and the steps after.
+OUTSIDE_TESTS_S = 360
 
 
-def test_rounds_windows_gives_rounds_the_room_its_limit_leaves():
-    """Each half of rounds runs past the check's default bound on the runner. Its bound is
-    the job's limit less what the job spends outside the tests: the bound never ends a run
-    the limit allows, and the run ends at the bound, with its stacks written, before the
-    limit ends the job."""
-    job = jobs("ci.yml")["rounds-windows"]
-    check_steps = [step for step in steps(job) if check_args(step) is not None]
-    assert len(check_steps) == 2
-    limit_s = int(setting(job, "timeout-minutes")) * 60
-    for check_step in check_steps:
-        bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "(\d+)"$', check_step,
-                          re.MULTILINE)
-        assert bound is not None, check_step
-        assert (check.SUITE_BOUND_S < int(bound.group(1))
-                == limit_s - WINDOWS_OUTSIDE_TESTS_S)
+def test_every_group_and_rounds_leg_bound_fits_inside_its_job_limit():
+    ci = jobs("ci.yml")
+    other = ci["other"]
+    other_max = int(setting(other, "timeout-minutes")) * 60 - OUTSIDE_TESTS_S
+    bounds = group_bounds()
+    assert set(bounds) <= set(group_packages())
+    for group in group_packages():
+        assert bounds.get(group, check.SUITE_BOUND_S) <= other_max
+    for job in ("rounds-windows", "rounds-macos"):
+        limit = int(setting(ci[job], "timeout-minutes")) * 60 - OUTSIDE_TESTS_S
+        for step in steps(ci[job]):
+            if check_args(step) is None:
+                continue
+            bound = re.search(rf'^          {check.SUITE_BOUND_ENV}: "?(\d+)"?$', step,
+                              re.MULTILINE)
+            assert bound is not None and int(bound.group(1)) <= limit
 
 
-def test_rounds_windows_keeps_a_cut_run_s_partial_report_and_stacks():
-    job_steps = steps(jobs("ci.yml")["rounds-windows"])
-    [upload] = [step for step in job_steps if "actions/upload-artifact@" in step]
-    assert "if: failure()" in upload
-    assert ("uses: actions/upload-artifact@"
-            "cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2") in upload
-    assert ".moxi-dev/run/rounds.stacks/**" in upload
-    assert ".moxi-dev/run/rounds.durations.partial.jsonl" in upload
-    assert ".moxi-dev/run/rounds.durations.partial.*.jsonl" in upload
-    # Each leg keeps its own: two artifacts of one run can't share a name.
-    assert "name: rounds-windows-evidence-${{ matrix.half }}" in upload
-    assert "if-no-files-found: ignore" in upload
+def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():
+    for job in ("other", "rounds-windows", "rounds-macos"):
+        uploads = [step for step in steps(jobs("ci.yml")[job])
+                   if "actions/upload-artifact@" in step]
+        assert len(uploads) == 1
+        [upload] = uploads
+        assert "if: failure()" in upload
+        assert ("uses: actions/upload-artifact@"
+                "cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2") in upload
+        assert ".stacks/**" in upload
+        assert ".durations.partial.jsonl" in upload
+        assert ".durations.partial.*.jsonl" in upload
+        assert "if-no-files-found: ignore" in upload
 
 
-def test_other_s_matrix_is_its_os_alone():
-    """GitHub names a leg by its matrix values, and the release gate reads names exactly."""
-    matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", jobs("ci.yml")["other"] + "\n",
-                       re.MULTILINE).group(1)
-    assert matrix == "        os: [windows-latest, macos-latest]\n"
-
-
-def test_the_release_gate_reads_both_windows_check_jobs():
+def test_the_release_gate_names_exactly_the_group_and_rounds_legs():
+    ci = jobs("ci.yml")
+    split_names = {
+        *(f"other ({system}, {group})"
+          for system in matrix_values(ci["other"], "os")
+          for group in matrix_values(ci["other"], "group")),
+        *(f"{job} ({leg})"
+          for job in ("rounds-windows", "rounds-macos")
+          for leg in matrix_values(ci[job], "leg")),
+    }
     settings = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
-    full_jobs = settings["tool"]["moxi-publishing"]["full-jobs"]
-    assert "other (windows-latest)" in full_jobs
-    assert {"rounds-windows (first)", "rounds-windows (rest)"} <= set(full_jobs)
-    assert "rounds-windows" not in full_jobs
+    full_jobs = set(settings["tool"]["moxi-publishing"]["full-jobs"])
+    listed_split = {name for name in full_jobs
+                    if name.startswith(("other (", "rounds-windows (", "rounds-macos ("))}
+    assert listed_split == split_names
+    assert "other (windows-latest)" not in full_jobs
+    assert "other (macos-latest)" not in full_jobs

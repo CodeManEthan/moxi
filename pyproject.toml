@@ -110,10 +110,16 @@ ready = []
 check-workflow = "ci.yml"
 check-job = "linux"
 full-jobs = [
-    "other (windows-latest)",
+    "other (windows-latest, group-1)",
+    "other (windows-latest, group-2)",
+    "other (windows-latest, group-3)",
     "rounds-windows (first)",
     "rounds-windows (rest)",
-    "other (macos-latest)",
+    "other (macos-latest, group-1)",
+    "other (macos-latest, group-2)",
+    "other (macos-latest, group-3)",
+    "rounds-macos (first)",
+    "rounds-macos (rest)",
     "web (macos-latest)",
     "web (windows-latest)",
     "browser-other (windows-latest, chromium)",
