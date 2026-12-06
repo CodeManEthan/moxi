@@ -21,7 +21,8 @@
   lock and the whole-tree static steps still run, and the summary's `packages:` names
   what was checked. A name that names no workspace package stops the check with exit 2
   before any step. The two refuse each other, `--static`, `--only` and `--pick`, and
-  `--package` refuses `--with-dependents`, which it would otherwise ignore.
+  `--package` with `--with-dependents` instead keeps the named package from that wider
+  pick and runs only its package steps, as the merge queue does.
 - `moxi-dev check --package NAME --test-file FILE` runs only the named test files of
   that one package's suite, and `--leave-out-test-file FILE` every file but those, each
   given once per file by its name in the package's `tests` folder; two runs, one with

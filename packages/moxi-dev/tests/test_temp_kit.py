@@ -241,8 +241,6 @@ from moxi_dev import temp as moxi_temp
 PRIMARY = PRIMARY_NAME
 EXPECT_MOVE = EXPECTED_MOVE
 NAMES = ("TMPDIR", "TEMP", "TMP")
-START_ENV = {name: os.environ.get(name) for name in NAMES}
-START_TEMPFILE = tempfile.gettempdir()
 
 def snapshot():
     code = ("import json, os; names = ('TMPDIR', 'TEMP', 'TMP'); "
@@ -276,13 +274,10 @@ def test_only_the_browser_fixture_moves(ui_browser, another_fixture, fence):
     if EXPECT_MOVE:
         assert browser_dir.name.startswith("mx-")
         assert another_fixture["tempfile"] != str(browser_dir)
-    else:
-        assert another_fixture["tempfile"] == str(browser_dir)
-    assert another_fixture["child"] == START_ENV
-    assert another_fixture["process"] == START_ENV
+    assert another_fixture["child"] == another_fixture["process"]
     assert snapshot() == {name: os.environ.get(name) for name in NAMES}
-    assert another_fixture["tempfile"] == START_TEMPFILE
-    assert another_fixture["system_temp"] == START_TEMPFILE
+    assert another_fixture["tempfile"] == another_fixture["process"][PRIMARY]
+    assert another_fixture["system_temp"] == another_fixture["tempfile"]
 '''
 
 
@@ -337,6 +332,7 @@ def test_a_marked_work_temp_keeps_the_browser_inside_it(pytester, machine, top_l
     if os.name == "nt":
         monkeypatch.setenv("TMP", str(given))
         monkeypatch.setenv("TMPDIR", str(given))
+    assert os.environ.get(primary) == str(given)
     _browser_fixture_tests(pytester, moved=False)
 
     result = top_level_run(setting="ram")
@@ -687,7 +683,9 @@ def ui_browser():
 def test_short_dirs_go_in_the_outer_tests(fence, ui_browser):
     # An in-process run uses the outer test's short directory. A subprocess adds its
     # own run directory beneath it. Compare filesystem identity for resolved aliases.
-    assert ui_browser == OUTER_TEMP
+    browser_dir = Path(ui_browser)
+    assert os.path.samefile(browser_dir if DEPTH == 0 else browser_dir.parent,
+                            Path(OUTER_TEMP))
     assert os.path.samefile(Path(fence.short).parents[DEPTH], Path(OUTER))
     with testing.short_dir() as where:
         assert os.path.samefile(where.parent, Path(fence.short))

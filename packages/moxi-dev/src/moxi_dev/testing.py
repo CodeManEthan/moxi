@@ -1189,8 +1189,11 @@ def _child_env(given: Mapping[Any, Any]) -> dict[str, str]:
         # An empty uv variable reads as unset to uv; an empty byte-code one turns it on.
         if current is None or (not current and key != NO_BYTE_CODE_ENV):
             _put(env, key, value)
+    marked_temp = _inside_marked_work(current_env)
     for key in _TEMP_KEYS if WINDOWS else _TEMP_KEYS[:1]:
-        if not _holds(env, key) and current_env.get(key):
+        if marked_temp and current_env.get(key):
+            env[key] = current_env[key]
+        elif not _holds(env, key) and current_env.get(key):
             env[key] = current_env[key]
     if WINDOWS:
         own = _value(env, "USERPROFILE") or _value(env, "HOME")
@@ -1365,16 +1368,26 @@ def _owned(config: pytest.Config) -> Iterator[None]:
                  NO_BYTE_CODE_ENV: "1"}
         env = _fenced_env(started, home, runtime, short, _SESSION.get("modules") or _modules())
         env.update(_run_kept(started, run_inputs(config.pluginmanager.get_plugins())))
-        env["TMPDIR"] = env[FENCED_ENV] = str(short)
+        run_temp = str(short)
+        if _inside_marked_work(started):
+            name = "TEMP" if WINDOWS else "TMPDIR"
+            run_temp = started.get(name) or (started.get("TMP") if WINDOWS else None) \
+                or run_temp
+            for key in _TEMP_KEYS if WINDOWS else _TEMP_KEYS[:1]:
+                if started.get(key):
+                    env[key] = started[key]
+        else:
+            env["TMPDIR"] = run_temp
+        env[FENCED_ENV] = str(short)
         _RUN.carried = {**child, BROWSERS_ENV: _browsers_dir(started)}
         env.update(_RUN.carried)
         _RUN.started, _RUN.child, _RUN.short = started, child, str(short)
         _RUN.roots = tuple(dict.fromkeys(os.path.realpath(path)
-                                         for path in (basetemp, short, cache)))
+                                         for path in (basetemp, short, cache, run_temp)))
         _RUN.pycache = str(pycache)
         _RUN.real_supervisor = started.get(REAL_SUPERVISOR_ENV) == "1"
         _put_env(env)
-        tempfile.tempdir = str(short)
+        tempfile.tempdir = run_temp
         subprocess.Popen.__init__ = _seam_init          # type: ignore[method-assign]
         _RUN.depth = 1
         yield
@@ -2129,11 +2142,13 @@ class _TempRun:
         self.process_dir: temp.Held | None = None
         self.browser_dir: temp.Held | None = None
         self.basetemp: temp.Held | None = None
+        self.started_env: dict[str, str] = {}
 
     @classmethod
     def start(cls, config: pytest.Config) -> _TempRun:
         """Choose (a top-level controller), take the controller's choice (a worker) or
         leave it all to the outer run (a nested run); then make the process dir."""
+        started_env = dict(os.environ)
         workerinput = getattr(config, "workerinput", None)
         swept = None
         if workerinput is not None:
@@ -2155,6 +2170,7 @@ class _TempRun:
                 raise pytest.UsageError(str(exc)) from exc
             temp.put_root(choice, os.environ)
         run = cls(config, choice, swept)
+        run.started_env = started_env
         if not choice.is_nested:
             run.process_dir = temp.make_process_dir(choice.short_root)
             _SHORT["root"] = str(run.process_dir.path)
@@ -2194,10 +2210,14 @@ class _TempRun:
         """The owned directory Playwright's driver inherits from this process."""
         if self.choice.mode != temp.RAM:
             assert self.process_dir is not None
-            return self.process_dir.path
-        if self.browser_dir is None:
-            self.browser_dir = temp.make_process_dir(temp.disk_short_root())
-        return self.browser_dir.path
+            path = self.process_dir.path
+        else:
+            if self.browser_dir is None:
+                self.browser_dir = temp.make_process_dir(temp.disk_short_root())
+            path = self.browser_dir.path
+        browser_root = os.path.realpath(path)
+        _RUN.roots = tuple(dict.fromkeys((*_RUN.roots, browser_root)))
+        return path
 
     @pytest.hookimpl(wrapper=True)
     def pytest_fixture_setup(self, fixturedef: Any,
@@ -2208,7 +2228,7 @@ class _TempRun:
         marked remote run keeps the browser temp and removes it with the run.
         """
         if self.choice.is_nested or fixturedef.argname != "ui_browser" \
-                or _inside_marked_work(os.environ):
+                or _inside_marked_work(self.started_env):
             return (yield)
         tempfile.gettempdir()          # fill the process's cache before the environment moves
         before_temp = os.environ.get("TEMP") if WINDOWS else None
