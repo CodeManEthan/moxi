@@ -5,6 +5,8 @@
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory status [--json]
+    moxi memory export [--root DIR] [--to DIR] [--no-push]
+    moxi memory import DIR
 
 `search` prints each hit (harness, session id, time, project, row kind, then a snippet),
 the hits holding every word first and, where hits holding only some of the words fill the
@@ -30,6 +32,15 @@ index's rows were stored by an older secrets `redact` than the installed one, th
 is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it keeps and
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists.
+
+`export` writes one project's past sessions, redacted again, to the project's export
+folder (`moxi_memory.export`), then commits and pushes it through repo's committer
+when repo is installed (`--no-push` writes the files only): every line it prints, then
+exit 0, or 1 when it was refused or its commit or push failed.
+
+`import` builds the index from an export folder instead of from transcripts and turns
+ingest off (`moxi_memory.importer`): its line, then exit 0, or 1 when it was refused.
+While the index came from an export, `ingest` and `reindex` say so and exit 1.
 
 `status` prints the index's rows, reads and backlog, whether the first full read has
 finished, whether a rebuild is running, a request waiting, the session table's counts
@@ -234,9 +245,24 @@ def _asked(what: str, go, out) -> None:
     print(f"watch it with: {WATCH}", file=out)
 
 
+def _imported_line(out) -> bool:
+    """Print why ingest is off and return True when the index came from an export."""
+    from . import importer, settings
+
+    source = importer.imported_from(settings.read())
+    if source is None:
+        return False
+    print(f"the index came from the export in {source}, so memory reads no transcripts "
+          f"here; unset config {importer.FROM_KEY} (moxi config unset memory "
+          f"{importer.FROM_KEY}) to index them again", file=out)
+    return True
+
+
 def _ingest(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     if args.all:
         _asked("a read of every source from its start", start.start_all, out)
     else:
@@ -247,6 +273,8 @@ def _ingest(args, out, prog: str) -> int:
 def _reindex(args, out, prog: str) -> int:
     from . import start
 
+    if _imported_line(out):
+        return codes.ERROR
     behind = _redact_behind()
     if behind is not None:
         stored, now = behind
@@ -321,6 +349,9 @@ def _status(args, out, prog: str) -> int:
         print(f"index: can't be read ({s.reason})", file=out)
     else:
         print(f"index: generation {s.generation}, tokenizer {s.tokenizer}", file=out)
+        if s.imported_from:
+            print(f"imported: built from the export in {s.imported_from}; memory reads "
+                  "no transcripts here while config import.from is set", file=out)
         tiers = s.rows
         print(f"rows: tier 1 {_counts(tiers.get('1', {}))}; tier 2 (tool results) "
               f"{_counts(tiers.get('2', {}))}; subagents {_counts(tiers.get('subagents', {}))}",
@@ -396,7 +427,26 @@ def _status(args, out, prog: str) -> int:
     return codes.OK if s.index == stat.OK else codes.ERROR
 
 
-_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status}
+def _export(args, out, prog: str) -> int:
+    from . import export
+
+    done = export.export(args.root, to=args.to, push=not args.no_push)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
+
+
+def _import(args, out, prog: str) -> int:
+    from . import importer
+
+    done = importer.import_export(args.export_dir)
+    for line in done.lines:
+        print(line, file=out)
+    return done.code
+
+
+_VERBS = {"search": _search, "ingest": _ingest, "reindex": _reindex, "status": _status,
+          "export": _export, "import": _import}
 
 
 def _parser(prog: str) -> argparse.ArgumentParser:
@@ -454,6 +504,27 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                                      "whether a rebuild is running, and the session "
                                      "table's counts.")
     p.add_argument("--json", action="store_true", help="print one JSON object")
+
+    p = verbs.add_parser("export", help="write one project's past sessions to its export "
+                                        "folder",
+                         description="Write the past sessions whose working folder was "
+                                     "inside the project's root, each text redacted again "
+                                     "with config export.sets, to the project's export "
+                                     "folder: a git clone of a private repo kept for it.")
+    p.add_argument("--root", metavar="DIR",
+                   help="the project's root folder (default: the top of the git work tree "
+                        "this runs in)")
+    p.add_argument("--to", metavar="DIR",
+                   help="the export folder (default: the root's in config export.dirs)")
+    p.add_argument("--no-push", action="store_true",
+                   help="write the files only; commit and push nothing")
+
+    p = verbs.add_parser("import", help="build the index from a project's export",
+                         description="Build the index from an export folder (one "
+                                     "moxi memory export wrote) instead of from "
+                                     "transcripts, switch to it, and turn ingest off "
+                                     "while config import.from names the folder.")
+    p.add_argument("export_dir", metavar="DIR", help="the export folder")
     return parser
 
 

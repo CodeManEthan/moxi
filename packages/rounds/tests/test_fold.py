@@ -9,8 +9,8 @@ import pytest
 
 from moxi import times as moxi_times
 from moxi_rounds import (asking, dropping, freezing, holds, index, log, marking, opening,
-                         options, questions, ruling, showing, stages, state, versions,
-                         write)
+                         options, questions, ruling, showing, sizing, stages, state,
+                         versions, write)
 from moxi_rounds.cli import main
 from moxi_rounds.errors import BadBlock, NoRound, Refused
 
@@ -38,14 +38,16 @@ def question(id_, text=ASKED, **more) -> str:
     return "\n".join(lines)
 
 
-def stage(id_, *, after="[]", round_=None, branch=None, slices=()) -> str:
-    """One stage of a block: a build in `proj-a`, or the round `round_`."""
+def stage(id_, *, after="[]", round_=None, branch=None, slices=(), size=()) -> str:
+    """One stage of a block: a build in `proj-a`, or the round `round_`; `size` adds
+    its `files` and `packages` rows as TOML lines."""
     lines = ["[[stage]]", f'id = "{id_}"']
     if round_ is not None:
         lines.append(f'round = "{round_}"')
     else:
         lines += ['repo = "proj-a"', f'branch = "{branch or "branch-" + id_.lower()}"']
     lines.append(f"after = {after}")
+    lines += list(size)
     for slice_id, what, minutes in slices:
         lines += ["  [[stage.slice]]", f'  id = "{slice_id}"', f'  what = "{what}"',
                   f"  minutes = {minutes}"]
@@ -1294,6 +1296,89 @@ def test_a_skip_names_a_stage_a_fold_declared(round_dir):
     ruling.rule(ROUND, item="skip:docket:B1", record="comms:12", by="planner")
 
     assert holds.on_stage(folded(round_dir), "B1") == ()
+
+
+# -- the stage-size cap ------------------------------------------------------------------
+
+CAPS = "[projects.proj-a]\nstage_files = 15\nstage_packages = 2\n"
+
+
+def warnings_of(capsys) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines()
+            if line.startswith("warning:")]
+
+
+def test_a_stage_over_either_cap_is_frozen_with_a_warning(round_dir, write_config,
+                                                          capsys):
+    write_config(CAPS)
+    design(round_dir,
+           stage("B1", size=("files = 20", 'packages = ["rounds"]')),
+           stage("B2", size=("files = 3", 'packages = ["rounds", "moxi", "launcher"]')),
+           stage("B3", size=("files = 16", 'packages = ["rounds", "moxi", "ui"]')),
+           stage("B4", size=("files = 15", 'packages = ["rounds", "moxi"]')))
+
+    assert main(["fold", ROUND]) == 0
+
+    assert warnings_of(capsys) == [
+        "warning: stage B1 declares 20 files; the project caps a stage at 15 "
+        "(stage_files)",
+        "warning: stage B2 declares 3 packages; the project caps a stage at 2 "
+        "(stage_packages)",
+        "warning: stage B3 declares 16 files and 3 packages; the project caps a stage "
+        "at 15 files (stage_files) and 2 packages (stage_packages)"]
+    assert [one.id for one in folded(round_dir).stages] == ["B1", "B2", "B3", "B4"]
+    [declared] = [one["declared"] for one in events(round_dir)
+                  if one["type"] == "design.frozen"]
+    assert [(one.get("files"), one.get("packages")) for one in declared["stage"]] == [
+        (20, ["rounds"]), (3, ["rounds", "moxi", "launcher"]),
+        (16, ["rounds", "moxi", "ui"]), (15, ["rounds", "moxi"])]
+
+
+def test_a_stage_with_no_count_warns_only_while_a_cap_is_set(round_dir, write_config):
+    design(round_dir, stage("B1"), stage("B2", size=("files = 4",)),
+           stage("B3", round_=CHILD))
+
+    assert fold().over_cap == ()
+
+    write_config("[projects.proj-a]\nstage_files = 15\n")
+    frozen = fold()
+    assert frozen.over_cap == ({"stage": "B1", "over": {}, "missing": ["stage_files"]},)
+
+    write_config(CAPS)
+    frozen = fold()
+    assert frozen.over_cap == (
+        {"stage": "B1", "over": {}, "missing": ["stage_files", "stage_packages"]},
+        {"stage": "B2", "over": {}, "missing": ["stage_packages"]})
+    assert sizing.over_cap_lines(frozen.over_cap[0], frozen.caps) == [
+        "warning: stage B1 declares no files or packages, and the project caps a stage "
+        "at 15 files (stage_files) and 2 packages (stage_packages): give its [[stage]] "
+        "the design's count"]
+
+
+def test_caps_of_0_print_nothing_whatever_a_stage_declares(round_dir, write_config,
+                                                           capsys):
+    write_config("[projects.proj-a]\nstage_files = 0\nstage_packages = 0\n")
+    design(round_dir, stage("B1", size=("files = 900", 'packages = ["a", "b", "c"]')),
+           stage("B2"))
+
+    assert main(["fold", ROUND]) == 0
+
+    assert warnings_of(capsys) == []
+    assert fold().caps == {"stage_files": 0, "stage_packages": 0}
+
+
+def test_a_stage_over_the_cap_is_read_by_no_gate_of_a_later_fold(round_dir,
+                                                                  write_config):
+    write_config(CAPS)
+    design(round_dir, stage("B1"))
+    fold()
+
+    design(round_dir, stage("B1", size=("files = 40",)))
+    frozen = fold()
+
+    assert frozen.version == 2
+    assert frozen.over_cap == ({"stage": "B1", "over": {"stage_files": 40},
+                                "missing": ["stage_packages"]},)
 
 
 # -- the command, and where a version is shown -------------------------------------------

@@ -11,22 +11,21 @@ order named (`find.corpus`, `find.find(..., include_archives=True)`).
 folder, and never changes a mode there.** It opens files there read only. The harness
 doesn't know the folder, and nothing cleans it but whoever keeps it.
 
-**The answer test.** A folder answers when it can be listed within `archives.answer_wait_s`. A
-call that is about to list or probe archive folders tests every one it will ask that this
-process holds no fresh answer for, at once: one child process per folder, all started
-together, each listing the folder's top level once and saying whether it held any entry.
-The call waits for them together, at most `archives.answer_wait_s` (5 seconds by default),
-however many folders don't answer. A folder answers when its child exits 0 within that
-wait. A folder that is absent, isn't a directory, raises an error, or gives no answer in
-time is offline, with the reason. Offline is not gone: no caller may read a session as
-absent from an offline folder.
+**The answer test** is the core's (`moxi.archives`): a folder answers when it can be
+listed within `archives.answer_wait_s` (5 seconds by default), tested in a child process,
+every folder a call asks about tested together, one wait at most however many don't
+answer. A folder that isn't absolute by the core's rule (`moxi.archives.absolute`: `/...`
+on Linux and macOS; a drive path such as `E:\\old` or a UNC path such as
+`\\\\nas\\old` on Windows) is offline untested; one that is absent, isn't a directory,
+raises an error, or gives no answer in time is offline, with the reason. Offline is not
+gone: no caller may read a session as absent from an offline folder. A process keeps each
+folder's answer for `KEEP_S` seconds, so the calls of one read or walk test each folder
+once; `fresh=True` takes no kept answer.
 
-Past the wait, each child still running is sent SIGKILL and not waited for, since a
-process blocked on a hung network mount can't die until the mount answers; a later call
-reaps it. The test is a child process, not a thread, because a thread blocked in a hung
-`stat` holds its process at exit. A process keeps each folder's answer for `KEEP_S`
-seconds, so the calls of one read or walk test each folder once; `fresh=True` takes no
-kept answer.
+This module keeps what is sessions' own: which folders are its archives (`archive_dirs`),
+its wait key (`WAIT_KEY`, `configured_wait_s`), and `archive_answers` reading that key when
+no wait is given. `ArchiveAnswer`, `forget`, `KEEP_S` and `NO_ANSWER` are the core's own
+objects.
 
 What the wait doesn't bound: once a folder answered, its listing and reads run in the
 calling process, and a mount that stops answering partway can hang that call.
@@ -35,12 +34,10 @@ calling process, and a mount that stops answering partway can hang that call.
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
-import threading
-import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+
+from moxi import archives as _core
+from moxi.archives import KEEP_S, NO_ANSWER, ArchiveAnswer, forget
 
 from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
 
@@ -49,49 +46,6 @@ ARCHIVE_KEYS = {CLAUDE: "claude.archives", CODEX: "codex.archives", OPENCODE: No
                 MUSE: None, GROK: None, ANTIGRAVITY: None}
 #: The key holding how long a call waits for its folders' answers, in seconds.
 WAIT_KEY = "archives.answer_wait_s"
-#: How long this process keeps a folder's answer, in seconds.
-KEEP_S = 60.0
-#: Why a folder is offline when its child gave no answer within the wait.
-NO_ANSWER = "no answer within {wait_s:g} s"
-
-#: The child's program: list the folder's top level once; print `empty` or `entries` and
-#: exit 0, or print the reason and exit 3.
-_CHILD = """\
-import os, sys
-try:
-    with os.scandir(sys.argv[1]) as it:
-        first = next(it, None)
-except FileNotFoundError:
-    print("does not exist"); sys.exit(3)
-except NotADirectoryError:
-    print("is not a directory"); sys.exit(3)
-except OSError as exc:
-    print(exc.strerror or str(exc)); sys.exit(3)
-print("empty" if first is None else "entries")
-"""
-
-
-@dataclass(frozen=True)
-class ArchiveAnswer:
-    """One archive folder's answer test.
-
-    * `archive_dir`: the folder as asked for (`archive_dirs` gives each as configured,
-      `~` expanded and normalized by its text alone, no link resolved).
-    * `ok`: it was listed within the wait.
-    * `reason`: why it is offline, else None.
-    * `empty`: it answered and its top level holds no entry at all. A disk that isn't
-      mounted can leave its mount point an empty directory, so a caller that has read from
-      the folder before treats this as not answering.
-    """
-
-    archive_dir: str
-    ok: bool
-    reason: str | None = None
-    empty: bool = False
-
-    def as_dict(self) -> dict:
-        return {"archive_dir": self.archive_dir, "ok": self.ok, "reason": self.reason,
-                "empty": self.empty}
 
 
 def archive_dirs(harness: str) -> tuple[str, ...]:
@@ -124,108 +78,16 @@ def configured_wait_s() -> float:
     return float(current()[WAIT_KEY])
 
 
-_lock = threading.Lock()
-_kept: dict[str, tuple[float, ArchiveAnswer]] = {}
-_unreaped: list[subprocess.Popen] = []
-
-
-def forget() -> None:
-    """Forget every kept answer (tests, and a caller that changed the folders)."""
-    with _lock:
-        _kept.clear()
-
-
-def _argv(archive_dir: str) -> list[str]:
-    """The child that tests one folder."""
-    return [sys.executable, "-I", "-S", "-c", _CHILD, archive_dir]
-
-
-def _spawn(archive_dir: str) -> subprocess.Popen:
-    return subprocess.Popen(_argv(archive_dir), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            close_fds=True)
-
-
-def _reap() -> None:
-    """Collect the children an earlier call killed and left, once each has exited."""
-    with _lock:
-        _unreaped[:] = [proc for proc in _unreaped if proc.poll() is None]
-
-
-def _said(proc: subprocess.Popen) -> str:
-    try:
-        return proc.stdout.read().decode("utf-8", "replace").strip() if proc.stdout else ""
-    except OSError:
-        return ""
-    finally:
-        if proc.stdout is not None:
-            proc.stdout.close()
-
-
 def archive_answers(paths: Iterable[str], *, fresh: bool = False,
-            wait_s: float | None = None) -> dict[str, ArchiveAnswer]:
-    """Each folder's answer, keyed by the folder as given, testing at once every folder
-    this process holds no answer for (every folder with `fresh`), waiting at most
-    `wait_s` seconds for all of them together (config `archives.answer_wait_s` when None). A
-    relative folder is offline without a test. Never raises for what a folder does;
-    raises `moxi.config.ConfigError` when `wait_s` is None and the config file cannot be
-    read."""
-    wanted = list(dict.fromkeys(str(p) for p in paths))
-    out: dict[str, ArchiveAnswer] = {}
-    now = time.monotonic()
-    to_test: list[str] = []
-    with _lock:
-        for archive_dir in wanted:
-            kept = None if fresh else _kept.get(archive_dir)
-            if kept is not None and now - kept[0] < KEEP_S:
-                out[archive_dir] = kept[1]
-            elif not archive_dir.startswith("/"):
-                out[archive_dir] = ArchiveAnswer(archive_dir, ok=False, reason="is not an absolute path")
-            else:
-                to_test.append(archive_dir)
-    if not to_test:
-        return {archive_dir: out[archive_dir] for archive_dir in wanted}
-    _reap()
+                    wait_s: float | None = None) -> dict[str, ArchiveAnswer]:
+    """Each folder's answer, keyed by the folder as given, by the core's test
+    (`moxi.archives.archive_answers`), waiting at most `wait_s` seconds for all of them
+    together (config `archives.answer_wait_s` when None). Never raises for what a folder
+    does; raises `moxi.config.ConfigError` when `wait_s` is None and the config file
+    cannot be read."""
+    wanted = list(paths)
     wait = configured_wait_s() if wait_s is None else float(wait_s)
-    started: dict[str, subprocess.Popen | None] = {}
-    tested: dict[str, ArchiveAnswer] = {}
-    for archive_dir in to_test:
-        try:
-            started[archive_dir] = _spawn(archive_dir)
-        except OSError as exc:
-            started[archive_dir] = None
-            tested[archive_dir] = ArchiveAnswer(archive_dir, ok=False,
-                                    reason=f"its test could not start: {exc.strerror or exc}")
-    deadline = time.monotonic() + wait
-    for archive_dir, proc in started.items():
-        if proc is None:
-            continue
-        try:
-            code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            code = None
-        if code is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-            if proc.stdout is not None:
-                proc.stdout.close()
-            with _lock:
-                _unreaped.append(proc)
-            tested[archive_dir] = ArchiveAnswer(archive_dir, ok=False, reason=NO_ANSWER.format(wait_s=wait))
-            continue
-        said = _said(proc)
-        if code == 0 and said in ("empty", "entries"):
-            tested[archive_dir] = ArchiveAnswer(archive_dir, ok=True, empty=said == "empty")
-        else:
-            tested[archive_dir] = ArchiveAnswer(archive_dir, ok=False, reason=said or f"its test exited {code}")
-    stamp = time.monotonic()
-    with _lock:
-        for archive_dir, answer in tested.items():
-            _kept[archive_dir] = (stamp, answer)
-    out.update(tested)
-    return {archive_dir: out[archive_dir] for archive_dir in wanted}
+    return _core.archive_answers(wanted, fresh=fresh, wait_s=wait)
 
 
 __all__ = ["ARCHIVE_KEYS", "WAIT_KEY", "KEEP_S", "NO_ANSWER", "ArchiveAnswer", "archive_dirs",

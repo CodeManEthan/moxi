@@ -159,8 +159,8 @@ def check(text: str) -> None:
 # --- notices --------------------------------------------------------------------------
 
 _NOTICE_FIELDS = frozenset({"harness", "window", "kind", "percent", "max_age_s",
-                            "to", "tell_live_agents", "tell_directors", "interrupt",
-                            "expires", "text", "copy_to", "copy_text"})
+                            "to", "tell_live_agents", "tell_directors", "tell_queue_owner",
+                            "interrupt", "expires", "text", "copy_to", "copy_text"})
 _DURATION = re.compile(r"^(?:[1-9]\d*[smhd]|never)$", re.IGNORECASE)
 
 
@@ -176,6 +176,7 @@ class Notice:
     to: tuple[str, ...] = ()
     tell_live_agents: bool = False
     tell_directors: bool = False
+    tell_queue_owner: bool = False
     interrupt: bool = False
     expires: str | None = None
     text: str = ""
@@ -256,10 +257,12 @@ def _notice(row: Any, n: int, where: Any) -> Notice:
     copy_to = _notice_names(row.get("copy_to", []), "copy_to", n, where)
     live = _notice_bool(row.get("tell_live_agents", False), "tell_live_agents", n, where)
     directors = _notice_bool(row.get("tell_directors", False), "tell_directors", n, where)
+    owner = _notice_bool(row.get("tell_queue_owner", False), "tell_queue_owner", n, where)
     interrupt = _notice_bool(row.get("interrupt", False), "interrupt", n, where)
-    if not to and not live and not directors:
+    if not to and not live and not directors and not owner:
         raise _notice_refusal(where, n, "names no recipient",
-                              "give to, tell_live_agents or tell_directors")
+                              "give to, tell_live_agents, tell_directors or "
+                              "tell_queue_owner")
     expires = row.get("expires")
     if expires is not None and (not isinstance(expires, str)
                                 or not _DURATION.fullmatch(expires.strip())):
@@ -271,7 +274,8 @@ def _notice(row: Any, n: int, where: Any) -> Notice:
     copy_text = _notice_text(row.get("copy_text", default_copy), "copy_text", n, where)
     return Notice(harness=harness, window=window, kind=kind, percent=parsed_percent,
                   max_age_s=max_age_s, to=to, tell_live_agents=live,
-                  tell_directors=directors, interrupt=interrupt, expires=expires,
+                  tell_directors=directors, tell_queue_owner=owner,
+                  interrupt=interrupt, expires=expires,
                   text=text, copy_to=copy_to, copy_text=copy_text, number=n)
 
 

@@ -5,9 +5,12 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 `queue.enabled`; `moxi launcher queue tick` runs one by hand. A tick, in order:
 
 1. takes the queue's lock (`queue.lock` beside the launch log) without waiting; a tick
-   that finds it held does nothing. It says which entries in rotation have a preset run
-   limit at or over their own `wall_clock_s` (`wall-clock-under-run-limit`), a warning,
-   since a job's own side can make a pair that holds;
+   that finds it held does nothing. A tick that took it writes `queue-tick.json` beside
+   the launch log as it leaves (`{"at", "outcome", "enabled"}`, atomically), which the
+   launcher's watch reads to tell a tick that runs but never takes the lock. It says
+   which entries in rotation have a preset run limit at or over their own `wall_clock_s`
+   (`wall-clock-under-run-limit`), a warning, since a job's own side can make a pair
+   that holds;
 2. reaps: a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on; a
    run that has ended and was not settled by its waiter is settled here (`settle`);
@@ -45,9 +48,12 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
 7. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    per cause (the set of its reasons' codes and entries, never usage's words), when what
    holds it is room or an entry: the walk's reasons, or a hold no entry can lift
-   (`person-only`, `harness-not-in-rotation`, `no-entry-accepts`). A job held by hand,
-   behind its `after` chain, by a busy folder or by a fork base's build is not told a
-   stall;
+   (`person-only`, `harness-not-in-rotation`). A job held by hand, behind its `after`
+   chain, by a busy folder or by a fork base's build is not told a stall. A job waiting
+   `no-entry-accepts`, whatever else holds it, is told instead once it has waited on it
+   `NO_ENTRY_FIRST_MINUTES`, then again every `NO_ENTRY_EVERY_MINUTES` while it still
+   waits on it, each kept once by its hour's key; the notice names what holds it and the
+   entries out of rotation that would take its work, or that none would;
 8. asks each running job except a fork-base build to wrap up, once per run, when its
    entry's rule answers `wrap` (a wrap mark over): one steer through turns
    (`wrapup.ask`), which a run turns can't reach doesn't get.
@@ -146,6 +152,7 @@ from moxi.config import ConfigError
 
 from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
                usage_client, waiter)
+from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
 #: short.
@@ -167,6 +174,13 @@ SPAWN_GRACE_S = 120.0
 #: The bounds of `queue.stall_notice_minutes` and `queue.keep_days`.
 STALL_MINUTES = (10, 1440)
 KEEP_DAYS = (1, 365)
+#: A job waiting `no-entry-accepts` is told once it has waited this long on it, then
+#: again every `NO_ENTRY_EVERY_MINUTES` while it still waits on it.
+NO_ENTRY_FIRST_MINUTES = 5
+NO_ENTRY_EVERY_MINUTES = 60
+#: The settings a job keeps only while it waits: since when it has waited without an
+#: entry, and since when on `no-entry-accepts`. A launch or a settled run drops them.
+WAIT_KEYS = ("no_entry_since", "waits_since")
 #: The bounds and default of `queue.wall_clock_cutoffs`.
 WALL_CLOCK_CUTOFFS = (1, 20)
 WALL_CLOCK_CUTOFFS_DEFAULT = 3
@@ -256,6 +270,8 @@ ENDED_WITHOUT_POST = ("refused", "error", "unknown", "unsent")
 #: it, for a job waiting on its fork base's build.
 HOLDS = ("held", "after", "after-failed", "after-unknown", "folder-busy", "person-only",
          "harness-not-in-rotation", "no-entry-accepts", "base-building")
+#: The hold of a job no entry in rotation takes: told by its own clock, not as a stall.
+NO_ENTRY = "no-entry-accepts"
 #: The holds that are no stall: a job held by hand, behind its chain, by a busy folder or
 #: by its fork base's build waits on a person or a job, not on room or an entry, so it is
 #: never stall-told.
@@ -270,10 +286,6 @@ class Ticked:
     lines: tuple[str, ...]
     data: Mapping[str, Any]
     exit_code: int = codes.OK
-
-
-def state_dir(env: Mapping[str, str] | None = None) -> Path:
-    return store.path(env).parent
 
 
 def lock_path(env: Mapping[str, str] | None = None) -> Path:
@@ -316,15 +328,34 @@ def tick(*, env: Mapping[str, str] | None = None, room_api: Any = ...,
     left out."""
     try:
         with files.lock(lock_path(env), timeout_s=0):
-            conn = store.connect(env=env)
+            done = None
             try:
-                return _Tick(conn, env=env, room_api=room_api, teller=teller,
-                             launch=launch, at=at).run()
+                conn = store.connect(env=env)
+                try:
+                    done = _Tick(conn, env=env, room_api=room_api, teller=teller,
+                                 launch=launch, at=at).run()
+                finally:
+                    conn.close()
             finally:
-                conn.close()
+                write_stamp(done, env=env)
+            return done
     except files.LockTimeout:
         return Ticked(("another tick holds the queue's lock: nothing done",),
                       {"outcome": "busy"})
+
+
+def write_stamp(done: Ticked | None, *, env: Mapping[str, str] | None = None) -> None:
+    """Write the stamp of a tick that took the lock: when it left, its outcome
+    (`raised` when it ended on a fault, `done` None) and whether the switch was on. A
+    stamp that can't be written changes nothing of the tick."""
+    data = dict(done.data) if done is not None else {}
+    body = {"at": store.stamp(datetime.now(timezone.utc)),
+            "outcome": data.get("outcome") or "raised",
+            "enabled": data.get("enabled")}
+    try:
+        files.atomic_write(stamp_path(env), json.dumps(body) + "\n")
+    except OSError:
+        pass
 
 
 class _Tick:
@@ -697,13 +728,19 @@ class _Tick:
 
     def _waits(self, job: queue_store.Job, reasons: list[str]) -> queue_store.Job:
         """Keep why `job` waits: its reason, one event when the reasons' cause changed,
-        and since when it has waited without an entry."""
+        since when it has waited without an entry, and since when on
+        `no-entry-accepts`."""
         text = "; ".join(reasons)
         self.data["waiting"].append({"job": job.job_id, "reasons": reasons})
         settings = dict(job.settings)
         changed = False
         if not settings.get("waits_since"):
             settings["waits_since"], changed = store.stamp(self.at), True
+        no_entry = any(r.split(" ", 1)[0] == NO_ENTRY for r in reasons)
+        if no_entry and not settings.get("no_entry_since"):
+            settings["no_entry_since"], changed = store.stamp(self.at), True
+        elif not no_entry and settings.pop("no_entry_since", None):
+            changed = True
         before = cause(job.reason.split("; ") if job.reason else [])
         events = []
         if cause(reasons) != before:
@@ -719,6 +756,9 @@ class _Tick:
         minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
                          STALL_MINUTES, 60)
         for job, reasons in stalled:
+            if any(r.split(" ", 1)[0] == NO_ENTRY for r in reasons):
+                self._no_entry(job, reasons)
+                continue
             if any(r.split(" ", 1)[0] in NOT_STALLS for r in reasons):
                 continue
             since = job.settings.get("waits_since")
@@ -730,6 +770,31 @@ class _Tick:
             text = f"queue: {job.chain}: {count} job(s) wait on {said}."
             key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
             _add_notices(self.conn, job, text, key)
+
+    def _no_entry(self, job: queue_store.Job, reasons: list[str]) -> None:
+        """Tell a job waiting `no-entry-accepts` once it has waited on it
+        `NO_ENTRY_FIRST_MINUTES`, then once in each `NO_ENTRY_EVERY_MINUTES` after, each
+        send kept once by its slot's key. The notice names what holds it and the entries
+        out of rotation that would take its work."""
+        since = job.settings.get("no_entry_since")
+        if not since:
+            return
+        waited_s = (self.at - store.parse_time(since)).total_seconds()
+        first_s = NO_ENTRY_FIRST_MINUTES * 60
+        if waited_s < first_s:
+            return
+        slot = int((waited_s - first_s) // (NO_ENTRY_EVERY_MINUTES * 60))
+        out = [item for item in (queue.entries_taking(self.found, job.work, job.harnesses)
+                                 if self.found is not None else ())
+               if not item.in_rotation]
+        held = "; ".join(_stall_words(r) for r in reasons)
+        on = queue._harness_words(job.harnesses)
+        text = (f"queue: {job.chain}: {job.job_id} waits on {held}: no entry in rotation "
+                f"can take work {job.work} on {on}; "
+                + (f"out of rotation, {queue.entry_words(out)} would take it."
+                   if out else "no entry out of rotation takes it either.")
+                + f" {_held_behind_words(self.conn, job)}")
+        _add_notices(self.conn, job, text, f"{NO_ENTRY}:{job.seq}:{since}:{slot}")
 
     # -- launch --------------------------------------------------------------------------
 
@@ -754,7 +819,7 @@ class _Tick:
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry="command", place=place,
                 runs=runs, settings={k: v for k, v in job.settings.items()
-                                     if k != "waits_since"},
+                                     if k not in WAIT_KEYS},
                 events=[queue_store.NewEvent("launch", {
                     "request_id": request_id, "entry": "command",
                     "harness": "command", "run": 1})])
@@ -911,7 +976,7 @@ class _Tick:
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
                 runs=runs, settings={k: v for k, v in job.settings.items()
-                                     if k != "waits_since"},
+                                     if k not in WAIT_KEYS},
                 events=[queue_store.NewEvent("launch", {
                     "request_id": request_id, "entry": item.name,
                     "harness": item.harness, "run": len(runs)})])
@@ -1609,7 +1674,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     changes: dict[str, Any] = {"state": state, "reason": reason, "runs": runs}
     if state in ("continuing", "waiting"):
         changes["settings"] = {k: v for k, v in job.settings.items()
-                               if k != "waits_since"}
+                               if k not in WAIT_KEYS}
     new = queue_store.update(conn, job.seq, expect=("launching", "running"),
                              events=events, at=store.stamp(moment), **changes)
     return new
@@ -2420,12 +2485,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = ["CLAUDE_STABLE_PREFIX_FLAG", "CONTEXT_HANDOFF", "CONTEXT_HANDOFFS",
            "CONTEXT_HANDOFFS_DEFAULT", "ENDED_WITHOUT_POST", "HOLDS", "LOCK_NAME",
-           "NOT_STALLS", "REUSE_REFUSALS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
+           "NOT_STALLS",
+           "NO_ENTRY",
+           "NO_ENTRY_EVERY_MINUTES",
+           "NO_ENTRY_FIRST_MINUTES",
+           "REUSE_REFUSALS", "ROOM_NAME", "SETTLE_WAIT_S", "SLOT_POLL_S", "SPAWN_GRACE_S",
+           "STAMP_NAME",
+           "WAIT_KEYS",
            "WALL_CLOCK_CUTOFFS", "WALL_CLOCK_CUTOFFS_DEFAULT", "TELLER_INTERFACE",
            "HandoffResult", "MERGE_WAIT_S", "Ticked", "bound_for", "cause",
            "clear_handoff", "context_handoffs", "end_at_bound",
            "end_of", "follow_slot", "git_at", "handoff_path", "handoff_result", "held_place",
            "job_place", "launch_request", "listing", "lock_path", "main", "notices",
-           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "row_refused", "settle",
+           "off_branch", "on_run_end", "pre_merge", "queue_stamps", "read_room", "read_stamp",
+           "row_refused", "settle", "stamp_path", "write_stamp",
            "listed_slot", "pane_now", "slot_server_answers", "start_slot_waiter", "state_dir", "sweep_handoffs", "tell_notices", "teller_api", "teller_key",
            "tick", "waiter_alive", "wall_clock_cutoffs", "wrap_marks_note"]

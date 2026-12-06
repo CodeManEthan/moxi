@@ -16,8 +16,11 @@ holds the compaction markers the harness wrote, one row per `(file_id, seq, kind
 file's requests. `prompts` holds the prompt ids a Claude transcript wrote, one row per
 `(file_id, turn_id)`, a prompt that drew no request included, and `files.prompts_read` is
 1 when it holds every one the file's reads met. `files.carried_read` is 1 when its
-requests were read with carried-parent detection. `meta` holds `index_version`, the last
-pass and the lanes.
+requests were read with carried-parent detection. `loads` holds the skill loads a file's
+reads gave (sessions' `skill_load` records), one row per load per file, keyed on
+`(file_id, key)`; `files.loads_read` is the version of `skill_load` the file's loads were
+read at (sessions' `SKILL_LOAD_VERSION`), 0 before any. `meta` holds `index_version`, the
+last pass, when the last pass started and the lanes.
 
 **The claim.** One request can sit in several files: an archive copy of a transcript, a
 resumed session that repeats its parent's requests. Each key is counted once, by the copy
@@ -30,6 +33,13 @@ claim is worked out again in the same transaction as any change to a copy of it,
 order or exclusion of a file that holds one. So every write here takes a `touched` set and
 adds the keys it changed; the caller runs `claim(conn, touched)` before its transaction
 commits. `check(conn)` compares `won` with the view over the whole index.
+
+**The loads' claim.** A load's key sits in several files the same way (a fork, a branch,
+a resumed session, an archive copy), and the same rule counts it once through
+`loads.won` and the `claimed_loads` view. Their order puts a row the harness marks a copy
+(`copy`) after every row it does not, then a row whose outcome or folder may still come
+(`final` 0) after every settled one, then follows `CLAIM_ORDER`. One `touched` set holds
+both kinds of key: `claim` works out both tables' claims for every key in it.
 
 Every write must run inside the caller's `moxi.store.transaction(conn)`; a write outside
 one raises `StoreError`.
@@ -45,7 +55,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi.store import StoreError
 
-from .keys import request_key
+from .keys import load_key, request_key, unsure_key
 
 if TYPE_CHECKING:
     import sqlite3
@@ -64,6 +74,9 @@ META_INDEX_VERSION = "index_version"
 META_LAST_PASS = "last_pass"
 #: The lanes the last pass knew, as JSON.
 META_LANES = "lanes"
+#: When the last pass started, in epoch seconds, written as it starts: later than
+#: `last_pass` while a pass runs, and after one that did not run to its end.
+META_PASS_STARTED = "pass_started"
 
 
 def cursor_meta_key(lane: str, path: str) -> str:
@@ -76,6 +89,9 @@ def cursor_meta_key(lane: str, path: str) -> str:
 
 #: The claim's order, the same in the view and in `claim`.
 CLAIM_ORDER = "f.first_ts, f.size DESC, f.rank, f.path, f.part, f.id"
+#: The loads' claim order: rows not marked a copy first, settled rows next, then the
+#: files' order.
+LOAD_CLAIM_ORDER = "l.copy, l.final DESC, " + CLAIM_ORDER
 
 SCHEMA_1 = """
 CREATE TABLE files (
@@ -168,9 +184,39 @@ ALTER TABLE files ADD COLUMN carried_read INTEGER NOT NULL DEFAULT 0;
 UPDATE files SET carried_read = 1 WHERE excluded IS NOT NULL OR harness != 'claude';
 """
 
-#: Version 5: source-root ownership. Existing rows stay NULL because a lane or store is
+#: Version 5: the skill loads each file's reads gave. Every row's `loads_read` starts at
+#: 0, below every version sessions serves, so the next read of each source is from no
+#: cursor and brings in every load. A row an import mark left out holds no loads and is
+#: never read for them.
+SCHEMA_5 = f"""
+ALTER TABLE files ADD COLUMN loads_read INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE loads (
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  key INTEGER NOT NULL,
+  id TEXT NOT NULL,
+  harness TEXT NOT NULL,
+  name TEXT, dir TEXT,
+  via TEXT NOT NULL, why TEXT,
+  copy INTEGER NOT NULL, final INTEGER NOT NULL,
+  turn TEXT, agent TEXT,
+  at REAL, ok INTEGER,
+  won INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (file_id, key)) WITHOUT ROWID;
+CREATE INDEX loads_key ON loads(key);
+CREATE INDEX loads_at ON loads(at);
+CREATE INDEX loads_turn ON loads(turn);
+
+CREATE VIEW claimed_loads AS
+SELECT * FROM (
+  SELECT l.*, ROW_NUMBER() OVER (PARTITION BY l.key ORDER BY {LOAD_CLAIM_ORDER}) AS claim_n
+  FROM loads l JOIN files f ON f.id = l.file_id
+  WHERE f.excluded IS NULL)
+WHERE claim_n = 1;
+"""
+
+#: Version 6: source-root ownership. Existing rows stay NULL because a lane or store is
 #: not proof of account ownership; a later read records the root it actually listed.
-SCHEMA_5 = """
+SCHEMA_6 = """
 ALTER TABLE files ADD COLUMN source_root TEXT;
 ALTER TABLE files ADD COLUMN usage_account_id TEXT;
 CREATE INDEX files_source_root ON files(harness, source_root);
@@ -206,6 +252,7 @@ STEPS: tuple[Step, ...] = (
     Step(SCHEMA_3),
     Step(SCHEMA_4),
     Step(SCHEMA_5),
+    Step(SCHEMA_6),
 )
 INDEX_VERSION = len(STEPS)
 
@@ -356,7 +403,7 @@ FILE_COLUMNS = ("lane", "harness", "path", "part", "rank", "kind", "session_id",
                 "parent_session", "cwd", "title", "origin", "originator", "project", "size",
                 "mtime_ns", "dev", "ino", "cursor", "first_ts", "last_ts", "excluded",
                 "held", "read_at", "marks_read", "prompts_read", "carried_read",
-                "source_root", "usage_account_id")
+                "loads_read", "source_root", "usage_account_id")
 #: The columns that place a file in the claim's order or take it out of the claim.
 ORDER_COLUMNS = frozenset({"first_ts", "size", "rank", "path", "part", "excluded"})
 
@@ -436,8 +483,8 @@ def update_file(conn: sqlite3.Connection, file_id: int, *, touched: set[int],
 
 def delete_files(conn: sqlite3.Connection, file_ids: Iterable[int], *,
                  touched: set[int]) -> int:
-    """Delete `files` rows and their requests; their keys go into `touched` first.
-    Returns how many rows went."""
+    """Delete `files` rows with their requests, marks, prompts and loads; their keys go
+    into `touched` first. Returns how many rows went."""
     _require_transaction(conn)
     count = 0
     for file_id in set(file_ids):
@@ -447,9 +494,10 @@ def delete_files(conn: sqlite3.Connection, file_ids: Iterable[int], *,
 
 
 def file_keys(conn: sqlite3.Connection, file_id: int) -> list[int]:
-    """Every key one file holds."""
-    return [row[0] for row in conn.execute("SELECT key FROM requests WHERE file_id = ?",
-                                           (file_id,))]
+    """Every key one file holds: its requests' and its loads'."""
+    return [row[0] for row in conn.execute(
+        "SELECT key FROM requests WHERE file_id = ? UNION ALL "
+        "SELECT key FROM loads WHERE file_id = ?", (file_id, file_id))]
 
 
 def _check_columns(fields: Mapping[str, Any]) -> None:
@@ -695,13 +743,117 @@ def delete_prompts(conn: sqlite3.Connection, file_ids: Iterable[int]) -> int:
     return count
 
 
+# --- loads ------------------------------------------------------------------------------
+
+#: The `via` of a record sessions hands for a load it can't count.
+UNSURE = "unsure"
+
+
+class LoadRow(NamedTuple):
+    """One `loads` row, less its file and its claim: sessions' `SkillLoad` as the index
+    keeps it. `load_id` is the harness's id for the load (the `id` column); `copy`,
+    `final` and `ok` are 0 or 1, `ok` NULL while the outcome is unknown; `turn`, `agent`
+    and `at` are the record's `turn_id`, `agent_id` and `time`, NULL when unknown."""
+
+    key: int
+    load_id: str
+    harness: str
+    name: str | None
+    skill_dir: str | None
+    via: str
+    why: str | None
+    copy: int
+    final: int
+    turn: str | None
+    agent: str | None
+    at: float | None
+    ok: int | None
+
+
+#: Each `LoadRow` field's column.
+LOAD_COLUMNS = ("key", "id", "harness", "name", "dir", "via", "why", "copy", "final",
+                "turn", "agent", "at", "ok")
+
+
+def load_row(load: Any, *, lane: str, path: str) -> LoadRow:
+    """The row one sessions `SkillLoad` read from `path` in `lane` becomes.
+
+    The key is `keys.load_key` over the load's id; an `unsure` record's is
+    `keys.unsure_key`, over its id and where it sits, since it is no load and nothing
+    else may claim it. A name that is not text is NULL."""
+    load_id = str(load.id or "")
+    if load.via == UNSURE:
+        place = ",".join(f"{name}={load.at[name]}" for name in sorted(load.at or {}))
+        key = unsure_key(load.harness, load_id, place, lane=lane, path=path)
+    else:
+        key = load_key(load.harness, load_id, lane=lane, path=path)
+    ok = load.ok
+    return LoadRow(
+        key=key, load_id=load_id, harness=load.harness,
+        name=load.name if isinstance(load.name, str) else None,
+        skill_dir=load.dir if isinstance(load.dir, str) and load.dir else None,
+        via=str(load.via), why=_text(load.why),
+        copy=1 if load.copy is True else 0, final=0 if load.final is False else 1,
+        turn=_text(load.turn_id), agent=_text(load.agent_id), at=_number(load.time),
+        ok=None if ok is None else (1 if ok is True else 0))
+
+
+_UPSERT_LOAD = (f"INSERT INTO loads (file_id, {', '.join(LOAD_COLUMNS)}) "
+                f"VALUES ({', '.join('?' * (len(LOAD_COLUMNS) + 1))}) "
+                "ON CONFLICT (file_id, key) DO UPDATE SET "
+                + ", ".join(f"{name} = excluded.{name}" for name in LOAD_COLUMNS
+                            if name != "key"))
+
+
+def upsert_loads(conn: sqlite3.Connection, file_id: int, rows: Iterable[LoadRow], *,
+                 touched: set[int]) -> int:
+    """Write each load under `file_id`, replacing the row already there with its key, so
+    a load handed again (its outcome or folder come later) or written twice in one file
+    leaves one row, the later. Every key goes into `touched`. Returns how many were
+    written."""
+    _require_transaction(conn)
+    count = 0
+
+    def params():
+        nonlocal count
+        for row in rows:
+            touched.add(row.key)
+            count += 1
+            yield (file_id, *row)
+
+    conn.executemany(_UPSERT_LOAD, params())
+    return count
+
+
+def delete_loads(conn: sqlite3.Connection, file_ids: Iterable[int], *,
+                 touched: set[int]) -> int:
+    """Delete every load of the given files; their keys go into `touched` first. The
+    `files` rows stay. Returns how many loads went."""
+    _require_transaction(conn)
+    count = 0
+    for file_id in set(file_ids):
+        touched.update(row[0] for row in conn.execute(
+            "SELECT key FROM loads WHERE file_id = ?", (file_id,)))
+        count += conn.execute("DELETE FROM loads WHERE file_id = ?", (file_id,)).rowcount
+    return count
+
+
+def settle_loads(conn: sqlite3.Connection, *, lane: str, version: int) -> None:
+    """Every row of `lane` holds its loads as `version` reads them, for a read of the
+    lane's one source from no cursor."""
+    _require_transaction(conn)
+    conn.execute("UPDATE files SET loads_read = ? WHERE lane = ? AND loads_read != ?",
+                 (version, lane, version))
+
+
 # --- the claim --------------------------------------------------------------------------
 
 def claim(conn: sqlite3.Connection, keys: Iterable[int]) -> int:
-    """Work out the claim again for `keys`: every copy of each key, wherever its file and
-    time fall, takes `won = 0`, and the copy the claim's order puts first takes `won = 1`.
-    Run it, inside the transaction that made the changes, with the `touched` set every
-    write here filled. Returns how many rows' `won` changed."""
+    """Work out the claim again for `keys`, in `requests` and in `loads`: every copy of
+    each key, wherever its file and time fall, takes `won = 0`, and the copy the claim's
+    order puts first takes `won = 1`. Run it, inside the transaction that made the
+    changes, with the `touched` set every write here filled. Returns how many rows' `won`
+    changed."""
     _require_transaction(conn)
     keys = set(keys)
     if not keys:
@@ -716,13 +868,20 @@ def claim(conn: sqlite3.Connection, keys: Iterable[int]) -> int:
 
 
 def claim_all(conn: sqlite3.Connection) -> int:
-    """Work out every key's claim, as a rebuild ends. Returns how many rows changed."""
+    """Work out every key's claim, requests' and loads', as a rebuild ends. Returns how
+    many rows changed."""
     _require_transaction(conn)
     return _settle(conn, scoped=False)
 
 
 def _settle(conn: sqlite3.Connection, *, scoped: bool) -> int:
-    within = " AND r.key IN (SELECT key FROM temp.claim_keys)" if scoped else ""
+    return (_settle_table(conn, "requests", "r", CLAIM_ORDER, scoped=scoped)
+            + _settle_table(conn, "loads", "l", LOAD_CLAIM_ORDER, scoped=scoped))
+
+
+def _settle_table(conn: sqlite3.Connection, table: str, alias: str, order: str, *,
+                  scoped: bool) -> int:
+    within = f" AND {alias}.key IN (SELECT key FROM temp.claim_keys)" if scoped else ""
     own = " AND key IN (SELECT key FROM temp.claim_keys)" if scoped else ""
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS claim_won "
                  "(key INTEGER PRIMARY KEY, file_id INTEGER NOT NULL)")
@@ -731,18 +890,18 @@ def _settle(conn: sqlite3.Connection, *, scoped: bool) -> int:
         conn.execute(
             "INSERT INTO temp.claim_won (key, file_id) "
             "SELECT key, file_id FROM ("
-            "  SELECT r.key, r.file_id, ROW_NUMBER() OVER ("
-            f"   PARTITION BY r.key ORDER BY {CLAIM_ORDER}) AS claim_n"
-            "  FROM requests r JOIN files f ON f.id = r.file_id"
+            f"  SELECT {alias}.key, {alias}.file_id, ROW_NUMBER() OVER ("
+            f"   PARTITION BY {alias}.key ORDER BY {order}) AS claim_n"
+            f"  FROM {table} {alias} JOIN files f ON f.id = {alias}.file_id"
             f"  WHERE f.excluded IS NULL{within}) "
             "WHERE claim_n = 1")
         # `+won` keeps SQLite on the key index: the won index would walk every claim
         lost = conn.execute(
-            "UPDATE requests SET won = 0 WHERE +won = 1" + own + " AND NOT EXISTS ("
+            f"UPDATE {table} SET won = 0 WHERE +won = 1" + own + " AND NOT EXISTS ("
             "SELECT 1 FROM temp.claim_won w "
-            "WHERE w.key = requests.key AND w.file_id = requests.file_id)").rowcount
+            f"WHERE w.key = {table}.key AND w.file_id = {table}.file_id)").rowcount
         gained = conn.execute(
-            "UPDATE requests SET won = 1 WHERE +won = 0" + own + " AND (file_id, key) IN ("
+            f"UPDATE {table} SET won = 1 WHERE +won = 0" + own + " AND (file_id, key) IN ("
             "SELECT file_id, key FROM temp.claim_won)").rowcount
     finally:
         conn.execute("DELETE FROM temp.claim_won")
@@ -804,15 +963,23 @@ def bulk_load(conn: sqlite3.Connection) -> Iterator[None]:
 
 
 def check(conn: sqlite3.Connection) -> list[int]:
-    """The keys whose stored claim differs from the `claimed` view, over the whole index,
-    sorted; empty when they agree."""
+    """The keys whose stored claim differs from the `claimed` view, or a load's from the
+    `claimed_loads` view, over the whole index, sorted; empty when they agree. An index
+    before version 5 has no loads to compare."""
+    loads = ("UNION "
+             "SELECT key FROM (SELECT file_id, key FROM loads WHERE won = 1 "
+             "                 EXCEPT SELECT file_id, key FROM claimed_loads) "
+             "UNION "
+             "SELECT key FROM (SELECT file_id, key FROM claimed_loads "
+             "                 EXCEPT SELECT file_id, key FROM loads WHERE won = 1) "
+             ) if _has_table(conn, "loads") else ""
     return [row[0] for row in conn.execute(
         "SELECT key FROM (SELECT file_id, key FROM requests WHERE won = 1 "
         "                 EXCEPT SELECT file_id, key FROM claimed) "
         "UNION "
         "SELECT key FROM (SELECT file_id, key FROM claimed "
         "                 EXCEPT SELECT file_id, key FROM requests WHERE won = 1) "
-        "ORDER BY key")]
+        + loads + "ORDER BY key")]
 
 
 def _require_transaction(conn: sqlite3.Connection) -> None:
@@ -822,6 +989,7 @@ def _require_transaction(conn: sqlite3.Connection) -> None:
 
 __all__ = [
     "INDEX_FILE", "LOCK_FILE", "META_INDEX_VERSION", "META_LAST_PASS", "META_LANES",
+    "META_PASS_STARTED",
     "CLAIM_ORDER", "STEPS", "INDEX_VERSION", "Step", "Migration", "MigrationRefused",
     "FILE_COLUMNS", "ORDER_COLUMNS", "TOKEN_COLUMNS", "RequestRow",
     "index_path", "lock_path", "connect", "migrate", "open_index", "lanes_with_rows",
@@ -830,4 +998,6 @@ __all__ = [
     "request_row", "unknown_columns", "upsert_requests", "delete_requests",
     "COMPACTION", "MarkRow", "mark_row", "marker_line", "upsert_marks", "delete_marks",
     "settle_marks", "add_prompts", "delete_prompts", "claim", "claim_all", "check",
+    "LOAD_CLAIM_ORDER", "UNSURE", "LoadRow", "LOAD_COLUMNS", "load_row", "upsert_loads",
+    "delete_loads", "settle_loads",
 ]

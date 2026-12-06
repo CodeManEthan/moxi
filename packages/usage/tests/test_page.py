@@ -270,6 +270,7 @@ def test_each_route_declares_exactly_the_keys_it_reads_and_one_is_the_gateways()
         "/api/requests": ("read", {"session", "agent", *FILTERS}, False),
         "/api/prices": ("read", {"models", "providers", "q"}, False),
         "/api/status": ("read", set(), False),
+        "/api/skill-loads": ("read", {"tz"}, False),
         "/api/restart-point": ("read", {"harness", "session", "agent"}, False),
         "/api/cost": ("read", set(), False),
         "/api/summary": ("read", set(), False),
@@ -332,6 +333,8 @@ def test_every_path_carries_the_path_mark_and_every_title_the_redact_mark():
         "lanes[].root", "lanes[].unreadable[].path", "lanes[].imports_path",
         "total.held_rows[].path", "total.duplicate_rows[].path",
         "total.duplicate_rows[].of_path"}
+    assert marked("/api/skill-loads", "path") == {"rows[].dir", "missing[].dir"}
+    assert marked("/api/skill-loads", "redact") == set()
     for path in ("/api/limits", "/api/daily", "/api/models", "/api/cost", "/api/summary",
                  "/api/terms", "/api/requests", "/api/prices", "/api/restart-point",
                  "/api/pass", "/api/model-price", "/api/events"):
@@ -371,19 +374,21 @@ def test_the_announcement_offers_the_page_its_blocks_its_row_and_the_ui_extra():
     assert set(found.components) == {"page", "limits", "cost", "row", "project-facts"}
 
 
-def test_usage_offers_interfaces_1_to_10_and_no_other():
+def test_usage_offers_interfaces_1_to_11_and_no_other():
     from moxi_usage import api, module
 
-    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+    for interface in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
         found = modules.load("usage", interface=interface)
         assert found.ok, found.reason
         assert found.api is api
-    assert not modules.load("usage", interface=11).ok
-    # what interface 10 adds: the passive job protocol and account helpers
+    assert not modules.load("usage", interface=12).ok
+    # what interface 11 adds: the passive job protocol and account helpers
     assert callable(api.begin_job) and callable(api.finish_job)
     assert callable(api.account_home) and callable(api.state_home)
     assert api.ACCOUNT_ENV == "MOXI_USAGE_ACCOUNT"
+    # what interface 10 adds is the skills report and its one-object answer
+    assert "skills" in api.KINDS and callable(api.skills_answer)
     # what interface 9 adds is the queue stop's stamps and fired-purpose reading
     assert callable(api.fired_purposes)
     assert api.session_readers() == (

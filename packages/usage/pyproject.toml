@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 # Windows has no IANA time zone database of its own: zoneinfo reads it from tzdata there.
-dependencies = ["moxi>=0.1.13,<0.2", "moxi-sessions>=0.2.10,<0.3",
+dependencies = ["moxi>=0.1.13,<0.2", "moxi-sessions>=0.2.11,<0.3",
                 "tzdata>=2025.2; sys_platform == 'win32'"]
 
 [project.optional-dependencies]
@@ -38,9 +38,10 @@ connector = ["moxi-connector>=0.1,<0.2", "moxi-usage[secrets]"]
 # brings this one. usage reaches it only through moxi.modules.load("secrets",
 # interface=1).
 secrets = ["moxi-secrets[personal-data]>=0.1,<0.2"]
-# The limit-notice timer sends through comms' teller. usage loads interface 4 only at a
-# firing, so without this extra the firing is still recorded and usage imports normally.
-comms = ["moxi-comms>=0.3.1,<0.4"]
+# The limit-notice timer sends through comms' teller. usage loads interface 5 (the queue
+# owner route a row's tell_queue_owner takes), else 4, only at a firing, so without this
+# extra the firing is still recorded and usage imports normally.
+comms = ["moxi-comms>=0.3.2,<0.4"]
 # The store doctor compares the launcher's last queue observation when it is present.
 launcher = ["moxi-launcher>=0.1.5,<0.2"]
 

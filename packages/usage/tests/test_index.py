@@ -1279,8 +1279,8 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 
 # --- index version 3: prompts -------------------------------------------------------------
 
-def to_version_4():
-    """Take the index back to version 4, before source-root ownership."""
+def to_version_5():
+    """Take the index back to version 5, before source-root ownership (version 6)."""
     conn = store.connect()
     try:
         conn.execute("DROP VIEW claimed")
@@ -1289,18 +1289,22 @@ def to_version_4():
         conn.execute("ALTER TABLE files DROP COLUMN source_root")
         conn.execute("ALTER TABLE files DROP COLUMN usage_account_id")
         conn.executescript(store.SCHEMA_1[store.SCHEMA_1.index("CREATE VIEW claimed"):])
-        conn.execute("UPDATE meta SET value = '4' WHERE key = 'index_version'")
-        conn.execute("PRAGMA user_version = 4")
+        conn.execute("UPDATE meta SET value = '5' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 5")
         conn.commit()
     finally:
         conn.close()
 
 
 def to_version_3():
-    """Take the index back to version 3, before it kept carried-parent facts."""
-    to_version_4()
+    """Take the index back to version 3, before it kept carried-parent facts (version 4),
+    skill loads (version 5) and source-root ownership (version 6)."""
+    to_version_5()
     conn = store.connect()
     try:
+        conn.execute("DROP VIEW claimed_loads")
+        conn.execute("DROP TABLE loads")
+        conn.execute("ALTER TABLE files DROP COLUMN loads_read")
         conn.execute("ALTER TABLE files DROP COLUMN carried_read")
         conn.execute("ALTER TABLE requests DROP COLUMN carried")
         conn.execute("UPDATE meta SET value = '3' WHERE key = 'index_version'")
@@ -1405,10 +1409,11 @@ def test_a_version_2_index_migrates_and_reads_each_claude_file_once_more(reading
         reads.append((harness_of(source), cursor)), real(source, cursor, **kw))[1])
     result = run(readings)
     assert result.migrated == (2, store.INDEX_VERSION) and not result.rebuild
-    # the transcript from no cursor; the rollouts reused, the database from its cursor
+    # every source from no cursor, for its loads (the transcript for its carried-parent
+    # facts too); the imported rollout reused
     assert sorted((harness, cursor is None) for harness, cursor in reads) == [
-        ("claude", True), ("opencode", False)]
-    assert result.reused == 2
+        ("claude", True), ("codex", True), ("opencode", True)]
+    assert result.reused == 1
     assert requests() == before[1] and marks() == before[2]
     assert [f["path"] for f in files()] == [f["path"] for f in before[0]]
     assert {row["prompts_read"] for row in files()} == {1}

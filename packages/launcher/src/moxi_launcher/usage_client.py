@@ -12,7 +12,7 @@ from typing import Any
 from moxi import files, modules
 from moxi.paths import Layout
 
-USAGE_INTERFACE = 10
+USAGE_INTERFACE = 11
 STORE_FILE = "usage-store.json"
 
 
