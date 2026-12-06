@@ -635,8 +635,8 @@ def test_a_person_only_harness_holds_the_job(usage, brief, tmp_path, monkeypatch
 
 def test_work_no_entry_accepts_holds_the_job(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
     add(brief, tmp_path, "--id", "j")
+    rotation.save("a1", {"accepts": ["check"]})
     run_tick(usage)
     assert find("j").reason == "no-entry-accepts build"
 
@@ -1709,15 +1709,78 @@ def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, bri
     """A hold no entry can lift is a stall like no room; the count is the job and the
     jobs held behind it."""
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
-    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
     add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    write_rotation(("b1", HARNESS_B, 1))
     start = datetime.now(timezone.utc)
     comms = Comms()
     run_tick(usage, comms=comms, at=start)
     run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
     assert [t for _, _, t in comms.sent if "wait on" in t] == [
-        "queue: j: 2 job(s) wait on no-entry-accepts build."]
+        f"queue: j: 2 job(s) wait on {HARNESS_A}: harness-not-in-rotation."]
+
+
+def test_a_job_no_entry_takes_is_told_within_ten_minutes_then_hourly(usage, brief,
+                                                                    tmp_path):
+    """An entry taken out of rotation after the job was added: the job is told on its own
+    clock, naming the entry out of rotation, and never also as a stall."""
+    write_rotation(("a1", HARNESS_A, 1), ("a2", HARNESS_A, 1))
+    rotation.save("a1", {"accepts": ["check"]})
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    rotation.save("a2", {"in_rotation": False})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+
+    def told_at(minutes):
+        run_tick(usage, comms=comms, at=start + timedelta(minutes=minutes))
+        return [(to, t) for _, to, t in comms.sent
+                if t.startswith("queue: j:") and ("waits on" in t or "wait on" in t)]
+
+    assert told_at(0) == []
+    assert find("j").reason == "no-entry-accepts build"
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES - 1) == []
+    text = (f"queue: j: j waits on no-entry-accepts build: no entry in rotation can take "
+            f"work build on harness {HARNESS_A}; out of rotation, a2 ({HARNESS_A}) would "
+            "take it. Held behind it: 1 job(s), first k.")
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES) == [(["lead"], text)]
+    assert tick.NO_ENTRY_FIRST_MINUTES <= 10
+    # k waits on j too, and could not run after it either: it is told on its own.
+    assert [t for _, _, t in comms.sent if t.startswith("queue: k: k waits on after j; "
+                                                         "no-entry-accepts build")]
+    for minutes in (30, 61, tick.NO_ENTRY_FIRST_MINUTES + 59):
+        assert len(told_at(minutes)) == 1
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES + 60) == [(["lead"], text)] * 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 119)) == 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 120)) == 3
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=130))
+    assert find("j").state == "running"
+    assert "no_entry_since" not in find("j").settings
+
+
+def test_a_job_whose_hold_lifts_stops_its_no_entry_clock(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    rotation.save("a1", {"accepts": ["check"]})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    assert find("j").settings["no_entry_since"]
+    usage.full.add(HARNESS_A)
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=1))
+    assert find("j").reason.startswith("no-room a1")
+    assert "no_entry_since" not in find("j").settings
+    rotation.save("a1", {"accepts": ["check"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=2))
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=6))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == []
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=7))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == [
+        "queue: j: j waits on no-entry-accepts build: no entry in rotation can take work "
+        "build on any harness; no entry out of rotation takes it either. Held behind it: "
+        "0 job(s)."]
 
 
 def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(

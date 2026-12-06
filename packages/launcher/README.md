@@ -67,6 +67,20 @@ on the command line, and default to empty. Empty inherits the invoking environme
 setting either row leaves that environment unchanged. Native children and nested Moxi
 launches inherit the resolved roots, and replay and fork keep them.
 
+**Context compaction.** The launcher turns automatic compaction off for each launch by
+default. Claude gets a per-run settings layer with automatic and idle compaction off;
+at the context window it refuses a request as too long. Codex has no true off switch,
+so the launcher reads the selected model from Codex's `models_cache.json`, launches it
+at its full cached context window and moves automatic compaction to that window's edge.
+The launcher never writes either harness's configuration. If it cannot read a Codex
+model's window, it keeps the model's default window, moves compaction beyond any listed
+window and warns. A harness with no per-run control Moxi knows still launches and warns.
+
+Set `moxi config set launcher compaction.enabled true` to keep every harness's own
+compaction default. While compaction is off, a launch cannot set
+`recycle_on_expiry = "compact"`; use `clear`, leave expiry recycling off, or turn
+compaction on.
+
 Every harness catalog also needs a row in the core harness table with at least one
 program or tool mark, so Moxi's agent test can distinguish that harness's shells from
 yours. Add a built-in row when Moxi ships the catalog, or a `moxi config set moxi
@@ -100,7 +114,13 @@ launches: `model = "opus"` composes `-m opus` into a Grok launch, and since Grok
 is a string row, `effort = "xhigh"` composes `--reasoning-effort xhigh` unchecked, though
 Grok's help suggests low, medium and high. Type `--model` or `--leave-out model` on a Grok
 launch to choose otherwise. Grok starts subagents unless you pass `--no-subagents` (the
-`subagents` row, on by default). A headless Grok launch's run log holds Grok's stderr
+`subagents` row, on by default), and keeps its cross-session memory unless you pass
+`--no-memory` (the `memory` row, on by default). `disallowed_tools`
+(`--disallowed-tools`, joined with commas) takes built-in tools out of the session; it
+shares the name of Claude's row, so a `[defaults] disallowed_tools` reaches Grok launches
+too, though Grok's tool names are its own. Grok's permission deny rules are `--deny`, which
+passes on. `minimal` (`--minimal`) turns on Grok's experimental scrollback-native
+rendering. A headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
 refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
@@ -130,7 +150,15 @@ passes on. Muse's approval and sandbox are posture rows (`approval_mode`,
 `permission_profile`, `disable_approval`, `disable_sandbox`, `sandbox_network`), so a
 launch that sets one off its default needs `--off-posture`; `--yolo` and a `-c` key that
 starts with `permissions.`, `approval` or `sandbox` are refused when passed on, as the
-posture rows they stand in for. Nobody answers a prompt in a headless run, so set
+posture rows they stand in for. The `config` row (`--config KEY=VALUE`, repeatable; a
+short `-c` passes on as before) sets one Muse setting for the run, with a JSON value, and
+its keys are fenced the same way. It is Codex's `config` row too, so a `[defaults] config`
+reaches every Muse launch. If that default contains a Muse-held or posture key, such as a
+key starting with `contributor`, `permissions.`, `approval` or `sandbox`, the launcher
+leaves the whole default out of the Muse launch and warns; Muse-valid items in the same
+list are left out with it. Other Codex keys still reach Muse, which refuses a run with a
+key it does not know. Put Codex overrides in a Codex preset instead. Nobody answers a
+prompt in a headless run, so set
 `--approval-mode never --approval-judge off` (or `--disable-approval`), with
 `--disable-request-user-input`. `--trust-workspace` is the `trust_cwd` row, shared with
 Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model steps) are
@@ -142,15 +170,18 @@ ultra.
 sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
 the page's Launch button may start it, on every sign-in; presets, agents, the queue,
 replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
-MCP server or settings file to the session. The person guard also refuses a hosted
+MCP server or settings of its own to the session. The person guard also refuses a hosted
 agent's tool call that would start or drive `agy`, directly or through the command
 starters it reads.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`
-(`--dangerously-skip-permissions`) and repeatable `add_dir` (`--add-dir`). Nothing past
-those rows is passed on. `mode`, `terminal_sandbox` and `skip_permissions` are permission
-posture rows, so setting one off its default needs `--off-posture`. `moxi doctor` warns
+(`--dangerously-skip-permissions`), repeatable `add_dir` (`--add-dir`) and `settings`
+(`--settings`, a JSON object of settings.json keys, inline or as a file path, for this
+session only). Nothing past those rows is passed on. `mode`, `terminal_sandbox`,
+`skip_permissions` and `settings` are permission posture rows, so setting one off its
+default needs `--off-posture`: Moxi can't tell which keys a settings object sets, so the
+whole row counts. `moxi doctor` warns
 while a Moxi placement remains in `~/.agents`, `~/.gemini` or a project's `.agents`,
 where Antigravity reads it, and says whether `moxi install` can move it or which setting
 you must point elsewhere first.
@@ -594,7 +625,9 @@ row's kind reads `child`) on the harness its preset names or its parent's. Only 
 child takes a `context`: `none`, `prompt` (the prompt that fired it), or `recent-turns`
 (its parent's last `context_turns` turns, each prompt and answer, then the firing
 prompt), which goes ahead of its brief under `Context from the session that started
-you:`. A fork takes no context. With `route = "subagent"` the child runs as a subagent
+you:`. A fork takes neither `context` nor `context_turns`: setting either on a fork is
+refused, `moxi launcher presets show child.NAME` marks both `# unused for a fork`, and
+the presets page shows them off. With `route = "subagent"` the child runs as a subagent
 in its parent's session through turns' fork request, named for the child, a fresh
 subagent when it starts fresh; where the harness offers no fork request it is refused
 at check. A subagent ends with its round, so it sets `lifetime = "until-report"`: a
@@ -646,7 +679,8 @@ discovery settles its slot, since nothing brings a child back.
 `moxi launcher presets` lists the child presets beside the seats and projects, each with
 where it came from (`user`, or the shipping module); `moxi launcher presets list child`
 shows the child catalogue alone; `moxi launcher presets show
-child.NAME` prints one resolved, every key at its value, so you can copy a shipped one;
+child.NAME` prints one resolved, every key at its value, so you can copy a shipped one,
+with each key its start leaves unused marked (`--json` lists them under `unused`);
 `moxi launcher presets check` checks a definition against each harness where defaults or
 a preset attaches it, and uses the defaults harness for an unattached definition. It also
 checks definitions reached through `from` and the resolved children each preset and
@@ -1605,6 +1639,16 @@ preset. `--preset` names one harness's preset, so it too takes a one-harness lis
     moxi launcher queue add --brief-file flake-hunt.md --harness claude,codex
     queued flake-hunt-1 (work build, harness claude, then codex); 3 ahead of it
 
+An agent job needs an entry to run on: a rotation entry of the presets file, in rotation
+or out of it, that takes its work on one of its harnesses (any entry, for `any`). With
+none, `queue add` refuses it (`no-entry-accepts`), naming the entries that take the work
+on another harness, or saying that none does; an `--again` copy is checked the same way.
+When only entries out of rotation take it, the job is added with a warning that names
+them (with `--json`, the `warnings` list), and it waits until one is back in rotation:
+
+    moxi launcher queue add --brief-file merge-main.md --work merge --harness codex
+    moxi launcher queue: no entry takes work merge on harness codex; it is taken by c1 (claude) [no-entry-accepts]
+
 **Moving jobs to the front.** `queue first` puts the named waiting, held or continuing
 jobs ahead of the others in their group, in the order named. A continuation still comes
 before every waiting job. In this example `cont-1` is continuing, `a`, `fix-typo-1`, `b`
@@ -1837,9 +1881,12 @@ the launch log as it leaves (when, its outcome and whether the switch was on), t
    "Fork bases" says; a base job made there is walked at the job's current place;
 4. tells a job that has waited without an entry past `queue.stall_notice_minutes`, once
    for each set of reasons (their codes and entries, never usage's words), when room or
-   an entry holds it: the walk's reasons, `person-only`, `harness-not-in-rotation` or
-   `no-entry-accepts`. A job held by hand, behind its `after` chain, by a busy folder or
-   by a fork base's build is not told a stall.
+   an entry holds it: the walk's reasons, `person-only` or `harness-not-in-rotation`. A
+   job held by hand, behind its `after` chain, by a busy folder or by a fork base's build
+   is not told a stall. A job waiting `no-entry-accepts` (an entry taken out of rotation
+   after it was added, say) is told sooner, whatever else holds it: once it has waited
+   on it 5 minutes, then once an hour while it still does, naming the entries out of
+   rotation that would take its work.
 
 **Wrap-up.** A running job other than a fork-base build is asked to wrap up once per run:
 when its rotation entry's rule has `wrap_marks` and usage answers `wrap` (the tick asks

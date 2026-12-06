@@ -600,6 +600,35 @@ def test_holding_answers_the_stop_ask_within_hold_wait(claude, turns_env):
     slow.close()
 
 
+def test_a_stop_listener_holds_claude_once_and_the_handler_answers_the_second_try(claude):
+    listener_calls = []
+    handler_calls = []
+
+    def answer(event):
+        listener_calls.append((event.event, event.turn_id))
+        return "write the hand-off"
+
+    registry = Registry((Listener(
+        "sample", frozenset({"stop"}), "sample:answer", _fn=answer,
+    ),))
+    ep, runner = claude(registry=registry)
+    session = turns.find(session_id="s-1")
+    hold = session.handle_stops(lambda facts: handler_calls.append(facts) or "handler")
+    time.sleep(0.1)
+    stop = {"turn_id": "T", "session_id": "s-1", "stop_hook_active": False,
+            "task_types": [], "crons": 0}
+    try:
+        assert runner.post(leg.PATH_STOP, stop)["reason"] == "write the hand-off"
+        assert handler_calls == []
+        # The second try ignores the listener's hold, and the handler still answers it.
+        assert runner.post(leg.PATH_STOP, {**stop, "stop_hook_active": True})["reason"] \
+            == "handler"
+        assert listener_calls == [("stop", "T"), ("stop", "T")]
+        assert [facts.stop_hook_active for facts in handler_calls] == [True]
+    finally:
+        hold.close()
+
+
 def _ctx(event):
     return f"{event.event}:{event.source}:{event.session_id}"
 

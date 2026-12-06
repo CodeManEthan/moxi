@@ -9,6 +9,16 @@
   one from another module's element the component placed without `allow`.
 - The modules view test reads its first boxes only once every block is placed and has its
   answer.
+- For module authors, a page may declare an upload route, `Route(path, "upload", handler,
+  upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
+  to a new owner-only file in a folder of that one name under the module's state
+  directory, never holding it whole, and the handler gets it as `call.upload` (an
+  `Upload` with `path` and `size_bytes`). The cap is required and has no 1 MiB ceiling; a
+  body past it is a 413. A refused body, a client gone mid-body, a short body and a
+  handler that raises leave no file. The request carries `Content-Type:
+  application/octet-stream`, and an upload route is never reached through the gateway.
+  The shell's proxy sends it as an act, its body streamed. The export carries
+  `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
 - The band of pages is shown by default wider than a phone (above 720 px), and stays
   shown across a pick, Escape, a click on the page and a focus moving away. The page's
   name in the top line hides it and shows it again, and the browser keeps that choice
