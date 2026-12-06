@@ -128,6 +128,24 @@ label = "Suggest a sitting at"
 line = "0 never suggests one."
 unit = "open questions"
 
+[defaults.stage_files]
+type = "int"
+default = 0
+doc = "The most files a design's stage may declare, as the design counts them; fold and commission warn of a stage over it. 0 is no cap."
+read = "use"
+label = "Most files in one stage"
+line = "0 is no cap."
+unit = "files"
+
+[defaults.stage_packages]
+type = "int"
+default = 0
+doc = "The most packages a design's stage may declare, as the design names them; fold and commission warn of a stage over it. 0 is no cap."
+read = "use"
+label = "Most packages in one stage"
+line = "0 is no cap."
+unit = "packages"
+
 [defaults.disposable]
 type = "list"
 items = "str"

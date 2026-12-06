@@ -109,6 +109,8 @@ def check(settings):
     flows.check(settings)
     _check_sitting_at(settings.file, "defaults.sitting_at",
                       settings["defaults.sitting_at"])
+    for cap in STAGE_CAPS:
+        _check_stage_cap(settings.file, f"defaults.{cap}", settings[f"defaults.{cap}"])
     _check_disposable(settings.file, "defaults.disposable",
                       settings["defaults.disposable"])
     _check_grace(settings.file, "sweep.grace_hours", settings["sweep.grace_hours"])
@@ -141,7 +143,15 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at", "stall_notice_minutes")
+              "slice_minutes", "sitting_at", "stall_notice_minutes",
+              "stage_files",
+              "stage_packages")
+#: The round keys that cap one stage of a design: the files it declares, and its
+#: packages. 0 is no cap.
+STAGE_CAPS = (
+    "stage_files",
+    "stage_packages",
+)
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "keep_branch", "lock_ref", "brief", "disposable", "director",
@@ -361,6 +371,9 @@ def _check_project(file, name, table) -> None:
             f'scoped = "... --base {BASE_FIELD}", timeout_s = N }} in [{key}]')
     if "sitting_at" in table:
         _check_sitting_at(file, f"{key}.sitting_at", table["sitting_at"])
+    for cap in STAGE_CAPS:
+        if cap in table:
+            _check_stage_cap(file, f"{key}.{cap}", table[cap])
     if "director" in table:
         _check_director(file, f"{key}.director", table["director"])
     if "disposable" in table:
@@ -397,6 +410,12 @@ def _check_sitting_at(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value}, below 0",
                           "give the count of open questions at which a sitting is "
                           "suggested, or 0 to suggest none")
+
+
+def _check_stage_cap(file, where, value) -> None:
+    if value < 0:
+        raise ConfigError(file, where, f"is {value}, below 0",
+                          "give the most a stage may declare, or 0 for no cap")
 
 
 def _check_director(file, where, value) -> None:
@@ -1257,12 +1276,45 @@ _PROJECT_CHECKS = {
 _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 
-__all__ = ["MODULE", "SCHEMA_RESOURCE", "schema", "load", "check_text", "check",
-           "ROUND_KEYS", "BUILD_KEYS", "PROJECT_KEYS", "GUARD_SWITCH", "LAND_FINISH", "LAND_QUEUE", "BASE_FIELD", "MEMORY_FIELD", "MEMORY_MIB_MIN", "MERGE", "PUSH", "COMMAND", "DEFAULT_FINISH",
-           "GENERATED_KEYS", "GENERATED_TIMEOUT_S", "generated_files",
-           "round_setting", "build_setting", "project_setting", "project_table",
-           "finish_actions", "has_notes_dir", "memory_mib", "fill_memory",
-           "LANES_KEY", "LANE_KEYS", "PROJECT_LANE_KEYS", "LANE_DEFAULTS", "lane",
-           "project_lanes", "lane_notes",
-           "PRECHECK_KEYS",
-           "PROJECT_CHECK_KEYS"]
+__all__ = [
+    "BASE_FIELD",
+    "BUILD_KEYS",
+    "COMMAND",
+    "DEFAULT_FINISH",
+    "GENERATED_KEYS",
+    "GENERATED_TIMEOUT_S",
+    "GUARD_SWITCH",
+    "LAND_FINISH",
+    "LAND_QUEUE",
+    "LANES_KEY",
+    "LANE_DEFAULTS",
+    "LANE_KEYS",
+    "MEMORY_FIELD",
+    "MEMORY_MIB_MIN",
+    "MERGE",
+    "MODULE",
+    "PRECHECK_KEYS",
+    "PROJECT_CHECK_KEYS",
+    "PROJECT_KEYS",
+    "PROJECT_LANE_KEYS",
+    "PUSH",
+    "ROUND_KEYS",
+    "SCHEMA_RESOURCE",
+    "STAGE_CAPS",
+    "build_setting",
+    "check",
+    "check_text",
+    "fill_memory",
+    "finish_actions",
+    "generated_files",
+    "has_notes_dir",
+    "lane",
+    "lane_notes",
+    "load",
+    "memory_mib",
+    "project_lanes",
+    "project_setting",
+    "project_table",
+    "round_setting",
+    "schema",
+]
