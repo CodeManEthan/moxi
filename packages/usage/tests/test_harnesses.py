@@ -14,8 +14,9 @@ WEB = Path(__file__).parents[1] / "web" / "src" / "harnesses.ts"
 
 
 def test_the_lists_name_the_harnesses_usage_has_readers_for():
-    assert harnesses.SESSIONS == ("claude", "codex", "opencode")
-    assert harnesses.LIMITS == ("claude", "codex")
+    assert harnesses.SESSIONS == ("claude", "codex", "opencode", "muse", "grok",
+                                  "antigravity")
+    assert harnesses.LIMITS == ("claude", "codex", "grok")
 
 
 def test_every_list_in_usage_is_one_of_the_two():
@@ -44,14 +45,14 @@ def test_the_index_and_the_limit_windows_read_the_same_harnesses():
 ])
 def test_the_clis_harness_choices(argv, names, capsys):
     with pytest.raises(SystemExit) as exited:
-        cli.main([*argv, "--harness", "grok"])
+        cli.main([*argv, "--harness", "not-a-harness"])
     assert exited.value.code == 2
     # Python versions differ on whether argparse quotes each choice here.
     err = capsys.readouterr().err
     quoted = ", ".join(f"'{name}'" for name in names)
     plain = ", ".join(names)
-    assert (f"invalid choice: 'grok' (choose from {quoted})" in err
-            or f"invalid choice: 'grok' (choose from {plain})" in err), err
+    assert (f"invalid choice: 'not-a-harness' (choose from {quoted})" in err
+            or f"invalid choice: 'not-a-harness' (choose from {plain})" in err), err
 
 
 def test_the_latches_take_each_session_harness_and_no_other(tmp_path):
@@ -59,8 +60,8 @@ def test_the_latches_take_each_session_harness_and_no_other(tmp_path):
     for name in harnesses.SESSIONS:
         assert stop.latch_file(name, "s-1", env).name == f"{name}-s-1.json"
         assert mark.state_file(name, "s-1", env).name == f"{name}-s-1.json"
-    assert stop.latch_file("grok", "s-1", env) is None
-    assert mark.state_file("grok", "s-1", env) is None
+    assert stop.latch_file("not-a-harness", "s-1", env) is None
+    assert mark.state_file("not-a-harness", "s-1", env) is None
 
 
 def test_the_web_pages_copy_matches():

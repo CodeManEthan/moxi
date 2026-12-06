@@ -8,6 +8,7 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -66,7 +67,7 @@ def rollout(thread, **kw):
 
 def test_the_rows_come_in_order_and_each_is_usages():
     found = list(doctor.rows(now=NOW))
-    assert [r.name for r in found] == ["models.snapshot", "models.unpriced", "index",
+    assert [r.name for r in found] == ["store", "models.snapshot", "models.unpriced", "index",
                                        "codex.imports", "marks", "turns", "notices",
                                        "windows"]
     assert {r.module for r in found} == {"usage"}
@@ -79,13 +80,24 @@ def test_the_rows_write_nothing():
     assert not readings.path().exists()
 
 
+def test_the_store_row_warns_when_launcher_observed_another_store(monkeypatch):
+    observed = SimpleNamespace(usage_state_home=lambda **kwargs: "/state/queue")
+    loaded = SimpleNamespace(state=modules.PRESENT, api=observed)
+    monkeypatch.setattr(modules, "load", lambda *args, **kwargs: loaded)
+    found = doctor.store_row()
+    assert (found.state, found.name) == ("warn", "store")
+    assert "/state/queue" in found.detail
+    assert "MOXI_USAGE_STATE_HOME" in found.fix
+
+
 # --- windows -----------------------------------------------------------------------------
 
 _UNREAD = ("no readings store yet. "
            "claude 5h: not read in the last 8 days; "
            "claude 7d: not read in the last 8 days; "
            "codex 5h: not read in the last 8 days; "
-           "codex 7d: not read in the last 8 days")
+           "codex 7d: not read in the last 8 days; "
+           "grok 7d: not read in the last 8 days")
 
 
 def _keep(*found):
@@ -136,18 +148,20 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "claude 5h: read; "
         "claude 7d: not read in the last 8 days; "
         "codex 5h: not read in the last 8 days; "
-        "codex 7d: not read in the last 8 days")
+        "codex 7d: not read in the last 8 days; "
+        "grok 7d: not read in the last 8 days")
 
 
 def test_every_main_window_read_is_ok():
     _keep(_reading("claude", "plan", 300, NOW - 60),
           _reading("claude", "plan", 10080, NOW - 60),
           _reading("codex", "codex", 300, NOW - 60),
-          _reading("codex", "codex", 10080, NOW - 60))
+          _reading("codex", "codex", 10080, NOW - 60),
+          _reading("grok", "credits", 10080, NOW - 60))
     found = row("windows")
     assert found.state == "ok"
     assert found.detail == ("claude 5h: read; claude 7d: read; "
-                            "codex 5h: read; codex 7d: read")
+                            "codex 5h: read; codex 7d: read; grok 7d: read")
 
 
 def test_a_scoped_reading_does_not_count_as_the_main_window():
@@ -344,7 +358,7 @@ def test_an_index_after_a_pass_gives_the_last_pass_and_its_counts():
     assert found.state == "ok"
     assert found.detail.startswith("last pass 2026-10-30 ")
     assert " (3h ago): " in found.detail and " UTC " not in found.detail
-    assert "1 request in 1 file over 3 lanes, 0 copies counted once" in found.detail
+    assert "1 request in 1 file over 6 lanes, 0 copies counted once" in found.detail
 
 
 def test_an_index_older_than_a_week_warns():
@@ -502,6 +516,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
                                  "stop", "restart_point", "snapshot", "notices"}
     assert all(entry["private"] and entry["lazy"] for entry in found.stores.values())
     assert set(found.session_env) == {
+        "MOXI_USAGE_ACCOUNT",
         "MOXI_USAGE_CROSSING_AT",
         "MOXI_USAGE_STOP_AT",
         "MOXI_USAGE_STOP_HANDOFF",
@@ -511,7 +526,7 @@ def test_the_announcement_loads_with_its_stores_doctor_and_stamps():
         "MOXI_USAGE_WARN_AT",
     }
     assert set(found.optional) == {"turns", "projects", "ui", "connector", "secrets",
-                                   "comms"}
+                                   "comms", "launcher"}
     assert dict(found.budgets) == {"hook_ms": 2.0}
     assert set(found.timers) == {"notice"}
     assert found.reserved_names == ("usage",)

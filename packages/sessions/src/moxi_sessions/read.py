@@ -42,10 +42,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import claude, codex, cowork
+from . import antigravity, claude, codex, cowork, grok, muse
 from .errors import Unreadable
 from .reader import LIMIT, START, read_back
-from .shape import CLAUDE, CODEX, OPENCODE, UNKNOWN, Marker, Record, Request, known
+from .shape import (ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE, UNKNOWN, Marker,
+                    Record, Request, known)
 from .source import Header, Source, file_header, opencode_header, sessions_root_of, unpack
 
 #: The cursor format this reader writes. A cursor with a newer version is refused, and
@@ -337,9 +338,17 @@ class Window:
 
 # --- the forward read ----------------------------------------------------------------------
 
+#: The file mapper each harness uses; OpenCode maps database rows in its snapshot.
+MAPPERS = {CLAUDE: claude.Mapper, CODEX: codex.Mapper, OPENCODE: None, MUSE: muse.Mapper,
+           GROK: grok.Mapper, ANTIGRAVITY: antigravity.Mapper}
+#: The feed kind each harness uses; OpenCode feeds database rows rather than file lines.
+FEEDS = {CLAUDE: "file", CODEX: "file", OPENCODE: "database", MUSE: "file",
+         GROK: "file", ANTIGRAVITY: "file"}
+
 def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, prompt_id: str | None = None, open_key: str | None = None,
             state: codex.State | None = None, loads: claude.SkillLoads | None = None):
-    if source.harness == CLAUDE:
+    mapper = MAPPERS[source.harness]
+    if mapper is claude.Mapper:
         if cowork.is_audit_source(source):
             return cowork.AuditMapper(session_id=source.session_id, agent_id=source.agent_id,
                                       keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
@@ -347,9 +356,14 @@ def _mapper(source: Source, *, keep_raw: bool, wanted: frozenset[str] | None, pr
         return claude.Mapper(session_id=source.session_id, agent_id=source.agent_id,
                              keep_raw=keep_raw, prompt_id=prompt_id, open_key=open_key,
                              kinds=wanted, loads=loads)
-    return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
-                        keep_raw=keep_raw, state=state, kinds=wanted,
-                        sessions_root=sessions_root_of(source.path))
+    if mapper is codex.Mapper:
+        return codex.Mapper(session_id=source.session_id, agent_id=source.agent_id,
+                            keep_raw=keep_raw, state=state, kinds=wanted,
+                            sessions_root=sessions_root_of(source.path))
+    if mapper in (muse.Mapper, grok.Mapper, antigravity.Mapper):
+        return mapper(session_id=source.session_id, agent_id=source.agent_id,
+                      keep_raw=keep_raw)
+    raise ValueError("OpenCode records come from database rows")
 
 
 def _skipper(source: Source, mapper: Any,
@@ -360,6 +374,8 @@ def _skipper(source: Source, mapper: Any,
         return None
     if source.harness == CLAUDE:
         return mapper.skip
+    if source.harness in (MUSE, GROK, ANTIGRAVITY):
+        return None
     return lambda raw: (not mapper.busy
                         and not codex.needs_decode(raw, wanted, legacy=mapper.state.legacy))
 
@@ -373,7 +389,7 @@ def _feed(source: Source, mapper: Any, data: bytes, wanted: frozenset[str] | Non
         if source.harness == CLAUDE:
             if mapper.skip(data):
                 return []
-        elif not mapper.busy and not codex.needs_decode(
+        elif source.harness == CODEX and not mapper.busy and not codex.needs_decode(
                 data, wanted, legacy=mapper.state.legacy):
             return []
     return mapper.feed(data, line=line, offset=offset, unterminated=unterminated)
@@ -809,6 +825,34 @@ def _merged(loads: list[Record], others: Iterator[Record]) -> Iterator[Record]:
 
 def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
                block: int, limit: int, read_head: bool, keep_raw: bool) -> Back:
+    if src.harness in (MUSE, GROK, ANTIGRAVITY):
+        try:
+            reader = read_back(src.path, block=block, limit=limit, end=end, offsets=True)
+        except OSError as read_exc:
+            raise _cannot(src, read_exc) from read_exc
+        header = _Once(_lazy_header(src, reader.stat.st_dev, reader.stat.st_ino, reader.size))
+        numbers = _LineNumbers(src, reader.size)
+        back = Back(src.harness, header, iter(()), () if read_head else None,
+                    closer=reader.close)
+
+        def simple_stream() -> Iterator[Record]:
+            try:
+                lines = list(reader)
+                mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
+                mapped: list[Record] = []
+                for raw, unterminated, offset in reversed(lines):
+                    mapped.extend(mapper.feed_line(raw, numbers.number(offset), offset,
+                                                   unterminated))
+                mapped.extend(mapper.finish())
+                yield from _filtered(reversed(mapped), wanted)
+                back.ended = reader.ended
+            except OSError as exc:
+                raise _cannot(src, exc) from exc
+            finally:
+                reader.close()
+
+        back._records = simple_stream()
+        return back
     _refuse_compressed(src)
     if wanted is not None and "skill_load" in wanted:
         return _file_back_loads(src, end=end, wanted=wanted, block=block, limit=limit,
@@ -839,14 +883,18 @@ def _file_back(src: Source, *, end: int | None, wanted: frozenset[str] | None,
         else:
             tail = tuple(_filtered(reversed(line_one), wanted))
     elif cowork.is_audit_source(src):
-        mapper = _AuditBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        audit_mapper = _AuditBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        mapper = audit_mapper
         if read_head and reader.first is not None:
-            first = tuple(_filtered(mapper.first(reader.first, unterminated=first_open), wanted)) \
+            first = tuple(_filtered(audit_mapper.first(
+                reader.first, unterminated=first_open), wanted)) \
                 if reader.first.strip() else ()
     else:
-        mapper = _ClaudeBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        claude_mapper = _ClaudeBack(src, wanted, keep_raw=keep_raw, numbers=numbers)
+        mapper = claude_mapper
         if read_head and reader.first is not None:
-            first = tuple(_filtered(mapper.first(reader.first, unterminated=first_open), wanted)) \
+            first = tuple(_filtered(claude_mapper.first(
+                reader.first, unterminated=first_open), wanted)) \
                 if reader.first.strip() else ()
 
     back = Back(src.harness, header, iter(()), first, closer=reader.close)
@@ -1044,6 +1092,8 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         out = dict(obj)
         out["loads"] = claude.SkillLoads.from_json(obj.get("loads"))
         return out
+    if harness in (MUSE, GROK, ANTIGRAVITY):
+        return dict(obj)
     try:
         state = codex.State.from_json(obj.get("state"))
     except (ValueError, TypeError):
@@ -1142,9 +1192,12 @@ def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
         offset, number = fields["offset"], fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, prompt_id=fields.get("prompt_id"),
                          open_key=fields.get("open_key"), loads=fields["loads"])
-    else:
+    elif src.harness == CODEX:
         offset, number = fields["offset"], fields["line"]
         mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted, state=fields["state"])
+    else:
+        offset, number = fields["offset"], fields["line"]
+        mapper = _mapper(src, keep_raw=keep_raw, wanted=wanted)
 
     out: list[Record] = []
     taken = 0
@@ -1168,7 +1221,12 @@ def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
         got = feed(data, line=number, offset=start)
         if got:
             out.extend(got if wanted is None else [r for r in got if r.kind in wanted])
-    out.extend(_filtered(mapper.finish(), wanted))
+    if src.harness == GROK and mapper.held:
+        offset = mapper.held_offset
+        number = mapper.held_line - 1
+        complete = False
+    else:
+        out.extend(_filtered(mapper.finish(), wanted))
 
     yielded = {r.request_id for r in out if r.kind == "request"}
     closed = tuple(key for key in mapper.closed if key not in yielded)
@@ -1184,7 +1242,7 @@ def _file_since(src: Source, handle: BinaryIO, st: os.stat_result, end: int,
         if mapper.loads is not None:
             new["loads"] = mapper.loads.to_json()
         prompt_ids = tuple(mapper.started)
-    else:
+    elif src.harness == CODEX:
         new["state"] = mapper.state.to_json()
     return Batch(records=tuple(out), cursor=_encode(new), reset=reset, complete=complete,
                  closed=closed, gone=None,

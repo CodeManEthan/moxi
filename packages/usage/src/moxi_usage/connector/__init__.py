@@ -57,7 +57,8 @@ INTERFACE = 1
 NAME = "refresh_usage"
 TITLE = "Refresh and read usage"
 DESCRIPTION = (
-    "Where Moxi usage stands now on this machine: each plan window of Claude and Codex "
+    "Where Moxi usage stands now on this machine: each plan window of Claude, Codex "
+    "and Grok "
     "(percent used, when it resets, when it fills at the recent rate), today's estimated "
     "cost at API prices with the three sessions that cost most, and how old each figure "
     "is. It brings usage's own records up to date from this machine's files first. A "

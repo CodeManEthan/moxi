@@ -5,7 +5,7 @@
     GET  /api/subagents  a session's subagents (`subagents()`): `listed`, `none`,
                          `unreadable` or `unsupported`, with the reason
 
-    GET  /api/list       the sessions of the three harnesses, counted and cut into groups
+    GET  /api/list       every harness's sessions, counted and cut into groups
     GET  /api/more       the next rows of one group of that list
     GET  /api/session    one session of the list, opened
     GET  /api/folders    the folders the listed sessions ran in

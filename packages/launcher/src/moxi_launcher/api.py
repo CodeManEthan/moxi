@@ -21,6 +21,7 @@
                                             # child, its invocation minted
     wait_report(request_id, timeout_s) -> Report    # interface 5: that child's report
     alive(session_id) -> bool | None        # interface 5: whether a session still runs
+    usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
     launch_on(machine, words) -> LaunchedOn # a launch on another machine (`remote`)
     machine_launches() -> list[dict]        # every recorded machine's launches, here too
@@ -223,6 +224,14 @@ if TYPE_CHECKING:
     from . import keepwarm
 
 log = logging.getLogger("moxi.launcher.api")
+
+
+def usage_state_home(*, env: Mapping[str, str] | None = None) -> str | None:
+    """The usage store last observed by a queue tick, under interface 5."""
+    from .usage_client import recorded_state_home
+
+    return recorded_state_home(env)
+
 
 #: A refusal: what `check` lists and `launch` raises, with `code`, `problem`, `hint` and
 #: `exit_code`.
@@ -1932,6 +1941,7 @@ __all__ = [
     "settable_rows",
     "slots_here",
     "turn_result_path",
+    "usage_state_home",
     "wait_report",
     # keep-sorted end
 ]

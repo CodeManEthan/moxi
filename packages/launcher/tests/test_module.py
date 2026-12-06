@@ -10,7 +10,7 @@ import pytest
 from moxi import modules
 from moxi.paths import Layout
 
-from moxi_launcher import module
+from moxi_launcher import api, module
 
 
 @pytest.fixture
@@ -25,6 +25,14 @@ def test_the_launcher_loads_present(found):
     assert found.cli == "moxi_launcher.cli:main"
     assert found.settings == "settings.toml"
     assert found.announces == 3
+
+
+def test_the_launcher_offers_its_queue_observation_on_interface_5(found):
+    assert module.INTERFACES == {1, 2, 3, 4, 5, 6}
+    assert modules.load("launcher", interface=5).api is api
+    assert not modules.load("launcher", interface=7).ok
+    assert callable(api.usage_state_home)
+    assert "usage_state_home" in api.__all__
 
 
 def test_it_declares_its_optional_links_as_extras(found):
@@ -56,13 +64,15 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("catalog.antigravity", "off"),
                                                        ("catalog.opencode", "off"),
                                                        ("queue", "off"),
-                                                       ("queue.path", "off")]
+                                                       ("queue.path", "off"),
+                                                       ("usage.store", "off")]
 
 
 def test_session_env_names_the_exact_stamps_not_the_prefix(found):
     assert set(found.session_env) == {"MOXI_LAUNCHER_REQUEST", "MOXI_LAUNCHER_RELAUNCH",
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
+                                     "MOXI_USAGE_ACCOUNT",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_STOP_AT", "MOXI_USAGE_STOP_HANDOFFS"}
     assert not any(name.endswith("_") for name in found.session_env)
@@ -76,7 +86,8 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
-    assert set(stores) == {"launches", "runs", "handoffs", "queue-tick", "watch"}
+    assert set(stores) == {"launches", "runs", "handoffs", "usage-store", "queue-tick",
+                           "watch"}
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],

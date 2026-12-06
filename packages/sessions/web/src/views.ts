@@ -5,7 +5,7 @@ import type { Entry, Failure, Header, Listing, Row, WindowAnswer } from "./feed.
 import { displayName } from "./harness-names.ts";
 
 /** The harnesses whose sessions the page reads. */
-export const HARNESSES = ["claude", "codex", "opencode"] as const;
+export const HARNESSES = ["claude", "codex", "opencode", "muse", "grok", "antigravity"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 /** Each harness's name as the page shows it. */
@@ -13,6 +13,9 @@ export const HARNESS_LABELS: Record<Harness, string> = {
   get claude() { return displayName("claude"); },
   get codex() { return displayName("codex"); },
   get opencode() { return displayName("opencode"); },
+  get muse() { return displayName("muse"); },
+  get grok() { return displayName("grok"); },
+  get antigravity() { return displayName("antigravity"); },
 };
 
 export const harnessLabel = (name: string): string => displayName(name);
@@ -54,7 +57,8 @@ export const UNKNOWN_ROUTE = "There is no such view here. Find the session in th
 /** The line for a route that names an agent under a harness whose subagents are sessions
  * of their own. */
 export const AGENT_ONLY_CLAUDE = "Only a Claude Code subagent opens under its parent's session. "
-  + "An OpenCode or Codex subagent is a session of its own: open it by its own id.";
+  + "An OpenCode or Codex subagent is a session of its own: open it by its own id. "
+  + "Grok Build subagents are not supported yet.";
 
 /** The route `route` (the part of the URL after `/m/sessions/`) names: `""` for the
  * list, `<harness>/<session>`, or `claude/<session>/<agent>`. Each part is

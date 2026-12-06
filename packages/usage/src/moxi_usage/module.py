@@ -15,7 +15,10 @@
 #: the last 30 days and whether every transcript was read. Interface 11 is 10 plus the
 #: stop's hand-in: `STOP_ROOT_ENV`, the round folder a
 #: stopped session may still write in, `hand_in`, the hand-in steps a run's record shows,
-#: and `stop_state`, whether a run has passed its stop mark. A caller that needs a name
+#: and `stop_state`, whether a run has passed its stop mark. Interface 12 is 11 plus the
+#: passive job-observation protocol and launcher account contract: `begin_job`,
+#: `finish_job`, `JobStart`, `JobResult`, `account_home`, `state_home`, `AccountHome`,
+#: `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`. A caller that needs a name
 #: asks for the interface that adds it or a later one; one written against 1 still loads.
 INTERFACES = frozenset({
     1,
@@ -29,6 +32,7 @@ INTERFACES = frozenset({
     9,
     10,
     11,
+    12,
 })
 API = "moxi_usage.api"
 CLI = "moxi_usage.cli:main"
@@ -49,10 +53,13 @@ OPTIONAL = {
                "The connector extra brings it",
     "comms": "limit notices are delivered under usage's reserved name; without it each "
              "firing is recorded and sent to no one",
+    "launcher": "the store doctor compares the launcher's last queue observation; "
+                "without it the canonical usage store is still shown",
 }
 GATED = {}
 #: The launcher stamps these per launch; usage reads them in the session's listener.
 INTERNAL_ENV = {
+    "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
@@ -67,6 +74,7 @@ INTERNAL_ENV = {
 #: Per-session variables a launcher stamps for usage, so it scrubs them from what a launch
 #: inherits.
 SESSION_ENV = {
+    "MOXI_USAGE_ACCOUNT": "launcher stamp: the usage account selected for this launch",
     "MOXI_USAGE_CROSSING_AT": "launcher stamp: the mark whose crossing goes to crossing "
                               "handlers",
     "MOXI_USAGE_STOP_AT": "launcher stamp: the launch's stop mark, a multiple <k>x",
@@ -137,7 +145,7 @@ STORES = {
     "index_lock": {"root": "state", "path": "index.lock", "kind": "file", "private": True,
                    "retention": "keep", "rebuildable": True, "lazy": True},
     "readings": {"root": "state", "path": "readings.db", "kind": "sqlite", "private": True,
-                 "retention": "8d", "rebuildable": False, "lazy": True},
+                 "retention": "90d", "rebuildable": False, "lazy": True},
     "notices": {"root": "state", "path": "notices.json", "kind": "file", "private": True,
                 "retention": "8d", "rebuildable": False, "lazy": True},
     "marks": {"root": "state", "path": "marks", "kind": "dir", "private": True,

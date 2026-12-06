@@ -12,7 +12,8 @@ import pytest
 from moxi import config, paths, place, terminal, units
 from moxi.doctor import Row
 
-from moxi_launcher import catalog, doctor, joiner, live, presets, rotation, store
+from moxi_launcher import (catalog, doctor, joiner, live, presets, rotation, store,
+                           usage_client)
 
 from test_catalog import FakeHarness, expected_flags, help_text, matching
 from test_keepwarm import SID, launched
@@ -51,15 +52,26 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     rows = rows_for(FakeHarness(helps, version="2.1.314"))
     assert set(rows) == {"catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
                          "catalog.antigravity", "catalog.opencode", "queue",
-                         "queue.path"}
+                         "queue.path", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
-               if name not in ("queue", "queue.path"))
+               if name not in ("queue", "queue.path", "usage.store"))
     assert rows["queue"].state == rows["queue.path"].state == "off"
     assert rows["catalog.codex"].detail == ("the catalog matches codex --help and codex "
                                             "exec --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
                                            "--help (muse 2.1.314)")
+
+
+def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
+    monkeypatch.setattr(
+        usage_client, "api",
+        lambda: SimpleNamespace(state_home=lambda: "/state/current"))
+    monkeypatch.setattr(usage_client, "recorded_state_home", lambda: "/state/queue")
+    found = doctor.usage_store_row()
+    assert (found.state, found.name) == ("warn", "usage.store")
+    assert "/state/current" in found.detail and "/state/queue" in found.detail
+    assert "MOXI_USAGE_STATE_HOME" in found.fix
 
 
 def test_a_removed_flag_fails_with_a_fix():
@@ -405,6 +417,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
     names = [row.name for row in doctor.rows(read=FakeHarness(helps))]
     assert names == ["catalog.claude", "catalog.codex", "catalog.grok", "catalog.muse",
                      "catalog.antigravity", "catalog.opencode", "queue", "queue.path",
+                     "usage.store",
                      "keep-warm.timer"]
 
 

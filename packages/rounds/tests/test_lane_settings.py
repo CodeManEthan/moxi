@@ -1,10 +1,11 @@
-"""A lane's settings: `[lanes.<name>]`, a project's `[projects.<key>.lanes.<name>]`, their
-refusals and defaults, and the note `config check` prints where a lane gives its own
-words, which the doctor does not print."""
+"""A lane's settings: a machine of the machines record by its name, `[lanes.<name>]` with
+only its `shared_lock`, a project's `[projects.<key>.lanes.<name>]`; their refusals, the
+refusal of a machine's details left in `[lanes.<name>]` with the commands that move them,
+the reasons a lane can't be used, and the notes `config check` prints, which the doctor
+does not print."""
 
 from __future__ import annotations
 
-import json
 import sys
 
 import pytest
@@ -23,27 +24,69 @@ def refusal(text: str) -> config.ConfigError:
     return caught.value
 
 
-def test_a_lane_reads_its_defaults(write_config):
-    write_config('[lanes.far]\nhost = "far-host"\n')
+def test_a_lane_is_read_from_the_recorded_machine(write_config, machines_record):
+    machine = machines_record.add("far", host="far-host")
+    write_config("")
     found = settings.lane(settings.load(), "far")
-    assert found == {"host": "far-host", "moxi": "moxi", "ssh": ["ssh"],
+    assert found == {"machine": machine, "host": "far-host", "moxi": "moxi",
                      "connect_timeout_s": 10, "shared_lock": None}
+    assert settings.lane_absent(settings.load(), "far") is None
 
 
-def test_a_lane_no_table_names_reads_none(write_config):
+def test_a_lane_takes_its_shared_lock_from_its_lanes_table(write_config, machines_record):
+    machines_record.add("far", host="far-host", moxi="/opt/moxi/bin/moxi",
+                        connect_timeout_s=20)
+    write_config('[lanes.far]\nshared_lock = "/var/lock/far.lock"\n')
+    found = settings.lane(settings.load(), "far")
+    assert (found["moxi"], found["connect_timeout_s"], found["shared_lock"]) == (
+        "/opt/moxi/bin/moxi", 20, "/var/lock/far.lock")
+
+
+def test_ssh_words_are_the_records_a_backslash_kept_whole(write_config, machines_record):
+    machines_record.add("far", host="far-host",
+                        ssh=["C:\\Windows\\System32\\OpenSSH\\ssh.exe", "-F",
+                             "my config"])
+    write_config("")
+    found = settings.lane(settings.load(), "far")
+    assert found["machine"].ssh == ("C:\\Windows\\System32\\OpenSSH\\ssh.exe", "-F",
+                                    "my config")
+
+
+def test_a_lane_the_record_lacks_reads_none_with_its_reason(write_config, machines_record):
+    machines_record.add("near", host="near-host")
     write_config("")
     assert settings.lane(settings.load(), "far") is None
+    assert settings.lane_absent(settings.load(), "far") == (
+        "the machines record has no machine far", "moxi machines add far")
 
 
-def test_ssh_words_are_used_as_given_a_backslash_kept_whole(write_config):
-    write_config("[lanes.far]\nhost = \"far-host\"\n"
-                 "ssh = ['C:\\Windows\\System32\\OpenSSH\\ssh.exe', '-F', 'my config']\n")
-    found = settings.lane(settings.load(), "far")
-    assert found["ssh"] == ["C:\\Windows\\System32\\OpenSSH\\ssh.exe", "-F", "my config"]
+def test_a_lane_on_a_machine_not_reached_reads_none(write_config, machines_record):
+    machines_record.add("far", reach="none", os="windows")
+    write_config("")
+    assert settings.lane(settings.load(), "far") is None
+    reason, fix = settings.lane_absent(settings.load(), "far")
+    assert "reach none" in reason
+    assert fix == "moxi machines set far --reach ssh --host <host>"
+
+
+def test_a_lane_with_the_record_unreadable_reads_none(write_config, machines_record):
+    machines_record.write_text('[machines.far]\nos = "plan9"\n')
+    write_config("")
+    assert settings.lane(settings.load(), "far") is None
+    reason, fix = settings.lane_absent(settings.load(), "far")
+    assert reason.startswith("the machines record can't be read: ")
+    assert fix == "moxi config machines check"
+
+
+def test_a_lane_with_machines_absent_reads_none(write_config, machines_absent):
+    write_config("")
+    assert settings.lane(settings.load(), "far") is None
+    assert settings.lane_absent(settings.load(), "far") == (
+        "machines isn't installed, so no lane is used", "moxi install machines")
 
 
 def test_a_projects_lanes_read_in_the_order_it_names_them(write_config):
-    write_config('[lanes.one]\nhost = "a"\n[lanes.two]\nhost = "b"\n' + PROJECT
+    write_config(PROJECT
                  + '[projects.proj-a.lanes.two]\ntimeout_s = 90\nmemory_mib = 4096\n'
                  '[projects.proj-a.lanes.one]\npreflight = ["git --version"]\n')
     found = settings.project_lanes(settings.load(), "proj-a")
@@ -53,75 +96,121 @@ def test_a_projects_lanes_read_in_the_order_it_names_them(write_config):
     assert settings.project_lanes(settings.load(), "proj-b") == {}
 
 
-def test_a_lane_with_no_host_is_refused():
-    error = refusal('[lanes.far]\nmoxi = "moxi"\n')
-    assert error.key == "lanes.far.host"
+def test_a_machines_details_left_in_lanes_are_refused_with_the_move():
+    error = refusal('[lanes.box-a]\nhost = "box-a"\nmoxi = "~/moxi/.venv/bin/moxi"\n'
+                    'connect_timeout_s = 20\nshared_lock = "/srv/box-a.lock"\n')
+    assert error.key == "lanes.box-a.host"
+    assert error.problem == ("holds host, moxi and connect_timeout_s, a machine's details, "
+                             "which the machines record keeps")
+    # machines is installed here, so the move starts at its add.
+    line = ("moxi machines add box-a --host box-a --moxi ~/moxi/.venv/bin/moxi "
+            "--connect-timeout-s 20" if sys.platform == "win32" else
+            "moxi machines add box-a --host box-a --moxi '~/moxi/.venv/bin/moxi' "
+            "--connect-timeout-s 20")
+    assert error.fix.splitlines() == [
+        line, "then remove host, moxi and connect_timeout_s from [lanes.box-a]"]
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "true", '"10"'])
-def test_a_connect_timeout_not_above_zero_is_refused(value):
-    error = refusal(f'[lanes.far]\nhost = "h"\nconnect_timeout_s = {value}\n')
-    assert error.key == "lanes.far.connect_timeout_s"
+TABLE = {"host": "tester@box b", "ssh": ["ssh", "-F", "my config"],
+         "moxi": "C:\\Users\\tester\\moxi.exe", "connect_timeout_s": 2.5}
 
 
-@pytest.mark.parametrize("value", ["[]", '["ssh", ""]', '"ssh"', "[1]"])
-def test_an_ssh_that_is_not_a_list_of_words_is_refused(value):
-    error = refusal(f'[lanes.far]\nhost = "h"\nssh = {value}\n')
-    assert error.key == "lanes.far.ssh"
+def test_the_move_is_written_in_posix_quoting_off_windows():
+    assert settings.move_fix("box-b", TABLE, windows=False, installed=True).splitlines() == [
+        "moxi machines add box-b --host 'tester@box b' --moxi "
+        "'C:\\Users\\tester\\moxi.exe' --ssh ssh --ssh=-F --ssh 'my config' "
+        "--connect-timeout-s 2.5",
+        "then remove host, moxi, ssh and connect_timeout_s from [lanes.box-b]"]
+
+
+def test_the_move_is_written_in_windows_quoting_on_windows():
+    assert settings.move_fix("box-b", TABLE, windows=True, installed=True).splitlines() == [
+        'moxi machines add box-b --host "tester@box b" --moxi '
+        "C:\\Users\\tester\\moxi.exe --ssh ssh --ssh=-F --ssh \"my config\" "
+        "--connect-timeout-s 2.5",
+        "then remove host, moxi, ssh and connect_timeout_s from [lanes.box-b]"]
+
+
+def test_the_move_installs_machines_first_when_it_is_absent(machines_absent):
+    found = settings.move_fix("box-a", {"host": "box-a"}, windows=False)
+    assert found.splitlines() == ["moxi install machines",
+                                  "moxi machines add box-a --host box-a",
+                                  "then remove host from [lanes.box-a]"]
+    error = refusal('[lanes.box-a]\nssh = ["ssh"]\n')
+    assert error.key == "lanes.box-a.ssh"
+    assert error.fix.splitlines()[0] == "moxi install machines"
 
 
 def test_a_key_a_lane_does_not_take_is_refused():
-    error = refusal('[lanes.far]\nhost = "h"\nport = 22\n')
+    error = refusal('[lanes.far]\nport = 22\n')
     assert error.key == "lanes.far.port"
 
 
 def test_a_shared_lock_that_is_no_path_is_refused():
-    error = refusal('[lanes.far]\nhost = "h"\nshared_lock = ""\n')
+    error = refusal('[lanes.far]\nshared_lock = ""\n')
     assert error.key == "lanes.far.shared_lock"
 
 
-def test_a_project_lane_naming_a_lane_lanes_lacks_is_refused():
-    error = refusal('[lanes.far]\nhost = "h"\n' + PROJECT
-                    + "[projects.proj-a.lanes.near]\ntimeout_s = 60\n")
-    assert error.key == "projects.proj-a.lanes.near"
-    assert "far" in error.problem
+def test_a_project_lane_with_no_lanes_table_is_accepted(machines_record, capsys):
+    machines_record.add("near", host="near-host")
+    settings.check_text(PROJECT + "[projects.proj-a.lanes.near]\ntimeout_s = 60\n")
+    assert capsys.readouterr().err == ""
+
+
+def test_config_check_notes_a_project_lane_whose_machine_is_absent(machines_record,
+                                                                     capsys):
+    machines_record.add("near", host="near-host")
+    settings.check_text(PROJECT + "[projects.proj-a.lanes.far]\ntimeout_s = 60\n"
+                        "[projects.proj-a.lanes.near]\ntimeout_s = 60\n")
+    assert capsys.readouterr().err.splitlines() == [
+        "note: lane far ([projects.proj-a.lanes.far]): the machines record has no machine "
+        "far; fix: moxi machines add far"]
+
+
+def test_config_check_notes_once_that_machines_is_not_installed(machines_absent, capsys):
+    settings.check_text(PROJECT + "[projects.proj-a.lanes.far]\ntimeout_s = 60\n"
+                        "[projects.proj-a.lanes.near]\ntimeout_s = 60\n")
+    assert capsys.readouterr().err.splitlines() == [
+        "note: projects name lanes (far, near), and machines isn't installed, so no lane "
+        "is used; fix: moxi install machines"]
 
 
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_a_project_lane_timeout_not_above_zero_is_refused(value):
-    error = refusal('[lanes.far]\nhost = "h"\n' + PROJECT
+    error = refusal(PROJECT
                     + f"[projects.proj-a.lanes.far]\ntimeout_s = {value}\n")
     assert error.key == "projects.proj-a.lanes.far.timeout_s"
 
 
 @pytest.mark.parametrize("value", ["63", "100.5", "true"])
 def test_a_project_lane_memory_mib_below_64_or_not_whole_is_refused(value):
-    error = refusal('[lanes.far]\nhost = "h"\n' + PROJECT
+    error = refusal(PROJECT
                     + f"[projects.proj-a.lanes.far]\nmemory_mib = {value}\n")
     assert error.key == "projects.proj-a.lanes.far.memory_mib"
 
 
 @pytest.mark.parametrize("value", ['"node --version"', '["node --version", ""]', "[3]"])
 def test_a_preflight_that_is_not_a_list_of_lines_is_refused(value):
-    error = refusal('[lanes.far]\nhost = "h"\n' + PROJECT
+    error = refusal(PROJECT
                     + f"[projects.proj-a.lanes.far]\npreflight = {value}\n")
     assert error.key == "projects.proj-a.lanes.far.preflight"
 
 
 def test_a_project_lane_command_that_splits_into_nothing_is_refused():
-    error = refusal('[lanes.far]\nhost = "h"\n' + PROJECT
+    error = refusal(PROJECT
                     + '[projects.proj-a.lanes.far]\ncommand = "  "\n')
     assert error.key == "projects.proj-a.lanes.far.command"
 
 
 def test_a_key_a_project_lane_does_not_take_is_refused():
-    error = refusal('[lanes.far]\nhost = "h"\n' + PROJECT
+    error = refusal(PROJECT
                     + '[projects.proj-a.lanes.far]\nhost = "x"\n')
     assert error.key == "projects.proj-a.lanes.far.host"
 
 
-def test_config_check_shows_a_lanes_own_words_under_the_projects(capsys):
-    settings.check_text('[lanes.far]\nhost = "h"\n' + PROJECT
+def test_config_check_shows_a_lanes_own_words_under_the_projects(machines_record, capsys):
+    machines_record.add("far", host="far-host")
+    settings.check_text(PROJECT
                         + '[projects.proj-a.lanes.far]\ncommand = "env W=4 make check"\n')
     err = capsys.readouterr().err.splitlines()
     assert "on lane far these replace the project's" in err[0]
@@ -130,21 +219,21 @@ def test_config_check_shows_a_lanes_own_words_under_the_projects(capsys):
     assert len(err) == 3
 
 
-def test_config_check_says_nothing_of_a_lane_that_gives_no_words(capsys):
-    settings.check_text('[lanes.far]\nhost = "h"\n' + PROJECT
-                        + "[projects.proj-a.lanes.far]\ntimeout_s = 60\n")
+def test_config_check_says_nothing_of_a_lane_that_gives_no_words(machines_record, capsys):
+    machines_record.add("far", host="far-host")
+    settings.check_text(PROJECT + "[projects.proj-a.lanes.far]\ntimeout_s = 60\n")
     assert capsys.readouterr().err == ""
 
 
-#: A lane whose ssh words are a stand-in that fails at once, as a host not reached, so
+#: ssh words that stand in for a client failing at once, as with a host not reached, so
 #: the doctor's lane row reaches no machine.
-UNREACHED = (f'[lanes.far]\nhost = "h"\nssh = [{json.dumps(sys.executable)}, "-c", '
-             '"raise SystemExit(255)"]\n')
+UNREACHED = [sys.executable, "-c", "raise SystemExit(255)"]
 
 
-def test_the_note_prints_for_config_check_and_not_for_the_doctor(write_config, capsys):
-    write_config(UNREACHED + PROJECT
-                 + '[projects.proj-a.lanes.far]\ncommand = "env W=4 make check"\n')
+def test_the_note_prints_for_config_check_and_not_for_the_doctor(write_config,
+                                                                 machines_record, capsys):
+    machines_record.add("far", host="h", ssh=UNREACHED)
+    write_config(PROJECT + '[projects.proj-a.lanes.far]\ncommand = "env W=4 make check"\n')
 
     assert core_cli.main(["config", "rounds", "check"]) == 0
     assert "on lane far these replace the project's" in capsys.readouterr().err
@@ -153,3 +242,17 @@ def test_the_note_prints_for_config_check_and_not_for_the_doctor(write_config, c
     found = capsys.readouterr()
     assert "settings" in found.out
     assert "replace the project's" not in found.err + found.out
+
+
+def test_no_lane_line_in_use_names_a_key_the_record_now_keeps():
+    """Every line `checking`, `sending` and `doctor` print for a lane in use: none names
+    `[lanes.`, but for its `shared_lock`; each fix about reaching a machine names the
+    `moxi machines` command that changes it."""
+    import inspect
+
+    from moxi_rounds import checking, doctor, sending
+
+    for module in (checking, sending, doctor):
+        for number, line in enumerate(inspect.getsource(module).splitlines(), 1):
+            if "[lanes." in line:
+                assert "shared_lock" in line, f"{module.__name__}:{number}: {line}"

@@ -9,8 +9,8 @@ from moxi import cli
 from moxi.config import COMMON_MAX, Schema
 
 #: The keys the settings page shows before More, in schema order.
-COMMON = ["claude.projects", "codex.sessions", "opencode.database", "guard.transcript_read",
-          "cowork.enabled"]
+COMMON = ["claude.projects", "codex.sessions", "opencode.database", "muse.sessions",
+          "grok.sessions", "antigravity.sessions", "guard.transcript_read"]
 
 
 def show_json(capsys) -> dict:
@@ -24,7 +24,7 @@ def test_the_schema_passes_the_cores_check_with_its_page_fields():
     assert sum(1 for key in parsed.live() if key.common) <= COMMON_MAX
 
 
-def test_show_json_gives_every_key_a_label_and_four_first(capsys):
+def test_show_json_gives_every_key_a_label_and_common_first(capsys):
     keys = show_json(capsys)
     assert all(key["label"] for key in keys.values())
     assert [name for name, key in keys.items() if key["common"]] == COMMON

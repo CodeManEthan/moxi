@@ -49,11 +49,14 @@ SHAPE = 1
 #: on, under the same names.
 OTEL_CONVENTIONS = "1.41.0"
 
-#: The three harnesses, as `Record.harness` names them.
+#: The harnesses, as `Record.harness` names them.
 CLAUDE = "claude"
 CODEX = "codex"
 OPENCODE = "opencode"
-HARNESSES = (CLAUDE, CODEX, OPENCODE)
+GROK = "grok"
+MUSE = "muse"
+ANTIGRAVITY = "antigravity"
+HARNESSES = (CLAUDE, CODEX, OPENCODE, MUSE, GROK, ANTIGRAVITY)
 
 
 # --- unknown ----------------------------------------------------------------------------
@@ -238,7 +241,9 @@ class ToolResult(Record):
 MARKERS: Mapping[str, tuple[str, ...]] = {
     "compaction": ("trigger", "pre_tokens"),
     "turn_start": ("model_context_window",),
-    "turn_end": ("duration_ms",),
+    "turn_end": ("duration_ms", "input_tokens", "cache_read_input_tokens",
+                 "cache_creation_input_tokens", "output_tokens",
+                 "reasoning_output_tokens", "cost_usd", "model_calls", "stop_reason"),
     "turn_aborted": (),
     "rollback": (),
     "settings": ("model", "provider", "service_tier"),
@@ -263,6 +268,11 @@ class Marker(Record):
 
     marker: str = ""
     fields: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        own = {name: UNKNOWN for name in MARKERS.get(self.marker, ())}
+        own.update(self.fields)
+        object.__setattr__(self, "fields", own)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -640,7 +650,8 @@ def _document_value(value: Any) -> Any:
 
 
 __all__ = [
-    "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "HARNESSES",
+    "SHAPE", "OTEL_CONVENTIONS", "CLAUDE", "CODEX", "OPENCODE", "MUSE", "GROK",
+    "ANTIGRAVITY", "HARNESSES",
     "UNKNOWN", "known",
     "Record", "Request", "Message", "ToolCall", "ToolResult", "Marker", "MARKERS",
     "LimitWindow", "Limits", "Hook", "ADDED", "REFUSED", "Malformed", "Other", "SkillLoad",

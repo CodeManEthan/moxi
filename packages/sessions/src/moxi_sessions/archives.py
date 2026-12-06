@@ -39,10 +39,11 @@ from collections.abc import Iterable
 from moxi import archives as _core
 from moxi.archives import KEEP_S, NO_ANSWER, ArchiveAnswer, forget
 
-from .shape import CLAUDE, CODEX
+from .shape import ANTIGRAVITY, CLAUDE, CODEX, GROK, MUSE, OPENCODE
 
 #: Each harness's archive key in sessions' config. OpenCode has none.
-ARCHIVE_KEYS = {CLAUDE: "claude.archives", CODEX: "codex.archives"}
+ARCHIVE_KEYS = {CLAUDE: "claude.archives", CODEX: "codex.archives", OPENCODE: None,
+                MUSE: None, GROK: None, ANTIGRAVITY: None}
 #: The key holding how long a call waits for its folders' answers, in seconds.
 WAIT_KEY = "archives.answer_wait_s"
 
@@ -53,7 +54,10 @@ def archive_dirs(harness: str) -> tuple[str, ...]:
     folded), no link resolved; none for OpenCode. A folder named twice, in either
     spelling, is kept once. Raises `moxi.config.ConfigError` when the config file cannot
     be read."""
-    key = ARCHIVE_KEYS.get(harness)
+    try:
+        key = ARCHIVE_KEYS[harness]
+    except KeyError:
+        raise ValueError(f"{harness!r} is not a harness sessions reads") from None
     if key is None:
         return ()
     from .settings import current

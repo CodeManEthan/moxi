@@ -20,7 +20,9 @@ from conftest import write_config
 
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
+GrokSession = sessions.testing.GrokSession
 OpenCodeDb = sessions.testing.OpenCodeDb
+grok_usage = sessions.testing.grok_usage
 usage = sessions.testing.usage
 token_usage = sessions.testing.token_usage
 write_imports = sessions.testing.write_imports
@@ -35,7 +37,8 @@ class Readings:
         self.added: list = []
         self.pruned: list[float] = []
 
-    def add_codex(self, records, *, now, env=None):
+    def add_codex(self, records, *, now, env=None, source_root=None,
+                  usage_account_id=None):
         records = list(records)
         self.added.extend(records)
         return len(records)
@@ -162,6 +165,24 @@ def test_a_claude_session_its_subagent_and_workflow_agent_are_indexed(readings, 
     assert readings.pruned == [NOW]
 
 
+def test_a_configured_account_lane_stamps_its_source_root_and_owner(readings, tmp_path):
+    home = tmp_path / "alternate"
+    root = home / "projects"
+    write_config(f'[[usage_account]]\nid = "max"\nname = "Max"\n'
+                 f'harness = "claude"\nhome = "{home}"\ndefault = true\n')
+    transcript(root, SESSION_A).write()
+    run(readings, lanes=["account:max"])
+    [row] = files("account:max")
+    assert row["source_root"] == str(root) and row["usage_account_id"] == "max"
+    conn = store.connect()
+    try:
+        inherited = conn.execute(
+            "SELECT DISTINCT source_root, usage_account_id FROM claimed").fetchall()
+        assert [tuple(item) for item in inherited] == [(str(root), "max")]
+    finally:
+        conn.close()
+
+
 def test_an_unchanged_file_is_reused_and_a_grown_one_is_read_from_its_cursor(readings,
                                                                              roots):
     t = transcript(roots["claude"], SESSION_A)
@@ -195,6 +216,18 @@ def test_a_record_that_comes_twice_leaves_the_index_as_one_copy_would(readings, 
     run(readings, rebuild=True)
     assert requests() == incremental
     assert len({r["key"] for r in incremental}) == len(incremental) == 2
+
+
+def test_grok_replaces_a_repeated_prompt_and_adds_a_distinct_prompt(readings):
+    session = GrokSession(sessions.root("grok"))
+    session.turn_end("p1", usage=grok_usage(output=11))
+    session.turn_end("p1", usage=grok_usage(output=22))
+    session.turn_end("p2", usage=grok_usage(output=33))
+    path = session.write()
+
+    run(readings)
+
+    assert sorted(row["output"] for row in requests(path)) == [22, 33]
 
 
 def test_a_rewritten_file_drops_its_old_rows_first(readings, roots):
@@ -269,7 +302,7 @@ def test_an_archive_lane_that_lists_empty_or_goes_offline_keeps_its_rows(reading
     write_config(f'[[claude.archive_roots]]\npath = "{archive}"\nid = "old"\n')
     result = run(readings)
     [row] = files("archive:old")
-    assert row["rank"] == 3 and row["held"] is None and result.read == 1
+    assert row["rank"] == 6 and row["held"] is None and result.read == 1
 
     shutil.move(archive / "projects", tmp_path / "away")
     (archive / "projects").mkdir()
@@ -413,8 +446,8 @@ def test_archive_ranks_follow_the_config_and_a_reorder_moves_the_claim(readings,
                  f'[[claude.archive_roots]]\npath = "{one}"\nid = "one"\n')
     result = run(readings)
     assert result.read == 0 and result.reused == 2
-    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 3,
-                                                            "archive:one": 4}
+    assert {row["lane"]: row["rank"] for row in files()} == {"archive:two": 6,
+                                                              "archive:one": 7}
     assert {r["lane"] for r in requests() if r["won"]} == {"archive:two"}
 
 
@@ -784,7 +817,7 @@ def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
 
     def cancel():
         asked.append(1)
-        return len(asked) > 6         # three lanes, the reads, then two sources
+        return len(asked) > 9         # six lanes, the reads, then two sources
 
     result = run(readings, cancel=cancel)
     assert result.cancelled and 0 < result.read < 9
@@ -794,7 +827,8 @@ def test_a_cancelled_pass_keeps_what_it_read(readings, roots):
 
 def test_a_readings_store_that_fails_does_not_stop_the_index(roots):
     class Broken(Readings):
-        def add_codex(self, records, *, now, env=None):
+        def add_codex(self, records, *, now, env=None, source_root=None,
+                      usage_account_id=None):
             raise OSError("disk full")
 
     rollout(roots["codex"], THREAD_A)
@@ -808,6 +842,7 @@ def test_a_harness_this_machine_does_not_have_is_absent_not_offline(readings, tm
     result = run(readings)
     assert {lane: state["state"] for lane, state in result.lanes.items()} == {
         "claude": "absent", "codex": "absent", "opencode": "absent",
+        "muse": "absent", "grok": "absent", "antigravity": "absent",
         "archive:usb": "offline"}
 
 
@@ -867,7 +902,8 @@ def test_status_shows_each_lane_its_holds_duplicates_and_imports(readings, roots
     found = api.report("status", fresh=False)
     lanes = {row["lane"]: row for row in found.rows}
     assert [row["lane"] for row in found.rows] == [
-        "claude", "codex", "opencode", "archive:one", "archive:two"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "archive:one", "archive:two"]
     assert (lanes["codex"]["files"], lanes["codex"]["excluded"],
             lanes["codex"]["requests"]) == (2, 1, 1)
     assert lanes["codex"]["imports_reason"] == "imports file not found"
@@ -957,7 +993,8 @@ def test_archive_roots_are_read_in_config_order(tmp_path):
                                                          ("a", "archive:a", 2)]
     assert roots[0].path == os.path.expanduser("~/old") and roots[1].path == "/mnt/usb"
     assert [lane.id for lane in index.configured_lanes()] == [
-        "claude", "codex", "opencode", "archive:b", "archive:a"]
+        "claude", "codex", "opencode", "muse", "grok", "antigravity",
+        "archive:b", "archive:a"]
 
 
 @pytest.mark.parametrize("rows, problem", [
@@ -1242,9 +1279,27 @@ def test_a_held_archive_file_keeps_0_and_its_marks_are_not_known(readings, tmp_p
 
 # --- index version 3: prompts -------------------------------------------------------------
 
+def to_version_5():
+    """Take the index back to version 5, before source-root ownership (version 6)."""
+    conn = store.connect()
+    try:
+        conn.execute("DROP VIEW claimed")
+        conn.execute("DROP INDEX files_source_root")
+        conn.execute("DROP INDEX files_usage_account")
+        conn.execute("ALTER TABLE files DROP COLUMN source_root")
+        conn.execute("ALTER TABLE files DROP COLUMN usage_account_id")
+        conn.executescript(store.SCHEMA_1[store.SCHEMA_1.index("CREATE VIEW claimed"):])
+        conn.execute("UPDATE meta SET value = '5' WHERE key = 'index_version'")
+        conn.execute("PRAGMA user_version = 5")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def to_version_3():
-    """Take the index back to version 3, before it kept carried-parent facts (version 4)
-    and skill loads (version 5)."""
+    """Take the index back to version 3, before it kept carried-parent facts (version 4),
+    skill loads (version 5) and source-root ownership (version 6)."""
+    to_version_5()
     conn = store.connect()
     try:
         conn.execute("DROP VIEW claimed_loads")

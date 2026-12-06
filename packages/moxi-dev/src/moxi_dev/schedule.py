@@ -39,7 +39,9 @@ it wrote:
    rev-parse --show-toplevel` prints it.
 2. `uv`, Python 3.12 (`uv python find --system 3.12`, and its version) and, on a clone,
    `git` resolve to absolute paths.
-3. With `--stamp`, main's reflog exists; each `--take` folder exists.
+3. With `--stamp`, main's reflog exists; each `--take` folder exists. Before any of
+   these, each `--take` NAME is a machine of the machines record, when machines is
+   installed and its record holds one (any `reach`; `--machine` is not checked).
 4. Linger: anything but `Linger=yes` from `loginctl show-user` prints that the timer fires
    only while the user is logged in, and goes on.
 5. The run tree: when it already exists, the run lock is taken first without waiting
@@ -442,6 +444,35 @@ def _absolute(raw: str) -> Path:
     return Path(os.path.abspath(Path(raw).expanduser()))
 
 
+def _check_take_names(takes: Mapping[str, Path]) -> None:
+    """Each `--take` NAME is a machine of the machines record, when machines is
+    installed and its record holds a machine; any `reach` passes, since a timed host's
+    results arrive by file sync. The record is the user's, read from this process's
+    environment. A record that can't be read refuses with its reason. With machines
+    absent or the record empty, nothing is checked."""
+    if not takes:
+        return
+    from moxi import config, modules
+
+    found = modules.load("machines", interface=1)
+    if not found.ok:
+        return
+    try:
+        recorded = found.api.machines()
+    except config.ConfigError as exc:
+        raise ScheduleError(f"--take: the machines record can't be read: {exc.problem}; "
+                            f"fix: {exc.fix}") from None
+    if not recorded:
+        return
+    known = {machine.name.casefold() for machine in recorded}
+    for name in takes:
+        if name.casefold() not in known:
+            listed = ", ".join(machine.name for machine in recorded)
+            raise ScheduleError(f"--take {name}: the machines record has no machine {name} "
+                                f"(its machines: {listed}); fix: moxi machines add {name} "
+                                "--reach none --os <its system>, or take one of those")
+
+
 @dataclass
 class _Schedule:
     args: argparse.Namespace
@@ -472,6 +503,7 @@ class _Schedule:
             if name == args.machine:
                 raise ScheduleError(f"--take {name} names this machine")
             takes[name] = _absolute(where)
+        _check_take_names(takes)
         has_git, git, top = find_clone(source, env)
         # 1. the source
         if timed.workspace_root(source) != source:
