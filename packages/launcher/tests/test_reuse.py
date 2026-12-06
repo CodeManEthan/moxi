@@ -62,6 +62,8 @@ def test_a_fresh_request_forks_the_conversation_and_keeps_its_own_rows(
     launched = row("r2")
     assert result.session_id != SID
     assert launched.fork_of == SID and launched.resume_of is None
+    assert spawned[-1]["env"]["MOXI_TURNS_FORK_OF"] == SID
+    assert launched.env["MOXI_TURNS_FORK_OF"] == SID
     assert launched.cwd == str(child_dir) and launched.values["wall_clock_s"] == 90
     assert "--exclude-dynamic-system-prompt-sections" in spawned[-1]["argv"]
     assert "Check the work." in " ".join(spawned[-1]["argv"])

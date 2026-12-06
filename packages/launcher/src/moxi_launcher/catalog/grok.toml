@@ -88,6 +88,28 @@ label = "Subagents"
 flag = "--no-subagents"
 modes = ["interactive", "single"]
 
+[disallowed_tools]
+type = "list"
+default = []
+doc = "Built-in tools taken out of the session, joined with commas. Grok's permission deny rules are another flag, --deny."
+fork = "copy"
+group = "tools"
+sub = "Built-in"
+label = "Disallowed tools"
+flag = "--disallowed-tools"
+modes = { interactive = { flag = "--disallowed-tools", join = "," }, single = { flag = "--disallowed-tools", join = "," } }
+
+[memory]
+type = "bool"
+default = true
+unset = true
+doc = "Whether Grok keeps its cross-session memory; off composes --no-memory."
+fork = "copy"
+group = "tools"
+label = "Memory"
+flag = "--no-memory"
+modes = ["interactive", "single"]
+
 [max_turns]
 type = "int"
 default = 0
@@ -97,6 +119,16 @@ fork = "copy"
 group = "lifecycle"
 label = "Max turns"
 flag = "--max-turns"
+modes = ["interactive", "single"]
+
+[minimal]
+type = "bool"
+default = false
+doc = "Grok's experimental scrollback-native rendering, for this launch."
+fork = "copy"
+group = "runs-in"
+label = "Minimal rendering"
+flag = "--minimal"
 modes = ["interactive", "single"]
 
 [output_format]
@@ -139,10 +171,10 @@ modes = ["interactive", "single"]
 others = [
   "--agent", "--agents", "--continue", "--debug", "--debug-file", "--disable-web-search",
   "--fork-session", "--fullscreen", "--help", "--include-partial-messages",
-  "--json-schema", "--leader-socket", "--memory-flush", "--minimal", "--no-alt-screen",
-  "--no-memory", "--no-plan", "--oauth", "--prompt-json", "--restore-code", "--resume",
+  "--json-schema", "--leader-socket", "--memory-flush", "--no-alt-screen",
+  "--no-plan", "--oauth", "--prompt-json", "--restore-code", "--resume",
   "--rules", "--session-id", "--single", "--system-prompt-file",
   "--system-prompt-override", "--verbatim", "--version", "--worktree", "--worktree-ref",
   "-c", "-h", "-p", "-r", "-s", "-v", "-w",
-  "--allow", "--deny", "--tools", "--disallowed-tools", "--always-approve",
+  "--allow", "--deny", "--tools", "--always-approve",
 ]

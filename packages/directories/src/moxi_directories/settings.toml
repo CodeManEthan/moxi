@@ -1,0 +1,20 @@
+# The directories module's config schema. The file it governs is CONFIG/directories/config.toml;
+# `moxi config directories` shows every key, and after them the rows of the kinds table,
+# which lives in kinds.toml beside it. Every key is read at its use, so an edit takes
+# effect at the next read.
+
+[backup.session_end]
+type = "bool"
+default = true
+doc = "Start a backup pass for each directory kind with a backup command or a size cap when an agent session's turn ends or the session ends."
+read = "use"
+label = "Back up after a session's turn"
+line = "When an agent session's turn ends, or the session ends. Off, only the timer and moxi directories backup run one."
+
+[backup.timer]
+type = "bool"
+default = false
+doc = "Also run a backup pass every 15 minutes, outside agent sessions, for files added there."
+read = "use"
+label = "Back up on a timer"
+line = "Every 15 minutes, outside agent sessions, as well."

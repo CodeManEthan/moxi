@@ -678,8 +678,10 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         print(f"[child.{name}]   # from {shown_child['origin']}")
         values = dict(shown_child["values"])
         report = values.pop("report")
+        unused = set(shown_child["unused"])
         for key, value in values.items():
-            print(f"{key} = {catalog.toml_literal(value)}")
+            mark = "   # unused for a fork" if key in unused else ""
+            print(f"{key} = {catalog.toml_literal(value)}{mark}")
         print(f"\n[child.{name}.report]")
         for key, value in report.items():
             print(f"{key} = {catalog.toml_literal(value)}")
