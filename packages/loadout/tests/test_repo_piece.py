@@ -276,7 +276,12 @@ def test_repo_is_optional_with_its_extra():
     assert "repo" in module.OPTIONAL
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
-    assert project["optional-dependencies"]["repo"] == ["moxi-repo>=0.1.3,<0.2"]
+    # Floor first, then the ceiling. A release raises the floor, so only the name and
+    # the ceiling are pinned.
+    import re
+
+    [requirement] = project["optional-dependencies"]["repo"]
+    assert re.fullmatch(r"moxi-repo>=[0-9.]+,<0\.2", requirement), requirement
 
 
 def test_the_setting_defaults_on_and_needs_repo(loadout_dir):

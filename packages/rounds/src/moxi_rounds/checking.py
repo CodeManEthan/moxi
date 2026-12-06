@@ -17,6 +17,10 @@ do not count. A run of one step is never read for another.
 `{base}` filled in with the merge-base of `T` and the target's head: the check of the
 packages the build touched; the candidate's CI run adds every package that depends on
 them. It pushes nothing and reads no CI.
+Its optional `check.pick` command runs once in the worktree before the run takes its
+ticket, through `ci.run_packages`, with the merge-base filling `{base}`. A successful
+pick travels in the ticket, holder and `check.ran`; a failed one is said once and the
+check continues without it. A full check, command step and `ci.local` run no pick.
 `--full` runs the repo's `check.command` there instead, as in any other project, and
 records it; `land` is neither read for it nor changed. The step is met at `T` by the
 newest run passing with either argv as the settings give it now (`steps.Seen.check`,
@@ -81,8 +85,9 @@ of it. A run starts beside others only when its command's table (the check, or
 into, from the peaks its repo and step reached before); a command step of the user's
 own declares none, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
-place, its `memory_mib` and its command's tag and first process, which the doctor's
-check lock row reads. The command runs with that tag (`moxi.proc.run`'s `tag`,
+place, its `memory_mib`, a scoped run's pick when present, and its command's tag and
+first process, which the doctor's check lock row reads. The command runs with that tag
+(`moxi.proc.run`'s `tag`,
 `on_start` and `end_leftovers`): its process group and every process carrying the tag
 are ended before the place is let go, so a place whose rounds process died stays taken
 while its command still runs. A run that must wait says once why, and again when the
@@ -665,6 +670,8 @@ class _Look:
     into_head: str | None = None
     brought: object = None
     lanes: tuple[str, ...] = ()
+    pick: list[str] | None = None
+    pick_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -883,6 +890,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     run_as = CHECK if step is None else step
     again = f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
     looked: dict[int, _Look] = {}
+    pick_read = False
+    picked: tuple[list[str] | None, str | None] = (None, None)
 
     def look(view) -> _Look:
         if id(view) not in looked:
@@ -896,9 +905,18 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
 
     held = _Held(wait=wait, say=say, again=again, env=env, name=name, step=run_as,
                  limits=LockLimits(settings))
+    first: list[_Look] = []
+    ran_argv: list = []
 
     def act(view):
+        nonlocal pick_read, picked
         found = look(view)
+        if step is None:
+            if not pick_read:
+                picked = _read_pick(found, settings=settings, say=say)
+                pick_read = True
+            found.pick, found.pick_dir = picked
+            first[0].pick, first[0].pick_dir = picked
         if found.ci is not None:
             return _by_ci(found, again=again, held=held)
         where = ("the check's command in the settings" if step is None
@@ -909,9 +927,6 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                            lane=lane)
         return _run(found, found.argv, found.timeout_s, fix,
                     held=held, memory_mib=found.memory_mib, keep=keep)
-
-    first: list[_Look] = []
-    ran_argv: list = []
 
     def event(view, result):
         before = first[0]
@@ -929,6 +944,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "merge_base": before.merge_base, "argv": recorded_argv(argv),
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
+            **_pick_fields(before),
             **(taken.fields() if on_lane else lock_fields(taken)),
             **cap,
             **_first_at(before)})
@@ -993,7 +1009,8 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
     build = found.build
     fields = {**check_line.me(), "round": held.name,
               "stage": None if build is None else build.stage, "step": held.step,
-              "repo": None if build is None else build.repo}
+              "repo": None if build is None else build.repo,
+              **_pick_fields(found)}
     if now:
         with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
                              wait=False, say=held.say,
@@ -1078,6 +1095,7 @@ def _coordinated_fields(found: _Look, held: _Held) -> dict:
     return {**check_line.me(), write.ROUND: held.name,
             "stage": None if build is None else build.stage, "step": held.step,
             "repo": None if build is None else build.repo,
+            **_pick_fields(found),
             "lanes": list(found.lanes)}
 
 
@@ -1838,6 +1856,37 @@ def _queue_look(found: _Look, *, full: bool, name: str, stage: str) -> None:
             f"merge {build.target} into the branch, then moxi rounds check {name} {stage}"))
         return
     found.argv = fill_base(found.argv, found.merge_base)
+
+
+def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | None]:
+    """Run a scoped check's optional package pick before it takes a ticket. A failed
+    pick is said once and leaves the run with no pick; it never refuses the check."""
+    from . import ci
+
+    build = found.build
+    if build is None or found.full or not queued(settings, build.repo):
+        return None, None
+    check = own.build_setting(settings, build.repo, "check")
+    table = check.get("pick") if isinstance(check, Mapping) else None
+    words, timeout_s = ci.packages_command(table)
+    if words is None or timeout_s is None:
+        return None, None
+    packages, why = ci.run_packages(words, timeout_s, cwd=found.worktree,
+                                    base=found.merge_base)
+    if why is not None:
+        if say is not None:
+            say(f"the pick could not be read ({why}); this check's need is its repo's "
+                "figure")
+        return None, None
+    pick_dir = table.get(own.PICK_DIR_KEY, "{name}")
+    return packages, pick_dir
+
+
+def _pick_fields(found: _Look) -> dict:
+    """The successful pick fields a ticket, holder and run record carry."""
+    if found.pick is None or found.pick_dir is None:
+        return {}
+    return {"pick": list(found.pick), "pick_folder": found.pick_dir}
 
 
 def _limit(given_s: float | None, own_s: float | None) -> float:
