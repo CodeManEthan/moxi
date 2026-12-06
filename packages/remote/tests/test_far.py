@@ -1,0 +1,829 @@
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+from moxi import proc
+
+from moxi_remote import far
+
+SYSTEM = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
+POSIX = SYSTEM != "windows"
+VALUES = ['a"b', "", "x y", "$HOME `id` ;&|%PATH%!^ c\\\"d \\", "trail\n", "x\n\n", "-n",
+          "€ ☃ ok", "{work}", "'single'"]
+
+
+def _login_shells() -> list[list[str]]:
+    if POSIX:
+        shells = [["sh", "-c"], ["bash", "-c"], ["zsh", "-c"], ["fish", "-c"]]
+    else:
+        shells = [["cmd.exe", "/d", "/c"],
+                  ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"],
+                  ["sh", "-c"]]
+    return [shell for shell in shells if shutil.which(shell[0])]
+
+
+LOGIN_SHELLS = _login_shells()
+
+
+def shell_id(shell: list[str]) -> str:
+    return Path(shell[0]).stem
+
+
+def far_argv(login: list[str] | None = None) -> list[str] | str:
+    return [*login, far.command(SYSTEM)] if login else far.command(SYSTEM)
+
+
+def invoke(action: str, *, tail: bytes = b"", timeout_s: float = 30,
+           login: list[str] | None = None, env: dict[str, str] | None = None, **values):
+    script = far.script(SYSTEM, action, **values)
+    return subprocess.run(far_argv(login), shell=login is None,
+                          input=far.packet(script, tail), capture_output=True,
+                          timeout=timeout_s, env=env)
+
+
+def said(done) -> str:
+    return done.stderr.decode(errors="replace")
+
+
+def marker(path: Path, *, made: str | None, tool: str = "moxi remote run",
+           job: str = "case", extra: str = ""):
+    path.mkdir(parents=True)
+    made_line = "" if made is None else f"made={made}\n"
+    (path / "moxi-work.marker").write_text(
+        f"tool={tool}\njob={job}\n{made_line}{extra}", encoding="utf-8")
+
+
+def stamp(hours: float) -> str:
+    value = dt.datetime.now(dt.UTC) - dt.timedelta(hours=hours)
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sweep(work: Path, *, age_hours: int = 1, dry_run: bool = False, **kwargs):
+    done = invoke("sweep", work_dir=str(work), age_hours=age_hours, dry_run=dry_run, **kwargs)
+    assert done.returncode == 0, said(done)
+    return done
+
+
+def prepare(work: Path, *, job: str = "case", **kwargs) -> Path:
+    done = invoke("prepare", work_dir=str(work), job=job, from_name="near", age_hours=1,
+                  tar_bytes=0, **kwargs)
+    assert done.returncode == 0, said(done)
+    return Path(done.stdout.decode().strip().splitlines()[-1])
+
+
+def children(work: Path) -> list[str]:
+    return sorted(path.name for path in work.iterdir() if path.is_dir())
+
+
+class FarRun:
+    """One far run session held open from this side, as the near side holds it."""
+
+    def __init__(self, tmp_path: Path, work: Path, run_dir: Path, words=(), env=(), *,
+                 timeout_s: float = 60, silence_s: float = 60, login=None,
+                 mode: str = "words", line: str = "", holder: bool = False):
+        values = dict(work_dir=str(work), run_dir=str(run_dir), cwd=".", timeout_s=timeout_s,
+                      silence_s=silence_s, system_temp=False, mode=mode, line=line,
+                      env_count=len(env), arg_count=len(words), nonce="n0nce")
+        for index, pair in enumerate(env):
+            values[f"env_{index}"] = pair
+        for index, word in enumerate(words):
+            values[f"arg_{index}"] = word
+        data = far.packet(far.script(SYSTEM, "run", **values), b"\n")
+        name = uuid.uuid4().hex[:8]
+        self.out_path = tmp_path / f"out-{name}"
+        self.err_path = tmp_path / f"err-{name}"
+        with open(self.out_path, "wb") as out_fh, open(self.err_path, "wb") as err_fh:
+            if holder:
+                # A process of its own holds the far stdin, so killing it outright is the
+                # near side vanishing.
+                code = ("import subprocess,sys,time\n"
+                        "argv=sys.argv[2:] if sys.argv[1]=='list' else sys.argv[2]\n"
+                        "c=subprocess.Popen(argv,shell=sys.argv[1]!='list',"
+                        "stdin=subprocess.PIPE)\n"
+                        "c.stdin.write(sys.stdin.buffer.read());c.stdin.flush()\n"
+                        "time.sleep(300)\n")
+                argv = far_argv(login)
+                shape = ["list", *argv] if isinstance(argv, list) else ["line", argv]
+                self.child = subprocess.Popen([sys.executable, "-c", code, *shape],
+                                              stdin=subprocess.PIPE, stdout=out_fh,
+                                              stderr=err_fh)
+                self.child.stdin.write(data)
+                self.child.stdin.close()
+            else:
+                # "direct" starts the far shell itself as this side's child (Windows).
+                argv = far.command(SYSTEM) if login == "direct" else far_argv(login)
+                self.child = subprocess.Popen(argv, shell=login is None,
+                                              stdin=subprocess.PIPE, stdout=out_fh,
+                                              stderr=err_fh)
+                self.child.stdin.write(data)
+                self.child.stdin.flush()
+
+    def wait(self, timeout_s: float = 60) -> int:
+        code = self.child.wait(timeout=timeout_s)
+        if self.child.stdin and not self.child.stdin.closed:
+            self.child.stdin.close()
+        return code
+
+    def close_stdin(self) -> None:
+        self.child.stdin.close()
+
+    def stderr(self) -> str:
+        return self.err_path.read_bytes().decode(errors="replace")
+
+    def exit_line(self) -> int | None:
+        found = re.findall(r"moxi-remote-exit n0nce (-?\d+)", self.stderr())
+        return int(found[-1]) if found else None
+
+
+def wait_file(path: Path, run: FarRun, timeout_s: float = 30) -> str:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text().endswith("\n"):
+            return path.read_text()
+        if run.child.poll() is not None:
+            break
+        time.sleep(0.05)
+    pytest.fail(f"{path.name} never written: {run.stderr()}")
+
+
+def wait_gone(identities, timeout_s: float = 20) -> list:
+    deadline = time.monotonic() + timeout_s
+    alive = list(identities)
+    while alive and time.monotonic() < deadline:
+        alive = [identity for identity in alive if proc.alive(identity)]
+        time.sleep(0.1)
+    return alive
+
+
+def kill_all(pids) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL if POSIX else signal.SIGTERM)
+        except OSError:
+            pass
+
+
+# The line and the values.
+
+def test_each_system_has_one_fixed_command_line():
+    for system in ("linux", "macos", "windows"):
+        assert far.command(system) == far.command(system)
+        assert "value with spaces" not in far.command(system)
+    assert far.command("linux") == far.command("macos")
+    windows = far.command("windows")
+    assert windows.startswith("powershell.exe ")
+    assert len(windows) < 1000
+    assert re.fullmatch(r"[A-Za-z0-9 .\-+/=]+", windows)
+    quoted = far.command("linux").split("'")[1]
+    assert not set(quoted) & {"'", "\\", "\n"}
+
+
+def test_each_session_sends_only_the_functions_it_uses():
+    remove = far.script("linux", "remove", work_dir="w", run_dir="r").decode()
+    assert "remote_remove() {" in remove
+    assert "remote_prepare() {" not in remove and "remote_sweep() {" not in remove
+    windows = far.script("windows", "sweep", work_dir="w", age_hours=1, dry_run=False).decode()
+    assert "function Remote-Sweep(" in windows
+    assert "function Remote-Wrapper(" not in windows and "Add-Type" not in windows
+
+
+def run_values(tmp_path: Path, work: Path, login, words, env):
+    run_dir = prepare(work, login=login)
+    out = tmp_path / f"values-{uuid.uuid4().hex[:6]}.json"
+    code = ("import json,os,sys\n"
+            "env={k:os.environ.get(k) for k in sorted(os.environ) if k.startswith('ANSWER_')}\n"
+            "open(sys.argv[1],'w',encoding='utf-8').write("
+            "json.dumps({'args':sys.argv[2:],'env':env}))\n"
+            "raise SystemExit(23)\n")
+    run = FarRun(tmp_path, work, run_dir, [sys.executable, "-c", code, str(out), *words],
+                 env, login=login)
+    run.wait()
+    assert run.exit_line() == 23, run.stderr()
+    assert not run_dir.exists()
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("login", LOGIN_SHELLS, ids=shell_id)
+def test_values_arrive_byte_for_byte_under_each_login_shell(tmp_path, login):
+    work = tmp_path / "far home" / "moxi-work"
+    # Windows keeps no empty environment value: setting one removes the variable.
+    env_values = [value for value in VALUES if value or POSIX]
+    env = [f"ANSWER_{index}={value}" for index, value in enumerate(env_values)]
+    found = run_values(tmp_path, work, login, VALUES, env)
+    assert found["args"] == VALUES
+    assert found["env"] == {f"ANSWER_{index}": value for index, value in enumerate(env_values)}
+
+
+@pytest.mark.parametrize("login", LOGIN_SHELLS, ids=shell_id)
+def test_tree_bytes_arrive_with_the_same_sha256_under_each_login_shell(tmp_path, login):
+    work = tmp_path / "moxi-work"
+    body = os.urandom(300_000) + b"\r\n\0\n"
+    data = io.BytesIO()
+    with tarfile.TarFile(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("dir with spaces/blob ☃.bin")
+        info.size = len(body)
+        archive.addfile(info, io.BytesIO(body))
+    done = invoke("prepare", tail=data.getvalue(), login=login, work_dir=str(work),
+                  job="sha", from_name="near; $x `y`", age_hours=24,
+                  tar_bytes=len(data.getvalue()))
+    assert done.returncode == 0, said(done)
+    run_dir = Path(done.stdout.decode().strip().splitlines()[-1])
+    blob = run_dir / "tree" / "dir with spaces" / "blob ☃.bin"
+    assert hashlib.sha256(blob.read_bytes()).hexdigest() == hashlib.sha256(body).hexdigest()
+    assert not (run_dir / "tree.tar").exists()
+    assert "#< CLIXML" not in said(done)
+    invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+
+
+def test_prepare_writes_the_marker_first_and_receives_a_tree(tmp_path):
+    work = tmp_path / "moxi-work"
+    data = io.BytesIO()
+    with tarfile.TarFile(fileobj=data, mode="w") as archive:
+        info = tarfile.TarInfo("file with spaces")
+        body = b"payload"
+        info.size = len(body)
+        archive.addfile(info, io.BytesIO(body))
+    done = invoke("prepare", tail=data.getvalue(), work_dir=str(work), job="odd_job",
+                  from_name="near", age_hours=24, tar_bytes=len(data.getvalue()))
+    assert done.returncode == 0, said(done)
+    run_dir = Path(done.stdout.decode().strip())
+    lines = (run_dir / "moxi-work.marker").read_text(encoding="utf-8-sig").splitlines()
+    assert lines[:3] == ["tool=moxi remote run", "job=odd_job", "from=near"]
+    assert len(lines) == 4 and lines[3].startswith("made=")
+    made = dt.datetime.strptime(lines[3][5:], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.UTC)
+    assert abs((dt.datetime.now(dt.UTC) - made).total_seconds()) < 600
+    assert (run_dir / "tree" / "file with spaces").read_bytes() == b"payload"
+    removed = invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+    assert removed.returncode == 0, said(removed)
+    assert not run_dir.exists()
+
+
+@pytest.mark.parametrize("held_open", [True, False], ids=["stalled", "ended-short"])
+def test_prepare_removes_its_run_dir_when_the_tree_stalls_or_ends_short(tmp_path, held_open):
+    work = tmp_path / "moxi-work"
+    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="stall", from_name="near",
+                        age_hours=24, tar_bytes=1000, silence_s=2)
+    child = subprocess.Popen(far.command(SYSTEM), shell=True, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    child.stdin.write(far.packet(script, b"x" * 10))
+    child.stdin.flush()
+    if not held_open:
+        child.stdin.close()
+    started = time.monotonic()
+    try:
+        child.wait(timeout=30)
+    finally:
+        if not child.stdin.closed:
+            child.stdin.close()
+    assert child.returncode != 0
+    assert time.monotonic() - started < 30
+    assert children(work) == []
+
+
+@pytest.mark.skipif(not POSIX, reason="the POSIX folder name is replaced in the script")
+def test_prepare_never_takes_over_an_existing_run_dir(tmp_path):
+    work = tmp_path / "moxi-work"
+    taken = work / "clash-deadbeef"
+    taken.mkdir(parents=True)
+    (taken / "theirs").write_text("keep")
+    script = far.script(SYSTEM, "prepare", work_dir=str(work), job="clash", from_name="near",
+                        age_hours=24, tar_bytes=0)
+    script = script.replace(b"\nremote_prepare ",
+                            b"\nremote_random() { printf 'deadbeef\\n'; }\nremote_prepare ", 1)
+    done = subprocess.run(far.command(SYSTEM), shell=True, input=far.packet(script),
+                          capture_output=True, timeout=30)
+    assert done.returncode == 125
+    assert (taken / "theirs").read_text() == "keep"
+    assert not (taken / "moxi-work.marker").exists()
+
+
+# The lifeline.
+
+LIFELINE = r"""
+import os, subprocess, sys, time
+out, run_dir, elsewhere = sys.argv[1], sys.argv[2], sys.argv[3]
+pids = [os.getpid()]
+code = ("import subprocess,sys,time;"
+        "p=subprocess.Popen([sys.executable,'-c','import time;time.sleep(300)']);"
+        "print(p.pid,flush=True);time.sleep(300)")
+child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+pids += [child.pid, int(child.stdout.readline())]
+places = []
+if hasattr(os, "fork"):
+    places.append(run_dir)
+    if sys.platform.startswith("linux"):
+        places.append(elsewhere)
+for where in places:
+    read_fd, write_fd = os.pipe()
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            os.chdir(where)
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            os.write(write_fd, str(os.getpid()).encode())
+            time.sleep(300)
+        os._exit(0)
+    os.close(write_fd)
+    pids.append(int(os.read(read_fd, 32)))
+    os.close(read_fd)
+    os.wait()
+if sys.platform == "win32" and len(sys.argv) > 4:
+    try:
+        flags = 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
+        breakaway = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(300)"],
+                                     creationflags=flags)
+        pids.append(breakaway.pid)
+    except OSError:
+        pass
+with open(out, "w") as fh:
+    fh.write(" ".join(map(str, pids)) + "\n")
+time.sleep(300)
+"""
+
+
+def lifeline_run(tmp_path: Path, *, breakaway: bool = False, **kwargs):
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="lifeline")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    pids_file = tmp_path / "pids"
+    words = [sys.executable, "-c", LIFELINE, str(pids_file), str(run_dir / "tree"),
+             str(elsewhere)] + (["breakaway"] if breakaway else [])
+    run = FarRun(tmp_path, work, run_dir, words, **kwargs)
+    pids = [int(pid) for pid in wait_file(pids_file, run).split()]
+    identities = [proc.identity(pid) for pid in pids]
+    assert all(identities)
+    return run, run_dir, pids, identities
+
+
+@pytest.mark.parametrize("end", ["stdin-closed", "holder-killed", "heartbeats-stopped",
+                                 "time-limit"])
+def test_lifeline_ends_the_whole_tree_and_removes_the_run_dir(tmp_path, end):
+    kwargs: dict = {"silence_s": 2} if end == "heartbeats-stopped" else {}
+    if end == "time-limit":
+        kwargs["timeout_s"] = 3
+    run, run_dir, pids, identities = lifeline_run(tmp_path, holder=end == "holder-killed",
+                                                  **kwargs)
+    try:
+        if end == "stdin-closed":
+            run.close_stdin()
+        elif end == "holder-killed":
+            run.child.kill()
+        if end != "holder-killed":
+            run.wait(timeout_s=60)
+        assert wait_gone(identities, timeout_s=40) == []
+        deadline = time.monotonic() + 30
+        while run_dir.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not run_dir.exists()
+        if end == "time-limit":
+            assert run.exit_line() == 124
+        elif end != "holder-killed":
+            assert run.exit_line() == 255
+    finally:
+        kill_all(pids)
+        if run.child.poll() is None:
+            run.child.kill()
+
+
+@pytest.mark.skipif(POSIX, reason="the far PowerShell's job is Windows only")
+def test_far_powershell_stopped_by_force_ends_every_process_of_the_job(tmp_path):
+    run, run_dir, pids, identities = lifeline_run(tmp_path, breakaway=True, login="direct")
+    try:
+        run.child.kill()
+        assert wait_gone(identities, timeout_s=30) == []
+    finally:
+        kill_all(pids)
+        run.child.kill()
+
+
+# The end of a run ends what holds its run directory.
+
+HOLDERS = r"""
+import os, shutil, sys, time
+out, tree, elsewhere = sys.argv[1], sys.argv[2], sys.argv[3]
+env = {k: v for k, v in os.environ.items() if k != "MOXI_WORK_RUN"}
+data = os.path.join(tree, "held.bin")
+with open(data, "wb") as fh:
+    fh.write(b"x" * 8192)
+sleeper = os.path.join(tree, "held-sleep")
+shutil.copy(shutil.which("sleep"), sleeper)
+holders = {
+    "cwd": (tree, [sys.executable, "-c", "import time;time.sleep(300)"]),
+    "file": (elsewhere, [sys.executable, "-c",
+                         "import sys,time;f=open(sys.argv[1]);time.sleep(300)", data]),
+    "exe": (elsewhere, [sleeper, "300"]),
+    "map": (elsewhere, [sys.executable, "-c",
+                        "import mmap,sys,time;f=open(sys.argv[1],'rb');"
+                        "m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ);f.close();"
+                        "time.sleep(300)", data]),
+}
+pids = []
+for name, (where, argv) in holders.items():
+    read_fd, write_fd = os.pipe()
+    if os.fork() == 0:
+        os.setsid()
+        if os.fork() == 0:
+            os.chdir(where)
+            null = os.open(os.devnull, os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            os.write(write_fd, str(os.getpid()).encode())
+            os.execve(argv[0], argv, env)
+        os._exit(0)
+    os.close(write_fd)
+    pids.append(int(os.read(read_fd, 32)))
+    os.close(read_fd)
+    os.wait()
+time.sleep(1)
+with open(out, "w") as fh:
+    fh.write(" ".join(map(str, pids)) + "\n")
+"""
+
+
+@pytest.mark.skipif(not POSIX, reason="Windows ends a run's processes through its job")
+def test_run_end_ends_processes_holding_the_run_dir(tmp_path):
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="holders")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    pids_file = tmp_path / "pids"
+    run = FarRun(tmp_path, work, run_dir, [sys.executable, "-c", HOLDERS, str(pids_file),
+                                           str(run_dir / "tree"), str(elsewhere)])
+    pids = []
+    try:
+        assert run.wait(timeout_s=90) == 0 and run.exit_line() == 0, run.stderr()
+        pids = [int(pid) for pid in pids_file.read_text().split()]
+        identities = [proc.identity(pid) for pid in pids]
+        assert wait_gone([identity for identity in identities if identity], 10) == []
+        assert not run_dir.exists()
+    finally:
+        kill_all(pids)
+
+
+# The far guard.
+
+def link_dir(link: Path, target: Path) -> None:
+    if POSIX:
+        link.symlink_to(target, target_is_directory=True)
+    else:
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)],
+                       check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("bad", ["relative/moxi-work", "../moxi-work", "/", "~",
+                                 "~/x/../moxi-work", "~/other"])
+def test_far_guard_refuses_unsafe_work_dirs(tmp_path, bad):
+    done = invoke("sweep", work_dir=bad, age_hours=1, dry_run=False)
+    assert done.returncode != 0
+
+
+@pytest.mark.parametrize("case", ["home", "ancestor", "link", "link-to-home"])
+def test_far_guard_refuses_home_its_ancestors_and_links(tmp_path, case):
+    old = stamp(48)
+    if case == "home":
+        home = tmp_path / "moxi-work"
+        work = home
+    elif case == "ancestor":
+        work = tmp_path / "moxi-work"
+        home = work / "inner"
+    else:
+        home = tmp_path / "far-home"
+        work = tmp_path / "moxi-work"
+    home.mkdir(parents=True)
+    target = home if case == "link-to-home" else tmp_path / "real"
+    if case.startswith("link"):
+        target.mkdir(exist_ok=True)
+        link_dir(work, target)
+    kept = (target if case.startswith("link") else work) / "kept-old"
+    marker(kept, made=old)
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    for action, values in (("sweep", dict(age_hours=1, dry_run=False)),
+                           ("prepare", dict(job="x", from_name="n", age_hours=1,
+                                            tar_bytes=0))):
+        done = invoke(action, env=env, work_dir=str(work), **values)
+        assert done.returncode == 125, (action, said(done))
+    assert kept.is_dir()
+    assert not [path for path in kept.parent.iterdir() if path.name.startswith("x-")]
+    assert not list(kept.parent.glob("moxi-sweep.seen*"))
+
+
+# What a sweep removes and keeps.
+
+def test_sweep_removes_only_old_marked_direct_children(tmp_path):
+    work = tmp_path / "moxi-work"
+    work.mkdir()
+    old = work / "old"; marker(old, made=stamp(2))
+    young = work / "young"; marker(young, made=stamp(0))
+    unmarked = work / "unmarked"; unmarked.mkdir()
+    other = work / "other"; marker(other, made=stamp(2), tool="another tool")
+    outside = tmp_path / "outside"; marker(outside, made=stamp(2))
+    sweep(work)
+    assert not old.exists()
+    assert young.exists() and unmarked.exists() and other.exists() and outside.exists()
+
+
+def test_sweep_keeps_held_run_dirs_and_ends_nothing(tmp_path):
+    work = tmp_path / "moxi-work"
+    held = work / "held"; marker(held, made=stamp(48))
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"],
+                               cwd=held)
+    stranger = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"])
+    reused = work / "reused"
+    marker(reused, made=stamp(48),
+           extra=f"pid={stranger.pid}\nstarted=Thu Jan  1 00:00:00 1970\n")
+    try:
+        time.sleep(0.5)
+        sweep(work)
+        assert held.is_dir()
+        assert not reused.exists()
+        assert sleeper.poll() is None and stranger.poll() is None
+    finally:
+        sleeper.kill(); stranger.kill()
+        sleeper.wait(); stranger.wait()
+
+
+def test_sweep_takes_moxi_sweep_leftovers_and_keeps_links_and_unmarked(tmp_path):
+    work = tmp_path / "moxi-work"
+    taken = work / "young.moxi-sweep"; marker(taken, made=stamp(0))
+    (taken / "rest").write_text("x")
+    only_marker = work / "cut.moxi-sweep"; marker(only_marker, made=stamp(0))
+    empty = work / "empty.moxi-sweep"; empty.mkdir()
+    unmarked_sweep = work / "full.moxi-sweep"; unmarked_sweep.mkdir()
+    (unmarked_sweep / "data").write_text("x")
+    target = tmp_path / "target"; marker(target, made=stamp(48))
+    link_dir(work / "link-child", target)
+    linked_marker = work / "linked-marker"; linked_marker.mkdir()
+    real_marker = tmp_path / "real.marker"
+    real_marker.write_text(f"tool=moxi remote run\njob=x\nmade={stamp(48)}\n")
+    try:
+        (linked_marker / "moxi-work.marker").symlink_to(real_marker)
+    except OSError:
+        linked_marker.rmdir()
+    sweep(work)
+    assert children(work) == sorted(
+        ["full.moxi-sweep", "link-child"] + (["linked-marker"] if linked_marker.exists() else []))
+    assert (target / "moxi-work.marker").exists() and real_marker.exists()
+
+
+def test_removed_run_dir_drops_links_without_touching_targets_and_long_paths(tmp_path):
+    work = tmp_path / "moxi-work"
+    target = tmp_path / "target"; target.mkdir(); (target / "kept").write_text("yes")
+    run_dir = work / "linked"; marker(run_dir, made=stamp(2))
+    link_dir(run_dir / "dir-link", target)
+    if POSIX:
+        (run_dir / "file-link").symlink_to(target / "kept")
+    deep = run_dir
+    while len(str(deep)) < 300:
+        deep = deep / ("d" * 40)
+    long_name = "\\\\?\\" + str(deep) if not POSIX else str(deep)
+    os.makedirs(long_name)
+    with open(os.path.join(long_name, "f.txt"), "w") as fh:
+        fh.write("deep")
+    sweep(work)
+    assert not run_dir.exists()
+    assert (target / "kept").read_text() == "yes"
+
+
+@pytest.mark.skipif(not POSIX, reason="the rm order is read through PATH")
+def test_removal_deletes_the_marker_last(tmp_path):
+    work = tmp_path / "moxi-work"
+    run_dir = work / "ordered"; marker(run_dir, made=stamp(2))
+    for name in ("a", "b", "z"):
+        (run_dir / name).mkdir()
+        (run_dir / name / "f").write_text("x")
+    tools = tmp_path / "tools"; tools.mkdir()
+    log = tmp_path / "rm.log"
+    real_rm = shutil.which("rm")
+    (tools / "rm").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec {real_rm} "$@"\n')
+    (tools / "rm").chmod(0o755)
+    env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    done = invoke("sweep", env=env, work_dir=str(work), age_hours=1, dry_run=False)
+    assert done.returncode == 0, said(done)
+    calls = [call for call in log.read_text().splitlines() if "ordered" in call]
+    assert "moxi-work.marker" in calls[-1]
+    assert not any("moxi-work.marker" in call for call in calls[:-1])
+    assert not run_dir.exists() and not (work / "ordered.moxi-sweep").exists()
+
+
+# Age only from made.
+
+def test_file_times_in_the_future_do_not_keep_an_old_marker(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    run_dir = work / "old"; marker(run_dir, made=stamp(2))
+    child = run_dir / "data"; child.write_text("x")
+    young = work / "young"; marker(young, made=stamp(0))
+    future = dt.datetime(2096, 10, 2, tzinfo=dt.UTC).timestamp()
+    past = dt.datetime(2001, 1, 1, tzinfo=dt.UTC).timestamp()
+    for path in (child, run_dir / "moxi-work.marker", run_dir):
+        os.utime(path, (future, future))
+    for path in (young / "moxi-work.marker", young):
+        os.utime(path, (past, past))
+    sweep(work)
+    assert not run_dir.exists()
+    assert young.exists()
+
+
+def seen_lines(work: Path) -> dict[str, list[str]]:
+    seen = work / "moxi-sweep.seen"
+    if not seen.exists():
+        return {}
+    return {line.split("\t")[0]: line.split("\t")
+            for line in seen.read_text(encoding="utf-8-sig").splitlines() if line}
+
+
+def back_in_time(work: Path, name: str) -> None:
+    seen = work / "moxi-sweep.seen"
+    rows = seen_lines(work)
+    rows[name][2] = "1970-01-01T00:00:00.0000000+00:00" if not POSIX else "0"
+    seen.write_text("".join("\t".join(row) + "\n" for row in rows.values()), encoding="utf-8")
+
+
+@pytest.mark.parametrize("made", ["2096-10-02T00:00:00Z", None, "yesterday", "+11min"])
+def test_unreadable_made_ages_from_first_seen(tmp_path, made):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    if made == "+11min":
+        made = stamp(-11 / 60)
+    run_dir = work / "unread"; marker(run_dir, made=made)
+    sweep(work)
+    assert run_dir.exists() and "unread" in seen_lines(work)
+    sweep(work)
+    assert run_dir.exists() and "unread" in seen_lines(work)
+    back_in_time(work, "unread")
+    sweep(work)
+    assert not run_dir.exists()
+    assert "unread" not in seen_lines(work)
+    assert sorted(path.name for path in work.iterdir()) == ["moxi-sweep.seen"]
+
+
+def test_made_five_minutes_ahead_reads_as_written(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    ahead = work / "ahead"; marker(ahead, made=stamp(-5 / 60))
+    sweep(work)
+    assert ahead.exists() and "ahead" not in seen_lines(work)
+
+
+def test_new_marker_under_the_same_name_starts_a_new_line(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    run_dir = work / "again"; marker(run_dir, made=None)
+    sweep(work)
+    back_in_time(work, "again")
+    (run_dir / "moxi-work.marker").write_text("tool=moxi remote run\njob=other\n")
+    sweep(work)
+    assert run_dir.exists()
+    assert seen_lines(work)["again"][2] not in ("0", "1970-01-01T00:00:00.0000000+00:00")
+
+
+def test_seen_file_that_is_a_link_is_never_read_or_written(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    run_dir = work / "unread"; marker(run_dir, made=None)
+    target = tmp_path / "seen-target"
+    target.write_text("unread\tx\t0\n")
+    try:
+        (work / "moxi-sweep.seen").symlink_to(target)
+    except OSError as exc:
+        pytest.skip(str(exc))
+    sweep(work)
+    sweep(work)
+    assert run_dir.exists()
+    assert target.read_text() == "unread\tx\t0\n"
+    assert (work / "moxi-sweep.seen").is_symlink()
+
+
+def test_seen_new_leftovers_are_overwritten_or_named(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    run_dir = work / "unread"; marker(run_dir, made=None)
+    (work / "moxi-sweep.seen.new").write_text("cut write\n")
+    sweep(work)
+    assert sorted(path.name for path in work.iterdir()) == ["moxi-sweep.seen", "unread"]
+    target = tmp_path / "new-target"; target.write_text("keep")
+    try:
+        (work / "moxi-sweep.seen.new").symlink_to(target)
+    except OSError:
+        pass
+    else:
+        sweep(work)
+        assert target.read_text() == "keep"
+        assert not (work / "moxi-sweep.seen.new").is_symlink()
+    before = (work / "moxi-sweep.seen").read_bytes()
+    (work / "moxi-sweep.seen.new").mkdir()
+    done = sweep(work)
+    assert "first-seen state was not written" in said(done)
+    assert (work / "moxi-sweep.seen").read_bytes() == before
+
+
+def test_seen_file_is_replaced_by_each_sweep(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    marker(work / "first", made=None)
+    sweep(work)
+    assert set(seen_lines(work)) == {"first"}
+    marker(work / "second", made=None)
+    sweep(work)
+    assert set(seen_lines(work)) == {"first", "second"}
+    assert not (work / "moxi-sweep.seen.new").exists()
+
+
+def test_two_sweeps_at_once_write_no_wrong_line(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    for index in range(4):
+        marker(work / f"unread-{index}", made=None)
+    scripts = [far.script(SYSTEM, "sweep", work_dir=str(work), age_hours=1, dry_run=False)
+               for _ in range(2)]
+    sweeps = [subprocess.Popen(far.command(SYSTEM), shell=True, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              for _ in scripts]
+    for child, script in zip(sweeps, scripts, strict=True):
+        child.stdin.write(far.packet(script))
+        child.stdin.close()
+    for child in sweeps:
+        child.wait(timeout=60)
+        child.stdout.close(); child.stderr.close()
+    rows = seen_lines(work)
+    assert set(rows) <= {f"unread-{index}" for index in range(4)}
+    assert all(len(row) == 3 for row in rows.values())
+    assert all(path.is_dir() for path in work.glob("unread-*"))
+
+
+def test_dry_run_changes_no_work_dir_or_seen_file(tmp_path):
+    work = tmp_path / "moxi-work"; work.mkdir()
+    unread = work / "unread"; marker(unread, made="not-a-time")
+    old = work / "old"; marker(old, made=stamp(48))
+    half = work / "half.moxi-sweep"; marker(half, made=stamp(0))
+    empty = work / "empty.moxi-sweep"; empty.mkdir()
+    seen = work / "moxi-sweep.seen"; seen.write_bytes(b"gone\tx\t0\n")
+    sweep(work, dry_run=True)
+    assert unread.exists() and old.exists() and half.exists() and empty.exists()
+    assert seen.read_bytes() == b"gone\tx\t0\n"
+    assert not (work / "moxi-sweep.seen.new").exists()
+
+
+# A marker written by hand.
+
+@pytest.mark.skipif(not POSIX, reason="the POSIX interim command")
+def test_hand_marker_from_the_interim_command_is_swept(tmp_path):
+    work = tmp_path / "moxi-work"
+    hand_dir = work / "by-hand"
+    line = ("d=\"$1\"\nmkdir -p \"$d\"\nprintf 'tool=moxi remote run\\njob=%s\\nmade=%s\\n"
+            "by=hand\\n' 'by-hand' \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" > \"$d/moxi-work.marker\"")
+    subprocess.run(["sh", "-c", line, "sh", str(hand_dir)], check=True)
+    sweep(work, age_hours=0)
+    assert not hand_dir.exists()
+
+
+@pytest.mark.skipif(POSIX, reason="PowerShell writes the UTF-16 marker")
+def test_hand_markers_written_by_powershell_are_swept(tmp_path):
+    work = tmp_path / "moxi-work"
+    interim = work / "interim"
+    utf16 = work / "utf16"
+    script = (
+        "$d = $args[0]\n"
+        "New-Item -ItemType Directory -Force -Path $d | Out-Null\n"
+        "$made = [DateTime]::UtcNow.ToString('s') + 'Z'\n"
+        "Set-Content -Encoding ASCII -Path (Join-Path $d 'moxi-work.marker') "
+        "-Value @('tool=moxi remote run', 'job=interim', \"made=$made\", 'by=hand')\n"
+        "New-Item -ItemType Directory -Force -Path $args[1] | Out-Null\n"
+        "@('tool=moxi remote run', 'job=utf16', \"made=$made\") | "
+        "Out-File -FilePath (Join-Path $args[1] 'moxi-work.marker')\n")
+    path = tmp_path / "hand.ps1"
+    path.write_text(script, encoding="utf-8")
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    str(path), str(interim), str(utf16)], check=True)
+    assert (utf16 / "moxi-work.marker").read_bytes()[:2] == b"\xff\xfe"
+    sweep(work, age_hours=0)
+    assert not interim.exists() and not utf16.exists()
+
+
+# The remove session.
+
+@pytest.mark.skipif(not POSIX, reason="the Windows remove session ends no process by pid")
+def test_remove_ends_no_process_whose_pid_was_reused(tmp_path):
+    work = tmp_path / "moxi-work"
+    run_dir = prepare(work, job="reuse")
+    stranger = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(120)"])
+    try:
+        with open(run_dir / "moxi-work.marker", "a") as fh:
+            fh.write(f"pid={stranger.pid}\nstarted=Thu Jan  1 00:00:00 1970\n")
+        done = invoke("remove", work_dir=str(work), run_dir=str(run_dir))
+        assert done.returncode == 0, said(done)
+        assert not run_dir.exists()
+        time.sleep(0.5)
+        assert stranger.poll() is None
+    finally:
+        stranger.kill()
+        stranger.wait()

@@ -1444,13 +1444,13 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
 
 
 def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
-                   at_once: int, stall_s: float) -> str:
+                   at_once: int, stall_s: float, *, word: str = "stalled for") -> str:
     """Why a wait ended at its time limit, naming the lock or memory it waited for."""
     if decision is None or decision.reason == "held":
         words = _held_words(lock_path, at_once, waiting)
-        return f"check line stalled for {stall_s:g} s while {words}"
+        return f"check line {word} {stall_s:g} s while {words}"
     words = _why_words(decision, at_once=at_once)
-    return f"check line stalled for {stall_s:g} s: {words}"
+    return f"check line {word} {stall_s:g} s: {words}"
 
 
 def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -> tuple:
@@ -1513,7 +1513,7 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
          limits: Callable[[], Limits] | None = None, wait: bool = True,
-         first: bool = False, stall_s: float = STALL_S,
+         first: bool = False, stall_s: float = STALL_S, limit_s: float | None = None,
          say: Callable[[str], None] | None = None,
          on_poll: Callable[[Path], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
@@ -1532,7 +1532,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     poll; while its `problem` is set the waiter says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
-    Progress restarts that clock, so a moving line has no total wait limit.
+    Progress restarts that clock, so a moving line has no total wait limit unless
+    `limit_s` is given: then the wait also ends with `NotFree(timed_out=True)` once
+    `limit_s` seconds have passed since it began, however the line moves.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1554,8 +1556,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, now, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          stall_s=stall_s, own_mib=memory_mib, limits=limits,
-                          available=available, on_poll=on_poll)
+                          stall_s=stall_s, limit_s=limit_s, own_mib=memory_mib,
+                          limits=limits, available=available, on_poll=on_poll)
         try:
             yield taken
         finally:
@@ -1578,7 +1580,7 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
           stall_s: float, own_mib: int | None, limits: Callable[[], Limits],
-          available: Callable[[], int],
+          available: Callable[[], int], limit_s: float | None = None,
           on_poll: Callable[[Path], None] | None = None) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
@@ -1638,6 +1640,10 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
                                              stall_s), timed_out=True)
+            if limit_s is not None and now - started >= limit_s:
+                raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
+                                             limit_s, word="still busy after"),
+                              timed_out=True)
             if on_poll is not None:
                 on_poll(ticket)
             _sleep(LINE_POLL_S)
