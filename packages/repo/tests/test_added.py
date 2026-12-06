@@ -469,6 +469,24 @@ def test_an_unborn_index_and_literal_path_filter_return_lines_paths_and_files(tm
     assert [path for path, _ in batch.files] == ["pick[1].md"]
 
 
+def test_a_gitlink_is_no_file_in_a_commit_or_the_index(repo):
+    # A submodule's commit this repo doesn't hold, as a superproject usually doesn't.
+    absent = "1234567890abcdef1234567890abcdef12345678"
+    raw_git(
+        repo, "update-index", "--add", "--cacheinfo", f"160000,{absent},sub", check=True
+    )
+    (repo / "plain.md").write_bytes(b"plain\n")
+    raw_git(repo, "add", "plain.md", check=True)
+    [staged] = added.read_added(reader(repo), index=True, want=("files", "paths"))
+    assert [path for path, _ in staged.files] == ["plain.md"]
+    raw_git(repo, "commit", "-q", "-m", "sub", check=True)
+    [batch] = added.read_added(
+        reader(repo), commits=[oid(repo)], want=("files", "paths")
+    )
+    assert [path for path, _ in batch.files] == ["plain.md"]
+    assert [path for _, path in batch.paths] == ["plain.md", "sub"]
+
+
 def test_an_index_with_a_further_base_keeps_only_lines_added_against_both(repo):
     base = oid(repo)
     branch(repo, "side", base)

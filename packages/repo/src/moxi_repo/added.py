@@ -30,6 +30,8 @@ DIFF_FLAGS = (
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )
+#: A gitlink's mode: a submodule's commit, not a file's blob.
+_GITLINK = "160000"
 #: The parts an ``Added`` batch can hold.
 PARTS = frozenset({"files", "headers", "lines", "message", "paths"})
 
@@ -80,7 +82,7 @@ class Added:
     path's place among the first diff's new paths with its name; a merge can therefore
     leave gaps.
     ``files`` pairs a changed path with its new blob id, once for each parent against
-    which it changed.
+    which it changed; a gitlink (a submodule's commit) is no file and is left out.
     """
 
     commit: str | None
@@ -307,6 +309,9 @@ def _raw_changes(data: bytes) -> tuple[tuple[str, str, str], ...]:
         if len(parts) < 5:
             raise ReadError("git's raw diff has an incomplete entry")
         status, blob = parts[4][:1], parts[3]
+        if parts[1] == _GITLINK:
+            # A submodule's commit id names no blob here, so it is no file's content.
+            blob = ""
         names = 2 if status in ("R", "C") else 1
         if i + names >= len(records):
             raise ReadError("git's raw diff has no path for an entry")
@@ -436,7 +441,7 @@ def _commit_files(git, commits: list[str]) -> dict[str, tuple[tuple[str, str], .
             raise ReadError("git's raw diff has no path for an entry")
         path = records[i + names].decode("utf-8", "surrogateescape")
         i += names + 1
-        if status != "D" and blob.strip("0"):
+        if status != "D" and blob.strip("0") and parts[1] != _GITLINK:
             found[current].append((path, blob))
     return {oid: tuple(files) for oid, files in found.items()}
 
