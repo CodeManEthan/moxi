@@ -198,10 +198,11 @@ TYPES = _types(
     # of the machine's check lock it held (`check_lock`), and one started beside others
     # the free memory read then and the need it met (`available_mib`, `need_mib`), and,
     # where it kept room for the running checks to grow, that room (`reserved_mib`): the
-    # sum of each running check's expected peak less its use then. A run
-    # whose scoped check read a package pick names its packages (`pick`) and the folder
-    # template that places each one in the run's root (`pick_folder`). A run
-    # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
+    # sum of each running check's expected peak less its use then. A run whose need was
+    # its own by its pick names its estimate (`estimate_mib`), what it was expected to
+    # reach. A run whose scoped check read a package pick names its packages (`pick`)
+    # and the folder template that places each one in the run's root (`pick_folder`).
+    # A run on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
     # A capped run names its MemoryMax (`cap_mib`) and, when that cap ended it, why
     # (`cap_end`: `memory` or `waiter-gone`).
@@ -210,8 +211,9 @@ TYPES = _types(
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pick", "pick_folder", "pushed", "candidate", "batch",
-               "check_lock", "available_mib", "need_mib", "reserved_mib", "cap_mib",
-               "cap_end", "lane", "lane_host", "lane_check_lock", "first_commit_at")),
+               "check_lock", "available_mib", "need_mib", "estimate_mib", "reserved_mib",
+               "cap_mib", "cap_end", "lane", "lane_host", "lane_check_lock",
+               "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the
