@@ -2011,7 +2011,10 @@ The merge queue. Its `command` is one string split with no shell. One word must 
 exactly `{tests}`, which expands to one argument per pytest id, and the command must use
 `{report}` for the JUnit XML file it writes. It may also use `{job}`, `{dir}`, `{root}`
 and `{memory_mib}`. `timeout_s` is required and bounds each run. `memory_mib` admits the
-run to the machine's check line, and optional `jobs` limits retesting to matching CI job
+run to the machine's check line, and with the core setting `memory_cap.checks` on the run
+is capped at that figure, as `ci.local` is. A retest the cap refuses (no cap backend, or no
+`memory_mib` while `memory_cap.required` is on) runs nothing and takes no place, and the
+lander takes the full-run path. Optional `jobs` limits retesting to matching CI job
 names, with `*` standing for any text:
 
 ```toml

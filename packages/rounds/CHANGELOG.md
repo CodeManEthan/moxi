@@ -9,11 +9,12 @@
   the existing full-run path. Excused fail-once tests are recorded as flaky at main,
   listed after two excuses in seven days, printed by `moxi rounds queue`, and removed
   after seven quiet days. Projects without the table are unchanged.
-- With the core setting `memory_cap.checks` on, each admitted local check and
-  lander's `ci.local` run starts in a run scope whose MemoryMax is its `memory_mib`,
-  in the checks group and bound to the process holding its check-line place. Cap
-  planning failures and a required check with no `memory_mib` refuse before taking a
-  place. `check.ran` records `cap_mib` and an end by memory.
+- With the core setting `memory_cap.checks` on, each admitted local check, lander's
+  `ci.local` run and focused `ci.retest` run starts in a run scope whose MemoryMax is its
+  `memory_mib`, in the checks group and bound to the process holding its check-line
+  place. Cap planning failures and a required check with no `memory_mib` refuse before
+  taking a place; a refused retest runs nothing and the lander takes the full-run path.
+  `check.ran` records `cap_mib` and an end by memory.
 - Urgency belongs to a build, not to one join of the merge queue. `finish --urgent`
   marks the build urgent in its round's log, with who marked it; every later finish of
   it joins urgent, with `--urgent` or without, through an ejection, a moved branch and
