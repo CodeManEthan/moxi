@@ -163,7 +163,8 @@ class QueueCi:
             check_line.update_holder(taken.path, output=str(self.local_log))
             began = time.monotonic()
             try:
-                with check_line.sampling(taken.path):
+                with check_line.sampling(taken.path,
+                                         peak_runs=taken.limits.peak_runs):
                     done = proc.run(list(argv),
                                     timeout_s=self.found.local_timeout_s or LOCAL_TIMEOUT_S,
                                     env=gitreads.git_env(), cwd=place,
