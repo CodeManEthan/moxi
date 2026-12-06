@@ -11,6 +11,18 @@
   or an extra, fails, unless it is that member's release (`release.raise_problems`,
   and `release.audit(root, fork=...)`); `check.fork_point` names the commit
   compared. `moxi-dev new` writes a CHANGELOG that opens `## Unreleased`.
+- `moxi-dev check --package NAME` (repeatable) keeps only the named packages of the
+  pick and runs only their package steps: the sync, their import rules, their tests and
+  the durations. The lock, the static steps, the stamps and the web compare read `not
+  run`. A name the change doesn't pick exits 2. It is refused with `--static`, `--only`
+  and `--pick`.
+- `queue.yml`'s scoped job is split into `scoped-tree` (the lock check and
+  `moxi-dev check --static`) and a matrix job, `scoped (<package>)`, per picked package.
+  The matrix lists the slowest suites first and no scoped job waits for another;
+  GitHub may still start them in another order. repo and statusline join the browser
+  matrices of `ci.yml` and `queue.yml`. The browser jobs set short apt timeouts, retry an
+  apt failure over a 12-minute window, and skip the fallback fonts' apt step when DejaVu
+  Sans is there.
 - A test run keeps the Playwright driver and browser's temp in its owned directory only
   while `ui_browser` starts them, without moving the pytest process, another fixture or
   a test. A RAM run uses an owned directory on disk, killed runs leave it for the next
