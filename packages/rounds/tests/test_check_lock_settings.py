@@ -6,7 +6,7 @@ that table's own command lines."""
 from __future__ import annotations
 
 import pytest
-from moxi import config
+from moxi import config, proc
 
 from moxi_rounds import check_line, checking, ci, settings
 
@@ -79,6 +79,23 @@ def test_ci_locals_memory_mib_below_64_or_not_whole_is_refused(value):
 
 def test_memory_mib_of_64_is_taken():
     settings.check_text(project(check=", memory_mib = 64", local=", memory_mib = 64"))
+
+
+@pytest.mark.parametrize("which", ["check", "local"])
+def test_required_caps_refuse_a_configured_run_with_no_memory_mib(monkeypatch, which):
+    monkeypatch.setattr(proc, "cap_policy", lambda: proc.Policy(required=True))
+    check = "" if which == "check" else ", memory_mib = 64"
+    local = "" if which == "local" else ", memory_mib = 64"
+
+    error = refusal(project(check=check, local=local))
+
+    assert error.key == f"projects.proj-a.{which if which == 'check' else 'ci.local'}.memory_mib"
+    assert error.fix == "give memory_mib: 1.2 x the most memory one run holds"
+
+
+def test_memory_mibs_doc_names_the_sizing_rule():
+    assert "1.2 times" in settings.schema().keys["projects"].doc
+    assert "next 256 MiB" in settings.schema().keys["projects"].doc
 
 
 def test_memory_mib_fills_each_tables_own_command_lines(write_config):

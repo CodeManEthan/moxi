@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- With the core setting `memory_cap.checks` on, each admitted local check and
+  lander's `ci.local` run starts in a run scope whose MemoryMax is its `memory_mib`,
+  in the checks group and bound to the process holding its check-line place. Cap
+  planning failures and a required check with no `memory_mib` refuse before taking a
+  place. `check.ran` records `cap_mib` and an end by memory.
 - A `ci.workflows` entry's `stands_for` key may be a matrix pattern
   (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
   to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of

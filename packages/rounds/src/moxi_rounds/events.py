@@ -201,13 +201,15 @@ TYPES = _types(
     # sum of each running check's expected peak less its use then. A run
     # on a lane names the lane (`lane`), the name its machine gave (`lane_host`) and the
     # place of that machine's check lock it held (`lane_check_lock`) in their place.
+    # A capped run names its MemoryMax (`cap_mib`) and, when that cap ended it, why
+    # (`cap_end`: `memory` or `waiter-gone`).
     # `first_commit_at` is when the build's first commit past its base was committed,
     # written where git gave it.
     EventType("check.ran",
               ("stage", "step", "commit", "merge_base", "argv", "exit_code", "duration_s",
                "output", "pushed", "candidate", "batch", "check_lock", "available_mib",
-               "need_mib", "reserved_mib", "lane", "lane_host", "lane_check_lock",
-               "first_commit_at")),
+               "need_mib", "reserved_mib", "cap_mib", "cap_end", "lane", "lane_host",
+               "lane_check_lock", "first_commit_at")),
     # CI was read for a build: the commit, its merge-base with the target, the argvs
     # that ran, each workflow by path with the id it read as, its reading and its
     # run's url, and for one read by its jobs each job's reading and url (with the

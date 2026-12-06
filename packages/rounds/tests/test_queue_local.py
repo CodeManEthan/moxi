@@ -6,9 +6,12 @@ folder; the memory reading is injected."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
@@ -155,6 +158,40 @@ def test_the_local_run_fills_base(fenced, tmp_path):
     assert done.argv == (PY, str(script), "base-abc123")
 
 
+def test_the_local_run_passes_its_memory_cap_and_records_the_figure(
+        fenced, tmp_path, monkeypatch):
+    plan = SimpleNamespace(cap=proc.Cap(150), backend="stand-in")
+    called = {}
+
+    def run(argv, **options):
+        called.update(argv=argv, **options)
+        options["on_start"](proc.identity(os.getpid()))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(checking, "check_cap", lambda memory_mib, env=None: plan)
+    monkeypatch.setattr(proc, "run", run)
+
+    done = local_ci(tmp_path, "pass", memory_mib=150).local(tmp_path, VALUES)
+
+    assert done.exit_code == 0 and done.held["cap_mib"] == 150
+    assert called["cap"] is plan and called["end_leftovers"] is True
+    assert called["timeout_s"] == 60 and called["cwd"] == tmp_path
+
+
+def test_a_cap_refusal_runs_nothing_and_takes_no_lock(fenced, tmp_path, monkeypatch):
+    def refuse(memory_mib, *, env=None):
+        raise proc.CapError("no cap backend")
+
+    monkeypatch.setattr(checking, "check_cap", refuse)
+    done = local_ci(tmp_path, "raise SystemExit('ran')", memory_mib=150).local(
+        tmp_path, VALUES)
+
+    assert done.exit_code == 127 and done.held == {}
+    assert "no cap backend" in Path(done.output).read_text(encoding="utf-8")
+    assert not checking.lock_file().parent.exists() or check_line.tickets(
+        checking.lock_file()) == []
+
+
 def test_a_local_of_none_takes_no_place(fenced, tmp_path):
     found = ci.Declared(workflows=(), local=None, local_timeout_s=None, remote=None,
                         status=(), ids=(), status_timeout_s=1)
@@ -163,4 +200,3 @@ def test_a_local_of_none_takes_no_place(fenced, tmp_path):
     assert queue.local(tmp_path, VALUES) is None
     assert not checking.lock_file().parent.exists() or check_line.tickets(
         checking.lock_file()) == []
-

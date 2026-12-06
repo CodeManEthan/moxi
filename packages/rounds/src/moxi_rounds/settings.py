@@ -133,6 +133,7 @@ def check(settings):
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
                                  table[LANES_KEY], settings["lanes"])
+    _check_required_memory(settings)
     _check_rounds_dirs_apart(settings)
     return settings
 
@@ -459,14 +460,36 @@ def _check_need(file, where, value) -> None:
 
 
 def _check_memory_mib(file, where, value) -> None:
-    """A check's `memory_mib`: the most memory one run of its command holds, a whole
-    number of MiB, at least `MEMORY_MIB_MIN`."""
+    """A check's `memory_mib`: 1.2 times the most memory one run of its command holds,
+    rounded up to the next 256 MiB, as a whole number of MiB at least
+    `MEMORY_MIB_MIN`."""
     if isinstance(value, bool) or not isinstance(value, int) or value < MEMORY_MIB_MIN:
         raise ConfigError(file, where,
                           f"is {value!r}, not a whole number of at least {MEMORY_MIB_MIN}",
-                          "give the most memory one run of the command holds, in MiB "
+                          "give memory_mib: 1.2 x the most memory one run holds, in MiB "
                           "(the MemoryMax its cap enforces), or leave it out to run the "
                           "command only alone")
+
+
+def _check_required_memory(settings) -> None:
+    """Where the core requires caps, every configured local check has its MemoryMax.
+    The project's lane tables fall back to its check's figure, so they need no second
+    figure."""
+    from moxi import proc
+
+    if not proc.cap_policy().required:
+        return
+    for name, project in settings["projects"].items():
+        tables = [("check", project.get("check"))]
+        ci = project.get("ci")
+        if isinstance(ci, dict) and ci.get("local") != "none":
+            tables.append(("ci.local", ci.get("local")))
+        for label, table in tables:
+            if isinstance(table, dict) and "memory_mib" not in table:
+                raise ConfigError(
+                    settings.file, f"projects.{name}.{label}.memory_mib",
+                    "is missing while memory_cap.required is true",
+                    "give memory_mib: 1.2 x the most memory one run holds")
 
 
 def _check_lanes(file, value) -> None:
