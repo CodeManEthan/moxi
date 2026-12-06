@@ -2,6 +2,11 @@
 
 ## 0.1.6 (unreleased)
 
+- With the core setting `memory_cap.checks` on, each admitted local check and
+  lander's `ci.local` run starts in a run scope whose MemoryMax is its `memory_mib`,
+  in the checks group and bound to the process holding its check-line place. Cap
+  planning failures and a required check with no `memory_mib` refuse before taking a
+  place. `check.ran` records `cap_mib` and an end by memory.
 - Every merge-queue notice now goes to comms' configured queue owner while retaining
   de-duplicated lead, live-builder and director copies. Per-recipient results remain in
   the queue log, sender errors retry under their original shared teller key, and an
