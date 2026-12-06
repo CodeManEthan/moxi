@@ -14,9 +14,7 @@ its cap:
 - `systemd-run --user` (a scope, a service or a timer) whose slice, the last
   `--slice` or `--property Slice=` given, is not a `moxi-*.slice`, or that names none
   (`SYSTEMD_RUN`);
-- `systemctl --user` `start`, `restart`, `try-restart`, `reload-or-restart` or
-  `try-reload-or-restart`, or `enable` or `reenable` with `--now`, of a unit whose name
-  doesn't start with `moxi-` (`SYSTEMCTL`);
+- `systemctl --user start` of a unit whose name doesn't start with `moxi-` (`SYSTEMCTL`);
 - `ssh` to this machine (`SSH`): a loopback name or address (`localhost`, a name ending
   in `.localhost`, `127.*`, `::1`), this machine's host name, a name whose first label is
   its short host name, or one of its own addresses.
@@ -39,11 +37,13 @@ up to `SCRIPT_MAX_BYTES`. All of it is read three levels deep at most (`SCRIPT_D
 **What it can't read, so lets run.** A script it doesn't open: past its depth, written
 in the same call (it reads the file as it is before the call runs), not yet on disk,
 larger than `SCRIPT_MAX_BYTES`, found on `PATH`, or run by a path with no `.sh` or `.ps1`
-and no shell named. `python -c`, `node -e` and any program in another language that starts processes
-itself. A command built at run time: `eval`, a value (`$SLICE`, `$(hostname)`), an
-alias or a function. An option a table doesn't name, a host an ssh config maps to this
-machine, a compiled program, and anything run outside a tool call (a git hook, a
-Makefile rule). So it turns away the plain cases, not a determined agent.
+and no shell named, or a PowerShell script dot-sourced with `. .\\script.ps1`.
+`Start-Process` commands assembled with `-FilePath` or `-ArgumentList`, `python -c`,
+`node -e` and any program in another language that starts processes itself. A command
+built at run time: `eval`, a value (`$SLICE`, `$(hostname)`), an alias or a function. An
+option a table doesn't name, a host an ssh config maps to this machine, a compiled
+program, and anything run outside a tool call (a git hook, a Makefile rule). So it turns
+away the plain cases, not a determined agent.
 
 **On** only where the launcher's setting `scope_guard.enabled` is true: turns reads it
 through the guard's `switch` at the endpoint's start and at each session's start. A
@@ -99,10 +99,8 @@ SSH = (
 _POWERSHELL_TOOLS = frozenset({"PowerShell"})
 #: The programs whose `--user` units the guard reads, and the one whose host it reads.
 _SYSTEMD_RUN, _SYSTEMCTL, _SSH = "systemd-run", "systemctl", "ssh"
-#: systemctl's verbs that start a unit, and those that start it with `--now`.
-_START_VERBS = frozenset({"start", "restart", "try-restart", "reload-or-restart",
-                          "try-reload-or-restart"})
-_NOW_VERBS = frozenset({"enable", "reenable"})
+#: The systemctl verb the guard refuses.
+_START_VERB = "start"
 #: systemctl's options that take a value, long and short, as its manual gives them.
 _SYSTEMCTL_VALUED = frozenset({
     "--type", "--property", "--state", "--job-mode", "--kill-whom", "--kill-value",
@@ -315,7 +313,7 @@ class _Reader:
         if not self.here(_last(flags, {"-H", "--host"}), _last(flags, {"-M", "--machine"})):
             return False
         verb, units = operands[0], operands[1:]
-        if verb not in _START_VERBS and not (verb in _NOW_VERBS and "--now" in used):
+        if verb != _START_VERB:
             return False
         return any(not _unread(unit) and not unit.startswith("moxi-") for unit in units)
 

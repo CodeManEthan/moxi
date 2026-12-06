@@ -58,10 +58,8 @@ def test_systemd_run_outside_a_moxi_slice_is_refused(command):
 
 @pytest.mark.parametrize("command", [
     "systemctl --user start backup.service",
-    "systemctl --user restart syncthing",
     "systemctl start --user worker@1.service",
     "systemctl --user --no-block start moxi-launcher-queue.service other.service",
-    "systemctl --user enable --now worker.timer",
     "systemctl --user -H localhost start worker",
 ])
 def test_systemctl_start_of_a_unit_not_moxis_is_refused(command):
@@ -198,6 +196,12 @@ def test_a_script_larger_than_the_bound_is_not_read(tmp_path):
     "systemctl --user status backup.service",
     "systemctl --user stop backup.service",
     "systemctl --user enable worker.timer",
+    "systemctl --user restart syncthing.service",
+    "systemctl --user try-restart syncthing.service",
+    "systemctl --user reload-or-restart syncthing.service",
+    "systemctl --user try-reload-or-restart syncthing.service",
+    "systemctl --user enable --now syncthing.service",
+    "systemctl --user reenable --now syncthing.service",
     "systemctl start backup.service",
     "systemctl --user start $UNIT",
     "systemctl --user -H mini-2 start worker",

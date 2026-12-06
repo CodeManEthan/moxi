@@ -1548,8 +1548,7 @@ shell reader, as the wake guard does, and refuses:
 
 - `systemd-run --user` whose slice (`--slice`, or `--property Slice=`) isn't a
   `moxi-*.slice`, or that names none;
-- `systemctl --user start` (and `restart` and its kin, or `enable --now`) of a unit whose
-  name doesn't start with `moxi-`;
+- `systemctl --user start` of a unit whose name doesn't start with `moxi-`;
 - `ssh` to this machine: `localhost` and other loopback names and addresses, this
   machine's host name, or one of its own addresses.
 
@@ -1559,10 +1558,12 @@ It reads the text inside `bash -c`, a heredoc, a substitution, the command `uv r
 `xargs` or `tmux new-window` hands on, and a script file the call runs by a shell's name
 (`bash x.sh`, `source x`, `pwsh -File x.ps1`) or by a path ending in `.sh` or `.ps1`,
 three levels deep. It can't read a script past that depth, one the same call writes, or
-one found on `PATH`; `python -c`, `node -e` or any program that starts processes itself;
-a command built at run time (`eval`, a variable, an alias or a function); a compiled
-program; or anything run outside a tool call, such as a git hook. Those run. So it turns
-away the plain cases, not an agent set on leaving its cap.
+one found on `PATH`; a PowerShell script dot-sourced with `. .\script.ps1`;
+`Start-Process` commands assembled with `-FilePath` or `-ArgumentList`; `python -c`,
+`node -e` or any program that starts processes itself; a command built at run time
+(`eval`, a variable, an alias or a function); a compiled program; or anything run
+outside a tool call, such as a git hook. Those run. So it turns away the plain cases,
+not an agent set on leaving its cap.
 
 It ships off; turn it on with `moxi config set launcher scope_guard.enabled true`, which
 takes effect from each session's next start, or name `launcher.scope-leave` on turns'
