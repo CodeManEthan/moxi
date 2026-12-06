@@ -250,6 +250,50 @@ def test_run_by_an_agent_with_a_declaration_goes_on_to_its_check(
     assert [r.declaration for r in launched] == ["4be1a07c93d2"]
 
 
+@pytest.fixture
+def launched_on(monkeypatch) -> list:
+    """`api.launch_on` as a stand-in that keeps each machine and its words."""
+    asked: list = []
+
+    def launch_on(machine, words, *, brief=None, request_id=None):
+        asked.append((machine, tuple(words)))
+        return SimpleNamespace(out=("launched",), err=(), exit_code=exits.OK)
+
+    monkeypatch.setattr(api, "launch_on", launch_on)
+    return asked
+
+
+def test_run_on_another_machine_by_an_agent_with_no_declaration_is_refused(
+        check_on, comms, started_with, launched_on, capsys):
+    started_with("CLAUDECODE")
+    assert cli.main(["run", "--machine", "box-a", "--harness", "claude", "--target",
+                     "headless", "--brief", "hi"]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert declare_guard.REFUSAL in err and "[no-declaration]" in err
+    assert launched_on == []
+
+
+@pytest.mark.parametrize("words, marks", [
+    (["--declaration", "4be1a07c93d2"], ("CLAUDECODE",)),
+    (["--declaration=4be1a07c93d2"], ("CLAUDECODE",)),
+    ([], ()),
+])
+def test_run_on_another_machine_declared_or_in_your_own_terminal_goes_on(
+        check_on, comms, started_with, launched_on, words, marks):
+    started_with(*marks)
+    assert cli.main(["run", "--machine", "box-a", "--brief", "hi", *words]) == exits.OK
+    assert launched_on == [("box-a", ("--brief", "hi", *words))]
+
+
+def test_a_declaration_after_the_double_dash_is_not_the_launch_s(
+        check_on, comms, started_with, launched_on, capsys):
+    started_with("CLAUDECODE")
+    assert cli.main(["run", "--machine", "box-a", "--brief", "hi", "--",
+                     "--declaration", "4be1a07c93d2"]) == exits.REFUSED
+    assert "[no-declaration]" in capsys.readouterr().err
+    assert launched_on == []
+
+
 def test_run_help_is_not_refused(check_on, comms, started_with, capsys):
     started_with("CLAUDECODE")
     with pytest.raises(SystemExit) as caught:
@@ -291,6 +335,9 @@ def test_queue_add_of_an_agent_job_by_an_agent_is_refused_writing_nothing(
 
 def test_queue_add_of_an_agent_job_in_your_own_terminal_is_queued(
         brief, check_on, comms, quiet_queue):
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[rotation.claude]\nharness = "claude"\n')
     assert cli.main(["queue", "add", "--brief-file", str(brief)]) == exits.OK
     assert [j.job_id for j in jobs()] == ["fix-typo-1"]
 

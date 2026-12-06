@@ -240,6 +240,8 @@ def test_run_refuses_a_declaration_a_job_not_ended_holds(work, seat, no_exec, ca
                                                          monkeypatch):
     monkeypatch.chdir(work)
     monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    with presets.path().open("a", encoding="utf-8") as presets_fh:
+        presets_fh.write('\n[rotation.claude]\nharness = "claude"\n')
     brief = work / "brief.md"
     brief.write_text("Fix the typo.\n")
     mark = declare("ops-lead")
@@ -255,6 +257,28 @@ def test_run_refuses_a_declaration_a_job_not_ended_holds(work, seat, no_exec, ca
     assert cli.main(["queue", "remove", "one"]) == exits.OK
     assert cli.main(["run", "--seat", "ops-lead", "--declaration", mark]) == exits.OK
     assert read(declaration=mark).request_id is not None
+
+
+def test_run_on_another_machine_refuses_a_declaration_a_job_not_ended_holds(
+        work, seat, capsys, monkeypatch):
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(queue, "_comms_installed", lambda comms: False)
+    sent: list = []
+    monkeypatch.setattr(api, "launch_on", lambda machine, words, **kw: sent.append(words))
+    with presets.path().open("a", encoding="utf-8") as presets_fh:
+        presets_fh.write('\n[rotation.claude]\nharness = "claude"\n')
+    brief = work / "brief.md"
+    brief.write_text("Fix the typo.\n")
+    mark = declare("ops-lead")
+    assert cli.main(["queue", "add", "--brief-file", str(brief), "--id", "one",
+                     "--harness", "claude", "--preset", "seat.ops-lead",
+                     "--declaration", mark]) == exits.OK
+    capsys.readouterr()
+    assert cli.main(["run", "--machine", "box-a", "--seat", "ops-lead",
+                     f"--declaration={mark}"]) == exits.REFUSED
+    err = capsys.readouterr().err
+    assert "[declaration-queued]" in err and "job one" in err
+    assert sent == [] and read(declaration=mark).request_id is None
 
 
 def nameless_launch(work, declaration, *, nameless_ok, seat=None):

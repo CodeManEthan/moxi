@@ -1307,11 +1307,33 @@ def _print_answer(out: Sequence[str], err: Sequence[str]) -> None:
         print(line)
 
 
+def _declaration_in(words: Sequence[str]) -> str | None:
+    """The `--declaration` the words of `run --machine` give, read as
+    `remote.run_words` reads it: before any `--`, the last one given; None for none."""
+    end = words.index("--") if "--" in words else len(words)
+    found = None
+    at = 0
+    while at < end:
+        flag, eq, inline = words[at].partition("=")
+        value = inline if eq else (words[at + 1] if at + 1 < end else None)
+        if flag == "--declaration" and value:
+            found = value
+            at += 1 if eq else 2
+            continue
+        at += 1
+    return found
+
+
 def _run_on(name: str, request_id: str | None, words: Sequence[str], prog: str) -> int:
-    """`run --machine NAME`: the launch handed to the launcher there."""
-    from . import api
+    """`run --machine NAME`: the launch handed to the launcher there, after the same
+    declaration checks `run` makes here."""
+    from . import api, declare_guard, queue
 
     try:
+        declaration = _declaration_in(words)
+        declare_guard.refuse_undeclared(declaration)
+        if declaration is not None:
+            queue.refuse_queued_declaration(declaration)
         done = api.launch_on(name, words, request_id=request_id)
     except _errors() as exc:
         return _refuse(prog, "run", exc)
