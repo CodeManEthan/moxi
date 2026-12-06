@@ -122,6 +122,7 @@ def check(settings):
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
+    _check_peaks(settings)
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -499,6 +500,35 @@ def _check_need(file, where, value) -> None:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
                           "give the free memory a second run needs, in MiB, or 0 for the "
                           "sum of the runs' memory_mib")
+
+
+def _check_peaks(settings) -> None:
+    """The check lock's headroom figures are whole numbers of at least 0, and its peak
+    figures at least 1, `peak_min_runs` at most `peak_runs`."""
+    file = settings.file
+    for key, fix in (("reserve_mib", "give the memory available memory counts that a "
+                      "check can't be given, in MiB, or 0"),
+                     ("growth_mib", "give the memory kept for the rest of the machine to "
+                      "grow while a check runs, in MiB, or 0")):
+        value = settings[f"check_lock.{key}"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ConfigError(file, f"check_lock.{key}",
+                              f"is {value!r}, not a whole number of at least 0", fix)
+    runs = settings["check_lock.peak_runs"]
+    for key in ("peak_runs", "peak_min_runs"):
+        value = settings[f"check_lock.{key}"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(file, f"check_lock.{key}",
+                              f"is {value!r}, not a whole number of at least 1",
+                              "give how many of a check's newest peaks are "
+                              + ("kept and read" if key == "peak_runs" else
+                                 "needed before they are read") + ": 1 or more")
+    least = settings["check_lock.peak_min_runs"]
+    if least > runs:
+        raise ConfigError(file, "check_lock.peak_min_runs",
+                          f"is {least}, above check_lock.peak_runs ({runs}), so no "
+                          "figure would ever be read",
+                          f"give at most {runs}, or raise check_lock.peak_runs")
 
 
 def _check_stall_notice(file, where, value) -> None:
