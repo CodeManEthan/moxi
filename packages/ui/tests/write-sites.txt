@@ -1,0 +1,7 @@
+# The places in src/ that write a file themselves rather than through moxi.files or
+# moxi.store. `moxi-dev contract` (check 8) fails on a write site not listed here, and on a line
+# that no longer matches one. One line per site: <path> <enclosing scope> <call>.
+# An upload route's body is streamed to a new file as it arrives, which neither helper
+# does: an atomic write takes the whole body at once.
+src/moxi_ui/loopback/server.py PageApp._new_upload_file os.open
+src/moxi_ui/loopback/server.py PageApp._new_upload_file os.fdopen

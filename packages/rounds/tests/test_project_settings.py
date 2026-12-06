@@ -32,7 +32,8 @@ def test_an_empty_config_gives_a_round_the_defaults():
     assert {key: settings.round_setting(read, "proj-a", key)
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
-        "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10}
+        "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
+        "stage_files": 0, "stage_packages": 0}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
@@ -369,6 +370,16 @@ def test_a_sitting_count_below_zero_is_refused_in_a_project_table():
 def test_a_sitting_count_of_zero_is_accepted():
     assert settings.check_text("[defaults]\nsitting_at = 0\n"
                                + project("sitting_at = 0")) is None
+
+
+@pytest.mark.parametrize("cap", settings.STAGE_CAPS)
+def test_a_stage_cap_below_zero_is_refused_and_zero_is_no_cap(cap):
+    error = refusal(f"[defaults]\n{cap} = -1\n")
+    assert error.key == f"defaults.{cap}"
+    assert error.problem == "is -1, below 0" and "0 for no cap" in error.fix
+    error = refusal(project(f"{cap} = -2"))
+    assert error.key == f"projects.proj-a.{cap}"
+    assert settings.check_text(f"[defaults]\n{cap} = 0\n" + project(f"{cap} = 15")) is None
 
 
 @pytest.mark.parametrize("body, key, words", [
