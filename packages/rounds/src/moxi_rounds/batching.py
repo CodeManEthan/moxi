@@ -57,7 +57,13 @@ CI's own job limits end one. A cancelled run is rerun once; an absent one ends t
 so the next pass pushes it again under the next batch number. A second cancelled run,
 or a second absent one in a row, pauses the queue with that reason. A read that fails
 (`ci.ReadFailed`) is tried again at each pass, and the queue pauses once `READ_FAILS_MAX`
-fail in a row. A finish lock another holds is tried again at the next pass.
+count in a row. A read whose command said a server error (`ci.ReadFailed.is_server_error`)
+is waited out: it does not count, and CI is read again only after `SERVER_WAIT_S`,
+doubled at each further one up to `SERVER_WAIT_MAX_S`, until the project's
+`ci_server_error_minutes` have passed since the first of them; the next one then pauses
+the queue, saying the CI host kept answering with a server error. A read that goes, at
+any word but `red`, ends a run of failed reads. A finish lock another holds is tried
+again at the next pass.
 
 **Green: land** (`_land`), under the repo's finish lock, taken as `queue/<repo>` and
 the batch's id. Read again: the target is still at `M`; each member is still in this
@@ -117,18 +123,26 @@ member finishes, as it does when `C` is already on the target.
 
 **Red** (`red`): a candidate whose CI reads red, or whose `ci.local` failed, has its
 failed jobs rerun once (`ci.local` run again for `local`); green then lands. Still red,
-its failures are listed (`failures.of_run`, the local job as `local`). With two or more
-members, while the target's full run at `M` is not yet read green or red and main is not
-known red, the lander ranks test ids against exact changed paths and each member's
-recorded `ci.reach`. One implicated member ends the parent as `diagnosing`: the rest
-are built together first and the suspect alone second. No implicated member, or
-several, ends it as `halved` with two `half` groups (`failures.split`): in merge order
-when none is implicated, else with the implicated members dealt across the halves. Half
-one is built first, so it lands first when both are green. A half is an ordinary
-candidate: red with two or more members, it is ranked and halved again; red with one, it
-goes to the comparison below. The red path never makes one group per member. A job with
-no test id names nobody. Every group requests the target's full run at its own base when
-built. An `each-alone` group recorded before halving is finished as its role says.
+its failures are listed (`failures.of_run`, the local job as `local`). When the project
+declares `ci.retest`, every named test from an accepted job runs twice at the batch's
+base before the lander ranks or asks for a full run. A test that fails there is
+target-own; one that passes twice runs once at the candidate and is new only when it
+fails there. A new test file is new without a run. Any incomplete run or a test that
+passes at both commits records the fallback and takes the path below in the same pass.
+
+With no focused retest, or after its fallback, two or more members whose base has no
+full run read and whose main is not known red are ranked at once. The lander ranks test
+ids against exact changed paths and each member's recorded `ci.reach`. One implicated
+member ends the parent as `diagnosing`: the rest are built together first and the
+suspect alone second. No implicated member, or several, ends it as `halved` with two
+`half` groups (`failures.split`): in merge order when none is implicated, else with the
+implicated members dealt across the halves. Half one is built first, so it lands first
+when both are green. A half is an ordinary candidate: red with two or more members, it
+is ranked and halved again; red with one, it goes to the comparison below. The red path
+never makes one group per member. A job with no test id names nobody. A source group
+records its own base as its comparison; with `ci.retest` it does not push that base
+until its focused retest falls back. An `each-alone` group recorded before halving is
+finished as its role says.
 
 For one member, or when the target's full run at `M` is already read (green or red), or
 main is known red, the failures are compared with the target's full run at `M`
@@ -149,9 +163,9 @@ continues. If the lower batch lands carried, the red stacked batch ends because 
 target moved, with nothing pushed.
 
 **The target's full runs.** The lander pushes a head of the target to its `ci` ref for
-a full run in two cases only: a red batch needs the target's own failures at its `M`
-(above), or main is known red (the newest full run read on it is red) and the head is a
-landing never pushed, so the fix's landing gets a run whose green read ends the spell
+a full run when a red batch needs the target's own failures at its `M`, a focused retest
+found a test failing twice there, or main is known red and the head is a landing never
+pushed, so the fix's landing gets a run whose green read ends the spell
 (`main_afterwards`). A green landing pushes nothing. One helper does every push
 (`push_head`), and pushes nothing while an older owed head's run still goes, since a
 newer push to the ref cancels it. An owed head, one pushed and neither read nor given
@@ -191,17 +205,19 @@ project's), and to its builder (the build's current builder field, or for a buil
 `queued` flag is set the comms name bound to its builder claim's session, read through
 comms' `owner`), only while comms reads that name held by a running session; with no
 claim or no bound name for a queued build, no builder is told and that reason is carried
-if the notice reaches nobody. With no lead recorded, that is recorded. A notice
-that reached no name (no lead, the builder not held, each send refused, failed or, once
-it is no longer tried, unsent) goes to the project's director once, naming who it could
-not reach and why. When a member
+if the notice reaches nobody. The configured queue owner is a primary recipient of every
+notice, with those names as de-duplicated copies. A notice whose named copies all fail
+goes to the project's director once, naming who it could not reach and why. When a member
 ends, each member ejected for a conflict with it is told too, with what to do now: after
 a landing, merge the target and finish again; after an ejection or a leave, finish again
 as it is. In a repo with `generated_files`, each text that tells a builder to merge the
 target names `moxi rounds merge-target` to do it. A pause, and a
 wait on the target's checkout, go to the project's director (`director`), and "no
-director set" is recorded where none is. Each message is recorded once, as `told`, and
-one comms could not take is tried again at each pass for `telling.UNSENT_S`.
+director set" is recorded where none is. Each message is recorded per recipient as
+`told`; comms' shared teller owns all retries under the original key. A batch
+excused for a test that failed only one of the two focused runs records the test as
+flaky at main and names it in the landing notice. Its second excuse in seven days lists
+it and tells the director once; seven quiet days remove it from the computed list.
 """
 
 from __future__ import annotations
@@ -212,8 +228,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import (builds, check_line, check_wait, checking, ci, claiming, drift, finish_gates,
-               finish_lock, finishing, folders, leads, places, queue_ci, queue_file,
-               queue_log, rebuilding, removal, step_workers, telling, workers, write)
+               finish_lock, finishing, folders, leads, log, places, queue_ci, queue_file,
+               queue_log, rebuilding, removal, retesting, step_workers, telling, workers, write)
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -257,25 +273,52 @@ REACH, CARRY = "reach", "carry"
 PUSH_FAILED, READ_FAILED = "push failed", "read failed"
 #: A local check that kept its batch in place because the check line stalled.
 LOCAL_WAIT = "local wait"
-FAILURES, EXCUSED, EVIDENCE, COMPARISON = "failures", "excused", "evidence", "comparison"
+FAILURES, EXCUSED, EVIDENCE, COMPARISON, RETEST = (
+    "failures", "excused", "evidence", "comparison", "retest")
 #: A target's head given up: no longer pushed, nor owed a read.
 GAVE_UP = "gave up"
 #: What a local run's event, and the `check.ran` written from it, say of the place of
 #: the machine's check lock the run held and the test workers it declared
 #: (`checking.lock_fields`).
 LOCK_FIELDS = ("check_lock", "available_mib", "need_mib", "estimate_mib",
-               "reserved_mib", "workers")
+               "reserved_mib", "cap_mib", "cap_end", "workers")
 #: Why a head is given up with no push: the `ci` setting names no ref to push it to.
 NO_REF_WHY = "no ref"
 #: Why a pushed head is given up quietly: its push showed no run and nothing still
 #: wants its run (`_Pass.needed`). A red batch that needs it later pushes it again.
 UNNEEDED_WHY = "no batch needs it"
+#: The notices about a member out of the queue or under a red batch's diagnosis: one
+#: about an urgent member says it stays urgent and how its fix job is queued.
+URGENT_NOTICES = (queue_file.EJECTED, queue_file.LEFT, "held", "diagnosis", "halved",
+                  "confirmation", "blocker")
 #: How many reads of a candidate's CI may fail in a row before the queue pauses.
 READ_FAILS_MAX = 5
+#: The wait, in seconds, before a candidate's CI is read again after a read that failed
+#: with a server error; it doubles at each further one in a row, up to the second.
+SERVER_WAIT_S, SERVER_WAIT_MAX_S = 60.0, 240.0
+#: The field of a `read failed` event that marks a server error.
+IS_SERVER_ERROR = "is_server_error"
 #: The identity state comms reads for a name a running session holds.
 HELD = "held"
 #: The finish gates the landing re-read does not read.
 NOT_REREAD = (finish_gates.CHECKED, finish_gates.DRIFT, finish_gates.TARGET)
+
+
+def server_wait_s(served: int) -> float:
+    """The wait before CI is read again after `served` reads in a row that failed with a
+    server error: `SERVER_WAIT_S`, doubled for each one past the first, up to
+    `SERVER_WAIT_MAX_S`."""
+    return min(SERVER_WAIT_S * 2 ** max(served - 1, 0), SERVER_WAIT_MAX_S)
+
+
+def _failed_reads(runs: list[dict]) -> list[dict]:
+    """The `read failed` events at the end of a batch's `runs`, oldest first."""
+    found: list[dict] = []
+    for one in reversed(runs):
+        if one.get("kind") != READ_FAILED:
+            break
+        found.append(one)
+    return found[::-1]
 
 
 def place_of(settings, repo: str) -> Path:
@@ -344,13 +387,25 @@ class _Pass:
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
         self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
+        self.server_error_s = 60.0 * own.build_setting(settings, repo,
+                                                       "ci_server_error_minutes")
 
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
-        for ended in self.teller.retry(reread=self.reread_owner):
+        retried = self.teller.retry(reread=self.reread_owner)
+        handled: set[str] = set()
+        for ended in retried:
+            if ended.get("delivery") != telling.UNSENT:
+                continue
+            source = _member_source_key(ended)
+            if source is None or source in handled:
+                continue
             self.tell_unsent(ended)
+            handled.add(source)
         queue = queue_file.read(self.repo, self.env)
+        if self._escalate_unsent(queue, handled=handled):
+            queue = queue_file.read(self.repo, self.env)
         if self.ci is None:
             if queue.queued() and queue.paused is None:
                 self.pause(f"{self.repo} has no ci setting, so a candidate has no CI to "
@@ -361,6 +416,58 @@ class _Pass:
             self.batches(queue)
         finally:
             self.main_afterwards()
+
+    def _escalate_unsent(self, queue: queue_file.Queue, *, handled: set[str]) -> bool:
+        """Tell the director once for any final-unsent member notice not yet escalated.
+
+        Scans `queue` in memory so historic unsent notices that already have a local
+        director row, reached another recipient, or were dropped cause no extra queue
+        reads or comms sends even after comms' keep window expires.
+        """
+        if self.teller.comms is None:
+            return False
+        newest: dict[str, dict] = {}
+        dropped: set[str] = set()
+        director_done: set[str] = set()
+        for one in queue.told:
+            local = str(one.get("key") or "")
+            newest[local] = one
+            if one.get("delivery") == telling.DROPPED:
+                dropped.add(local)
+            source = _director_source_key(one)
+            if source is not None:
+                director_done.add(source)
+        by_source: dict[str, list[dict]] = {}
+        for one in newest.values():
+            if not one.get("member"):
+                continue
+            source = _member_source_key(one)
+            if source is None:
+                raw = one.get("source_key")
+                source = (raw if isinstance(raw, str) and raw
+                          else str(one.get("key") or "").rsplit(":", 1)[0])
+            by_source.setdefault(source, []).append(one)
+        escalated = False
+        for source, rows in by_source.items():
+            if source in handled or source in director_done:
+                continue
+            unsent = next((one for one in rows
+                           if one.get("delivery") == telling.UNSENT
+                           and str(one.get("key") or "") not in dropped
+                           and _member_source_key(one) is not None), None)
+            if unsent is None:
+                continue
+            tried = [one for one in rows
+                     if not one.get("owner") or one.get("delivery") == telling.NOBODY]
+            if not tried or any(
+                    one.get("delivery") not in telling.NOT_DELIVERED
+                    or one.get("delivery") == telling.OFFLINE
+                    or one.get("retryable") is True for one in tried):
+                continue
+            self.tell_unsent(unsent, queue=queue)
+            director_done.add(source)
+            escalated = True
+        return escalated
 
     def batches(self, queue: queue_file.Queue) -> None:
         """Advance each running batch, cascade a batch whose lower batch did not land,
@@ -615,7 +722,8 @@ class _Pass:
         batch = queue_file.read(self.repo, self.env).batch(batch_id)
         if batch is not None:
             self.check(batch)
-            if batch.comparison is not None:
+            if (batch.comparison is not None
+                    and (self.declared is None or self.declared.retest is None)):
                 self.read_said(str(wanted_target), batch.comparison, push=True)
 
     def ready_place(self, branch: str, main: str, *, action: str = "built") -> bool:
@@ -767,13 +875,16 @@ class _Pass:
         if self.has_local and _newest(batch.runs, LOCAL) is None:
             if self.run_local(batch, str(batch.candidate)) is None:
                 return
+        if self.waiting_out(batch):
+            return
         try:
             read = self.ci.read(self.place, batch.candidate)
         except ci.ReadFailed as exc:
             self.read_failed(batch, exc)
             return
         last = next((one for one in reversed(batch.runs) if one.get("kind") == READ), None)
-        if _read_differs(last, read):
+        if _read_differs(last, read) or (_failed_reads(batch.runs)
+                                         and read.word != ci.RED):
             self.run_event(batch, READ, reading=read.word, runs=list(read.runs),
                            workflows=[dict(one) for one in read.workflows],
                            status_argv=list(read.status_argv),
@@ -853,18 +964,51 @@ class _Pass:
                      "still running; waiting for it to end")
 
     def read_failed(self, batch: queue_file.Batch, exc: ci.ReadFailed) -> None:
-        """Record a failed read of the batch's CI; the queue pauses once
-        `READ_FAILS_MAX` fail in a row."""
-        failed = 0
-        for one in reversed(batch.runs):
-            if one.get("kind") != READ_FAILED:
-                break
-            failed += 1
-        if failed + 1 >= READ_FAILS_MAX:
+        """Record a failed read of the batch's CI. One whose command said a server
+        error is waited out (`wait_out`) while the project's `ci_server_error_minutes`
+        is above 0. Any other counts, and the queue pauses once `READ_FAILS_MAX` count
+        in a row."""
+        failed = _failed_reads(batch.runs)
+        if exc.is_server_error and self.server_error_s > 0:
+            self.wait_out(batch, exc, [one for one in failed if one.get(IS_SERVER_ERROR)])
+            return
+        if sum(1 for one in failed if not one.get(IS_SERVER_ERROR)) + 1 >= READ_FAILS_MAX:
             self.pause(f"CI could not be read {READ_FAILS_MAX} times in a row: {exc}",
                        batch)
         else:
             self.run_event(batch, READ_FAILED, said=str(exc))
+
+    def wait_out(self, batch: queue_file.Batch, exc: ci.ReadFailed,
+                 served: list[dict]) -> None:
+        """Record a read that failed with a server error, `served` being the ones
+        before it in the same run of failed reads, uncounted, so CI is read again after
+        `server_wait_s`; once the first of them is `ci_server_error_minutes` old, pause
+        the queue instead, saying so."""
+        now = self.clock()
+        first = float(served[0].get("at_s") or now) if served else now
+        if now - first >= self.server_error_s:
+            self.pause(f"CI answered with a server error on every read for "
+                       f"{(now - first) / 60:.0f} minutes ({len(served) + 1} reads), "
+                       f"past the {self.server_error_s / 60:g} minutes "
+                       f"ci_server_error_minutes waits out: {exc}", batch)
+            return
+        self.run_event(batch, READ_FAILED, said=str(exc), at_s=now, **{IS_SERVER_ERROR: True})
+        if not served:
+            self.say(f"lander of {self.repo}: batch {batch.id}: CI answered with a server "
+                     f"error; reading it again with a growing wait, for up to "
+                     f"{self.server_error_s / 60:g} minutes before the queue pauses: {exc}")
+
+    def waiting_out(self, batch: queue_file.Batch) -> bool:
+        """Whether the batch's newest event is a read that failed with a server error
+        whose wait (`server_wait_s`) has not yet passed, so CI is not read this pass. The
+        wait ends early where `ci_server_error_minutes` end first."""
+        failed = _failed_reads(batch.runs)
+        if not failed or not failed[-1].get(IS_SERVER_ERROR):
+            return False
+        served = [one for one in failed if one.get(IS_SERVER_ERROR)]
+        due = min(float(served[-1].get("at_s") or 0) + server_wait_s(len(served)),
+                  float(served[0].get("at_s") or 0) + self.server_error_s)
+        return self.clock() < due
 
     def behind(self, batch: queue_file.Batch) -> bool:
         """Whether an older batch still runs, so this one may not land yet."""
@@ -887,17 +1031,17 @@ class _Pass:
     def red(self, batch: queue_file.Batch, read: queue_ci.Read, *, target: str,
             local_red: bool) -> None:
         """The next step for a red candidate: rerun it once, list its failures, and
-        then either rank its members (`diagnose`), or compare the failures with the
-        target's at `M` and land it excused, confirm or eject its lone member, hold
-        that member aside, or rank its members over the failures the comparison left.
-        Two or more members are ranked at once while `M`'s run is not yet read and main
-        is not known red. Otherwise the comparison at `M` is requested once the rerun
-        stays red while the target is still at `M` (a source group requested it when
-        built). A requested comparison is waited for, and `M` pushed or given up by
-        `no_run`'s rules, whether or not the target moved since; a target that moved
-        before anything was requested ends the batch, to be rebuilt on it, with
-        nothing pushed. A batch whose `M` has its full run read compares with it
-        whether or not the target moved since."""
+        then use a declared focused retest before it ranks or asks for a full run. A
+        complete retest becomes the existing comparison results; a fallback takes the
+        old path in the same pass. That path either ranks the members (`diagnose`), or
+        compares the failures with the target's at `M` and lands excused, confirms or
+        ejects a lone member, holds it aside, or ranks over what the comparison left.
+        With no retest, two or more members are ranked at once while `M`'s run is not
+        read and main is not known red. Otherwise the comparison at `M` is requested
+        once the rerun stays red while the target is still at `M`; a source group
+        requested it when built. A requested comparison stays wanted after the target
+        moves. A target that moved before either request ends the batch with nothing
+        pushed. A batch whose `M` has its full run read compares with it at once."""
         ci_red = read.word == ci.RED
         rerun = _newest(batch.runs, RERUN, why=RED_WHY)
         if rerun is None:
@@ -935,11 +1079,35 @@ class _Pass:
             return
         members = self.batch_members(batch)
         known_before = queue_file.read(self.repo, self.env).main_at(batch.main)
+        requested = (batch.comparison is not None
+                     or _newest(batch.runs, COMPARISON) is not None)
+        retest = _newest(batch.runs, RETEST)
+        declared_retest = None if self.declared is None else self.declared.retest
+        eligible = (declared_retest is not None and known_before is None
+                    and (not moved or requested) and bool(failures)
+                    and all(failure.get("test") and (
+                        not declared_retest.jobs or any(
+                            ci.matches(pattern, str(failure.get("job") or ""))
+                            for pattern in declared_retest.jobs))
+                            for failure in failures))
+        if retest is not None and retest.get("state") == "read":
+            compared = self.retest_comparison(retest)
+            self.record_comparison(batch, compared)
+            self.decide(batch, read, target=target, members=members, compared=compared)
+            return
+        if retest is None and eligible:
+            retest = self.retest_batch(batch, read, failures)
+            if retest is None:
+                return
+            if retest.get("state") == "read":
+                compared = self.retest_comparison(retest)
+                self.record_comparison(batch, compared)
+                self.decide(batch, read, target=target, members=members, compared=compared)
+                return
         if len(members) >= 2 and known_before is None \
                 and not _main_red(queue_file.read(self.repo, self.env)):
             self.diagnose(batch, members, failures)
             return
-        requested = batch.comparison is not None or _newest(batch.runs, COMPARISON) is not None
         if not moved and not requested:
             self.run_event(batch, COMPARISON, head=batch.main, state="requested")
             requested = True
@@ -966,10 +1134,23 @@ class _Pass:
         if local_red:
             target_event["local_reached"] = True
         compared = failing.comparison(failures, target_event, own)
-        if not any(one.get("kind") == COMPARISON and one.get("state") == "read"
-                   for one in batch.runs):
-            self.run_event(batch, COMPARISON, head=batch.main, state="read",
-                           results=compared)
+        self.record_comparison(batch, compared)
+        self.decide(batch, read, target=target, members=members, compared=compared)
+
+    def record_comparison(self, batch: queue_file.Batch, compared: list[dict]) -> None:
+        """Record one read comparison, naming a focused retest when it made it."""
+        if any(one.get("kind") == COMPARISON and one.get("state") == "read"
+               for one in batch.runs):
+            return
+        fields = {"head": batch.main, "state": "read", "results": compared}
+        retest = _newest(batch.runs, RETEST)
+        if retest is not None and retest.get("state") == "read":
+            fields["by"] = RETEST
+        self.run_event(batch, COMPARISON, **fields)
+
+    def decide(self, batch: queue_file.Batch, read: queue_ci.Read, *, target: str,
+               members: list[queue_file.Member], compared: list[dict]) -> None:
+        """Finish the red path from either a full-run or focused comparison."""
         target_own = [one["failure"] for one in compared
                       if one["result"] == "target-own"]
         undecided = [one["failure"] for one in compared
@@ -980,6 +1161,9 @@ class _Pass:
         if not undecided:
             if _newest(batch.runs, EXCUSED) is None:
                 self.run_event(batch, EXCUSED, failures=target_own)
+            retest = _newest(batch.runs, RETEST)
+            if retest is not None and retest.get("state") == "read":
+                self.record_flakes(batch, retest)
             if not self.behind(batch):
                 self.land(batch, target=target)
             return
@@ -1000,6 +1184,262 @@ class _Pass:
                 self.hold(batch, members[0], not_compared, "not compared")
             return
         self.diagnose(batch, members, new or not_compared)
+
+    def retest_batch(self, batch: queue_file.Batch, read: queue_ci.Read,
+                     failures: list[dict]) -> dict | None:
+        """Run a focused comparison at the batch's main head and candidate.
+
+        None means the check line was busy and the next pass tries again. Every other
+        end records one ``retest`` run event and returns it.
+        """
+        declared = None if self.declared is None else self.declared.retest
+        if declared is None:
+            raise ValueError("the project declares no retest")
+        git = QueueGit(self.root)
+        placed, _groups, why = retesting.place(
+            failures, git.tracked_paths(str(batch.candidate)),
+            git.tracked_paths(batch.main), read.workflows, declared.jobs)
+        if why is not None:
+            tests = [{**dict(failure), "path": None, "dir": None, "main": [],
+                      "candidate": None, "class": None, "reused": False}
+                     for failure in failures]
+            return self.record_retest(batch, tests, [], why=why)
+        tests = [{key: value for key, value in one.items() if key != "not_at_main"}
+                 | {"main": [], "candidate": None, "class": None, "result": None,
+                    "reused": False}
+                 for one in placed]
+        for source, target_test in zip(placed, tests, strict=True):
+            if source.get("not_at_main"):
+                target_test["class"], target_test["result"] = retesting.classed(
+                    (), None, not_at_main=True)
+            else:
+                reused = self.reused_retest(batch, target_test, declared.command)
+                if reused is not None:
+                    target_test["main"] = list(reused)
+                    target_test["reused"] = True
+        runs: list[dict] = []
+        for try_n in (1, 2):
+            groups = self.retest_groups(
+                tests, lambda one, n=try_n: one.get("class") is None
+                and len(one.get("main") or ()) < n)
+            for group in groups:
+                run, results, problem, busy = self.retest_group(
+                    batch, batch.main, "main", try_n, group)
+                if busy is not None:
+                    if self.retest_waited_out(batch, busy):
+                        return self.record_retest(batch, tests, runs,
+                                                  why="the check line stayed busy")
+                    return None
+                if run is not None:
+                    runs.append(run)
+                if problem is not None:
+                    return self.record_retest(batch, tests, runs, why=problem)
+                for test in tests:
+                    if (test.get("job"), test.get("dir")) == (
+                            group["job"], group["dir"]) and test.get("test") in results:
+                        test["main"].append(results[str(test["test"])])
+        for test in tests:
+            if test.get("class") is None and retesting.FAILED in test["main"]:
+                test["class"], test["result"] = retesting.classed(test["main"], None)
+        groups = self.retest_groups(
+            tests, lambda one: one.get("class") is None
+            and one.get("main") == [retesting.PASSED, retesting.PASSED])
+        for group in groups:
+            run, results, problem, busy = self.retest_group(
+                batch, str(batch.candidate), "candidate", 1, group)
+            if busy is not None:
+                if self.retest_waited_out(batch, busy):
+                    return self.record_retest(batch, tests, runs,
+                                              why="the check line stayed busy")
+                return None
+            if run is not None:
+                runs.append(run)
+            if problem is not None:
+                return self.record_retest(batch, tests, runs, why=problem)
+            for test in tests:
+                if (test.get("job"), test.get("dir")) == (group["job"], group["dir"]) \
+                        and test.get("test") in results:
+                    test["candidate"] = results[str(test["test"])]
+                    test["class"], test["result"] = retesting.classed(
+                        test["main"], test["candidate"])
+        if any(test.get("class") == retesting.NOT_REPRODUCED for test in tests):
+            return self.record_retest(batch, tests, runs,
+                                      why="not reproduced at the candidate")
+        if any(test.get("result") is None for test in tests):
+            return self.record_retest(batch, tests, runs, why="no result for a test")
+        return self.record_retest(batch, tests, runs)
+
+    @staticmethod
+    def retest_groups(tests: list[dict], take: Callable[[dict], bool]) -> list[dict]:
+        """Group the selected placed tests by job and run directory."""
+        groups: list[dict] = []
+        for test in tests:
+            if not take(test):
+                continue
+            group = next((one for one in groups if (one["job"], one["dir"]) == (
+                test.get("job"), test.get("dir"))), None)
+            if group is None:
+                group = {"job": test.get("job"), "dir": test.get("dir"), "tests": []}
+                groups.append(group)
+            group["tests"].append(str(test.get("test")))
+        return groups
+
+    def reused_retest(self, batch: queue_file.Batch, test: dict,
+                      command: tuple[str, ...]) -> list[str] | None:
+        """Two main results already read for this id, head and command, if any."""
+        queue = queue_file.read(self.repo, self.env)
+        for earlier in reversed(queue.batches):
+            if earlier.id == batch.id:
+                continue
+            for run in reversed(earlier.runs):
+                if (run.get("kind") != RETEST or run.get("state") != "read"
+                        or run.get("head") != batch.main
+                        or run.get("command") != list(command)):
+                    continue
+                found = next((one for one in run.get("tests") or ()
+                              if one.get("test") == test.get("test")
+                              and one.get("path") == test.get("path")), None)
+                main = [] if found is None else found.get("main") or []
+                if len(main) == 2 and all(one in (retesting.PASSED, retesting.FAILED)
+                                          for one in main):
+                    return list(main)
+        return None
+
+    def retest_group(self, batch: queue_file.Batch, commit: str, at: str, try_n: int,
+                     group: dict) -> tuple[dict | None, dict[str, str | None],
+                                           str | None, float | None]:
+        """Run one retest group. The last value, when the check line was busy, is when
+        this wait for it began; it waits no longer than what is left of the batch's
+        `ABSENT_S` since its first such wait."""
+        declared = None if self.declared is None else self.declared.retest
+        if declared is None:
+            raise ValueError("the project declares no retest")
+        self.at_commit(commit)
+        report = queue_file.queue_dir(self.repo, self.env) / "retest.xml"
+        values: dict[str, object] = {
+            write.ROUND: f"queue/{self.repo}", "stage": batch.id, "repo": self.repo,
+            "root": str(self.place), "tests": group["tests"],
+            "job": group["job"], "dir": group["dir"],
+        }
+        words = retesting.argv(declared.command, {**values, "report": str(report.absolute())},
+                               group["tests"])
+        if retesting.too_long(words):
+            return None, {}, "the ids are too long for one command line", None
+        began = self.clock()
+        waited = self.retest_wait(batch)
+        left = ABSENT_S if waited is None else ABSENT_S - (
+            began - float(waited.get("at_s") or 0))
+        try:
+            ran = self.ci.retest(self.place / str(group["dir"]), values, report,
+                                 wait_s=max(left, 0.0))
+        except check_line.NotFree:
+            return None, {}, None, began
+        results, report_state = retesting.read_report(report, group["tests"])
+        record = {"at": at, "try": try_n, "commit": commit, "dir": group["dir"],
+                  "job": group["job"], "argv": list(ran.argv),
+                  "exit_code": ran.exit_code, "ended": ran.ended,
+                  "duration_s": ran.duration_s, "report": report_state,
+                  **{key: ran.held[key] for key in LOCK_FIELDS if key in ran.held}}
+        if ran.ended != "exit":
+            why = {"time": "a run ran past its limit",
+                   "memory": "a run ended for memory",
+                   "signal": "a run ended by a signal",
+                   "could not start": "a run could not start"}.get(
+                       ran.ended, "a run could not start")
+            return record, {}, why, None
+        if any(result == retesting.SKIPPED for result in results.values()):
+            return record, results, "a test was skipped", None
+        if any(result is None for result in results.values()):
+            return record, results, "no result for a test", None
+        return record, results, None, None
+
+    def retest_wait(self, batch: queue_file.Batch) -> dict | None:
+        """The batch's first recorded wait for the check line for its retest."""
+        reason = f"the check line, for the retest at {batch.main[:12]}"
+        queue = queue_file.read(self.repo, self.env)
+        return next((one for one in reversed(queue.events)
+                     if one.get("event") == queue_file.WAITING
+                     and one.get("batch") == batch.id and one.get("reason") == reason),
+                    None)
+
+    def retest_waited_out(self, batch: queue_file.Batch, began: float) -> bool:
+        """Record the focused retest's check-line wait, begun at ``began``, or say it
+        has lasted too long."""
+        waited = self.retest_wait(batch)
+        since = began if waited is None else float(waited.get("at_s") or 0)
+        if self.clock() - since >= ABSENT_S:
+            return True
+        if waited is None:
+            queue_file.append(self.repo, {"event": queue_file.WAITING,
+                                          "reason": f"the check line, for the retest at "
+                                                    f"{batch.main[:12]}",
+                                          "batch": batch.id, "at_s": began}, self.env)
+        return False
+
+    def record_retest(self, batch: queue_file.Batch, tests: list[dict], runs: list[dict],
+                      *, why: str | None = None) -> dict:
+        """Record one focused retest's result or fallback and say it in the log."""
+        declared = None if self.declared is None else self.declared.retest
+        if declared is None:
+            raise ValueError("the project declares no retest")
+        state = "fell back" if why is not None else "read"
+        verdict = None if why is not None else (
+            "excused" if all(one.get("result") == "target-own" for one in tests)
+            else "new")
+        self.run_event(batch, RETEST, head=batch.main, candidate=batch.candidate,
+                       command=list(declared.command), state=state,
+                       **({} if why is None else {"why": why}),
+                       **({} if verdict is None else {"verdict": verdict}),
+                       tests=tests, runs=runs)
+        event = _newest(batch.runs, RETEST) or {}
+        outcome = (f"falling back: {why}" if why is not None else
+                   "landing excused" if verdict == "excused" else "blaming the batch")
+        self.say(f"lander of {self.repo}: batch {batch.id}: retest at "
+                 f"{batch.main[:12]}: {retesting.said(tests)}: {outcome}")
+        return event
+
+    @staticmethod
+    def retest_comparison(retest: dict) -> list[dict]:
+        """A focused retest's results in ``failures.comparison`` shape."""
+        kept = ("job", "test", "stands_for")
+        return [{"failure": {key: test[key] for key in kept if key in test},
+                 "result": test.get("result")}
+                for test in retest.get("tests") or ()]
+
+    def record_flakes(self, batch: queue_file.Batch, retest: dict) -> None:
+        """Write each flaky-at-main test once for an excused batch."""
+        grouped: dict[str, dict] = {}
+        for test in retest.get("tests") or ():
+            if test.get("class") != retesting.FLAKY_MAIN:
+                continue
+            key = retesting.flake_key(test)
+            found = grouped.setdefault(key, {"test": test.get("test"),
+                                             "path": test.get("path"), "jobs": []})
+            job = test.get("job")
+            if job not in found["jobs"]:
+                found["jobs"].append(job)
+        if not grouped:
+            return
+        now_s = self.clock()
+        at = log.stamp(now_s)
+        with queue_file.appending(self.repo, self.env) as (queue, add):
+            active = {one["key"] for one in retesting.flake_list(queue.events, now_s)}
+            for key, test in grouped.items():
+                if any(one.get("event") == queue_file.FLAKY
+                       and one.get("batch") == batch.id and one.get("key") == key
+                       for one in queue.events):
+                    continue
+                count = retesting.flake_count(queue.events, key, now_s) + 1
+                listed = count >= 2 and key not in active
+                add({"event": queue_file.FLAKY, "at": at, "key": key,
+                     "test": test["test"], "path": test["path"],
+                     "jobs": test["jobs"], "batch": batch.id, "head": batch.main,
+                     "candidate": batch.candidate, "count": count,
+                     **({"listed": True} if listed else {})})
+                if listed:
+                    active.add(key)
+                    self.say(f"lander of {self.repo}: {key} on the flake list: excused "
+                             "twice within seven days")
 
     def batch_members(self, batch: queue_file.Batch) -> list[queue_file.Member]:
         """The members still in ``batch``, in its merge order."""
@@ -1283,20 +1723,34 @@ class _Pass:
         """Whether the target's full run at `head` is still wanted: main is known red,
         so the run may end the spell; a running red batch's `M` is `head` and its
         failures are listed (it stayed red after its rerun); or a running batch's
-        comparison is `head`, the base a source group requested when built."""
+        comparison is `head`, the base a source group requested when built; or a
+        focused retest found a test failing twice there."""
         queue = queue_file.read(self.repo, self.env)
         if not _main_red(queue) and not any(
                 (one.main == head and _newest(one.runs, FAILURES) is not None)
-                or one.comparison == head for one in queue.running_batches()):
+                or one.comparison == head for one in queue.running_batches()) \
+                and not self.retest_failed_head(head, queue=queue):
             return False
         return True
+
+    def retest_failed_head(self, head: str, *, queue: queue_file.Queue | None = None
+                           ) -> bool:
+        """Whether a focused retest found a test failing twice at main at ``head``."""
+        queue = queue_file.read(self.repo, self.env) if queue is None else queue
+        if queue.main_at(head) is not None:
+            return False
+        return any(run.get("kind") == RETEST and run.get("state") == "read"
+                   and run.get("head") == head
+                   and any(test.get("class") == retesting.FAILS_MAIN
+                           for test in run.get("tests") or ())
+                   for batch in queue.batches for run in batch.runs)
 
     def push_head(self, head: str, runs: list[dict]) -> None:
         """Push `head` to the target's `ci` ref, forced: the one way any caller pushes
         a head. Nothing is pushed while an older owed head's run still goes
         (`head_state`), since a newer push to the ref would cancel it; one with no run
         going does not hold it up. With no ref to push to, give `head` up once it has
-        read absent for `ABSENT_S`."""
+        read absent for `ABSENT_S`. A push owed to a focused retest records why."""
         target = self.target_name()
         if target is None:
             return
@@ -1309,9 +1763,11 @@ class _Pass:
             return
         ref = ci.ref_for(self.ref_template, target)
         pushed = self.ci.push(self.place, head, ref)
+        why = "retest found failures at main" if self.retest_failed_head(head) else None
         queue_file.append(self.repo, {"event": queue_file.RUN, "head": head,
                                       "kind": PUSHED, "ref": ref, "pushed_s": self.clock(),
-                                      "code": pushed.code, "said": pushed.said}, self.env)
+                                      "code": pushed.code, "said": pushed.said,
+                                      **({} if why is None else {"why": why})}, self.env)
         self.say(f"lander of {self.repo}: pushed {head[:12]} to {ref}"
                  + ("" if pushed.code == 0 else f", refused: {pushed.said}"))
 
@@ -1352,10 +1808,10 @@ class _Pass:
         (`owed_heads`), oldest first, by the rules every read of a head follows
         (`head_state`), then the target's head, so a full run that exists there
         (pushed by hand, or a candidate's run of the full workflows) is read and starts
-        or ends a red spell. The head is pushed for a run only while main is known red
-        and it is a landing never pushed (`after_landing`), so the fix's landing gets a
-        run whose green read ends the spell; otherwise a head with no run is neither
-        pushed nor given up here."""
+        or ends a red spell. A focused retest's newest head is also pushed when it found
+        a test failing twice there. Otherwise the target head is pushed only while main
+        is known red and it is a landing never pushed (`after_landing`), so the fix's
+        landing gets a run whose green read ends the spell."""
         if self.ci is None:
             return
         target = self.target_name()
@@ -1364,6 +1820,11 @@ class _Pass:
         head = QueueGit(self.root).branch(target)
         for one in owed_heads(queue_file.read(self.repo, self.env)):
             self.read_said(target, one)
+        queue = queue_file.read(self.repo, self.env)
+        retested = next((one.main for one in reversed(queue.batches)
+                         if self.retest_failed_head(one.main, queue=queue)), None)
+        if retested is not None and retested not in owed_heads(queue):
+            self.read_said(target, retested, push=True)
         if head is not None:
             self.read_said(target, head, push=self.after_landing(head))
 
@@ -1476,10 +1937,11 @@ class _Pass:
             for one in event.get("covers") or []:
                 _builder, lead = self.people(str(one["round"]), str(one["stage"]))
                 if lead is not None and lead != owner:
-                    self.teller.tell(lead, "red", f"red:{head}:{lead}",
-                                     f"{said} It covers your landing of {one['round']} "
-                                     f"{one['stage']} at {str(one['landing'])[:12]}. "
-                                     f"{covered} {owns}.")
+                    self.teller.tell_many(
+                        [lead], "red", f"red:{head}:{lead}",
+                        f"{said} It covers your landing of {one['round']} "
+                        f"{one['stage']} at {str(one['landing'])[:12]}. "
+                        f"{covered} {owns}.")
             self.reach_owner(event, "red", f"red:{head}",
                              f"{said} {covered} {owns}. Land the fix with moxi rounds "
                              "finish --urgent; the queue keeps landing builds that add no "
@@ -1500,8 +1962,8 @@ class _Pass:
         owner = red.get("owner")
         state = self.identity(owner) if owner else "no owner"
         if owner:
-            self.teller.tell(owner, about, f"{key}:{owner}", text, owner_state=state,
-                             spell=red.get("head"), spell_key=key)
+            self.teller.tell_many([str(owner)], about, key, text, owner_state=state,
+                                  spell_owner=owner, spell=red.get("head"), spell_key=key)
         self.tell_no_session(red, key, text, owner, state)
 
     def tell_no_session(self, red: dict, key: str, text: str, owner: str | None,
@@ -1511,32 +1973,35 @@ class _Pass:
         if state == HELD or self.teller.comms is None:
             return
         director = self.director()
-        self.teller.tell(director, "director", f"{key}:director:{director}",
-                         self.director_notice(red, text, owner, state),
-                         why_nobody="no director set", owner=owner, owner_state=state,
-                         director_state=self.identity(director) if director else None,
-                         spell=red.get("head"), spell_key=key)
+        self.teller.tell_many(
+            [director] if director else [], "director", f"{key}:director",
+            self.director_notice(red, text, owner, state),
+            why_nobody="no director set", spell_owner=owner, owner_state=state,
+            spell_director=director,
+            director_state=self.identity(director) if director else None,
+            spell=red.get("head"), spell_key=key)
 
-    def reread_owner(self, record: dict, fields: dict) -> str | None:
+    def reread_owner(self, record, fields: dict) -> str | None:
         """Before a red spell's notice is tried again, read its owner's state again: an
         owner with no running session now gets the director told, once; a director's
         notice whose owner has one now is no longer owed, and that is why."""
         head = fields.get("spell")
         if head is None:
             return None
-        to_director = record.get("about") == "director"
-        owner = fields.get("owner") if to_director else record.get("to")
+        to_director = fields.get("about") == "director"
+        owner = fields.get("spell_owner")
         if not owner:
             return None
         state = self.identity(str(owner))
         fields["owner_state"] = state
         if to_director:
-            director = record.get("to")
+            director = fields.get("spell_director")
             fields["director_state"] = self.identity(str(director)) if director else None
             return f"{owner} has a running session now" if state == HELD else None
         red = queue_file.read(self.repo, self.env).main_at(str(head))
         if red is not None:
-            self.tell_no_session(red, str(fields.get("spell_key")), str(record.get("text")),
+            self.tell_no_session(red, str(fields.get("spell_key")),
+                                 str(getattr(record, "text", "")),
                                  str(owner), state)
         return None
 
@@ -2172,7 +2637,7 @@ class _Pass:
             self.end_batch(batch, PAUSED_WHY, groups=self.restart_groups(batch))
         self.say(f"lander of {self.repo}: the queue is paused: {reason}")
         self.tell_director(
-            "paused", f"paused:{paused['at']}",  # noqa: MX7 -- at is part of a message key
+            "paused", f"paused:{paused['at']}:{len(queue_file.read(self.repo, self.env).events)}",  # noqa: MX7 -- at is part of a message key
             f"{self.repo}'s queue is paused: {reason}. Only urgent members land until "
             f"it is resumed: moxi rounds queue --repo {self.repo} --resume, once that "
             "is dealt with.")
@@ -2195,7 +2660,8 @@ class _Pass:
     def tell_director(self, about: str, key: str, text: str) -> None:
         """Tell the project's director about the queue as a whole."""
         to = self.director()
-        self.teller.tell(to, about, f"{key}:{to}", text, why_nobody="no director set")
+        self.teller.tell_many([to] if to else [], about, key, text,
+                              why_nobody="no director set")
 
     def _builder_of(self, name: str, round_state: states.State,
                     build: builds.Build) -> tuple[str | None, str | None]:
@@ -2244,35 +2710,41 @@ class _Pass:
     def tell_member(self, member: queue_file.Member, about: str, key: str,
                     text: str) -> None:
         """Tell the member's round's lead, and its builder only while comms reads that
-        name held by a running session (`telling.Teller.can_receive`), each once; a
+        name held by a running session (`telling.Teller.can_receive`), each once, a
+        notice of `URGENT_NOTICES` about an urgent member saying it stays urgent; a
         builder passed over is neither sent nor recorded. With no lead recorded, that is
         recorded. Then the director is told when no send reached a name
         (`tell_unreached`)."""
+        if member.urgent and about in URGENT_NOTICES:
+            text += f" {queue_log.STAYS_URGENT[0].upper()}{queue_log.STAYS_URGENT[1:]}."
         builder, lead, builder_why = self.people_detail(member.name, member.stage)
         passed = None
         if builder and builder != lead and not self.teller.can_receive(builder):
             passed, builder = builder, None
-        for to in [one for one in dict.fromkeys((lead, builder)) if one]:
-            self.teller.tell(to, about, f"{key}:{to}", text,
-                             member=[member.name, member.stage])
-        if lead is None:
-            self.teller.tell(None, about, f"{key}:lead", text,
-                             why_nobody=f"{member.name} has no lead recorded",
-                             member=[member.name, member.stage])
+        recipients = [one for one in dict.fromkeys((lead, builder)) if one]
+        self.teller.tell_many(
+            recipients, about, key, text,
+            why_nobody=(f"{member.name} has no lead recorded" if lead is None
+                        else f"{member.name} has no live recipient recorded"),
+            member=[member.name, member.stage])
         self.tell_unreached(key, text, passed=passed, passed_why=builder_why)
 
-    def tell_unsent(self, ended: dict) -> None:
+    def tell_unsent(self, ended: dict, *,
+                    queue: queue_file.Queue | None = None) -> None:
         """After the send `ended` was recorded `unsent`: when it was a send of a
         member's notice, tell the director if no send of that notice reached a name."""
-        to, member = ended.get("to"), ended.get("member")
-        if not to or not member or len(member) != 2:
+        key = _member_source_key(ended)
+        if key is None:
             return
-        key = str(ended.get("key")).removesuffix(f":{to}")
+        member = ended.get("member")
+        current = queue_file.read(self.repo, self.env) if queue is None else queue
         builder, lead, builder_why = self.people_detail(str(member[0]), str(member[1]))
-        sent = {one.get("to") for one in self.sends(key)}
+        sent = {one.get("to") for one in telling.sends_of(current, key)
+                if one.get("member")}
         passed = builder if builder and builder != lead and builder not in sent else None
         self.tell_unreached(key, str(ended.get("text")), passed=passed,
-                            passed_why=None if passed or builder in sent else builder_why)
+                            passed_why=None if passed or builder in sent else builder_why,
+                            queue=current)
 
     def sends(self, key: str) -> list[dict]:
         """The newest record of each send of the member's notice `key`."""
@@ -2280,16 +2752,23 @@ class _Pass:
                 if one.get("member")]
 
     def tell_unreached(self, key: str, text: str, *, passed: str | None,
-                       passed_why: str | None = None) -> None:
+                       passed_why: str | None = None,
+                       queue: queue_file.Queue | None = None) -> None:
         """When no send of the member's notice `key`, whose text is `text`, reached a
-        name (none was a delivery, and none is still tried), tell the director once,
-        under `<key>:director`, naming who was not reached and why; `passed` is the
-        builder passed over, never sent to, and `passed_why` why a queued build had no
-        builder to send to."""
-        tried = self.sends(key)
+        name (none was a delivery, and none is still tried) and no director follow-up
+        is already recorded, tell the director once, under `<key>:director`, naming
+        who was not reached and why; `passed` is the builder passed over, never sent
+        to, and `passed_why` why a queued build had no builder to send to."""
+        current = queue_file.read(self.repo, self.env) if queue is None else queue
+        if telling.sends_of(current, f"{key}:director"):
+            return
+        tried = [one for one in telling.sends_of(current, key)
+                 if one.get("member")
+                 and (not one.get("owner") or one.get("delivery") == telling.NOBODY)]
         if self.teller.comms is None or not tried or any(
                 one.get("delivery") not in telling.NOT_DELIVERED
-                or one.get("delivery") == telling.OFFLINE for one in tried):
+                or one.get("delivery") == telling.OFFLINE
+                or one.get("retryable") is True for one in tried):
             return
         reasons = [f"{one.get('to') or 'no lead'}: {one.get('delivery')}"
                    + (f" ({one['why']})" if one.get("why") else "") for one in tried]
@@ -2299,9 +2778,10 @@ class _Pass:
         elif passed_why is not None:
             reasons.append(f"builder: not sent ({passed_why})")
         director = self.director()
-        self.teller.tell(director, "director", f"{key}:director",
-                         f"For the director of {self.repo}: {text} It reached nobody: "
-                         + "; ".join(reasons) + ".", why_nobody="no director set")
+        self.teller.tell_many(
+            [director] if director else [], "director", f"{key}:director",
+            f"For the director of {self.repo}: {text} It reached nobody: "
+            + "; ".join(reasons) + ".", why_nobody="no director set")
 
     def tell_excused(self, member: queue_file.Member, who: str, fields: dict) -> None:
         """Tell main's owner, while a red spell holds, that a member landed past the
@@ -2311,11 +2791,49 @@ class _Pass:
         if red is None or not red.get("owner"):
             return
         owner = str(red["owner"])
-        self.teller.tell(owner, "excused", f"excused:{who}:{member.line}:{owner}",
-                         f"{who} landed in {self.repo}'s queue at "
-                         f"{str(fields.get('landing') or '')[:12]} past failures main has "
-                         f"too, in the red spell since {str(red.get('since'))[:12]} you "
-                         f"own: {failing.said(fields['excused'])}.")
+        text = (f"{who} landed in {self.repo}'s queue at "
+                f"{str(fields.get('landing') or '')[:12]} past failures main has too, "
+                f"in the red spell since {str(red.get('since'))[:12]} you own: "
+                f"{failing.said(fields['excused'])}.")
+        text += self.flaky_sentences(str(fields.get("batch") or ""))
+        self.teller.tell_many([owner], "excused", f"excused:{who}:{member.line}", text)
+
+    def flaky_events(self, batch_id: str) -> list[dict]:
+        """The focused retest's flaky excuses for one batch, in record order."""
+        return [one for one in queue_file.read(self.repo, self.env).events
+                if one.get("event") == queue_file.FLAKY and one.get("batch") == batch_id]
+
+    def flaky_sentences(self, batch_id: str) -> str:
+        """The landing notice's sentences for one batch's flaky excuses."""
+        parts = []
+        for flaky in self.flaky_events(batch_id):
+            count = int(flaky.get("count") or 0)
+            sentence = (f" {flaky.get('key')} fails at main now and then: excused here "
+                        f"as flaky at main, {count} time{'s' if count != 1 else ''} in "
+                        "the last seven days.")
+            if flaky.get("listed"):
+                sentence += " It is on the flake list for the next flake-fix round."
+            parts.append(sentence)
+        return "".join(parts)
+
+    def tell_listed_flakes(self, batch_id: str) -> None:
+        """Tell the director from persisted listing events when the batch lands."""
+        active = {one["key"]: one for one in retesting.flake_list(
+            queue_file.read(self.repo, self.env).events, self.clock())}
+        for flaky in self.flaky_events(batch_id):
+            if not flaky.get("listed"):
+                continue
+            key = str(flaky.get("key"))
+            listed = active.get(key)
+            if listed is None:
+                continue
+            batches = ", ".join(str(one) for one in listed["batches"] if one is not None)
+            self.tell_director(
+                "flake", f"flake:{key}:{flaky.get('at')}",
+                f"For the director of {self.repo}: {key} was excused as flaky at main "
+                f"twice within seven days (batches {batches}) and is on the flake list "
+                "for the next flake-fix round; `moxi rounds queue --repo "
+                f"{self.repo}` lists it.")
 
     def tell_end(self, member: queue_file.Member, kind: str, fields: dict) -> None:
         """Tell a member's end, and tell each member ejected for a conflict with it
@@ -2330,12 +2848,15 @@ class _Pass:
             if fields.get("excused"):
                 text += (" It landed past failures the target has too: "
                          f"{failing.said(fields['excused'])}.")
+                text += self.flaky_sentences(str(fields.get("batch") or ""))
                 self.tell_excused(member, who, fields)
         elif kind == queue_file.EJECTED:
             text = f"{who} was ejected from {self.repo}'s queue: {fields.get('reason')}."
         else:
             text = f"{who} left {self.repo}'s queue: {fields.get('reason')}."
         self.tell_member(member, kind, key, text)
+        if kind == queue_file.LANDED:
+            self.tell_listed_flakes(str(fields.get("batch") or ""))
         how = {queue_file.LANDED: "landed", queue_file.EJECTED: "was ejected",
                queue_file.LEFT: "left the queue"}[kind]
         queue = queue_file.read(self.repo, self.env)
@@ -2365,6 +2886,30 @@ class _Pass:
             QueueGit(self.root).run_git("branch", "-D", "--quiet", branch, ok=(0, 1))
         except GitError as exc:
             self.say(f"lander of {self.repo}: {branch} is not deleted: {exc}")
+
+
+def _member_source_key(record: dict) -> str | None:
+    """The logical notice key of a member send record, or None for any other row."""
+    to, member = record.get("to"), record.get("member")
+    if not to or not member or len(member) != 2:
+        return None
+    source = record.get("source_key")
+    if isinstance(source, str) and source:
+        return source
+    return str(record.get("key") or "").removesuffix(f":{to}")
+
+
+def _director_source_key(record: dict) -> str | None:
+    """The member notice key a director follow-up row belongs to, or None."""
+    source = record.get("source_key")
+    if isinstance(source, str) and source.endswith(":director"):
+        return source.removesuffix(":director")
+    if record.get("about") != "director":
+        return None
+    local = str(record.get("key") or "")
+    to = record.get("to")
+    base = local.removesuffix(f":{to}") if to else local.rsplit(":", 1)[0]
+    return base.removesuffix(":director") if base.endswith(":director") else None
 
 
 def _package_list(packages) -> str:
@@ -2467,5 +3012,6 @@ class QueueGit(finishing.MergeGit):
 
 
 __all__ = ["LANDER", "QUEUE_PLACE", "BRANCH_PREFIX", "ABSENT_S", "LOCAL_JOB", "NOT_REREAD",
-           "READ_FAILS_MAX", "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
+           "READ_FAILS_MAX", "SERVER_WAIT_S", "SERVER_WAIT_MAX_S", "IS_SERVER_ERROR", "server_wait_s",
+           "GAVE_UP", "NO_REF_WHY", "UNNEEDED_WHY", "place_of", "take",
            "step", "owed_heads", "main_owed", "QueueGit"]

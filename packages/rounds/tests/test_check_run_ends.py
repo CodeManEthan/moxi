@@ -16,13 +16,13 @@ import textwrap
 from pathlib import Path
 
 import pytest
-from moxi import proc
+from moxi import config, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check import ROUND, build, declare, ran, repo  # noqa: F401 -- fixtures
 from test_check_slots import hold
 
-from moxi_rounds import check_line, checking
-from moxi_rounds.errors import Refused
+from moxi_rounds import check_line, checking, settings
+from moxi_rounds.errors import Refused, RoundsError
 
 POSIX = pytest.mark.skipif(sys.platform == "win32",
                            reason="POSIX signals, sessions and environments")
@@ -367,6 +367,52 @@ def test_a_run_alone_records_its_place_and_no_reading(build, declare):
     [event] = ran(path)
     assert event["check_lock"] == 1
     assert "available_mib" not in event and "need_mib" not in event
+
+
+def test_a_capped_run_records_its_figure(build, declare, config_file):
+    path, _tree, _made = build
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    declare(PASS)
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(
+        " }\n", ", memory_mib = 128 }\n"), encoding="utf-8")
+
+    assert checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["cap_mib"] == 128
+    assert "cap_end" not in event
+
+
+@POSIX
+def test_a_check_a_watch_ends_for_memory_records_the_memory_end(build, declare,
+                                                                 config_file):
+    path, _tree, _made = build
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    assert proc.cap_plan(proc.Cap(128)).backend == "watch"
+    declare("import time\nheld = b'x' * (512 << 20)\ntime.sleep(60)\n", timeout_s=60)
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(
+        " }\n", ", memory_mib = 128 }\n"), encoding="utf-8")
+
+    assert not checking.check(ROUND, "B1", by="coder").passed
+
+    [event] = ran(path)
+    assert event["exit_code"] < 0
+    assert (event["cap_mib"], event["cap_end"]) == (128, "memory")
+
+
+def test_a_required_check_with_no_memory_figure_refuses_before_the_lock(
+        build, declare):
+    path, _tree, _made = build
+    declare(PASS)
+    read = settings.load()
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+
+    with pytest.raises(RoundsError, match="declares no memory_mib"):
+        checking.check(ROUND, "B1", by="coder", settings=read)
+
+    assert ran(path) == []
+    assert not holder_path().exists()
+    assert check_line.tickets(checking.lock_file()) == []
 
 
 def test_a_run_beside_another_records_its_place_the_reading_and_the_need(

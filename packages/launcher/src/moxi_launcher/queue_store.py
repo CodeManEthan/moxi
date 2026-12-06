@@ -7,13 +7,15 @@ as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: t
 number, the request id minted for it before its launch, its rotation entry, the branch
 and HEAD it started on, its waiter and its end; its hand-off file is not stored, it is
 `queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
-as they were added. The `first_rank` settings key puts a job before those in added order;
-within the continuing and waiting groups, `walk_order` sorts ranked jobs by rank and then
-the rest by `seq`; a base job with no rank of its own walks just before the job whose
-decision made it, at that job's current rank and `seq`, while that job is walked, and at its
-own place when it is not. Only `write_first_ranks` writes or removes that key. `update` keeps the
-stored value through every other settings write. A job id is held by at most one job not
-yet ended, compared without case; an ended job's id may be taken again.
+as they were added. The `urgent` settings key, set at add, puts a job ahead of every job
+in its group that has none; the `first_rank` settings key puts a job before those in
+added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
+first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
+rest by `seq`; a base job with no rank of its own walks just before the job whose
+decision made it, at that job's current urgency, rank and `seq`, while that job is walked,
+and at its own place when it is not. Only `write_first_ranks` writes or removes that key.
+`update` keeps the stored value through every other settings write. A job id is held by at
+most one job not yet ended, compared without case; an ended job's id may be taken again.
 
 A job's states: `waiting`, `held` (by hand), `launching` (its request id stored, its
 launch not yet known to have started), `running`, `continuing` (waiting again to go on),
@@ -36,10 +38,10 @@ job, launch and session. `add_base` adds a base job and its registry row in one
 transaction.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
-`queue.keep_days`, and base builds that ended before then, except those of a generation
-whose builds failed `LATCH_FAILURES` times in a row, so a latched generation stays
-latched; a job bound by another's `after` reads, once swept, as the end it was
-swept with, kept on the binding.
+`queue.keep_days` only after every notice obligation is resolved, and base builds that
+ended before then, except those of a generation whose builds failed `LATCH_FAILURES`
+times in a row, so a latched generation stays latched; a job bound by another's `after`
+reads, once swept, as the end it was swept with, kept on the binding.
 """
 
 from __future__ import annotations
@@ -69,6 +71,8 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+#: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
+URGENT = "urgent"
 
 #: A base build's states and the failures in a row that latch its generation.
 BASE_STATES = ("building", "ready", "failed")
@@ -132,6 +136,10 @@ class Job:
     @property
     def ended(self) -> bool:
         return self.state in ENDED
+
+    @property
+    def urgent(self) -> bool:
+        return self.settings.get(URGENT) is True
 
     @property
     def first_rank(self) -> int | None:
@@ -322,18 +330,18 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
-def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, int, int, int]:
-    """A job's order within its continuing or waiting group. A base job with no rank of
-    its own is ordered just before the job whose decision made it, by that job's rank and
-    `seq` now, when `walked` (the walked jobs by `seq`) holds that job; else at its own
-    place."""
-    rank, seq, before = job.first_rank, job.seq, 1
+def walk_key(job: Job, walked: Mapping[int, Job]) -> tuple[bool, bool, int, int, int]:
+    """A job's order within its continuing or waiting group: urgent first, then by rank
+    and added order. A base job with no rank of its own is ordered just before the job
+    whose decision made it, by that job's urgency, rank and `seq` now, when `walked` (the
+    walked jobs by `seq`) holds that job; else at its own place."""
+    urgent, rank, seq, before = job.urgent, job.first_rank, job.seq, 1
     made = job.settings.get("base")
     maker = (walked.get(made["seq"]) if rank is None and isinstance(made, Mapping)
              and _whole(made.get("seq")) else None)
     if maker is not None:
-        rank, seq, before = maker.first_rank, maker.seq, 0
-    return (rank is None, rank if rank is not None else 0, seq, before)
+        urgent, rank, seq, before = maker.urgent, maker.first_rank, maker.seq, 0
+    return (not urgent, rank is None, rank if rank is not None else 0, seq, before)
 
 
 def walked_by_seq(jobs: Iterable[Job]) -> dict[int, Job]:
@@ -347,8 +355,8 @@ def _whole(value: object) -> bool:
 
 
 def walk_order(jobs: Iterable[Job]) -> list[Job]:
-    """The jobs the pick walks: continuations, then waiting jobs, each by rank and
-    added order."""
+    """The jobs the pick walks: continuations, then waiting jobs, each urgent first, then
+    by rank and added order."""
     found = list(jobs)
     walked = walked_by_seq(found)
     return (sorted((job for job in found if job.state == "continuing"),
@@ -709,9 +717,17 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
     moment = store.parse_time(at) if at else datetime.now(timezone.utc)
     cutoff = store.stamp(moment - timedelta(days=keep_days))
     with store._writing(conn):
-        old = conn.execute(
+        candidates = conn.execute(
             "SELECT seq, state FROM queue_jobs WHERE state IN ('done','failed','removed') "
-            "AND ended_at < ? ORDER BY ended_at LIMIT ?", (cutoff, limit)).fetchall()
+            "AND ended_at < ? ORDER BY ended_at", (cutoff,)).fetchall()
+        old = []
+        for seq, state in candidates:
+            notices = [_event(values) for values in conn.execute(
+                _EVENT_SELECT + " WHERE job_seq = ? AND kind = 'notice'", (seq,))]
+            if all(notice_resolved(notice) for notice in notices):
+                old.append((seq, state))
+            if len(old) >= limit:
+                break
         ends = dict(old)
         if ends:
             for job in [_job(v) for v in conn.execute(
@@ -768,8 +784,23 @@ def event_line(event: QueueEvent) -> str:
         to = detail.get("to")
         names = ", ".join(to) if isinstance(to, list) else (to or "-")
         state = (event.told or {}).get("state") or "not yet told"
-        sent = f"  to {names or '-'}, {state}"
+        owner = (event.told or {}).get("owner") or {}
+        owner_words = (f"; owner {owner.get('name') or '-'} "
+                       f"{owner.get('state') or 'not-sent'}" if owner else "")
+        copies = (event.told or {}).get("copies") or []
+        copy_words = ("; copies " + ", ".join(
+            f"{one.get('name') or '-'} {one.get('state') or 'not-sent'}"
+            for one in copies) if copies else "")
+        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}"
     return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
+
+
+def notice_resolved(event: QueueEvent) -> bool:
+    """Whether a notice reached the configured owner, or, when it had none, at least
+    one intended named recipient. Older `sent` records predate the explicit flag."""
+    told = event.told or {}
+    resolved = told.get("resolved")
+    return resolved if isinstance(resolved, bool) else told.get("state") == "sent"
 
 
 __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "PICKABLE",
@@ -777,6 +808,7 @@ __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "P
            "Ranked", "add", "add_base", "add_event", "bases", "building", "end_base",
            "failures_in_a_row", "get_base",
            "event_line", "events", "events_log", "find", "get", "get_event", "has_once",
-           "ids_like", "jobs", "last_event", "last_once", "mark_last_run", "of_request",
+           "ids_like", "jobs", "last_event", "last_once", "mark_last_run",
+           "notice_resolved", "of_request",
            "positions", "set_told", "sweep", "trying", "untold", "update", "walk_key",
            "walk_order", "walked_by_seq", "write_first_ranks"]

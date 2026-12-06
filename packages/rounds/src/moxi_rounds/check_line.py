@@ -165,6 +165,10 @@ PACKAGE_PEAKS_FILE = "check.package-peaks.json"
 #: Held around every change to a holder record this process makes, so a sampler's
 #: write and the run's own never drop each other's fields.
 _HOLDER_LOCK = threading.Lock()
+#: The clock and the sleep this module's waiting and retry loops use. A test that fakes
+#: them patches these, never the `time` module every thread in the process shares.
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
 def order(ticket: Ticket) -> tuple[int, int, int, int]:
@@ -406,15 +410,15 @@ def lane_owners(lock_path: Path) -> dict[str, dict]:
 
 def _retry_change(change: Callable[[], None]) -> bool:
     """Run a replace or rename Windows may briefly refuse. Whether it succeeded."""
-    deadline = time.monotonic() + REMOVE_RETRY_S
+    deadline = _monotonic() + REMOVE_RETRY_S
     while True:
         try:
             change()
             return True
         except PermissionError:
-            if time.monotonic() >= deadline:
+            if _monotonic() >= deadline:
                 return False
-            time.sleep(files.POLL)
+            _sleep(files.POLL)
         except OSError:
             return False
 
@@ -570,7 +574,7 @@ def remove(path: Path) -> bool:
     """Remove a ticket or the holder record; whether it is gone. One already gone is no
     matter. A removal refused (Windows refuses one while another process has the file
     open) is tried again for `REMOVE_RETRY_S`, then left where it is: it never raises."""
-    deadline = time.monotonic() + REMOVE_RETRY_S
+    deadline = _monotonic() + REMOVE_RETRY_S
     while True:
         try:
             path.unlink()
@@ -578,9 +582,9 @@ def remove(path: Path) -> bool:
         except FileNotFoundError:
             return True
         except PermissionError:
-            if time.monotonic() >= deadline:
+            if _monotonic() >= deadline:
                 return False
-            time.sleep(files.POLL)
+            _sleep(files.POLL)
         except OSError:
             return False
 
@@ -1443,13 +1447,13 @@ def _refusal(lock_path: Path, decision: Decision | None, waiting: int, at_once: 
 
 
 def _timeout_words(lock_path: Path, decision: Decision | None, waiting: int,
-                   at_once: int, stall_s: float) -> str:
+                   at_once: int, stall_s: float, *, word: str = "stalled for") -> str:
     """Why a wait ended at its time limit, naming the lock or memory it waited for."""
     if decision is None or decision.reason == "held":
         words = _held_words(lock_path, at_once, waiting)
-        return f"check line stalled for {stall_s:g} s while {words}"
+        return f"check line {word} {stall_s:g} s while {words}"
     words = _why_words(decision, at_once=at_once)
-    return f"check line stalled for {stall_s:g} s: {words}"
+    return f"check line {word} {stall_s:g} s: {words}"
 
 
 def _shared_state(lock_path: Path, live_tickets: frozenset[int], at_once: int) -> tuple:
@@ -1512,7 +1516,7 @@ def coordinated_place(lock_path: Path, own: Path, fields: Mapping, *,
 def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
          workers: int | None = None, at_once: int = 1, need_mib: int = 0, reserve_growth: bool = False,
          limits: Callable[[], Limits] | None = None, wait: bool = True,
-         first: bool = False, stall_s: float = STALL_S,
+         first: bool = False, stall_s: float = STALL_S, limit_s: float | None = None,
          say: Callable[[str], None] | None = None,
          on_poll: Callable[[Path], None] | None = None,
          available: Callable[[], int] = available_mib) -> Iterator[Taken]:
@@ -1532,7 +1536,9 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
     poll; while its `problem` is set the waiter says so once and keeps waiting.
     A waiting run ends with `NotFree(timed_out=True)` after `stall_s` seconds with no
     live ticket added or removed, no holder changed, and no run started or ended.
-    Progress restarts that clock, so a moving line has no total wait limit.
+    Progress restarts that clock, so a moving line has no total wait limit unless
+    `limit_s` is given: then the wait also ends with `NotFree(timed_out=True)` once
+    `limit_s` seconds have passed since it began, however the line moves.
     The holder record is written before the block, with the run's tag, and removed after
     it, however it ends."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1554,8 +1560,8 @@ def slot(lock_path: Path, fields: Mapping, *, memory_mib: int | None = None,
                 taken = _hold(lock_path, decision, record, now, tag)
         else:
             taken = _wait(lock_path, stack, record, first=first, say=say, tag=tag,
-                          stall_s=stall_s, own_mib=memory_mib, limits=limits,
-                          available=available, on_poll=on_poll)
+                          stall_s=stall_s, limit_s=limit_s, own_mib=memory_mib,
+                          limits=limits, available=available, on_poll=on_poll)
         try:
             yield taken
         finally:
@@ -1588,7 +1594,7 @@ def _hold(lock_path: Path, decision: Decision, record: Mapping, limits: Limits,
 
 def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, say, tag: str,
           stall_s: float, own_mib: int | None, limits: Callable[[], Limits],
-          available: Callable[[], int],
+          available: Callable[[], int], limit_s: float | None = None,
           on_poll: Callable[[Path], None] | None = None) -> Taken:
     """The line has made progress whenever anything a waiter can read from the line's
     shared state has changed since its last poll: the set of live tickets (one removed
@@ -1604,7 +1610,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
     waiter leaves is removed by the next poll of another.
     """
     ticket = take(lock_path, {**record, **({"first": True} if first else {})})
-    started = time.monotonic()
+    started = _monotonic()
     last_progress = started
     previous_state: tuple | None = None
     said: tuple | None = None
@@ -1629,7 +1635,7 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
                         taken = _hold(lock_path, decision, record, read, tag)
                         remove(ticket)
                         break
-            now = time.monotonic()
+            now = _monotonic()
             state = _shared_state(lock_path, live_tickets, at_once)
             if previous_state is not None and state != previous_state:
                 last_progress = now
@@ -1648,14 +1654,18 @@ def _wait(lock_path: Path, stack: ExitStack, record: Mapping, *, first: bool, sa
             if now - last_progress >= stall_s:
                 raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
                                              stall_s), timed_out=True)
+            if limit_s is not None and now - started >= limit_s:
+                raise NotFree(_timeout_words(lock_path, decision, len(ahead), at_once,
+                                             limit_s, word="still busy after"),
+                              timed_out=True)
             if on_poll is not None:
                 on_poll(ticket)
-            time.sleep(LINE_POLL_S)
+            _sleep(LINE_POLL_S)
     finally:
         if taken is None:
             leave(lock_path, ticket)
     if said is not None:
-        say(_got_words(taken, time.monotonic() - started))
+        say(_got_words(taken, _monotonic() - started))
     return taken
 
 

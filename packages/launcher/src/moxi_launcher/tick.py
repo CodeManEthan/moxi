@@ -151,7 +151,7 @@ from moxi import store as core_store
 from moxi.config import ConfigError
 
 from . import (catalog, live, presets, queue, queue_store, room, rotation, store, targets,
-               waiter)
+               usage_client, waiter)
 from .tick_stamp import STAMP_NAME, read_stamp, stamp_path, state_dir
 
 #: The warning an entry gets whose own preset's run limit its wall-clock bound would cut
@@ -209,9 +209,9 @@ GIT_WAIT_S = 10.0
 MERGE_WAIT_S = 900.0
 #: How long a stopped merge is given to exit, once asked and once ended.
 MERGE_STOP_S = 10.0
-#: comms' interface that offers the shared teller (`tell`, `retry_told`). None: no teller
+#: comms' interface that offers the shared teller and queue owner. None: no teller
 #: is named, so every notice is kept in the queue's events, `not-sent`.
-TELLER_INTERFACE: int | None = 4
+TELLER_INTERFACE: int | None = 5
 #: Claude Code keeps its static prompt sections stable across queue worktrees.
 CLAUDE_STABLE_PREFIX_FLAG = "--exclude-dynamic-system-prompt-sections"
 _CLAUDE_STABLE_PREFIX_SUPPORT: dict[
@@ -362,6 +362,7 @@ class _Tick:
     def __init__(self, conn, *, env, room_api, teller, launch, at) -> None:
         self.conn, self.env = conn, env
         self.room_api = room_api
+        self.usage_api = usage_client.api() if room_api is ... else room_api
         self.teller = _teller(teller)
         self.launch_call = launch
         self.at = at or datetime.now(timezone.utc)
@@ -380,9 +381,10 @@ class _Tick:
 
     def run(self) -> Ticked:
         enabled = _get(self.settings, "queue.enabled", default=False) is True
-        self._read_rotation()
+        self._load_rotation()
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._reap(job, enabled=enabled)
+        self._hold_reminders()
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
         if gone.get("queue_jobs"):
@@ -406,7 +408,7 @@ class _Tick:
         self.data["outcome"] = "ticked"
         return Ticked(tuple(self.lines), self.data)
 
-    def _read_rotation(self) -> None:
+    def _load_rotation(self) -> None:
         try:
             self.found = presets.read(env=self.env)
         except (ConfigError, OSError) as exc:
@@ -414,9 +416,13 @@ class _Tick:
             self.found, self.entries = None, []
             return
         self.entries = rotation.entries(self.found)
-        checker = room.rule_checker(self.room_api)
+        checker = room.rule_checker(self.usage_api)
+        account_checker = usage_client.account_checker(self.usage_api, env=self.env)
+        if self.usage_api is not None:
+            usage_client.record_state_home(self.usage_api, env=self.env)
         for item in self.entries:
-            problems = rotation.check_entry(item, self.found, check_rule=checker)
+            problems = rotation.check_entry(item, self.found, check_rule=checker,
+                                            check_account=account_checker)
             self.refused[item.name] = [p.problem for p in problems
                                        if p.level == presets.ERROR]
             for problem in problems:
@@ -716,7 +722,8 @@ class _Tick:
     def _room(self, item: rotation.Entry) -> room.Answer:
         if item.name not in self.answers:
             self.answers[item.name] = room.ask(item.harness, item.limit,
-                                               api=self.room_api)
+                                               usage_account=item.usage_account,
+                                               api=self.usage_api)
             self.shown[item.name] = self.answers[item.name]
         return self.answers[item.name]
 
@@ -764,6 +771,20 @@ class _Tick:
             text = f"queue: {job.chain}: {count} job(s) wait on {said}."
             key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
             _add_notices(self.conn, job, text, key)
+
+    def _hold_reminders(self) -> None:
+        """Keep one reminder notice for each manual hold still in force past the queue's
+        stall threshold. A release and later hold has a different `held` event."""
+        minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
+                         STALL_MINUTES, 60)
+        for job in queue_store.jobs(self.conn, ("held",)):
+            held = queue_store.last_event(self.conn, job.seq, "held")
+            if held is None or (self.at - store.parse_time(held.at)).total_seconds() < \
+                    minutes * 60:
+                continue
+            text = (f"queue: {job.chain}: {job.job_id} remains held by hand after "
+                    f"{minutes} minutes: {job.reason or 'held by hand'}.")
+            _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}")
 
     def _no_entry(self, job: queue_store.Job, reasons: list[str]) -> None:
         """Tell a job waiting `no-entry-accepts` once it has waited on it
@@ -910,8 +931,17 @@ class _Tick:
         request_id = request_id or str(uuid.uuid4())
         runs = [dict(r) for r in job.runs]
         first = not runs or (again and len(runs) == 1)
+        selected_id = ((job.last_run or {}).get("usage_account")
+                       if again else item.usage_account)
+        try:
+            selected = usage_client.select(item.harness, selected_id,
+                                           api=self.usage_api, env=self.env)
+        except (LookupError, ValueError) as exc:
+            self._fail(job, "usage-account", _words(exc), expect=(job.state,))
+            return None
         request = launch_request(job, item, request_id, first=first,
-                                 run_n=len(runs) if again else len(runs) + 1)
+                                 run_n=len(runs) if again else len(runs) + 1,
+                                 selected=selected)
         planned = ({"session_id": fork.session_id, "request_id": fork.request_id,
                     "base": fork.id} if fork is not None and fork.session_id
                    and fork.request_id else None)
@@ -953,8 +983,10 @@ class _Tick:
             bound_s, bound_from = bound_for(job, item)
             runs.append({"n": len(runs) + 1, "request_id": request_id, "entry": item.name,
                          "harness": item.harness, "cwd": cwd, "bound_s": bound_s,
-                         "bound_from": bound_from, **git_at(cwd),
-                         **_reuse_marks(planned, fresh_why)})
+                         "bound_from": bound_from,
+                         **({"usage_account": selected.id,
+                             "usage_started_at": time.time()} if selected else {}),
+                         **git_at(cwd), **_reuse_marks(planned, fresh_why)})
             stored = queue_store.update(
                 self.conn, job.seq, expect=queue_store.PICKABLE, state="launching",
                 reason=None, request_id=request_id, entry=item.name, place=place,
@@ -971,18 +1003,52 @@ class _Tick:
             job = queue_store.mark_last_run(
                 self.conn, job.seq, expect=("launching",),
                 **_reuse_marks(planned, fresh_why, clear=True)) or job
+        existing_handle = (job.last_run or {}).get("usage_job")
+        if (selected is not None and existing_handle is not None
+                and existing_handle.get("source_root") != selected.source_root):
+            self._fail(job, "usage-account",
+                       "the usage account's source root changed before launch",
+                       expect=("launching",))
+            return None
+        if selected is not None and existing_handle is None:
+            started_at = (job.last_run or {}).get("usage_started_at")
+            if started_at is None:
+                fresh_runs = [dict(run) for run in job.runs]
+                fresh_runs[-1]["usage_started_at"] = started_at = time.time()
+                stored = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                            runs=fresh_runs)
+                if stored is None:
+                    return None
+                job = stored
+            try:
+                handle = usage_client.begin(
+                    self.usage_api, request_id, item.name, selected, job.work,
+                    str(resolved.values.get("model")) if resolved.values.get("model")
+                    else None, float(started_at), env=self.env)
+            except Exception as exc:  # noqa: BLE001 -- usage owns this boundary
+                self._fail(job, "usage-begin", _words(exc), expect=("launching",))
+                return None
+            fresh_runs = [dict(run) for run in job.runs]
+            fresh_runs[-1]["usage_job"] = handle
+            stored = queue_store.update(self.conn, job.seq, expect=("launching",),
+                                        runs=fresh_runs)
+            if stored is None:
+                return None
+            job = stored
         launch_call = self.launch_call or api.launch
         current = job.runs[-1] if job.runs else {"n": 1}
         try:
             clear_handoff(job, current)
         except OSError as exc:
+            self._finish_usage(job, "launch-failed")
             self._fail(job, "handoff-folder", f"its hand-off file "
                        f"{handoff_path(job, current)} can't be made ready: {exc}",
                        expect=("launching",))
             return None
         try:
             try:
-                result = launch_call(request, env=self.env)
+                result = launch_call(
+                    request, env=usage_client.launch_env(selected, self.env))
             except catalog.Refused as exc:
                 code = getattr(exc, "code", None)
                 if request.reuse is None or code not in REUSE_REFUSALS:
@@ -992,12 +1058,16 @@ class _Tick:
                 job = queue_store.mark_last_run(
                     self.conn, job.seq, expect=("launching",),
                     **_reuse_marks(None, [str(code)], clear=True)) or job
-                result = launch_call(request, env=self.env)
+                result = launch_call(
+                    request, env=usage_client.launch_env(selected, self.env))
         except (catalog.Refused, core_store.StoreError, ConfigError) as exc:
+            self._finish_usage(job, "launch-failed")
             self._fail(job, getattr(exc, "code", "refused"), _words(exc),
                        expect=("launching",))
             return None
         if result.state == "failed":
+            self._finish_usage(job, "launch-failed",
+                               session_id=getattr(result, "session_id", None))
             self._fail(job, result.reason or "failed", "its launch failed: "
                        f"{result.reason or 'failed'}", expect=("launching",),
                        request_id=request_id)
@@ -1018,6 +1088,20 @@ class _Tick:
             start_slot_waiter(request_id, env=self.env, conn=self.conn)
         return new
 
+    def _finish_usage(self, job: queue_store.Job, outcome: str, *,
+                      session_id: str | None = None) -> None:
+        """Close a passive observation for a launch that failed before settlement."""
+        runs = [dict(run) for run in job.runs]
+        handle = runs[-1].get("usage_job") if runs else None
+        if handle is None or self.usage_api is None:
+            return
+        try:
+            runs[-1]["usage_result"] = usage_client.finish(
+                self.usage_api, handle, time.time(), outcome, session_id, env=self.env)
+        except Exception as exc:  # noqa: BLE001 -- launch failure still must be recorded
+            runs[-1]["usage_error"] = str(exc)
+        queue_store.update(self.conn, job.seq, expect=("launching",), runs=runs)
+
     def _write_room(self) -> None:
         if not self.shown:
             return
@@ -1035,7 +1119,8 @@ class _Tick:
 
 
 def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, *,
-                   first: bool, run_n: int | None = None):
+                   first: bool, run_n: int | None = None,
+                   selected: usage_client.Selected | None = None):
     """The one `LaunchRequest` a job's run on `item` is: the job's preset, else the
     entry's; the job's rows typed; its brief with posture `go` where the harness carries a
     start posture (a plain harness carries none); off-posture only through the entry's
@@ -1082,7 +1167,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         wall_clock_s=bound_for(job, item)[0],
         append_flags=((CLAUDE_STABLE_PREFIX_FLAG,) if stable_prefix else ()),
         stable_prefix=stable_prefix,
-        context_handoff=CONTEXT_HANDOFF if warned else None)
+        context_handoff=CONTEXT_HANDOFF if warned else None,
+        stamps=({selected.stamp: selected.id} if selected is not None else {}))
 
 
 #: The launcher's refusals of a fork that send the same run fresh.
@@ -1526,7 +1612,9 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
     elif turn_result is not None and turn_result.completed:
         state, reason, outcome = "done", None, "done"
     elif not job.is_command and harness and (
-            limit := room.limit_reached(harness, api=room_api)) is not None:
+            limit := room.limit_reached(harness,
+                                        usage_account=run.get("usage_account"),
+                                        api=room_api)) is not None:
         state, reason, outcome = "continuing", "cut-off", "cut-off"
         cut = {"reason": "limit", "harness": harness}
         when = (f" (expected {room.expected(limit.room_at)})" if limit.room_at else "")
@@ -1552,6 +1640,16 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["error"] = turn_result.error
         if end.get("cause") == waiter.WALL_CLOCK and not cut:
             run["end"].update(reason=waiter.WALL_CLOCK, by=end.get("by") or "waiter")
+        handle = run.get("usage_job")
+        active_api = usage_client.api() if room_api is ... else room_api
+        if handle and active_api is not None:
+            try:
+                run["usage_result"] = usage_client.finish(
+                    active_api, handle, moment.timestamp(), outcome,
+                    getattr(row, "session_id", None) if row is not None else None,
+                    env=env)
+            except Exception as exc:  # noqa: BLE001 -- settlement itself must continue
+                run["usage_error"] = str(exc)
     events = [queue_store.NewEvent("ended", {"state": state, "cause": outcome,
                                              "request_id": request_id})]
     if turn_result is not None and turn_result.brief_completed:
@@ -1867,43 +1965,46 @@ def tell_notices(conn, teller: Any, *, retry: bool = True,
             queue_store.set_told(conn, event.id, {
                 "state": "not-sent", "why": "comms is not installed, or offers no teller"})
             continue
-        if not names:
-            queue_store.set_told(conn, event.id, {"state": "not-sent",
-                                                  "why": "the job names nobody to tell"})
-            continue
         key = teller_key(event)
+        owner = _owner_name(teller)
         try:
             told = teller.tell(MODULE, SENDER, key, names, text, split=True,
-                               retry_reserved=True)
-        except ValueError as exc:
-            if len(names) == 1:
-                _refused(conn, event, names, "refused", None, str(exc))
-                queue_store.set_told(conn, event.id, {"key": list(key),
-                                                      "state": "refused", "why": str(exc)})
-                count += 1
-                continue
-            if _tell_each(conn, teller, event, names, text):
+                               to_queue_owner=True, retry_reserved=True,
+                               why_nobody="no queue owner or named recipient")
+        except ValueError:
+            if _tell_each(conn, teller, event, names, text, owner=owner):
                 count += 1
             continue
         except Exception:  # noqa: BLE001 -- nothing written: told at the next tick
             continue
-        _record_told(conn, told, event)
+        _record_told(conn, told, event, owner=owner)
         count += 1
     return count
 
 
 def _tell_each(conn, teller: Any, event: queue_store.QueueEvent, names: Sequence[str],
-               text: str) -> bool:
+               text: str, *, owner: str) -> bool:
     """Tell `event` to each name on its own, under the event's key and the name, when
     one tell to them all raised `ValueError`: a name comms would refuse is logged as
     refused and the rest are told. False when a tell raised before its key was written,
     so the event stays untold for the next tick."""
     states: list[str] = []
+    owner_state = "not-configured"
+    if owner:
+        try:
+            told = teller.tell(MODULE, SENDER, (*teller_key(event), "owner"), None, text,
+                               split=True, to_queue_owner=True, retry_reserved=True,
+                               why_nobody="no queue owner configured")
+        except Exception:  # noqa: BLE001 -- nothing written: next tick tries the event
+            return False
+        owner_state = str(getattr(told, "state", "") or "")
+        states.append(owner_state)
     for name in names:
         key = (*teller_key(event), name)
         try:
             told = teller.tell(MODULE, SENDER, key, [name], text, split=True,
-                               retry_reserved=True)
+                               to_queue_owner=False, retry_reserved=True,
+                               why_nobody="the named recipient did not resolve")
         except ValueError as exc:
             _refused(conn, event, [name], "refused", None, str(exc))
             states.append("refused")
@@ -1917,8 +2018,11 @@ def _tell_each(conn, teller: Any, event: queue_store.QueueEvent, names: Sequence
                          getattr(send, "code", None), getattr(send, "why", None))
     state = ("sent" if all(x == "sent" for x in states) else
              "trying" if "trying" in states else "incomplete")
-    queue_store.set_told(conn, event.id, {"key": list(teller_key(event)), "state": state,
-                                          "each": True})
+    queue_store.set_told(conn, event.id, {
+        "key": list(teller_key(event)), "state": state, "each": True,
+        "resolved": owner_state == "sent" if owner else "sent" in states,
+        "owner": {"name": owner, "state": owner_state},
+    })
     return True
 
 
@@ -1953,7 +2057,8 @@ def _read_trying(conn, teller: Any) -> None:
                 "state": "sent" if all(x == "sent" for x in states) else "incomplete"})
 
 
-def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None) -> None:
+def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None, *,
+                 owner: str | None = None) -> None:
     """Keep the teller's state on the notice it tells, and a `notice-refused` event for
     each send it ended without a post."""
     key = tuple(getattr(told, "key", ()) or ())
@@ -1969,8 +2074,33 @@ def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None) -
             _refused_sends(conn, event, told)
             return
     state = str(getattr(told, "state", "") or "")
-    queue_store.set_told(conn, event.id, {"key": list(key) or list(teller_key(event)),
-                                          "state": state})
+    before = dict(event.told or {})
+    owner = str(owner if owner is not None else
+                (before.get("owner") or {}).get("name") or "")
+    sends = list(getattr(told, "sends", ()) or ())
+    recipient_states: list[dict[str, str]] = []
+    owner_reached = False
+    for send in sends:
+        send_state = str(getattr(send, "state", "") or "")
+        deliveries = getattr(send, "deliveries", {}) or {}
+        for name in getattr(send, "to", ()) or ():
+            name = str(name)
+            if owner and name == owner and send_state == "sent":
+                owner_reached = True
+            recipient_states.append({"name": name,
+                                     "state": str(deliveries.get(name) or send_state)})
+    owner_state = next((one["state"] for one in recipient_states
+                        if owner and one["name"] == owner),
+                       str((before.get("owner") or {}).get("state") or
+                           ("not-configured" if not owner else state)))
+    copies = [one for one in recipient_states if not owner or one["name"] != owner]
+    resolved = (owner_reached if owner else
+                any(str(getattr(send, "state", "")) == "sent" for send in sends))
+    queue_store.set_told(conn, event.id, {
+        "key": list(key) or list(teller_key(event)), "state": state,
+        "resolved": resolved,
+        "owner": {"name": owner, "state": owner_state}, "copies": copies,
+    })
     _refused_sends(conn, event, told)
 
 
@@ -1981,6 +2111,16 @@ def _refused_sends(conn, event: queue_store.QueueEvent, told: Any) -> None:
         if send_state in ENDED_WITHOUT_POST:
             _refused(conn, event, list(getattr(send, "to", ()) or ()), send_state,
                      getattr(send, "code", None), getattr(send, "why", None))
+
+
+def _owner_name(teller: Any) -> str:
+    read = getattr(teller, "queue_owner", None)
+    if read is None:
+        return ""
+    try:
+        return str(read() or "")
+    except Exception:  # noqa: BLE001 -- the send records the unreadable owner policy
+        return ""
 
 
 def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: str,
@@ -2275,7 +2415,7 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
 def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
     with their reasons and positions, and the last ended. Continuations come first, then
-    waiting jobs, each by rank and added order. Writes nothing."""
+    waiting jobs, each urgent first, then by rank and added order. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     presets_error: str | None = None
@@ -2363,6 +2503,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"
+              + (", urgent" if j.urgent else "")
               + (", first" if j.first_rank is not None else "")
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
@@ -2376,7 +2517,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
     data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
             "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
-                         "moved_first": j.first_rank is not None} for j in waiting],
+                         "moved_first": j.first_rank is not None,
+                         "urgent": j.urgent} for j in waiting],
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)
