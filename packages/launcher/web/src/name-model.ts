@@ -19,7 +19,7 @@
 //
 // Every string here goes into the page as text.
 
-import type { ApiResult, FieldDescriptor } from "/m/ui/client.js";
+import type { ApiResult, FieldDescriptor, TimeAt, Times } from "/m/ui/client.js";
 
 type Fields = Record<string, unknown>;
 
@@ -242,27 +242,33 @@ export function withDate(template: string, format: string): string {
   return template.replace(DATE, format === "" ? "<date>" : `<date:${format}>`);
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const TOKEN = /yyyy|yy|mmm|mm|dd|hh|ss/gi;
+const MOMENT = /^(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2}):(\d{2})(?: (AM|PM))?$/;
 
-/** A date format as the name would show it at `now`, read as the page server reads one: `mm` is
- * the month until an `hh` has come before it, then the minutes. A bare `<date>` is `yyyymmdd`;
- * a format holding `%` is shown as written. */
-export function dateSample(format: string, now: Date): string {
+/** A date format as the name would show it at `at`, in the shown zone, read as the page
+ * server reads one: `mm` is the month until an `hh` has come before it, then the
+ * minutes. A bare `<date>` is `yyyymmdd`; a format holding `%` is shown as written. */
+export function dateSample(format: string, times: Times, at: TimeAt): string {
   if (format.includes("%")) return format;
+  const found = MOMENT.exec(times.moment(at, { showSeconds: true }));
+  if (found === null) return format;
+  const [, year, month, day, hour12, minute, second, half] = found;
+  const hour = half === undefined ? Number(hour12)
+    : Number(hour12) % 12 + (half === "PM" ? 12 : 0);
+  const monthName = times.date(at, { now: at }).split(" ")[0];
   const two = (value: number): string => String(value).padStart(2, "0");
   let hours = false;
-  return (format === "" ? "yyyymmdd" : format).replace(TOKEN, (found) => {
-    const token = found.toLowerCase();
-    if (token === "hh") hours = true;
-    switch (token) {
-      case "yyyy": return String(now.getFullYear());
-      case "yy": return two(now.getFullYear() % 100);
-      case "mmm": return MONTHS[now.getMonth()];
-      case "mm": return hours ? two(now.getMinutes()) : two(now.getMonth() + 1);
-      case "dd": return two(now.getDate());
-      case "hh": return two(now.getHours());
-      default: return two(now.getSeconds());
+  return (format === "" ? "yyyymmdd" : format).replace(TOKEN, (token) => {
+    const name = token.toLowerCase();
+    if (name === "hh") hours = true;
+    switch (name) {
+      case "yyyy": return year;
+      case "yy": return year.slice(2);
+      case "mmm": return monthName;
+      case "mm": return hours ? minute : month;
+      case "dd": return day;
+      case "hh": return two(hour);
+      default: return second;
     }
   });
 }

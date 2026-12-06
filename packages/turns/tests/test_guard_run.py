@@ -1243,3 +1243,127 @@ def test_the_full_endpoint_keeps_removals_own_on_error_and_question_mode(turns_e
     finally:
         ep.stop("the test ended")
         w.close()
+
+
+# -- a host's run's endpoint --------------------------------------------------------------
+
+
+@pytest.fixture
+def guards_only(turns_env):
+    """The endpoint the runner spawns in a run of turns' Claude host."""
+    from moxi_turns.claude_endpoint import GuardsOnly
+
+    made = []
+
+    def make(**kw):
+        rd, w = pipe_pair()
+        harness = GuardsOnly(w, cwd="/work", **kw)
+        endpoint_dir = harness.make_dir()
+        harness.serve(protocol.endpoint_socket(endpoint_dir, protocol.MOD_SOCK))
+        runner = FakeRunner(rd)
+        assert harness.first_line()
+        runner.wait_first()
+        made.append((harness, w))
+        return harness, runner
+
+    yield make
+    for harness, w in made:
+        harness.close()
+        w.close()
+
+
+def test_a_hosts_run_endpoint_serves_the_guards_and_adds_nothing_else(turns_env,
+                                                                     guards_only):
+    from moxi_turns.guards import seen
+
+    write_config(turns_env, SHIPPED_ON)
+    harness, runner = guards_only()
+    first = runner.first
+    assert set(first) == {"op", "leg", "mod_sock", "endpoint_version", "pid", "guards",
+                          "guards_ok", "stand_in"}
+    assert first["op"] == leg.LINE_HELLO and first["leg"] == leg.LEG
+    # Question mode is left out; the three guards' entries refuse when they can't check.
+    assert [(e["id"], e["on_error"]) for e in first["guards"]] == [
+        ("turns.removal", "deny"), ("turns.no-nested-agents", "deny")]
+    record = seen.read_record()
+    assert {k: record[k] for k in seen.FACTS} == {
+        "removal": True, "no_nested_agents": True, "ask_step": False}
+    runner.session("s-g")
+    assert moxi_turns.find(session_id="s-g") is None
+    assert harness.session_id == "s-g"
+    answer = runner.post(leg.PATH_GUARD, {
+        "call": {"tool": "Bash", "input": {"command": "cd /tmp/x && rm -rf *"}},
+        "guards": ["turns.removal"]})
+    assert answer["deny"]
+    # The runner of a run nobody attends asks every hook; each answer adds nothing.
+    assert runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "startup",
+                                          "session_id": "s-g", "wait_ms": 100}) == {
+        "ok": True, "context": None}
+    assert runner.post(leg.PATH_STOP, {"stop_hook_active": False}) == {
+        "ok": True, "reason": None}
+    assert runner.post(leg.PATH_AFTER_TOOL, {"call": {}, "rows": []}) == {
+        "ok": True, "context": None}
+    assert runner.post(leg.PATH_USAGE, {"usage": {}}) == {"ok": True}
+    for path in (leg.PATH_GATE_ENTRY, leg.PATH_GATE_COMMAND):
+        status, _ = post(runner.mod_sock, path, {})
+        assert status == 400, path
+    with pytest.raises(queue.Empty):
+        runner.lines.get(timeout=0.2)
+
+
+def test_a_hosts_run_endpoint_counts_each_reported_turn(turns_env, guards_only):
+    from moxi_turns import run_limit
+
+    run_limit._reset()
+    env = {**os.environ, run_limit.RUN_LIMIT_ENV: run_limit.run_limit_stamp(0, 1)}
+    harness, runner = guards_only(env=env)
+    assert [entry["id"] for entry in runner.first["guards"]
+            if entry["id"] == run_limit.GUARD_ID] == [run_limit.GUARD_ID]
+    runner.session("s-limited")
+    runner.turn_start("t1")
+    body = {"call": {"tool": "Read"}, "guards": [run_limit.GUARD_ID]}
+    assert runner.post(leg.PATH_GUARD, body).get("deny") is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"]
+    # Out-of-order and stale completions leave the open turn; its own closes it.
+    runner.report(leg.R_TURN_START, seq=10, turn_id="t2")
+    t2_start = harness.turn_started_at
+    runner.report(leg.R_TURN_COMPLETE, seq=9, turn_id="t2")
+    runner.report(leg.R_TURN_COMPLETE, seq=11, turn_id="t1")
+    assert harness.turn_id == "t2" and harness.turn_started_at == t2_start
+    runner.report(leg.R_TURN_COMPLETE, seq=12, turn_id="t2")
+    assert harness.turn_id is None and harness.turn_started_at is None
+    assert runner.post(leg.PATH_GUARD, body)["deny"] == run_limit.NO_TURN
+
+
+def test_a_hosts_run_endpoint_whose_config_doesnt_read_stands_in_by_the_record(
+        turns_env, guards_only):
+    from moxi_turns.guards import seen
+
+    seen.write_record({"removal": True}, now=5.0)
+    write_config(turns_env, "[guards\n")
+    _, runner = guards_only()
+    assert runner.first["guards"] == [] and runner.first["guards_ok"] is False
+    assert runner.first["stand_in"] == ["removal"]
+    assert seen.read_record()["at"] == 5.0
+
+
+def test_hosted_reads_the_hosts_pid_as_the_runs_parent(tmp_path):
+    import subprocess
+    import sys
+
+    from moxi_turns.claude_endpoint import hosted
+    from moxi_turns.claude_host import CLAUDE_HOST_ENV
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        mine = str(os.getpid())
+        # The child stands in for a run's Claude Code, this process for its host.
+        assert hosted({CLAUDE_HOST_ENV: mine}, child.pid) is True
+        # A Claude Code whose parent is not the host named, or no stamp, or not a pid.
+        assert hosted({CLAUDE_HOST_ENV: mine}, os.getpid()) is False
+        assert hosted({}, child.pid) is False
+        for stamp in ("", "0", "-1", "x", " 1"):
+            assert hosted({CLAUDE_HOST_ENV: stamp}, child.pid) is False, stamp
+    finally:
+        child.kill()
+        child.wait()
