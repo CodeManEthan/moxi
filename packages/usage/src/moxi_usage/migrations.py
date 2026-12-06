@@ -98,6 +98,7 @@ def _import_index(source_path: Path, configured: list[accounts.UsageAccount],
                 added_files += 1
                 added_requests += _copy_requests(source, target, int(old["id"]), file_id,
                                                  touched)
+                _copy_loads(source, target, int(old["id"]), file_id, touched)
                 _copy_marks(source, target, int(old["id"]), file_id)
                 _copy_prompts(source, target, int(old["id"]), file_id)
             if _table(source, "meta"):
@@ -142,6 +143,16 @@ def _copy_requests(source_conn: sqlite3.Connection, target_conn: sqlite3.Connect
                 values[name] = 0 if name in {"sidechain", "synthetic", "carried"} else None
         out.append(store.RequestRow(**values))
     return store.upsert_requests(target_conn, new_file, out, touched=touched)
+
+
+def _copy_loads(source_conn: sqlite3.Connection, target_conn: sqlite3.Connection,
+                old_file: int, new_file: int, touched: set[int]) -> None:
+    if not _table(source_conn, "loads"):
+        return
+    rows = [store.LoadRow(*row) for row in source_conn.execute(
+        f"SELECT {', '.join(store.LOAD_COLUMNS)} FROM loads WHERE file_id = ?",
+        (old_file,))]
+    store.upsert_loads(target_conn, new_file, rows, touched=touched)
 
 
 def _copy_marks(source_conn: sqlite3.Connection, target_conn: sqlite3.Connection,

@@ -124,3 +124,37 @@ def test_a_reading_with_a_carried_root_uses_only_that_root(tmp_path):
                 "max", accounts.normalize(maximum))
     finally:
         conn.close()
+
+
+def test_skill_loads_follow_their_file_and_read_version(tmp_path):
+    ultra, _, _ = account_config(tmp_path)
+    source_index = tmp_path / "split-index.db"
+    path = ultra / "p" / "session.jsonl"
+    conn = store.open_index(path=source_index)
+    touched = set()
+    with moxi.store.transaction(conn):
+        file_id = store.upsert_file(
+            conn, lane="claude", path=str(path), touched=touched, harness="claude",
+            rank=0, kind="main", session_id="session", read_at=1.0, cursor="done",
+            marks_read=1, prompts_read=1, carried_read=1, loads_read=1)
+        load = store.LoadRow(
+            key=store.load_key("claude", "load-1", lane="claude", path=str(path)),
+            load_id="load-1", harness="claude", name="review",
+            skill_dir="/work/skills/review", via="skill", why=None, copy=0, final=1,
+            turn="turn-1", agent=None, at=2.0, ok=1)
+        store.upsert_loads(conn, file_id, [load], touched=touched)
+        store.claim(conn, touched)
+    conn.close()
+
+    result = migrations.import_stores(index_source=source_index)
+
+    assert result.files == 1
+    target = store.open_index()
+    try:
+        assert target.execute("SELECT loads_read FROM files").fetchone()[0] == 1
+        assert tuple(target.execute(
+            "SELECT id, name, dir, via, turn, at, ok, won FROM loads"
+        ).fetchone()) == ("load-1", "review", "/work/skills/review", "skill",
+                          "turn-1", 2.0, 1, 1)
+    finally:
+        target.close()
