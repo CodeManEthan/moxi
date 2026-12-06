@@ -18,8 +18,7 @@
   `cause = "waiter-gone"`. Each queue launch, a launch made again included, asks the
   core's memory gate first and waits `memory-gate` while it holds; a lost run is launched
   again only once its job scope is gone (`scope-lives`). Every new setting ships 0, and
-  the gate ships off, so nothing changes until a config turns them on. The launcher needs
-  moxi 0.1.14, whose `moxi.memgate` is the gate.
+  the gate ships off, so nothing changes until a config turns them on.
 
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
