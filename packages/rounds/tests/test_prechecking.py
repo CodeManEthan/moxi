@@ -91,6 +91,7 @@ class Kit:
                             "--round {round} {part}")
         reading = f"{PY} {self.root / 'settings.py'} {self.settings_file}"
         fields = [f"command = {json.dumps(PY + ' -c pass')}",
+                  f"precheck = {json.dumps(PY + ' -c pass')}",
                   f"precheck_run = {json.dumps(run)}", f"settings = {json.dumps(reading)}"]
         if timeout_s is not None:
             fields.append(f"timeout_s = {timeout_s}")
@@ -646,14 +647,31 @@ def test_a_settings_command_past_its_limit_refuses_and_records_nothing(build, ki
 # -- the config keys -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("body, key, words", [
-    ('precheck_run = "run"', "check.settings", "is missing, and precheck_run needs it"),
-    ('settings = "settings"', "check.precheck_run", "is missing, and settings needs it"),
-    ('precheck_run = "", settings = "s"', "check.precheck_run", "splits into no command"),
-    ('precheck_run = "r", settings = 3', "check.settings", "is not a command line"),
-    ('precheck_run = "r", settings = "s", precheck_from = "abc"', "check.precheck_from",
-     "not a commit written as 40 hex digits"),
+    ('precheck = "g", precheck_run = "run"', "check.settings",
+     "is missing, and precheck needs it"),
+    ('precheck = "g", settings = "settings"', "check.precheck_run",
+     "is missing, and precheck needs it"),
+    ('precheck_run = "run", settings = "s"', "check.precheck",
+     "is missing, and precheck_run needs it"),
+    ('precheck = "g"', "check.precheck_run", "is missing, and precheck needs it"),
+    ('precheck_run = "run"', "check.precheck", "is missing, and precheck_run needs it"),
+    ('settings = "settings"', "check.precheck", "is missing, and settings needs it"),
+    ('precheck = "g", precheck_run = "", settings = "s"', "check.precheck_run",
+     "splits into no command"),
+    ('precheck = "g", precheck_run = "r", settings = 3', "check.settings",
+     "is not a command line"),
+    ('precheck = "", precheck_run = "r", settings = "s"', "check.precheck",
+     "splits into no command"),
+    ('precheck = "g", precheck_run = "r", settings = "s", precheck_from = "abc"',
+     "check.precheck_from", "not a commit written as 40 hex digits"),
     (f'precheck_from = "{"a" * 40}"', "check.precheck_from",
      "names a commit for a pre-check the table doesn't run"),
+    ('precheck = "g", precheck_run = "r", settings = "s", precheck_timeout_s = 0',
+     "check.precheck_timeout_s", "is not a number of seconds"),
+    ('precheck = "g", precheck_run = "r", settings = "s", precheck_timeout_s = 1.5',
+     "check.precheck_timeout_s", "is not a number of seconds"),
+    ("precheck_timeout_s = 30", "check.precheck_timeout_s",
+     "sets a limit for a pre-check the table doesn't run"),
 ])
 def test_the_pre_check_keys_come_together(body, key, words):
     error = refusal(project(f'check = {{ command = "make", {body} }}'))
@@ -663,8 +681,19 @@ def test_the_pre_check_keys_come_together(body, key, words):
 
 def test_a_table_with_the_pre_check_keys_is_accepted():
     assert settings.check_text(project(
-        'check = { command = "make", precheck_run = "run --base {base} {part}", '
-        f'settings = "settings --json", precheck_from = "{"a" * 40}" }}')) is None
+        'check = { command = "make", precheck = "show --base {base}", '
+        'precheck_run = "run --base {base} {part}", '
+        f'settings = "settings --json", precheck_from = "{"a" * 40}", '
+        "precheck_timeout_s = 60 }")) is None
+
+
+def test_the_settings_command_runs_under_the_table_s_limit(build, kit):
+    path, _tree, _made = build
+    kit.configure(extra=", precheck_timeout_s = 1")
+    kit.settings_plan(sleep_s=30)
+
+    assert "ran past its limit of 1 s" in refused(path)
+    assert kit.calls() == []
 
 
 # -- the record ----------------------------------------------------------------------------

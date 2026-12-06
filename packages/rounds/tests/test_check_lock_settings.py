@@ -8,7 +8,7 @@ that table's own command lines."""
 from __future__ import annotations
 
 import pytest
-from moxi import config
+from moxi import config, proc
 
 from moxi_rounds import check_line, checking, ci, settings
 
@@ -81,6 +81,64 @@ def test_ci_locals_memory_mib_below_64_or_not_whole_is_refused(value):
 
 def test_memory_mib_of_64_is_taken():
     settings.check_text(project(check=", memory_mib = 64", local=", memory_mib = 64"))
+
+
+@pytest.mark.parametrize("which", ["check", "local"])
+def test_required_caps_refuse_a_configured_run_with_no_memory_mib(monkeypatch, which):
+    monkeypatch.setattr(proc, "cap_policy", lambda: proc.Policy(required=True))
+    check = "" if which == "check" else ", memory_mib = 64"
+    local = "" if which == "local" else ", memory_mib = 64"
+
+    error = refusal(project(check=check, local=local))
+
+    assert error.key == f"projects.proj-a.{which if which == 'check' else 'ci.local'}.memory_mib"
+    assert error.fix == "give memory_mib: 1.2 x the most memory one run holds"
+
+
+def test_required_caps_leave_every_other_command_reading_a_check_with_no_memory_mib(
+        write_config, add_project, capsys):
+    from moxi_rounds.cli import main
+
+    add_project("proj-a")
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    write_config(project())
+
+    read = settings.load()
+
+    assert "memory_mib" not in read["projects"]["proj-a"]["check"]
+    assert main(["list"]) == 0
+    assert "memory_mib" not in capsys.readouterr().err
+
+
+def test_a_core_cap_figure_below_zero_leaves_rounds_settings_alone(write_config):
+    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+    write_config(project())
+
+    settings.load()
+    settings.check_text(project())
+
+
+@pytest.mark.parametrize("key", ["memory_cap.static_max_mib", "memory_cap.tests_max_mib"])
+def test_a_core_cap_figure_a_check_does_not_read_leaves_its_caps_off(key):
+    config.set_value("moxi", key, -2, by="test")
+
+    assert checking.check_cap(None) is None
+    assert checking.check_cap(512) is None
+
+
+def test_a_bad_core_figure_leaves_the_check_cap_and_requirement_in_force():
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    config.set_value("moxi", "memory_cap.static_max_mib", -2, by="test")
+
+    with pytest.raises(proc.CapError, match="declares no memory_mib"):
+        checking.check_cap(None)
+    assert checking.check_cap(512).cap.max_mib == 512
+
+
+def test_memory_mibs_doc_names_the_sizing_rule():
+    assert "1.2 times" in settings.schema().keys["projects"].doc
+    assert "next 256 MiB" in settings.schema().keys["projects"].doc
 
 
 def test_memory_mib_fills_each_tables_own_command_lines(write_config):

@@ -20,6 +20,13 @@
   terminal's environment under its own home, as it did before moxi-dev's test kit gave
   wider fixtures the run's environment; one a test starts still reads the test's.
   `TestShell` and `shell_env` take `anchor_at_home` for the same choice.
+- The contract check (`ui_component_check`) no longer counts against a component a fetch
+  another module's script in the page started while it was placed, such as comms' Home
+  row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.
+  A fetch the component's own scripts or the shell's kit start still counts, and so does
+  one from another module's element the component placed without `allow`.
+- The modules view test reads its first boxes only once every block is placed and has its
+  answer.
 - For module authors, a page may declare an upload route, `Route(path, "upload", handler,
   upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
   to a new owner-only file in a folder of that one name under the module's state

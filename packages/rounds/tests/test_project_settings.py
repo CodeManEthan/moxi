@@ -34,7 +34,7 @@ def test_an_empty_config_gives_a_round_the_defaults():
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
         "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
-        "stage_files": 0, "stage_packages": 0}
+        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
@@ -46,7 +46,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
         "keep_branch": False,
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
-        "generated_files": None, "batches_at_once": 1,
+        "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
         "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
@@ -121,6 +121,17 @@ def test_a_project_with_no_table_reads_the_defaults_table(write_config):
                                                                  "id": "merge"}]
 
 
+@pytest.mark.parametrize("minutes", [10, 1440])
+def test_a_project_stall_notice_accepts_each_boundary(minutes):
+    assert settings.check_text(project(f"stall_notice_minutes = {minutes}")) is None
+
+
+@pytest.mark.parametrize("minutes", [9, 1441])
+def test_a_project_stall_notice_refuses_a_value_outside_the_range(minutes):
+    error = refusal(project(f"stall_notice_minutes = {minutes}"))
+    assert "10 through 1440" in error.problem
+
+
 def test_a_round_reads_its_home_project_and_a_build_its_repo(write_config):
     write_config("""\
         [projects.proj-a]
@@ -162,7 +173,7 @@ def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
         "check_on", "disposable", "director", "brief", "batches_at_once",
-        "role_brief"} >= {
+        "ci_server_error_minutes", "role_brief"} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 

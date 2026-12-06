@@ -160,6 +160,35 @@ def test_an_off_list_start_row_adds_nothing_and_ready_rows_are_still_told():
     assert listeners.plan(reg).off_list == ("other",)
 
 
+def test_a_claude_fork_start_tells_ready_rows_and_asks_no_start_entry(tmp_path):
+    ran = tmp_path / "ran"
+    prog = _program(tmp_path, "entry", f"open({str(ran)!r}, 'w').write('ran')\nprint('run')")
+    text = tmp_path / "start.md"
+    text.write_text("file at start")
+    reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
+                   Entry("watcher", [("ready", "listener_targets:comms")]),
+                   order=("comms", str(text), f"run:{prog}"))
+    fork = dataclasses.replace(event("ready", source="fork", cwd=str(tmp_path)),
+                               harness="claude")
+    assert listeners.is_claude_fork(fork)
+    assert listeners.ask(reg, fork, 5.0) is None
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not listener_targets.CALLS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert listener_targets.CALLS == [("comms", "ready", "s-1", "fork")]
+    assert not ran.exists()
+
+
+def test_every_other_start_asks_the_start_list():
+    reg = registry(Entry("comms", [("start", "listener_targets:comms")]), order=("comms",))
+    for harness, source in (("claude", "startup"), ("claude", "resume"),
+                            ("claude", "clear"), ("claude", "compact"),
+                            ("codex", "fork"), ("fake", "fork")):
+        got = dataclasses.replace(event("ready", source=source), harness=harness)
+        assert not listeners.is_claude_fork(got)
+        assert listeners.ask(reg, got, 2.0) == "comms at start", (harness, source)
+
+
 def test_a_module_with_several_start_rows_gets_one_share_joined_in_declared_order():
     reg = registry(Entry("launcher", [("start", "listener_targets:silent"),
                                       ("start", "listener_targets:cache"),

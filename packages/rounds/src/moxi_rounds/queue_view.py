@@ -2,7 +2,8 @@
 pause and its reason, a wait on something outside the queue, each running batch and its
 CI reading, the batch below a stacked batch, the stack's count when members wait at its
 cap, or the CI run it waits on to end,
-each member still in the queue in the order it is taken, the target's last full run
+each member still in the queue in the order it is taken, each build marked urgent that
+is out of it (ejected or left, as `still_urgent` reads its round), the target's last full run
 (and, where a batch was read by it, the candidate's ref), the newest landing and its
 candidate's run (a carried landing names the head it was carried onto), a running
 batch that has been carried and not yet landed (`carrying onto` that head), a full
@@ -13,18 +14,23 @@ Everything said is read from the queue file (`queue_file.read`); nothing is writ
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from moxi import times
 
-from . import queue_file, telling
+from . import queue_file, queue_log, telling
 
 #: How many of the messages that reached no name are listed, newest last.
 UNDELIVERED_SHOWN = 5
 
 
 def lines(queue: queue_file.Queue, *, lander_runs: bool,
-          started: str | None = None, batches_at_once: int = 1) -> list[str]:
+          started: str | None = None, batches_at_once: int = 1,
+          still_urgent: Callable[[str, str], bool] | None = None) -> list[str]:
     """The lines for `queue`. `lander_runs` says whether a lander holds the repo's lock,
-    and `started` how one was started by this command, None when none was."""
+    and `started` how one was started by this command, None when none was.
+    `still_urgent(name, stage)` says whether a build out of the queue is still marked
+    urgent; with none, an ejected or left member that joined urgent is."""
     said = [f"queue of {queue.repo}"]
     if started is not None:
         said.append(f"lander: started ({started}), since a member waits and none ran")  # noqa: MX7 -- started is the service action's words
@@ -62,9 +68,18 @@ def lines(queue: queue_file.Queue, *, lander_runs: bool,
     for position, member in enumerate(members, start=1):
         where = (f", in batch {member.batch}" if member.state == queue_file.IN_BATCH
                  else "")
-        urgent = f", urgent (by {member.by})" if member.urgent else ""
+        urgent = (f", urgent (by {member.urgent_by or member.by})" if member.urgent
+                   else "")
         said.append(f"  {position}. {member.name} {member.stage} at {member.tip[:12]}"
                     f"{urgent}{where}")
+    out = [one for one in queue.members.values()
+           if one.state in (queue_file.EJECTED, queue_file.LEFT) and one.urgent
+           and (still_urgent is None or still_urgent(one.name, one.stage))]
+    if out:
+        said.append("urgent, out of the queue:")
+    for member in out:
+        said.append(f"  {member.name} {member.stage} at {member.tip[:12]}, "
+                    f"{member.state}: {member.reason}; {queue_log.STAYS_URGENT}")
     holds = queue.held()
     if holds:
         said.append("held aside:")
@@ -186,11 +201,8 @@ def _landed_after(queue: queue_file.Queue, read: dict) -> int:
 
 
 def told_lines(queue: queue_file.Queue) -> list[str]:
-    """The messages the lander sent that no name received (`telling.undelivered`): the
-    newest `UNDELIVERED_SHOWN`, each with every name tried, what became of each send,
-    and a fix by its cause; and a director not set said once. A round with no lead is
-    said by `next`, not here."""
-    found = telling.undelivered(queue)
+    """The full unresolved notice source set, newest entries bounded for display."""
+    found = telling.unresolved(queue)
     nobody = [one for one in found if one.get("delivery") == telling.NOBODY
               and not one.get("member")]
     messages: dict[tuple, list[dict]] = {}
@@ -202,7 +214,7 @@ def told_lines(queue: queue_file.Queue) -> list[str]:
         said.append(f"director: {nobody[-1].get('why')}; {len(nobody)} notice(s) about "
                     "the queue went to nobody")
     if messages:
-        said.append(f"messages not delivered: {len(messages)}")
+        said.append(f"unresolved notices: {len(messages)}")
     for sends in list(messages.values())[-UNDELIVERED_SHOWN:]:
         said.append(f"  {sends[0].get('about')}: " + "; ".join(map(_send, sends)))
         said += [f"    fix: {fix}" for fix in dict.fromkeys(

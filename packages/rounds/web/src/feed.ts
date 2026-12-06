@@ -204,6 +204,7 @@ export interface Round {
   version: number | null;
   step: { step: string; stage: string | null; state: string } | null;
   counts: { open: number | null; parked: number | null };
+  stalls: Stall[];
   lead?: Lead | null;
   /** `yours`, `stuck`, `wrapping` or `moving`. */
   group: string;
@@ -215,6 +216,35 @@ export interface Round {
   folds: Folds;
   /** Where the newest build of the round was started. */
   started_in: StartedIn | null;
+}
+
+export interface StallDelivery {
+  to: string | null;
+  delivery: string;
+  owner: boolean;
+  why: string | null;
+  message_id: string | null;
+}
+
+export interface Stall {
+  name: string;
+  scope: string;
+  step: string;
+  since: string | null;
+  delivery: StallDelivery[];
+}
+
+export interface UnresolvedNotice {
+  repo: string;
+  line: number;
+  key: string;
+  to: string | null;
+  about: string | null;
+  delivery: string;
+  owner: boolean;
+  why: string | null;
+  at: string | null;
+  text: string | null;
 }
 
 export interface Closed {
@@ -245,6 +275,7 @@ export interface Board {
   rounds: Round[];
   closed: Closed[];
   unreadable: Unreadable[];
+  notices: UnresolvedNotice[];
 }
 
 /** One event of a record. */
@@ -390,7 +421,7 @@ const object = (data: unknown): data is Record<string, unknown> =>
  * `name`, or with no lines, is dropped: it can't be drawn or told apart. */
 export function parseBoard(data: unknown): Board | null {
   if (!object(data)) return null;
-  const { today, read_at, state, columns, waiting, recent, rounds, closed, unreadable } = data;
+  const { today, read_at, state, columns, waiting, recent, rounds, closed, unreadable, notices } = data;
   if (typeof today !== "string" || typeof state !== "string" || !Array.isArray(columns)
       || !object(waiting) || !Array.isArray(rounds)) return null;
   const list = <T>(value: unknown, keep: (one: any) => boolean): T[] =>
@@ -415,6 +446,8 @@ export function parseBoard(data: unknown): Board | null {
                                          && one.lines.length > 0),
     closed: list<Closed>(closed, (one) => typeof one.name === "string"),
     unreadable: list<Unreadable>(unreadable, (one) => typeof one.name === "string"),
+    notices: list<UnresolvedNotice>(notices, (one) => typeof one.repo === "string"
+      && typeof one.delivery === "string"),
   };
 }
 

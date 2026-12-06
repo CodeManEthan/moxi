@@ -680,6 +680,25 @@ def test_a_late_ready_sends_a_childs_duty_line_with_the_first_prompt(claude, mon
     assert "moxi turns report" in prompt["context"]
 
 
+def test_a_fork_start_answers_one_note_with_guard_notes_after_it(claude, monkeypatch):
+    from moxi_turns import tool_list
+    from moxi_turns.fork_context import FORK_OF_ENV
+    from moxi_turns.guards.run import load_line
+
+    monkeypatch.setenv(FORK_OF_ENV, "p-1")
+    monkeypatch.setenv(tool_list.TOOLS_ENV, tool_list.stamp(["read"], None))
+    registry = Registry((Listener("comms", frozenset({"start", "prompt"}),
+                                  f"{__name__}:_ctx"),), order=("comms",))
+    ep, runner = claude(registry=registry, session="f-1")
+    ep.harness.guards._note("sample.guard", "it is missing")
+    context = runner.post(leg.PATH_CONTEXT, {"event": "ready", "source": "fork",
+                                             "session_id": "f-1"})["context"]
+    assert context == listeners.JOIN.join([
+        endpoint_mod.fork_note("f-1", ep.env, None),
+        load_line("sample.guard", "it is missing")])
+    assert context.startswith("[turns: fork of session p-1. This fork is session f-1;")
+
+
 def test_a_long_context_ask_runs_once_while_the_runner_polls(claude):
     SLOW_CONTEXT_STARTED.clear()
     SLOW_CONTEXT_RELEASE.clear()

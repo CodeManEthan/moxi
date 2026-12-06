@@ -17,6 +17,9 @@ named options. The events:
 
 - `start` adds start context, at each session start, resume, clear and compaction. It is
   asked only for a module on the start list (below), and returns text or None.
+  A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
+  the fork carries its parent's conversation, start context included. Its `ready` rows
+  are still told.
 - `ready` is the same moment, observe only: every row naming it is called, on the list or
   not, and its answer is ignored. A module that only wants to know a session started
   needs no place on the list.
@@ -171,6 +174,8 @@ CONTEXT_EVENTS = (
 )
 #: How listener texts are joined into one added context.
 JOIN = "\n\n"
+#: A Claude Code start's source when the session is a fork of another.
+FORK_SOURCE = "fork"
 #: The most threads one after-tool row runs on.
 AFTER_WORKERS = 4
 #: The after-tool event's name.
@@ -760,6 +765,8 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     ready = registry.naming("ready")
     if ready:
         _launch(ready, replace(event, event="ready"), after)
+    if is_claude_fork(event):
+        return None
     the_plan = plan(registry)
     for entry, why in the_plan.skipped:
         if is_file_entry(entry) or is_run_entry(entry):
@@ -794,6 +801,12 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             joined = JOIN.join(t for t in (texts[id(ls)] for ls in e.rows) if t)
             per_entry.append((e.entry, joined or None))
     return share_out(per_entry, total)
+
+
+def is_claude_fork(event: SessionEvent) -> bool:
+    """Whether `event` is a Claude Code fork's start: the session carries its parent's
+    conversation, so no start entry is asked."""
+    return event.harness == "claude" and event.source == FORK_SOURCE
 
 
 def _log_once(registry: Registry, entry: str, why: str) -> None:
@@ -1225,4 +1238,4 @@ __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "Broken", "Notice", "Registry", "Entry", "Plan", "SessionEvent", "After",
            "default_order", "start_ceiling", "load", "plan", "is_file_entry", "cut",
            "share_out", "ask", "after_rows", "AfterTool", "Floors", "CYCLE_READY_SOURCES",
-           "prompt_wait_ms", "recent_turns_wanted"]
+           "FORK_SOURCE", "is_claude_fork", "prompt_wait_ms", "recent_turns_wanted"]

@@ -209,9 +209,9 @@ GIT_WAIT_S = 10.0
 MERGE_WAIT_S = 900.0
 #: How long a stopped merge is given to exit, once asked and once ended.
 MERGE_STOP_S = 10.0
-#: comms' interface that offers the shared teller (`tell`, `retry_told`). None: no teller
+#: comms' interface that offers the shared teller and queue owner. None: no teller
 #: is named, so every notice is kept in the queue's events, `not-sent`.
-TELLER_INTERFACE: int | None = 4
+TELLER_INTERFACE: int | None = 5
 #: Claude Code keeps its static prompt sections stable across queue worktrees.
 CLAUDE_STABLE_PREFIX_FLAG = "--exclude-dynamic-system-prompt-sections"
 _CLAUDE_STABLE_PREFIX_SUPPORT: dict[
@@ -384,6 +384,7 @@ class _Tick:
         self._load_rotation()
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._reap(job, enabled=enabled)
+        self._hold_reminders()
         keep = _clamp(_get(self.settings, "queue.keep_days", 90), KEEP_DAYS, 90)
         gone = queue_store.sweep(self.conn, keep, at=store.stamp(self.at))
         if gone.get("queue_jobs"):
@@ -770,6 +771,20 @@ class _Tick:
             text = f"queue: {job.chain}: {count} job(s) wait on {said}."
             key = f"stall:{job.seq}:{since}:" + "|".join(cause(reasons))
             _add_notices(self.conn, job, text, key)
+
+    def _hold_reminders(self) -> None:
+        """Keep one reminder notice for each manual hold still in force past the queue's
+        stall threshold. A release and later hold has a different `held` event."""
+        minutes = _clamp(_get(self.settings, "queue.stall_notice_minutes", 60),
+                         STALL_MINUTES, 60)
+        for job in queue_store.jobs(self.conn, ("held",)):
+            held = queue_store.last_event(self.conn, job.seq, "held")
+            if held is None or (self.at - store.parse_time(held.at)).total_seconds() < \
+                    minutes * 60:
+                continue
+            text = (f"queue: {job.chain}: {job.job_id} remains held by hand after "
+                    f"{minutes} minutes: {job.reason or 'held by hand'}.")
+            _add_notices(self.conn, job, text, f"hold-reminder:{job.seq}:{held.id}")
 
     def _no_entry(self, job: queue_store.Job, reasons: list[str]) -> None:
         """Tell a job waiting `no-entry-accepts` once it has waited on it
@@ -1950,43 +1965,46 @@ def tell_notices(conn, teller: Any, *, retry: bool = True,
             queue_store.set_told(conn, event.id, {
                 "state": "not-sent", "why": "comms is not installed, or offers no teller"})
             continue
-        if not names:
-            queue_store.set_told(conn, event.id, {"state": "not-sent",
-                                                  "why": "the job names nobody to tell"})
-            continue
         key = teller_key(event)
+        owner = _owner_name(teller)
         try:
             told = teller.tell(MODULE, SENDER, key, names, text, split=True,
-                               retry_reserved=True)
-        except ValueError as exc:
-            if len(names) == 1:
-                _refused(conn, event, names, "refused", None, str(exc))
-                queue_store.set_told(conn, event.id, {"key": list(key),
-                                                      "state": "refused", "why": str(exc)})
-                count += 1
-                continue
-            if _tell_each(conn, teller, event, names, text):
+                               to_queue_owner=True, retry_reserved=True,
+                               why_nobody="no queue owner or named recipient")
+        except ValueError:
+            if _tell_each(conn, teller, event, names, text, owner=owner):
                 count += 1
             continue
         except Exception:  # noqa: BLE001 -- nothing written: told at the next tick
             continue
-        _record_told(conn, told, event)
+        _record_told(conn, told, event, owner=owner)
         count += 1
     return count
 
 
 def _tell_each(conn, teller: Any, event: queue_store.QueueEvent, names: Sequence[str],
-               text: str) -> bool:
+               text: str, *, owner: str) -> bool:
     """Tell `event` to each name on its own, under the event's key and the name, when
     one tell to them all raised `ValueError`: a name comms would refuse is logged as
     refused and the rest are told. False when a tell raised before its key was written,
     so the event stays untold for the next tick."""
     states: list[str] = []
+    owner_state = "not-configured"
+    if owner:
+        try:
+            told = teller.tell(MODULE, SENDER, (*teller_key(event), "owner"), None, text,
+                               split=True, to_queue_owner=True, retry_reserved=True,
+                               why_nobody="no queue owner configured")
+        except Exception:  # noqa: BLE001 -- nothing written: next tick tries the event
+            return False
+        owner_state = str(getattr(told, "state", "") or "")
+        states.append(owner_state)
     for name in names:
         key = (*teller_key(event), name)
         try:
             told = teller.tell(MODULE, SENDER, key, [name], text, split=True,
-                               retry_reserved=True)
+                               to_queue_owner=False, retry_reserved=True,
+                               why_nobody="the named recipient did not resolve")
         except ValueError as exc:
             _refused(conn, event, [name], "refused", None, str(exc))
             states.append("refused")
@@ -2000,8 +2018,11 @@ def _tell_each(conn, teller: Any, event: queue_store.QueueEvent, names: Sequence
                          getattr(send, "code", None), getattr(send, "why", None))
     state = ("sent" if all(x == "sent" for x in states) else
              "trying" if "trying" in states else "incomplete")
-    queue_store.set_told(conn, event.id, {"key": list(teller_key(event)), "state": state,
-                                          "each": True})
+    queue_store.set_told(conn, event.id, {
+        "key": list(teller_key(event)), "state": state, "each": True,
+        "resolved": owner_state == "sent" if owner else "sent" in states,
+        "owner": {"name": owner, "state": owner_state},
+    })
     return True
 
 
@@ -2036,7 +2057,8 @@ def _read_trying(conn, teller: Any) -> None:
                 "state": "sent" if all(x == "sent" for x in states) else "incomplete"})
 
 
-def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None) -> None:
+def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None, *,
+                 owner: str | None = None) -> None:
     """Keep the teller's state on the notice it tells, and a `notice-refused` event for
     each send it ended without a post."""
     key = tuple(getattr(told, "key", ()) or ())
@@ -2052,8 +2074,33 @@ def _record_told(conn, told: Any, event: queue_store.QueueEvent | None = None) -
             _refused_sends(conn, event, told)
             return
     state = str(getattr(told, "state", "") or "")
-    queue_store.set_told(conn, event.id, {"key": list(key) or list(teller_key(event)),
-                                          "state": state})
+    before = dict(event.told or {})
+    owner = str(owner if owner is not None else
+                (before.get("owner") or {}).get("name") or "")
+    sends = list(getattr(told, "sends", ()) or ())
+    recipient_states: list[dict[str, str]] = []
+    owner_reached = False
+    for send in sends:
+        send_state = str(getattr(send, "state", "") or "")
+        deliveries = getattr(send, "deliveries", {}) or {}
+        for name in getattr(send, "to", ()) or ():
+            name = str(name)
+            if owner and name == owner and send_state == "sent":
+                owner_reached = True
+            recipient_states.append({"name": name,
+                                     "state": str(deliveries.get(name) or send_state)})
+    owner_state = next((one["state"] for one in recipient_states
+                        if owner and one["name"] == owner),
+                       str((before.get("owner") or {}).get("state") or
+                           ("not-configured" if not owner else state)))
+    copies = [one for one in recipient_states if not owner or one["name"] != owner]
+    resolved = (owner_reached if owner else
+                any(str(getattr(send, "state", "")) == "sent" for send in sends))
+    queue_store.set_told(conn, event.id, {
+        "key": list(key) or list(teller_key(event)), "state": state,
+        "resolved": resolved,
+        "owner": {"name": owner, "state": owner_state}, "copies": copies,
+    })
     _refused_sends(conn, event, told)
 
 
@@ -2064,6 +2111,16 @@ def _refused_sends(conn, event: queue_store.QueueEvent, told: Any) -> None:
         if send_state in ENDED_WITHOUT_POST:
             _refused(conn, event, list(getattr(send, "to", ()) or ()), send_state,
                      getattr(send, "code", None), getattr(send, "why", None))
+
+
+def _owner_name(teller: Any) -> str:
+    read = getattr(teller, "queue_owner", None)
+    if read is None:
+        return ""
+    try:
+        return str(read() or "")
+    except Exception:  # noqa: BLE001 -- the send records the unreadable owner policy
+        return ""
 
 
 def _refused(conn, event: queue_store.QueueEvent, names: Sequence[str], state: str,
@@ -2358,7 +2415,7 @@ def _running_facts(conn: Any, job: queue_store.Job) -> dict[str, Any]:
 def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> queue.Said:
     """`queue list`: each rotation entry, then the jobs running, waiting in pick order
     with their reasons and positions, and the last ended. Continuations come first, then
-    waiting jobs, each by rank and added order. Writes nothing."""
+    waiting jobs, each urgent first, then by rank and added order. Writes nothing."""
     lines: list[str] = ["entries:"]
     entries_data: list[dict[str, Any]] = []
     presets_error: str | None = None
@@ -2446,6 +2503,7 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
               for j in running] or ["  none"]
     lines.append("waiting:")
     lines += [f"  {j.job_id}  {j.state}"
+              + (", urgent" if j.urgent else "")
               + (", first" if j.first_rank is not None else "")
               + (f", position {pos[j.seq]} of {len(pos)}" if j.seq in pos
                  else ", no position")
@@ -2459,7 +2517,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
     data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
             "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
-                         "moved_first": j.first_rank is not None} for j in waiting],
+                         "moved_first": j.first_rank is not None,
+                         "urgent": j.urgent} for j in waiting],
             "walked": len(pos),
             "ended": [j.as_json() for j in ended]}
     return queue.Said(tuple(lines), data)
