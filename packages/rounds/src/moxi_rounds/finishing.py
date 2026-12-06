@@ -256,7 +256,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
         raise Refused([Unmet(f"land is queue: finish enqueues, and {build.repo}'s "
                              "lander makes every merge",
                              f"join the queue: moxi rounds finish {name} {stage}")])
-    seen = seen_now(view, name, stage, settings)
+    seen = seen_now(view, name, stage, settings, run_trial=True)
     tip = seen.tip or seen.head
     # Read again at `T` after the actions only where `T` was the branch's tip: a build
     # whose branch was gone is read as gone.
@@ -288,7 +288,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
             recorded.append("the finish lock of a holder that had ended was cleared")
         view = write.look(where, wait_s=wait_s, env=env)
         read = open_builds.of_round(name, [build.repo], settings=settings)
-        seen = seen_now(view, name, stage, settings, read=read)
+        seen = seen_now(view, name, stage, settings, read=read, run_trial=True)
         status = read[stage].status
         target_head = Git(root).branch(build.target)
         moved = _moved(seen, tip, name=name, stage=stage)
@@ -669,14 +669,15 @@ def _ended(state: states.State, stage: str) -> bool:
 
 
 def seen_now(view, name: str, stage: str, settings, *, refuse: bool = True,
-          tips: Mapping[str, str] | None = None, read=None):
+             tips: Mapping[str, str] | None = None, read=None, run_trial: bool = False):
     """What git and the settings say now of the stage's build, at the tip `tips` gives
     it, else at its branch's tip now; `read` is the round's open builds as
-    `open_builds.of_round` read them, read here when left out. With `refuse` false,
-    the problem that kept it from being read is given back as an `Unmet` instead of
-    raised."""
+    `open_builds.of_round` read them, read here when left out. With `run_trial` the
+    drift's trial merge is run, as a reader that decides the drift gate runs it
+    (`checking.seen_of`). With `refuse` false, the problem that kept it from being read
+    is given back as an `Unmet` instead of raised."""
     seen = checking.seen_of(view.state, name, settings=settings, tips=tips,
-                            read=read).get(stage)
+                            read=read, run_trial=run_trial).get(stage)
     problem = (Unmet(f"{stage}'s build can't be read", f"moxi rounds show {name}")
                if seen is None else seen.problem)
     if problem is None:

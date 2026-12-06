@@ -62,7 +62,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from moxi import modules
+from moxi import modules, times
 from moxi.config import ConfigError
 
 from . import api, catalog, presets, queue_store, rotation, store
@@ -484,7 +484,7 @@ class Bases:
         text = (f"queue: fork base {now.item.name}/{now.table.work} in {now.table.repo}: "
                 f"{len(window)} builds in 24 hours ({said}) spent builds_per_day "
                 f"{now.table.builds_per_day}; its jobs start fresh until "
-                f"{store.stamp(frees)[:19]}Z, when the oldest build leaves the window.")
+                f"{times.moment(store.stamp(frees), show_seconds=True)}, when the oldest build leaves the window.")
         tick._add_notices(self.conn, job, text,  # noqa: SLF001 -- the tick's own notices
                           f"base-budget:{':'.join(now.key)}:{oldest.started_at}")
 

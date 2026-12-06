@@ -145,7 +145,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from moxi import exit as codes
-from moxi import files
+from moxi import files, times
 from moxi import modules
 from moxi import store as core_store
 from moxi.config import ConfigError
@@ -2236,7 +2236,7 @@ def wrap_marks_note(item: rotation.Entry, found: presets.Presets | None = None, 
             held = found.table(kind).get(name) if kind in presets.KINDS and name else None
             if held is not None and held.values.get("identity"):
                 values["identity"] = held.values["identity"]
-        ctx = compose.Context(modules=installed, host=host_path)
+        ctx = compose.Context(request_id="", modules=installed, host=host_path)
         try:
             chosen_mode, _ = compose.codex.mode(values, ctx)
         except compose.NotYet:
@@ -2357,8 +2357,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
                    reverse=True)[:LIST_ENDED]
     lines.append("running:")
     lines += [f"  {j.job_id}  on {j.entry}, {_job_kind(j)}, folder {j.cwd}, "
-              f"since {j.updated_at[:19]}Z"
-              + (f", ends by {str(j.last_run['ends_by'])[:19]}Z"
+              f"since {times.moment(j.updated_at, show_seconds=True)}"
+              + (f", ends by {times.moment(j.last_run['ends_by'], show_seconds=True)}"
                  if (j.last_run or {}).get("ends_by") else "")
               for j in running] or ["  none"]
     lines.append("waiting:")
@@ -2371,7 +2371,8 @@ def listing(*, env: Mapping[str, str] | None = None, room_api: Any = ...) -> que
     lines.append("ended:")
     lines += [f"  {j.job_id}  {j.state}, {_job_kind(j)}"
               + (f" ({j.reason})" if j.reason else "")
-              + f" at {(j.ended_at or '')[:19]}Z" for j in ended] or ["  none"]
+              + (f" at {times.moment(j.ended_at, show_seconds=True)}" if j.ended_at else "")
+              for j in ended] or ["  none"]
     data = {"outcome": "listed", "entries": entries_data, "presets_error": presets_error,
             "running": running_data,
             "waiting": [{**j.as_json(), "position": pos.get(j.seq),
