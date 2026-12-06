@@ -6,7 +6,10 @@ stand. Every key is read at its use, so an edit takes effect at the next command
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`. It reads the text against the schema, then holds it to rounds' own rules
 (`check`): `flows`, `models` and `projects` are tables the schema gives no item type, so
-what a flow and a project table may hold is checked here.
+what a flow and a project table may hold is checked here. Where the core requires memory
+caps (`memory_cap.required`), `check_text` alone also refuses a project's check or
+`ci.local` table with no `memory_mib`; `load` does not, so every other command reads the
+file as it stands.
 
 A setting is read for a round or for a build. `round_setting` reads one of `ROUND_KEYS`
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
@@ -17,6 +20,10 @@ way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
+`render_settings` reads the render table of a build's repo: each key of `defaults.render`
+from the project's `[projects.<key>.render]` first, key by key, and its `brief`, which
+only a project's render table holds. A render page is named `<module>` or
+`<module>:<route>` (`page_problem`).
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
 no project, so they are read as they stand (`settings["sweep.armed"]`).
 
@@ -95,6 +102,7 @@ def check_text(text: str) -> None:
     from moxi import config
 
     checked = check(config.check_text(MODULE, schema(), text))
+    _check_required_memory(checked)
     if _under_doctor():
         return
     for line in (*lane_notes(checked), *machine_notes(checked)):
@@ -130,11 +138,18 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
+                                settings["defaults.ci_server_error_minutes"])
+    _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
+                         settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    for key in RENDER_KEYS:
+        _RENDER_CHECKS[key](settings.file, f"defaults.{RENDER_KEY}.{key}",
+                            settings[f"defaults.{RENDER_KEY}.{key}"])
     _check_role_brief(settings.file, "defaults.role_brief", settings["defaults.role_brief"])
     _check_lanes(settings.file, settings["lanes"])
     named: dict[str, str] = {}
@@ -158,7 +173,7 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at",
+              "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
               "stage_packages")
 #: The round keys that cap one stage of a design: the files it declares, and its
@@ -170,7 +185,8 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
-              "director", "private_files", "generated_files", "batches_at_once", "role_brief")
+              "director", "private_files", "generated_files", "batches_at_once",
+              "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -178,6 +194,16 @@ PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
 BRIEF_ROLES = ("build", "fix", "merge", "check")
 #: A project's own table of the lanes it sends checks to, `[projects.<key>.lanes.<name>]`.
 LANES_KEY = "lanes"
+#: The table of the render settings, `[defaults.render]` and a project's
+#: `[projects.<key>.render]`.
+RENDER_KEY = "render"
+#: The keys of `defaults.render`, each of which a project's render table may set too.
+RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
+               "timeout_s")
+#: The keys only a project's render table holds, each with what it reads when left out.
+RENDER_PROJECT_KEYS = {"brief": ()}
+#: How a render page is named, in words, for a refusal to say.
+PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
 LANE_KEYS = ("shared_lock",)
 PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "preflight")
@@ -209,6 +235,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The core's two `memory_cap` keys a check's cap reads.
+_CHECK_POLICY_KEYS = ("memory_cap.required", "memory_cap.checks")
 #: The least and the most minutes `check_lock.stall_notice_minutes` takes.
 STALL_NOTICE_MINUTES = (10, 1440)
 
@@ -259,6 +287,41 @@ def build_setting(settings, repo: str, key: str):
                        *own_lines.get(role, ())] for role in BRIEF_ROLES}
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
+
+
+def render_settings(settings, repo: str) -> dict:
+    """The render settings of the project `repo`, a copy: each key of `RENDER_KEYS` from
+    the project's `[projects.<key>.render]` table, else from `defaults.render`, and each
+    of `RENDER_PROJECT_KEYS` from the project's table, else what it reads when left out.
+    """
+    import copy
+
+    own_table = project_table(settings, repo).get(RENDER_KEY)
+    own_table = own_table if isinstance(own_table, Mapping) else {}
+    found = {key: own_table[key] if key in own_table
+             else settings[f"defaults.{RENDER_KEY}.{key}"] for key in RENDER_KEYS}
+    found.update({key: own_table.get(key, unset)
+                  for key, unset in RENDER_PROJECT_KEYS.items()})
+    return {key: list(value) if isinstance(value, (list, tuple)) else value
+            for key, value in copy.deepcopy(found).items()}
+
+
+def has_render_command(settings, repo: str) -> bool:
+    """Whether the project `repo`'s own render table gives a `command`."""
+    own_table = project_table(settings, repo).get(RENDER_KEY)
+    return isinstance(own_table, Mapping) and bool(own_table.get("command"))
+
+
+def page_problem(page) -> str | None:
+    """What makes `page` no render page's name, or None when nothing does. A page is
+    named `<module>`, or `<module>:<route>` for one view of it: the module is letters,
+    digits, `.`, `_` and `-`, starting with a letter or a digit, and the route is
+    text with no space or control character in it."""
+    if not isinstance(page, str):
+        return f"is {flows.kind_of(page)}, not a page's name"
+    if not _PAGE.fullmatch(page):
+        return f"is {page!r}, which is not {PAGE_FORM}"
+    return None
 
 
 def generated_files(settings, repo: str) -> dict | None:
@@ -449,15 +512,21 @@ def _check_project(file, name, table) -> None:
         where = f"{key}.{other}"
         if other == LANES_KEY:
             continue
+        if other == RENDER_KEY:
+            _check_project_render(file, where, value)
+            continue
         if other not in ROUND_KEYS and other not in BUILD_KEYS and other not in PROJECT_KEYS:
             raise ConfigError(
                 file, where, "is not a key of a project table",
                 "remove it; a project table takes "
-                + ", ".join((*ROUND_KEYS, *BUILD_KEYS, *PROJECT_KEYS, LANES_KEY)))
+                + ", ".join((*ROUND_KEYS, *BUILD_KEYS, *PROJECT_KEYS, LANES_KEY,
+                             RENDER_KEY)))
         if other in _PROJECT_ONLY or other in PROJECT_KEYS:
             _PROJECT_CHECKS[other](file, where, value)
         elif other != "dir":
             _check_as_default(file, where, other, value)
+        if other == "stall_notice_minutes":
+            _check_stall_minutes(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
@@ -489,6 +558,9 @@ def _check_project(file, name, table) -> None:
     if "batches_at_once" in table:
         _check_batches_at_once(file, f"{key}.batches_at_once",
                                table["batches_at_once"])
+    if "ci_server_error_minutes" in table:
+        _check_server_error_minutes(file, f"{key}.ci_server_error_minutes",
+                                    table["ci_server_error_minutes"])
     if "role_brief" in table:
         _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
@@ -516,6 +588,67 @@ def _check_as_default(file, where, name, value) -> None:
         raise ConfigError(file, where,
                           f"is {flows.kind_of(value)}, not {_KIND_WORDS[kind]}",
                           f"give {_KIND_WORDS[kind]}, as defaults.{name} takes")
+
+
+def _check_project_render(file, where, value) -> None:
+    """Hold a project's `[projects.<key>.render]` table to the keys it may set and to
+    what each of them takes."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write the project's render settings as a [{where}] table")
+    for key, given in value.items():
+        if key not in _RENDER_CHECKS:
+            raise ConfigError(
+                file, f"{where}.{key}", "is not a key of a project's render table",
+                "remove it; a project's render table takes "
+                + ", ".join((*RENDER_KEYS, *RENDER_PROJECT_KEYS)))
+        _RENDER_CHECKS[key](file, f"{where}.{key}", given)
+
+
+def _check_render_paths(file, where, value) -> None:
+    _check_drift_ignore(file, where, value, every="so every commit would change a page")
+
+
+def _check_widths(file, where, value, *, empty_ok: bool) -> None:
+    """A list of viewport widths in CSS pixels: whole numbers from 1 up, each once;
+    `empty_ok` says the list may be empty."""
+    if not isinstance(value, list) or not all(
+            isinstance(item, int) and not isinstance(item, bool) for item in value):
+        raise ConfigError(file, where, "is not a list of whole numbers",
+                          "give each width in CSS pixels, as [390, 1280]")
+    if not value and not empty_ok:
+        raise ConfigError(file, where, "is empty, so no page would be shot",
+                          "give at least one width in CSS pixels, as [390, 1280]")
+    for item in value:
+        if item < 1:
+            raise ConfigError(file, where, f"holds {item}, below 1",
+                              "give each width in CSS pixels, from 1 up")
+    twice = [item for item in dict.fromkeys(value) if value.count(item) > 1]
+    if twice:
+        raise ConfigError(file, where, f"holds {twice[0]} twice",
+                          "give each width once")
+
+
+def _check_pages(file, where, value) -> None:
+    _check_strings(file, where, value)
+    for page in value:
+        problem = page_problem(page)
+        if problem is not None:
+            raise ConfigError(file, where, f"holds a page that {problem}",
+                              f"name each page {PAGE_FORM}, as rounds or "
+                              "rounds:proj-a/search")
+    twice = [page for page in dict.fromkeys(value) if value.count(page) > 1]
+    if twice:
+        raise ConfigError(file, where, f"names {twice[0]} twice", "name each page once")
+
+
+def _check_whole(file, where, value, *, least: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not an int",
+                          f"give a whole number, at least {least}")
+    if value < least:
+        raise ConfigError(file, where, f"is {value}, below {least}",
+                          f"give a whole number, at least {least}")
 
 
 def _check_sitting_at(file, where, value) -> None:
@@ -577,6 +710,21 @@ def _check_batches_at_once(file, where, value) -> None:
                           "give how many merge-queue batches may run at once: 1 or more")
 
 
+def _check_server_error_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many minutes a lander reads a candidate's CI again "
+                          "through server errors before it pauses: 0 or more")
+
+
+def _check_stall_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 10 <= value <= 1440:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 10 through 1440",
+                          "give how many unchanged minutes make a round step stalled, "
+                          "from 10 through 1440")
+
+
 def _check_need(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
@@ -624,14 +772,61 @@ def _check_stall_notice(file, where, value) -> None:
 
 
 def _check_memory_mib(file, where, value) -> None:
-    """A check's `memory_mib`: the most memory one run of its command holds, a whole
-    number of MiB, at least `MEMORY_MIB_MIN`."""
+    """A check's `memory_mib`: 1.2 times the most memory one run of its command holds,
+    rounded up to the next 256 MiB, as a whole number of MiB at least
+    `MEMORY_MIB_MIN`."""
     if isinstance(value, bool) or not isinstance(value, int) or value < MEMORY_MIB_MIN:
         raise ConfigError(file, where,
                           f"is {value!r}, not a whole number of at least {MEMORY_MIB_MIN}",
-                          "give the most memory one run of the command holds, in MiB "
+                          "give memory_mib: 1.2 x the most memory one run holds, in MiB "
                           "(the MemoryMax its cap enforces), or leave it out to run the "
                           "command only alone")
+
+
+def _check_required_memory(settings) -> None:
+    """Where the core requires caps, every configured local check has its MemoryMax.
+    The project's lane tables fall back to its check's figure, so they need no second
+    figure. Only `check_text` runs this, not `load`: a missing figure refuses the check
+    that would run without it (`checking.check_cap`), not every rounds command. A core
+    file that can't give its policy is left to the core's own check, which names it."""
+    from moxi import config, proc
+
+    try:
+        required = proc.cap_policy().required
+    except config.ConfigError:
+        return
+    if not required:
+        return
+    for name, project in settings["projects"].items():
+        tables = [("check", project.get("check"))]
+        ci = project.get("ci")
+        if isinstance(ci, dict) and ci.get("local") != "none":
+            tables.append(("ci.local", ci.get("local")))
+        for label, table in tables:
+            if isinstance(table, dict) and "memory_mib" not in table:
+                raise ConfigError(
+                    settings.file, f"projects.{name}.{label}.memory_mib",
+                    "is missing while memory_cap.required is true",
+                    "give memory_mib: 1.2 x the most memory one run holds")
+
+
+def check_cap_policy(env=None):
+    """The core's cap policy (`moxi.proc.cap_policy`) as a check's cap reads it. A
+    figure the core refuses that a check's cap doesn't read, such as
+    `memory_cap.static_max_mib` below 0, leaves the check reading only
+    `memory_cap.required` and `memory_cap.checks`; the doctor names the bad figure.
+    Any other `ConfigError` is raised."""
+    from moxi import config, proc
+
+    try:
+        return proc.cap_policy(env)
+    except ConfigError as exc:
+        if exc.key is None or not exc.key.startswith("memory_cap.") \
+                or exc.key in _CHECK_POLICY_KEYS:
+            raise
+    read = config.load("moxi", Schema.from_resource("moxi", "settings.toml"), env=env)
+    return proc.Policy(required=read["memory_cap.required"],
+                       checks=read["memory_cap.checks"])
 
 
 def _check_lanes(file, value) -> None:
@@ -986,21 +1181,25 @@ PROJECT_CHECK_KEYS = (
     "command",
     "memory_mib",
     "pick",
+    "precheck",
     "precheck_from",
     "precheck_run",
+    "precheck_timeout_s",
     "scoped",
     "settings",
     "timeout_s",
 )
-#: The keys of a project's check table that turn the pre-check on, which come together.
-PRECHECK_KEYS = ("precheck_run", "settings")
+#: The keys of a project's check table that turn the pre-check and its gate on, which
+#: come together: the gate's command, the part's and the settings command.
+PRECHECK_KEYS = ("precheck", "precheck_run", "settings")
 
 
 def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped`, a
-    scoped check's `pick`, and the pre-check's command lines, `precheck_run` and
-    `settings`, which come together, with `precheck_from`, the commit of the repo the
-    pre-check applies from, which needs them."""
+    scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
+    and `settings`, which come together, with `precheck_from`, the commit of the repo
+    the pre-check applies from, and `precheck_timeout_s`, the limit on the gate's and
+    the settings command, which need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -1016,8 +1215,16 @@ def _check_project_check(file, where, value) -> None:
         missing = next(key for key in PRECHECK_KEYS if key not in value)
         raise ConfigError(file, f"{where}.{missing}",
                           f"is missing, and {named[0]} needs it",
-                          "the pre-check's precheck_run and settings come together: "
-                          "name both, or neither")
+                          "the pre-check's precheck, precheck_run and settings come "
+                          "together: name all three, or none")
+    if "precheck_timeout_s" in value:
+        flows.check_timeout(file, f"{where}.precheck_timeout_s",
+                            value["precheck_timeout_s"])
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_timeout_s",
+                              "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
     if "precheck_from" in value:
         commit = value["precheck_from"]
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -1028,7 +1235,8 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_from",
                               "names a commit for a pre-check the table doesn't run",
-                              "name precheck_run and settings too, or remove it")
+                              "name precheck, precheck_run and settings too, or "
+                              "remove it")
 
 
 def _check_command_line(file, where, command) -> None:
@@ -1194,10 +1402,28 @@ def _unclosed(part: str) -> bool:
 
 
 #: The keys of `ci`.
-_CI_KEYS = ("workflows", "local", "remote", "ref", "full_ref", "status", "ids", "jobs",
-            "status_timeout_s", "reach")
+_CI_KEYS = (
+    "full_ref",
+    "ids",
+    "jobs",
+    "local",
+    "reach",
+    "ref",
+    "remote",
+    "retest",
+    "status",
+    "status_timeout_s",
+    "workflows",
+)
 #: The keys of `ci.reach`.
 _REACH_KEYS = ("command", "timeout_s")
+#: The keys of `ci.retest`.
+_RETEST_KEYS = (
+    "command",
+    "jobs",
+    "memory_mib",
+    "timeout_s",
+)
 #: How long a `reach` command may run when its table leaves `timeout_s` out, in seconds.
 REACH_TIMEOUT_S = 300
 #: The keys of a `ci.workflows` entry written as a table.
@@ -1258,6 +1484,64 @@ def _check_ci(file, where, value) -> None:
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
     if "reach" in value:
         _check_reach(file, f"{where}.reach", value["reach"])
+    if "retest" in value:
+        _check_retest(file, f"{where}.retest", value["retest"])
+
+
+def _check_retest(file, where, value) -> None:
+    """`ci.retest`: a bounded command with standalone `{tests}` and a JUnit report."""
+    import shlex
+
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { command = "tool {tests} --junit {report}", '
+                          'timeout_s = 600 }')
+    for other in value:
+        if other not in _RETEST_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of retest",
+                              "remove it; retest takes " + ", ".join(_RETEST_KEYS))
+    command = value.get("command")
+    if command is None:
+        raise ConfigError(file, f"{where}.command", "is missing",
+                          "give the command as one string with {tests} and {report}")
+    if not isinstance(command, str):
+        raise ConfigError(file, f"{where}.command", "is not a string",
+                          "give the command as one string")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise ConfigError(file, f"{where}.command",
+                          f"does not split into words ({exc})",
+                          "close every quote, as you would in a shell") from None
+    if not words:
+        raise ConfigError(file, f"{where}.command", "splits into no words",
+                          "name the command to run")
+    if "{tests}" not in words:
+        problem = ("has {tests} inside a longer word" if any("{tests}" in word
+                                                              for word in words)
+                   else "has no standalone {tests} word")
+        raise ConfigError(file, f"{where}.command", problem,
+                          "put {tests} by itself, so each test becomes one argument")
+    if not any("{report}" in word for word in words):
+        raise ConfigError(file, f"{where}.command", "has no {report}",
+                          "give the command the JUnit report path as {report}")
+    timeout_s = value.get("timeout_s")
+    if timeout_s is None:
+        raise ConfigError(file, f"{where}.timeout_s", "is missing",
+                          "give how long one run may take, in seconds: timeout_s = 600")
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        raise ConfigError(file, f"{where}.timeout_s",
+                          "is not a number of seconds above 0",
+                          "give how long one run may take, in seconds: timeout_s = 600")
+    if "memory_mib" in value:
+        _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
+    if "jobs" in value and (not isinstance(value["jobs"], list)
+                            or not all(isinstance(one, str) and one.strip()
+                                       for one in value["jobs"])):
+        raise ConfigError(file, f"{where}.jobs",
+                          "is not a list of non-empty job name patterns",
+                          'give job names or patterns, as jobs = ["scoped", "browser *"]')
 
 
 def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
@@ -1487,6 +1771,22 @@ _PROJECT_CHECKS = {
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
 
+#: How each key of a render table is checked, `defaults.render`'s and a project's.
+_RENDER_CHECKS = {
+    "enabled": _check_bool,
+    "paths": _check_render_paths,
+    "widths": lambda file, where, value: _check_widths(file, where, value,
+                                                       empty_ok=False),
+    "dark_widths": lambda file, where, value: _check_widths(file, where, value,
+                                                            empty_ok=True),
+    "pages": _check_pages,
+    "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
+    "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
+    "brief": _check_strings}
+
+#: A render page's name: a module, and after a `:` the route of one view of it.
+_PAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[^\s\x00-\x1f\x7f]+)?")
+
 _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 
@@ -1512,22 +1812,28 @@ __all__ = [
     "MERGE",
     "MODULE",
     "MOVED_LANE_KEYS",
+    "PAGE_FORM",
     "PRECHECK_KEYS",
     "PROJECT_CHECK_KEYS",
     "PROJECT_KEYS",
     "PROJECT_LANE_KEYS",
     "PUSH",
+    "RENDER_KEY",
+    "RENDER_KEYS",
+    "RENDER_PROJECT_KEYS",
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
     "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
+    "check_cap_policy",
     "check_text",
     "fill_memory",
     "finish_actions",
     "generated_files",
     "has_notes_dir",
+    "has_render_command",
     "lane",
     "lane_absent",
     "lane_notes",
@@ -1536,9 +1842,11 @@ __all__ = [
     "machines_api",
     "memory_mib",
     "move_fix",
+    "page_problem",
     "project_lanes",
     "project_setting",
     "project_table",
+    "render_settings",
     "round_setting",
     "schema",
 ]

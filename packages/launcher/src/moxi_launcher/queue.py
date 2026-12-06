@@ -23,8 +23,8 @@ every setting before it writes anything:
   differ from `[defaults]` only as a rotation entry's own preset with `off_posture`
   (`off-posture-preset`);
 - the folder: one that exists (`no-cwd`);
-- who is told: where comms is installed, `--notify` or `queue.notify_default`
-  (`no-notify`);
+- who is told: where comms is installed, a configured comms queue owner, `--notify` or
+  `queue.notify_default` (`no-notify`);
 - the declaration: one the launcher's declaration check takes;
 - the wall clock: `--wall-clock-s`, a whole number of seconds from 60 to 86400, how long
   each of the job's runs may last before its waiter ends it; without it each run takes its
@@ -67,7 +67,11 @@ the newest ended one. An id no job holds is kept unbound and read again at each 
 `--again JOB` copies an ended job's brief and settings, its harness list in its order
 included, and lays the flags given over them (a `--harness` given replaces the whole
 list); its `after` bindings, declaration, walk rank and fork-base build (a base
-job's `base`) are not copied.
+job's `base`) are not copied. Its urgent mark is.
+
+`urgent` (`--urgent`) marks the job urgent (`queue_store.URGENT`): the pick takes it
+ahead of every job in its group that is not urgent. The mark comes from the add alone;
+nothing else sets or clears it.
 
 `move_first` gives waiting, held or continuing jobs ranks that put them ahead of the
 other jobs in their walk group, in the order named. With `clear`, it removes their ranks
@@ -178,6 +182,7 @@ class Asked:
     argv: Sequence[str] = ()
     caller_cwd: str | None = None
     by: str | None = None
+    urgent: bool = False
 
 
 # -- add ----------------------------------------------------------------------------------
@@ -256,11 +261,12 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
         notify = asked.notify or (base.notify if base else None) or notify_default
         if notify is None:
             notify = _notify_default()
-        if not notify and _comms_installed(comms):
+        if not notify and _comms_installed(comms) and not _queue_owner(comms):
             raise QueueRefused("no-notify", "every queued job names someone to tell of its "
-                               "end, and this one names nobody",
-                               "give --notify NAME, or set queue.notify_default with moxi "
-                               "config set launcher queue.notify_default NAME")
+                               "end, and this one has no queue owner or named recipient",
+                               "give --notify NAME, set queue.notify_default with moxi "
+                               "config set launcher queue.notify_default NAME, or set "
+                               "comms policy.queue_owner")
         if asked.declaration is not None:
             _declaration_ok(asked.declaration, preset, here, env)
             settings["declaration"] = asked.declaration
@@ -268,6 +274,8 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
             settings["reuse"] = False
         if base is not None:
             settings["again_of"] = base.job_id
+        if asked.urgent:
+            settings[queue_store.URGENT] = True
         job_id = asked.job_id or _default_id(conn, asked.brief_file, base)
         _id_ok(job_id)
         settings["after"] = [_bind(conn, dep) for dep in asked.after]
@@ -277,11 +285,11 @@ def add(asked: Asked, *, env: Mapping[str, str] | None = None, comms: Any = ...,
                               work=work, harness=harness_column(harnesses),
                               chain=asked.chain or job_id, notify=notify or None,
                               cwd=job_dir, brief=brief, settings=settings)
-        ahead = sum(1 for other in queue_store.jobs(conn, ("waiting", "held", "continuing"))
-                    if other.seq < job.seq)
+        ahead = _ahead(conn, job)
     finally:
         conn.close()
-    line = f"queued {job.job_id} (work {work}, {_harness_words(harnesses)}); " \
+    urgent = ", urgent" if job.urgent else ""
+    line = f"queued {job.job_id} (work {work}, {_harness_words(harnesses)}{urgent}); " \
            f"{ahead} ahead of it"
     lines = (line, *(f"warning: {w['said']}" for w in warnings))
     return Said(lines, {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
@@ -323,26 +331,42 @@ def _add_command(conn, asked: Asked, base: queue_store.Job | None, here: str, *,
     notify = asked.notify or (base.notify if base else None) or notify_default
     if notify is None:
         notify = _notify_default()
-    if not notify and _comms_installed(comms):
+    if not notify and _comms_installed(comms) and not _queue_owner(comms):
         raise QueueRefused("no-notify", "every queued job names someone to tell of its "
-                           "end, and this one names nobody",
-                           "give --notify NAME, or set queue.notify_default with moxi "
-                           "config set launcher queue.notify_default NAME")
+                           "end, and this one has no queue owner or named recipient",
+                           "give --notify NAME, set queue.notify_default with moxi "
+                           "config set launcher queue.notify_default NAME, or set comms "
+                           "policy.queue_owner")
     work = asked.work or (base.work if base and base.is_command else "command")
     _name_ok("work", work)
     if base is not None:
         settings["again_of"] = base.job_id
+    if asked.urgent:
+        settings[queue_store.URGENT] = True
     job_id = asked.job_id or _default_id(conn, None, base, fallback=argv[0])
     _name_ok("id", job_id)
     settings["after"] = [_bind(conn, dep) for dep in asked.after]
     job = queue_store.add(conn, job_id=job_id, by=asked.by or _actor(env), work=work,
                           harness="command", chain=asked.chain or job_id,
                           notify=notify or None, cwd=cwd, brief="", settings=settings)
-    ahead = sum(1 for other in queue_store.jobs(conn, ("waiting", "held", "continuing"))
-                if other.seq < job.seq)
-    line = f"queued {job.job_id} (work {work}, command); {ahead} ahead of it"
+    ahead = _ahead(conn, job)
+    urgent = ", urgent" if job.urgent else ""
+    line = f"queued {job.job_id} (work {work}, command{urgent}); {ahead} ahead of it"
     return Said((line,), {"outcome": "queued", "job": job.as_json(), "ahead": ahead,
                           "warnings": []})
+
+
+def _ahead(conn, job: queue_store.Job) -> int:
+    """How many jobs not yet launched are ahead of the new waiting `job`: every one added
+    before it, or, for an urgent job, every continuing job and every urgent one ahead of
+    it in its walk order, held ones by the group they wait in."""
+    others = queue_store.jobs(conn, ("waiting", "held", "continuing"))
+    if not job.urgent:
+        return sum(1 for other in others if other.seq < job.seq)
+    walked = queue_store.walked_by_seq(others)
+    return sum(1 for other in others if other.seq != job.seq and (
+        (other.settings.get("held_from") or other.state) == "continuing"
+        or queue_store.walk_key(other, walked) < queue_store.walk_key(job, walked)))
 
 
 def _again(conn, job_id: str) -> queue_store.Job:
@@ -685,6 +709,25 @@ def _comms_installed(comms: Any) -> bool:
     return bool(comms)
 
 
+def _queue_owner(comms: Any) -> str:
+    """The configured comms queue owner, or empty when comms or its owner interface is
+    absent or unreadable."""
+    if comms is ...:
+        from moxi import modules
+
+        if not modules.available("comms"):
+            return ""
+        found = modules.load("comms", interface=5)
+        comms = found.api if found.ok else None
+    read = getattr(comms, "queue_owner", None)
+    if read is None:
+        return ""
+    try:
+        return str(read() or "")
+    except Exception:  # noqa: BLE001 -- unreadable policy supplies no owner
+        return ""
+
+
 def _declaration_ok(declaration: str, preset: str | None, here: str,
                     env: Mapping[str, str] | None) -> None:
     """The launcher's declaration check, now: the declaration is there and unused, and,
@@ -842,6 +885,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     else:
         order = None
     if order is not None:
+        order += ", urgent" if job.urgent else ""
         order += (f", moved first (rank {job.first_rank})" if job.first_rank is not None
                   else ", added order")
         lines.append(order)
@@ -850,6 +894,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
     shown = {k: v for k, v in job.settings.items()
              if v not in (None, [], "") and k not in ("caller_cwd", "harness",
                                                       "first_rank", "wall_clock_s",
+                                                      queue_store.URGENT,
                                                       "command", "argv",
                                                       "target", "cwd")}
     shown_settings = [(k, _shown_setting(k, v)) for k, v in sorted(shown.items())]
@@ -929,6 +974,7 @@ def show(job_id: str | None = None, *, seq: int | None = None,
         lines.append(f"  brief: {first_line}")
     data = {"outcome": "shown", "job": job.as_json(), "position": position,
             "walked": len(walked), "moved_first": job.first_rank is not None,
+            "urgent": job.urgent,
             "reason": reason, "wall_clock_note": wall_clock_note,
             "shown_settings": [{"name": k, "value": v} for k, v in shown_settings],
             "run_details": run_details,
@@ -992,8 +1038,10 @@ def _shown_setting(name: str, value: object) -> str:
 
 
 def hold(job_id: str, *, reason: str | None = None,
-         env: Mapping[str, str] | None = None) -> Said:
+         env: Mapping[str, str] | None = None, teller: Any = ...) -> Said:
     """Hold a waiting or continuing job by hand."""
+    from . import tick
+
     conn = store.connect(env=env)
     try:
         job = _found(conn, job_id)
@@ -1002,10 +1050,18 @@ def hold(job_id: str, *, reason: str | None = None,
                                "waiting or continuing job is held",
                                "moxi launcher queue show " + job_id)
         why = reason or "held by hand"
+        hold_number = 1 + sum(event.kind == "held"
+                              for event in queue_store.events(conn, job.seq))
+        text = f"queue: {job.chain}: {job.job_id} held by hand: {why}."
         new = queue_store.update(
             conn, job.seq, expect=queue_store.PICKABLE, state="held", reason=why,
             settings={**job.settings, "held_from": job.state},
-            events=[queue_store.NewEvent("held", {"reason": why, "from": job.state})])
+            events=[queue_store.NewEvent("held", {"reason": why, "from": job.state,
+                                                   "hold": hold_number}),
+                    *tick.notices(conn, job, text,
+                                  f"held:{job.seq}:{hold_number}")])
+        if new is not None:
+            tick.tell_notices(conn, tick._teller(teller), retry=False, seq=new.seq)
     finally:
         conn.close()
     if new is None:
