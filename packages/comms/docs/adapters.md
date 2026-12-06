@@ -108,13 +108,14 @@ a harness.
    none. Layer one, the block a session is shown at start, is `context.layer_one_block`
    for every harness: the context block, with the director sentence after it only for
    an agent whose launch declared a director (`--director` for Claude, the roster's
-   `directors` for Codex and OpenCode); a policy director alone adds no sentence. After the block comes one line, the same on every harness,
-   naming which comms to run by absolute path: the launching install's own `moxi`
-   script, since the agent's shell may find another install's `moxi` first. The Codex
-   and OpenCode wrappers write it into layer one themselves; the Claude wrapper stamps
-   it into the session's environment as `MOXI_COMMS_COMMAND`, and comms' listener writes
-   the line from it (from its own install for a session an older wrapper started).
-   With no `moxi` script to name, every harness's line names the bare `moxi comms`.
+   `directors` for Codex and OpenCode); a policy director alone adds no sentence. A
+   positive identity match between the agent shell's bare `moxi` and this install uses
+   bare `moxi comms` and adds no path line. A different or unavailable lookup adds one
+   line with this install's absolute command in that shell's syntax. The Codex and
+   OpenCode wrappers write it into layer one themselves; the Claude wrapper stamps its
+   command and classification for comms' listener. A session from an older Claude
+   wrapper keeps the generic path line. With no own `moxi` script, Codex keeps its bare
+   fallback, Claude keeps the listener fallback, and OpenCode refuses before launch.
    Codex's thread record hashes the director sentence and that line with the rest, so a
    thread whose director changes is handed the new layer one.
 6. **One flush path.** Nothing is delivered while catch-up is still arriving. A backlog

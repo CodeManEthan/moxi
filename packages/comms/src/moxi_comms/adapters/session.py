@@ -58,10 +58,9 @@ The identity is stamped into the session's environment at launch (`MOXI_COMMS_NA
 beside the adapter's claim socket (`MOXI_COMMS_CLAIM_SOCKET`). `moxi comms send` inside that
 session reads who it is speaking as from the claim socket; the stamp alone sends nothing.
 
-The wrapper also stamps how its own comms is run, `MOXI_COMMS_COMMAND` (its `moxi`
-script by absolute path, `context.own_comms`). comms' listener names it in the session's
-layer one, so the agent runs this install's comms and not whatever `moxi` its shell's
-PATH finds first.
+The wrapper compares its own `moxi` script with the launching PATH and stamps the chosen
+`MOXI_COMMS_COMMAND` and `MOXI_COMMS_PATH_CLASS`. comms' listener renders their path line.
+When both paths identify the same script, the command is bare and the line is absent.
 
 `--director <name>` (repeatable) declares this session's directors. The names are
 qualified HERE -- bare -> the global identity, `name@scope` explicit, `name@global`
@@ -85,9 +84,9 @@ from pathlib import Path
 from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
-from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV, PROJECT_ENV,
-                         SCOPE_ENV, SHIM_SOCKET_ENV)
-from ..context import own_comms
+from ..constants import (CLAIM_SOCKET_ENV, COMMAND_ENV, GLOBAL_ENV, NAME_ENV,
+                         PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
+from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
 from ..paths import claim_socket, log_dir, runtime_root
 from ..scoping import GLOBAL, NAME_RE, project_key, qualify
@@ -156,7 +155,7 @@ def sessions_dir(env=None) -> Path:
 #: as the outer identity.
 INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
-                       PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV,
+                       PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
                        *mcp_additions.STAMPS)
 
 
@@ -217,11 +216,13 @@ class Session:
 
     def __init__(self, session_id: str, *, name=None, scope=None,
                  global_=False, project=None, directors=(), native=None, comms=None,
-                 policy_directors=()):
+                 path_class=None, policy_directors=()):
         self.id = session_id
         #: How the launching install's comms is run (`context.own_comms`), stamped as
         #: `MOXI_COMMS_COMMAND` for the listener to name in layer one; None stamps none.
         self.comms = comms
+        #: How the agent shell's bare moxi lookup compared with `self.comms`.
+        self.path_class = path_class
         #: The session id this launch names to `claude`, or None for an
         #: unnamed resume, which states none until the adapter's first look.
         self.stated_id: str | None = None
@@ -258,6 +259,8 @@ class Session:
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
         if self.comms:
             env[COMMAND_ENV] = self.comms                # scrubbed above too
+            if self.path_class:
+                env[PATH_CLASS_ENV] = self.path_class
         return env
 
     def write(self) -> Path:
@@ -572,6 +575,23 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
                                   opted_out=opted_out)
 
 
+def _claude_comms(env=None, *, find_script=None, which=shutil.which):
+    """This install's command and Claude Code's launching-PATH classification.
+
+    Claude Code may prepend another install through the user's shell snapshot after
+    launch; that residual is documented in comms' README. The wrapper changes no PATH.
+    """
+    effective = os.environ if env is None else env
+    path = own_script(find_script)
+    if path is None:
+        return None
+    try:
+        found = which("moxi", path=effective.get("PATH"))
+    except Exception:  # noqa: BLE001 -- lookup failures are the unavailable class
+        found = None
+    return comms_command(path, POSIX, found)
+
+
 def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     own, passthrough = split_passthrough(argv)
     ap = argparse.ArgumentParser(
@@ -650,11 +670,14 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         # The box's policy directors join the launch's own here, once (`effective`).
         full, policy = directors_mod.effective(
             args.director, cfg, own=own, use_policy=not args.no_policy_directors)
+        choice = _claude_comms()
         session = Session(session_id, name=args.name,
                           scope=args.scope, global_=args.global_,
                           project=args.project,
                           directors=full, policy_directors=policy,
-                          native=args.native, comms=own_comms())
+                          native=args.native,
+                          comms=None if choice is None else choice.command,
+                          path_class=None if choice is None else choice.path_class)
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2

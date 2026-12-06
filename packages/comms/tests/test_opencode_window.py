@@ -202,10 +202,10 @@ def test_config_names_the_comms_config_file_this_launch_reads_its_roster_from(
     out = proc.text()
     assert f"identity   {IDENTITY}" in out
     assert f"roster     {candidate}" in out
-    assert w.events() == []
+    assert [event["event"] for event in w.events()] == ["debug config"]
 
 
-def test_dry_run_prints_the_plan_and_spawns_nothing(oc_rig):
+def test_dry_run_prints_the_plan_and_only_reads_the_shell_config(oc_rig):
     w = oc_rig
     proc = w.launch(extra=("--dry-run",))
     assert proc.wait(20.0) == 0
@@ -215,7 +215,7 @@ def test_dry_run_prints_the_plan_and_spawns_nothing(oc_rig):
             in out), "a row with no model gets the shipped list"
     assert "models --refresh" in out and "before the server starts" in out
     assert "attach <url> -s <session>" in out
-    assert w.events() == []
+    assert [event["event"] for event in w.events()] == ["debug config"]
     assert json.dumps(out)
 
 

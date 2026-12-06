@@ -2,6 +2,9 @@
 
 ## 0.2.11 (unreleased)
 
+- Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
+  shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
+  selector and uses the OS default dialect when that pinned choice cannot be read.
 - `start.order`'s default gains `directories`, after `notes`: `["launcher", "comms",
   "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
   (such as the session's media folder) follows notes'. A user without directories

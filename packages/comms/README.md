@@ -128,6 +128,12 @@ so these two are `planner` and `reviewer`; add `@scope` only to keep apart two a
 one name in different projects. Each session is shown a short block at start explaining
 how to send and reply, and the current roster.
 
+That block uses bare `moxi` only when the wrapper's lookup positively identifies this
+install. Otherwise it gives this install's absolute command in the agent shell's syntax.
+Claude Code may later prepend another install through the user's shell-configuration
+snapshot; its wrapper cannot see that later PATH or an alias from it, so this is a known
+limit of Claude Code's comparison. The wrapper never changes PATH.
+
 In either session, ask the model to message the other, or type the command yourself:
 
 ```sh

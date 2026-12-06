@@ -2,6 +2,10 @@
 
 ## 0.3.2 (unreleased)
 
+- Layer one uses bare `moxi comms` only when the agent shell positively resolves this
+  install. A different or unavailable lookup gets this install's absolute command in
+  POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude
+  wrappers keep their generic line, and tools-only sessions keep no shell line.
 - `store.schema`'s `__all__` is kept one per line in sorted order, between
   `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`

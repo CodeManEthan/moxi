@@ -77,8 +77,8 @@ import tempfile
 from pathlib import Path
 
 from .. import directors as directors_mod
-from ..constants import GLOBAL_ENV, NAME_ENV, SCOPE_ENV
-from ..context import (BARE_COMMS, COMMAND_ENV, CONTEXT_BLOCK, layer_one, layer_one_form,
+from ..constants import COMMAND_ENV, GLOBAL_ENV, NAME_ENV, PATH_CLASS_ENV, SCOPE_ENV
+from ..context import (BARE_COMMS, CONTEXT_BLOCK, PATH_CLASSES, layer_one, layer_one_form,
                        own_comms)
 from ..roster_view import render_agents
 from ..client import DaemonClient
@@ -183,25 +183,37 @@ def render_snapshot(info: dict | None, *, env=None) -> tuple[str, bool]:
     # sentence after the block. A policy director changes standing, not reporting.
     directors = directors_mod.launch_declared(directors_mod.from_env(env),
                                               directors_mod.policy_from_env(env))
-    comms = comms_command(env)
+    comms, path_class = comms_details(env)
     # A launch carrying comms' tools gets layer one's tools form.
     form = layer_one_form(env)
     if not usable(info):
-        return with_block(OFFLINE, directors=directors, comms=comms, form=form), False
+        return with_block(OFFLINE, directors=directors, comms=comms, form=form,
+                          path_class=path_class), False
     lines = [LABEL, render_agents(info)]
     name = env.get(NAME_ENV)
     if name and not info["bindings"]:
         lines.append(OWN_BINDING_RACE.format(name=name))
-    return with_block("\n".join(lines), directors=directors, comms=comms, form=form), True
+    return with_block("\n".join(lines), directors=directors, comms=comms, form=form,
+                      path_class=path_class), True
+
+
+def comms_details(env) -> tuple[str, str | None]:
+    """The command and a new wrapper's class, or an older wrapper's fallback."""
+    command = env.get(COMMAND_ENV)
+    if command:
+        path_class = env.get(PATH_CLASS_ENV)
+        return command, path_class if path_class in PATH_CLASSES else None
+    return own_comms() or BARE_COMMS, None
 
 
 def comms_command(env) -> str:
     """The comms the session is told to run: its wrapper's stamp, else this process's
     own install, else the bare `moxi comms`, as the Codex and OpenCode wrappers say."""
-    return env.get(COMMAND_ENV) or own_comms() or BARE_COMMS
+    return comms_details(env)[0]
 
 
-def with_block(body: str, *, directors=(), comms=None, form=None) -> str:
+def with_block(body: str, *, directors=(), comms=None, form=None,
+               path_class=None) -> str:
     """Layer one, in order: the block, one blank line, the line naming `comms` (when
     there is one) and one blank line, then the roster (or the offline line), as the
     Codex and OpenCode wrappers lay it out. The block is first because it is what the
@@ -209,7 +221,8 @@ def with_block(body: str, *, directors=(), comms=None, form=None) -> str:
     sentence at the block's end. A tools `form` (`context.layer_one_form`) puts the
     tools block first and the CLI fallback, with the line naming `comms`, last
     (`context.layer_one`)."""
-    return layer_one(body, directors=directors, comms=comms, form=form)
+    return layer_one(body, directors=directors, comms=comms, form=form,
+                     path_class=path_class)
 
 
 # ---------------------------------------------------------------------- roster memory

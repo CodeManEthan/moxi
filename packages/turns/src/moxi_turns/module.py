@@ -7,9 +7,12 @@ extra it has a page in the browser UI shell: the live list of the sessions it ca
 read-only.
 """
 
+#: Interface 3 adds the fork-parent stamp; interface 4 adds the Codex and OpenCode
+#: agent-shell command lookups used by wrappers that must compare a bare command.
 INTERFACES = frozenset({
     2,
     3,
+    4,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
