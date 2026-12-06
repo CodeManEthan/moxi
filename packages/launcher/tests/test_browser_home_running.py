@@ -46,6 +46,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 ROW, PEER, HEALTH = "launcher.running", "peer.row", "ui.health"
 #: Home's Launches row, last of its rows, which a seeded launch puts there.
 LAUNCHES = "launcher.launches"
+#: The rows in sight, top first, once every row has reported and none needs the user.
+SETTLED = (PEER, ROW, HEALTH, LAUNCHES)
 RUNNING = "/m/launcher/api/running"
 #: The rows one page of the launch log holds.
 LIST_PAGE = 50
@@ -169,9 +171,12 @@ def _joined(shell, request_id: str, **want) -> dict:
     return next(entry for entry in data["sessions"] if entry["request_id"] == request_id)
 
 
-def _opened(page):
-    """Home opened, with the Sessions row's list opened in place."""
+def _opened(page, rows: tuple[str, ...] = SETTLED):
+    """Home opened, with the Sessions row's list opened in place, once `rows` are the rows
+    in sight. Home moves a row's entry when its first report comes, and a browser sends a
+    click whose press and release straddle such a move to the rows' list, not the row."""
     page.goto("/m/ui/")
+    _expect_order(page, list(rows))
     _line(page).click()
     expect(_line(page)).to_have_attribute("aria-expanded", "true")
     return _component(page)
@@ -261,7 +266,7 @@ def test_the_three_cases_read_in_their_order_and_the_uncovered_one_raises_the_ro
     expect(_line(ui_page).locator(".time")).to_have_text("3 running")
     _expect_order(ui_page, [ROW, PEER, HEALTH, LAUNCHES])
 
-    component = _opened(ui_page)
+    component = _opened(ui_page, (ROW, PEER, HEALTH, LAUNCHES))
     # Opened, the fact is the count alone.
     expect(_line(ui_page).locator(".fact")).to_have_text("3 running")
     expect(_line(ui_page).locator(".fact .heavy")).to_have_count(0)
@@ -390,7 +395,9 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
             None, None, False, None)
 
         page = ui_contexts(small_shell, viewport=size).pages[0]
-        component = _opened(page)
+        # This shell has no peer.
+        shown = (ROW, HEALTH, LAUNCHES)
+        component = _opened(page, shown)
         expect(_line(page).locator(".fact")).to_have_text("1 running")
         row = _session(page, request_id)
         expect(row.locator(".name")).to_have_text("planner")
@@ -407,7 +414,7 @@ def test_without_sessions_cache_turns_or_comms_a_session_shows_when_it_was_launc
         expect(launch).to_have_attribute("data-open", "true")
         expect(launch.locator("moxi-launcher-state span.state")).to_have_attribute("data-state", "up")
         expect(launch).to_be_in_viewport()
-        all_sessions = _opened(page).get_by_role("link", name="All sessions (1)")
+        all_sessions = _opened(page, shown).get_by_role("link", name="All sessions (1)")
         expect(all_sessions).to_have_attribute("href", "/m/ui/#launches")
         all_sessions.click()
         expect(page).to_have_url(re.compile(r"/m/ui/#launches$"))
@@ -438,7 +445,9 @@ def test_without_sessions_open_reads_a_launch_off_the_lists_first_page_and_all_g
         for n in range(LIST_PAGE):
             kit.seed(no_sessions_shell, f"newer-{n}-{uuid.uuid4().hex[:8]}")
         page = ui_contexts(no_sessions_shell, viewport=size).pages[0]
-        component = _opened(page)
+        # This shell has no peer.
+        shown = (ROW, HEALTH, LAUNCHES)
+        component = _opened(page, shown)
         expect(_home(page).locator("moxi-launcher-launches li")).to_have_count(5)
         expect(_launch(page, request_id)).to_have_count(0)
         component.get_by_role("link", name="Open").click()
@@ -448,7 +457,7 @@ def test_without_sessions_open_reads_a_launch_off_the_lists_first_page_and_all_g
         expect(launch).to_have_attribute("data-open", "true")
         expect(launch.locator("[data-field='request']")).to_have_text(f"launch {request_id}")
         expect(launch).to_be_in_viewport()
-        all_sessions = _opened(page).get_by_role("link", name="All sessions (1)")
+        all_sessions = _opened(page, shown).get_by_role("link", name="All sessions (1)")
         expect(all_sessions).to_have_attribute("href", "/m/turns/")
         all_sessions.click()
         expect(page).to_have_url(re.compile(r"/m/turns/$"))

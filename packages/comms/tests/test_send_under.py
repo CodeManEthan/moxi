@@ -75,6 +75,7 @@ def test_send_as_on_the_command_line_posts_under_the_name(ticker, posture):
     (["--no-cap"], "--as doesn't take --no-cap"),
     (["--new"], "--as doesn't take --new"),
     (["--new-name"], "--as doesn't take --new-name"),
+    (["--see", "comms:1"], "--as doesn't take --see"),
 ])
 def test_send_as_refuses_a_flag_that_shapes_a_reply_as_a_usage_error(ticker, flags,
                                                                       words):

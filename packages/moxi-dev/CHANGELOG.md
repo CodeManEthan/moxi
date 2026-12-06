@@ -1,7 +1,53 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
+- The release step reads a CHANGELOG's one `## Unreleased` section: it sits above
+  every version heading, the first version heading after it is dated, and the version
+  is the newest dated one or an undated one above it. Each other shape fails with its
+  fix. A CHANGELOG with no `## Unreleased` is read as before, but its fix no longer
+  suggests a new versioned heading. Where the check reads changed paths, a change that
+  alters a member's version or raises its floor on another member, in its dependencies
+  or an extra, fails, unless it is that member's release (`release.raise_problems`,
+  and `release.audit(root, fork=...)`); `check.fork_point` names the commit
+  compared. `moxi-dev new` writes a CHANGELOG that opens `## Unreleased`.
+- `moxi-dev check --package NAME` (repeatable) keeps only the named packages of the
+  pick and runs only their package steps: the sync, their import rules, their tests and
+  the durations. The lock, the static steps, the stamps and the web compare read `not
+  run`. A name the change doesn't pick exits 2. It is refused with `--static`, `--only`
+  and `--pick`.
+- `queue.yml`'s scoped job is split into `scoped-tree` (the lock check and
+  `moxi-dev check --static`) and a matrix job, `scoped (<package>)`, per picked package.
+  The matrix lists the slowest suites first and no scoped job waits for another;
+  GitHub may still start them in another order. repo and statusline join the browser
+  matrices of `ci.yml` and `queue.yml`. The browser jobs set short apt timeouts, retry an
+  apt failure over a 12-minute window, and skip the fallback fonts' apt step when DejaVu
+  Sans is there.
+- A test run keeps the Playwright driver and browser's temp in its owned directory only
+  while `ui_browser` starts them, without moving the pytest process, another fixture or
+  a test. A RAM run uses an owned directory on disk, killed runs leave it for the next
+  sweep, and a temp path already inside a marked remote-work folder stays there.
+- `MOXI_TEST_SWEEP_KILLED=on` lets the temp sweep remove pytest basetemps whose lock names
+  a dead process and whose first two levels have been unchanged for an hour. It keeps
+  pytest's newest three, its current target and folders without a lock; unset is off.
+- The root `pyproject.toml` adds Ruff's F821 (undefined name) to the rules `moxi-dev
+  check`'s Ruff step runs, so a name a merge left without its import fails the static
+  steps. The naming step refuses an F821 mark without its ` -- <why>`.
+- `moxi-dev check --only lint [PATH...]` runs the packages' import rules
+  (import-linter and deptry) alone, through the check's own lint step, after syncing the
+  check's environment as the check does: the packages the paths are in, or every package
+  with none. It prints each tool's findings and a last line naming the packages, the
+  sync and the lint, and exits 1 on a failed sync or lint, 2 on a path in no package.
+- `moxi-dev check` runs each package's tests with pytest-xdist's work-stealing
+  scheduler (`--dist worksteal`), so a run of slow tests in neighbouring files is spread
+  over every worker. A package whose browser tests run takes at most 6 workers.
+  moxi-dev requires pytest-xdist 3.2 or later.
+- `moxi_dev.keep_sorted` checks lists marked `keep-sorted start` and `keep-sorted end`:
+  one entry per line in sorted order, one item to an entry, a trailing comma on all or
+  none. It also refuses a numbered heading in the package's README, and names a package
+  with a marked list and no `tests/test_keep_sorted.py`. A package runs it from that
+  test. `release.prose_lines` yields the lines of Markdown outside code fences; `links`
+  reads through it.
 - Installing moxi-dev now registers `moxi_dev.testing` as a pytest plugin, so every test
   run is fenced even without a package conftest. Explicit package plugin declarations
   remain for runs with plugin autoload disabled. The private `_moxi_dev_fence` fixture
@@ -132,8 +178,9 @@
   `.moxi-dev/run/<package>.stacks/`, which the line names.
 - The test kit writes each process's stacks at a set time when `MOXI_TEST_STACKS` and
   `MOXI_TEST_STACKS_AT` name a directory and a time (`arm_stacks`), a process that
-  saw a failed or errored test too: the kit arms the dump again after pytest's
-  faulthandler plugin cancels it.
+  saw a failed or errored test too. A thread of the kit's own writes them holding the
+  GIL: faulthandler's own timer read the frames without it and, on CPython 3.12, could
+  crash the run's processes with SIGSEGV at the stacks time.
 - The run ends with the check: a check stopped by SIGTERM or SIGHUP (Ctrl-Break on
   Windows) ends the run's tree as Ctrl-C does, and exits 128 plus the signal's number
   (a signal the check was started ignoring, as `nohup` leaves SIGHUP, stays ignored);

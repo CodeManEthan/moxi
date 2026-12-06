@@ -24,15 +24,8 @@ The first line, always first, before the runner sends anything:
      "guards_ok": bool, "stand_in": ["<fact>", ...],
      "after_tool_wait_ms": n, "floors": {"<row id>": n, ...}}
 
-A guards-only endpoint (`--guards-only`, a session nobody attends) sends only
-
-    {"op": "hello", "leg": 6, "mod_sock": "<absolute path>", "endpoint_version": "…",
-     "pid": <endpoint pid>, "guards": [<entry>, ...], "guards_ok": bool,
-     "stand_in": ["<fact>", ...]}
-
-and then no other line; it answers `/ask/guard`, takes `/report` (a `session` report's id
-rides on the calls it judges, and nothing else changes) and `/hook-times`, and refuses
-every other path.
+A headless endpoint (`--headless`, a session nobody attends) speaks the same leg; its
+table never holds question mode.
 
 `prompt_wait_ms` is the session's prompt bound, decided at the endpoint's start: the
 longest of `listen_wait_ms` and the `prompt` rows' own waits for this session. The runner
@@ -133,20 +126,22 @@ Then, in any order:
         Every after-tool row's floor, sent each time one changes: at a `ready` (before
         its `/ask/context` answer) or after a call of the row's listener. It replaces the
         map the runner holds.
-    {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n}
+    {"op": "fork", "delivery": id, "text": "…", "round_timeout_ms"?: n, "name"?: "…"}
         Start a fork of the main loop with `text` as its task (the `fork` request). The
         runner spawns it with `$.agent.spawn({subagentType: "fork", prompt: <warm-up>,
-        description: "subconscious"})`, where the warm-up is the runner's own one-line
-        task asking for one word and saying the task follows, so that the task runs as
-        the fork's first resumed round: Claude Code announces a resumed round's answer to
-        the main loop and not the first answer of a fork a plugin spawned. A spawn
-        answered `{deny}`, or one that throws or names no agent, reports `fork.lost`
-        `denied: …`. Else the runner holds the fork's agent id, reports `fork.started`,
-        and waits for the fork's first `turn.complete`, at most `WARM_UP_WAIT_MS`
-        (30 s); it reports nothing of the warm-up's answer. A warm-up that does not
-        complete in that time, or ends other than `answer`, reports `fork.lost`
-        `gone: …`. Then it sends `text` with `$.session.send({to: {agentId}, text})`; a
-        send that throws or is not delivered reports `fork.lost` `gone: …`. The round's
+        description: <name>})`, the line's `name` labelling the agent in the session's
+        agent list (the subagent type when the line has none). The warm-up is the
+        runner's own one-line task asking for one word and saying the task follows, so
+        that the task runs as the fork's first resumed round: Claude Code announces a
+        resumed round's answer to the main loop and not the first answer of a fork a
+        plugin spawned. A spawn answered `{deny}`, or one that throws or names no agent,
+        reports `fork.lost` `denied: …`. Else the runner holds the fork's agent id,
+        reports `fork.started`, and waits for the fork's first `turn.complete`, at most
+        `WARM_UP_WAIT_MS` (30 s); it reports nothing of the warm-up's answer. A warm-up
+        that does not complete in that time, or ends other than `answer`, reports
+        `fork.lost` `gone: …`. Then it sends `text` with
+        `$.session.send({to: {agentId}, text})`; a send that throws or is not delivered
+        reports `fork.lost` `gone: …`. The round's
         `turn.complete`, within `round_timeout_ms` (the asker's bound, a positive number;
         absent, `ROUND_WAIT_MS`, 120 s), reports `fork.done`; none in that time reports
         `fork.lost` `gone: …`.
@@ -281,7 +276,9 @@ open (`block`), null lets it end. The endpoint answers within `stop_handler.wait
 `/ask/context` — `{event: "ready" | "prompt", source, session_id, wait_ms}` at
 `classic.SessionStart` (`ready`) and `classic.UserPromptSubmit` (`prompt`). A `ready` also
 carries `transcript_path`, the file Claude writes the session's records to (the hook
-input's); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
+input's), and `late: true` when the runner makes it after its SessionStart passed (its
+context goes nowhere, so the endpoint keeps a reporting child's duty line for the next
+prompt's answer); a `prompt` carries `text`, the prompt as the hook got it, `origin`, its
 origin's kind as the runner's `prompt.submit` hook recorded it, or null when the runner
 can't tie the two, and `opens`, true when no main-loop turn was open in the runner as the
 hook ran. The first ask also carries `abandon_ms`, the runner's outer bound. The endpoint

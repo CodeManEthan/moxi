@@ -4,7 +4,7 @@
 [harness]
 type = "enum"
 default = "claude"
-values = ["claude", "codex", "grok", "muse", "antigravity"]
+values = ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
 doc = "The harness the launch starts."
 fork = "copy"
 group = "model"
@@ -235,7 +235,7 @@ label = "Run limit (seconds)"
 type = "int"
 default = 0
 requires = "turns"
-doc = "How many tool calls one turn may make before turns refuses further tool calls; 0 means no call limit."
+doc = "How many admitted tool calls one turn may make before turns refuses further tool calls; refused calls do not count, and with run_limit_s 0 this does not bound a child that keeps making refused calls; 0 means no call limit."
 fork = "copy"
 group = "lifecycle"
 sub = "Run limit"
@@ -350,24 +350,7 @@ sub = "Role"
 label = "Fleet lead"
 
 [subconscious]
-type = "enum"
-default = "off"
-values = ["off", "automatic", "on-demand"]
-requires = ["turns", "memory"]
-doc = "memory's subconscious: a second agent that recalls past sessions and notes for the main agent, at each prompt (automatic) or when the agent asks (on-demand). Each recall spends tokens. If a launch turns on this row and child.subconscious, both run."
-fork = "drop"
-group = "lifecycle"
-sub = "Memory"
-label = "Subconscious"
+retired = "memory's subconscious is now its child preset; remove subconscious and turn on child.subconscious (--child subconscious, or a child.subconscious table in the preset)"
 
 [subconscious_route]
-type = "enum"
-default = "subagent"
-values = ["subagent"]
-retired_values = { slot = "the slot route moved to the subconscious child preset: turn on child.subconscious (--child subconscious) for a fork in a slot" }
-requires = ["turns", "memory"]
-doc = "How the subconscious runs: a fork inside the session (subagent). On Codex it runs no recall; the subconscious child preset can run there in a slot once tool limits run on Codex. Where no route can run, memory's log and doctor say why."
-fork = "drop"
-group = "lifecycle"
-sub = "Memory"
-label = "Subconscious route"
+retired = "memory's subconscious is now its child preset, which runs as a session in a slot or headless; remove subconscious_route and set route on child.subconscious"
