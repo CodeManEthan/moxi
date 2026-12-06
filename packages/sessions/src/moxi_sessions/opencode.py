@@ -156,11 +156,11 @@ def _sqlite():
 # --- the connection ---------------------------------------------------------------------
 
 def _windows_read_only_uri(path: str) -> str:
-    """SQLite's read-only URI for an absolute Windows drive, UNC or long path.
+    r"""SQLite's read-only URI for an absolute Windows drive, UNC or long path.
 
-    A long path keeps its `\\?\\` prefix in the URI path. Removing it can change a
-    literal name, such as one ending in a dot, and can put a long name back under the
-    ordinary path-length limit.
+    A long path keeps its `\\?\` prefix in the URI path, so a path over the ordinary
+    path-length limit stays readable. SQLite still resolves the name itself: one ending
+    in a dot opens the file of that name without the dot, prefix or not.
     """
     from urllib.parse import quote
 
