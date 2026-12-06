@@ -114,7 +114,13 @@ launches: `model = "opus"` composes `-m opus` into a Grok launch, and since Grok
 is a string row, `effort = "xhigh"` composes `--reasoning-effort xhigh` unchecked, though
 Grok's help suggests low, medium and high. Type `--model` or `--leave-out model` on a Grok
 launch to choose otherwise. Grok starts subagents unless you pass `--no-subagents` (the
-`subagents` row, on by default). A headless Grok launch's run log holds Grok's stderr
+`subagents` row, on by default), and keeps its cross-session memory unless you pass
+`--no-memory` (the `memory` row, on by default). `disallowed_tools`
+(`--disallowed-tools`, joined with commas) takes built-in tools out of the session; it
+shares the name of Claude's row, so a `[defaults] disallowed_tools` reaches Grok launches
+too, though Grok's tool names are its own. Grok's permission deny rules are `--deny`, which
+passes on. `minimal` (`--minimal`) turns on Grok's experimental scrollback-native
+rendering. A headless Grok launch's run log holds Grok's stderr
 lines mixed in with its output, so with a JSON `--output-format` keep the lines that parse
 as JSON. A plain launch carries no comms name, seat instructions or start posture (each
 refused, `not-carried`), mints no session id, and starts no turns host; resume, fork,
@@ -144,7 +150,15 @@ passes on. Muse's approval and sandbox are posture rows (`approval_mode`,
 `permission_profile`, `disable_approval`, `disable_sandbox`, `sandbox_network`), so a
 launch that sets one off its default needs `--off-posture`; `--yolo` and a `-c` key that
 starts with `permissions.`, `approval` or `sandbox` are refused when passed on, as the
-posture rows they stand in for. Nobody answers a prompt in a headless run, so set
+posture rows they stand in for. The `config` row (`--config KEY=VALUE`, repeatable; a
+short `-c` passes on as before) sets one Muse setting for the run, with a JSON value, and
+its keys are fenced the same way. It is Codex's `config` row too, so a `[defaults] config`
+reaches every Muse launch. If that default contains a Muse-held or posture key, such as a
+key starting with `contributor`, `permissions.`, `approval` or `sandbox`, the launcher
+leaves the whole default out of the Muse launch and warns; Muse-valid items in the same
+list are left out with it. Other Codex keys still reach Muse, which refuses a run with a
+key it does not know. Put Codex overrides in a Codex preset instead. Nobody answers a
+prompt in a headless run, so set
 `--approval-mode never --approval-judge off` (or `--disable-approval`), with
 `--disable-request-user-input`. `--trust-workspace` is the `trust_cwd` row, shared with
 Codex; `emit_json` (`--json`) and `max_model_steps` (a cap on the run's model steps) are
@@ -156,15 +170,18 @@ ultra.
 sent into it. Only your own typed `moxi launcher run --harness antigravity` command or
 the page's Launch button may start it, on every sign-in; presets, agents, the queue,
 replays and other launcher paths are refused. Moxi adds no first turn, system text, hook,
-MCP server or settings file to the session. The person guard also refuses a hosted
+MCP server or settings of its own to the session. The person guard also refuses a hosted
 agent's tool call that would start or drive `agy`, directly or through the command
 starters it reads.
 
 Its rows are `model` (`--model`), `effort` (`--effort`), `mode` (`--mode`),
 `terminal_sandbox` (`--sandbox`), `skip_permissions`
-(`--dangerously-skip-permissions`) and repeatable `add_dir` (`--add-dir`). Nothing past
-those rows is passed on. `mode`, `terminal_sandbox` and `skip_permissions` are permission
-posture rows, so setting one off its default needs `--off-posture`. `moxi doctor` warns
+(`--dangerously-skip-permissions`), repeatable `add_dir` (`--add-dir`) and `settings`
+(`--settings`, a JSON object of settings.json keys, inline or as a file path, for this
+session only). Nothing past those rows is passed on. `mode`, `terminal_sandbox`,
+`skip_permissions` and `settings` are permission posture rows, so setting one off its
+default needs `--off-posture`: Moxi can't tell which keys a settings object sets, so the
+whole row counts. `moxi doctor` warns
 while a Moxi placement remains in `~/.agents`, `~/.gemini` or a project's `.agents`,
 where Antigravity reads it, and says whether `moxi install` can move it or which setting
 you must point elsewhere first.

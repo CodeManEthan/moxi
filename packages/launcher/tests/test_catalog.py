@@ -105,6 +105,7 @@ def test_launcher_rows_have_no_flag_and_no_modes():
     ("muse", "disable_sandbox", False),
     ("muse", "sandbox_network", "proxy-only"),
     ("antigravity", "mode", ""),
+    ("antigravity", "settings", ""),
     ("antigravity", "terminal_sandbox", False),
     ("antigravity", "skip_permissions", False),
     ("opencode", "auto_approve", False),
@@ -123,7 +124,8 @@ def test_only_the_posture_rows_are_posture():
                        ("grok", "sandbox_profile"), ("muse", "approval_mode"),
                        ("muse", "permission_profile"), ("muse", "disable_approval"),
                        ("muse", "disable_sandbox"), ("muse", "sandbox_network"),
-                       ("antigravity", "mode"), ("antigravity", "terminal_sandbox"),
+                       ("antigravity", "mode"), ("antigravity", "settings"),
+                       ("antigravity", "terminal_sandbox"),
                        ("antigravity", "skip_permissions"),
                        ("opencode", "auto_approve")}
 
@@ -265,6 +267,16 @@ TOKENS = [
     ("claude", "native_name", "print", "planner", ["-n", "planner"]),
     ("claude", "permission_mode", "interactive", "plan", ["--permission-mode", "plan"]),
     ("claude", "model", "interactive", "", []),
+    ("grok", "disallowed_tools", "single", ["bash", "edit"],
+     ["--disallowed-tools", "bash,edit"]),
+    ("grok", "disallowed_tools", "interactive", [], []),
+    ("grok", "minimal", "interactive", True, ["--minimal"]),
+    ("grok", "memory", "single", False, ["--no-memory"]),
+    ("grok", "memory", "single", True, []),
+    ("muse", "config", "exec", ["a=1", "b=\"x\""], ["-c", "a=1", "-c", "b=\"x\""]),
+    ("muse", "config", "interactive", ["a=1"], ["-c", "a=1"]),
+    ("antigravity", "settings", "interactive", '{"a": 1}', ["--settings", '{"a": 1}']),
+    ("antigravity", "settings", "interactive", "", []),
 ]
 
 

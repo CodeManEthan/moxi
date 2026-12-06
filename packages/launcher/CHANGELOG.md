@@ -29,6 +29,16 @@
   window edge. A harness with no known per-run control still launches and warns.
 - `compaction.enabled = true` restores every harness's own compaction defaults.
   `recycle_on_expiry = compact` is refused while compaction is off.
+- Muse, Grok and Antigravity take more per-launch rows, in presets as in flags. Muse's
+  `config` (`--config KEY=VALUE`, repeatable) sets one Muse setting for the run; a key
+  held or fenced as a posture row when passed on is refused in the row too, in a preset
+  and at launch. Grok takes `disallowed_tools` (`--disallowed-tools`, joined with
+  commas), `memory` (off composes `--no-memory`) and `minimal` (`--minimal`). Antigravity's
+  `settings` (`--settings`, inline JSON or a file) is a posture row. `config` and
+  `disallowed_tools` share their names with Codex's and Claude's rows, so a `[defaults]`
+  value for them now reaches Muse and Grok launches too. A shared `config` default that
+  contains a Muse-held or posture key is left out of the Muse launch in full, with a
+  warning; other shared `config` values still reach Muse.
 
 - The launcher can start OpenCode (`--harness opencode`), a plain harness for now: its
   TUI, bare `opencode`, in a terminal or a slot, with no first turn, and `opencode run`
