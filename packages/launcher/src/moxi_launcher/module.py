@@ -109,8 +109,24 @@ SETTINGS = "settings.toml"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: Asks the two startup-screen questions when slots is installed.
-SETUP = "moxi_launcher.startup:setup"
+#: The install questions: the switch of each startup screen a slot launch may answer, each
+#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
+#: setting needs slots, so install asks them once slots is installed.
+QUESTIONS = {
+    "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
+                            "(mark the launch folder's git root trusted in Claude Code's "
+                            "~/.claude.json first, and answer the screen if it still "
+                            "shows; Claude Code keeps that trust for later sessions there)",
+    "startup.dev_channels_dialog": "answering Claude Code's development-channels screen in "
+                                   "a slot launch, when it shows",
+    "startup.bypass_warning": "answering Claude Code's bypass-permissions warning in a slot "
+                              "launch (press 'Yes, I accept' when the per-launch key didn't "
+                              "keep it away; Claude Code then writes "
+                              "skipDangerousModePermissionPrompt: true into "
+                              "~/.claude/settings.json, which turns the warning off for "
+                              "every later bypass session on this machine)",
+}
+SETUP = None
 SEGMENT = None
 #: The launcher's page, served by loopback's page server once the UI shell asks for it.
 #: Only that server and loopback's export import it.
