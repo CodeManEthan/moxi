@@ -32,9 +32,9 @@ forward, so the record stays good while the build waits in the queue.
 **The command line** is split as a shell would split it and run with no shell; a step of
 the user's own gives its words as a list. Each word may hold the placeholders `{round}`, `{stage}`, `{repo}`, `{root}`, `{branch}`, `{tip}`
 and `{into}`, filled in for the build (`fill`); any other text in braces is left as it is.
-The repo's check and `ci.local` may also hold `{memory_mib}`, filled in as their words are
-read with their own table's `memory_mib` (`settings.fill_memory`), and left as written
-where that table declares none.
+The repo's check and `ci.local` may also hold `{memory_mib}` and `{workers}`, filled in as
+their words are read with their own table's `memory_mib` and `workers`
+(`settings.fill_figures`), each left as written where that table declares none.
 
 **The run** (`check`), through the write path, with the round's lock held only to read
 and to append:
@@ -115,7 +115,8 @@ the need is the run's own estimate, from the peaks the packages it picked reache
 `reserve_mib` and `growth_mib`. A command step of the user's own declares no
 `memory_mib`, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
-place, its `memory_mib`, a scoped run's pick when present, and its command's tag and
+place, its `memory_mib` and `workers` when declared, a scoped run's pick when present,
+and its command's tag and
 first process, which the doctor's check lock row reads. The command runs with that tag
 (`moxi.proc.run`'s `tag`,
 `on_start` and `end_leftovers`): its process group and every process carrying the tag
@@ -126,7 +127,9 @@ only when no ticket waits and one can be taken now, and is refused at once other
 naming the holders, the number waiting and, when memory is short, the reading and the
 need, with nothing run or recorded. A run that waits past
 `check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
-of a run names its place (`check_lock`), its estimate (`estimate_mib`) when its need was
+of a run names its place (`check_lock`), the test workers its table declares (`workers`,
+read whatever the `check_lock` figures say, and admitting nothing), its estimate
+(`estimate_mib`) when its need was
 its own by its pick, and, for one started beside others, the reading and the need it met,
 and the room it kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
 moved during is caught by step 3. A waiting run reads the `check_lock` figures
@@ -206,6 +209,13 @@ PRECHECK = "precheck"
 
 _OUTPUT_NAME = re.compile(r"check-([0-9]+)\.log")
 _PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
+#: Windows' STATUS_NO_MEMORY, which a capped job uses to end every process in it.
+_WINDOWS_NO_MEMORY = 0xC0000017
+#: The line a watch (`moxi.capwatch`) prints on its run's stderr before it ends the run
+#: for memory, and how much of the run's output's end is read for it.
+_WATCH_MEMORY_END = re.compile(rb"^moxi capwatch: ended the run \(pid [0-9]+\) for memory:",
+                               re.MULTILINE)
+_WATCH_TAIL_BYTES = 64 * 1024
 #: The clock and the sleep the waits in the check line use. A test that fakes them
 #: patches these, never the `time` module every thread in the process shares.
 _monotonic = time.monotonic
@@ -226,8 +236,9 @@ def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
 
 def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of the repo's declared check, split as a shell would, with their
-    placeholders as written but `{memory_mib}`, filled from the check's own
-    `memory_mib` where it declares one; None when the repo declares no check. With
+    placeholders as written but `{memory_mib}` and `{workers}`, filled from the check's
+    own `memory_mib` and `workers` where it declares them; None when the repo declares no
+    check. With
     `lane`, the words that lane runs (`lane_words`), None when the project names no
     such lane."""
     found = own.build_setting(settings, repo, "check")
@@ -235,14 +246,14 @@ def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
         return None
     if lane is not None:
         return lane_words(settings, repo, lane, "command")
-    return own.fill_memory(shlex.split(found["command"]), found)
+    return own.fill_figures(shlex.split(found["command"]), found)
 
 
 def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
     """The words the check's `key` (`command` or `scoped`) runs on the lane `lane`: the
     project's lane table's own, else the project's, split as a shell would, with
-    `{memory_mib}` filled from the lane table's `memory_mib`, else the check's own, else
-    kept as written. None when the project names no such lane or has no such words."""
+    `{memory_mib}` and `{workers}` each filled from the lane table's figure, else the
+    check's own, else kept as written. None when the project names no such lane or has no such words."""
     check = own.build_setting(settings, repo, "check")
     used = own.project_lanes(settings, repo).get(lane)
     if used is None or not isinstance(check, Mapping):
@@ -250,7 +261,7 @@ def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
     text = used.get(key) if isinstance(used.get(key), str) else check.get(key)
     if not isinstance(text, str):
         return None
-    return own.fill_memory(own.fill_memory(shlex.split(text), used), check)
+    return own.fill_figures(own.fill_figures(shlex.split(text), used), check)
 
 
 def lane_memory_mib(settings, repo: str, lane: str) -> int | None:
@@ -259,6 +270,14 @@ def lane_memory_mib(settings, repo: str, lane: str) -> int | None:
     used = own.project_lanes(settings, repo).get(lane)
     found = own.memory_mib(used)
     return found if found is not None else own.memory_mib(
+        own.build_setting(settings, repo, "check"))
+
+
+def lane_workers(settings, repo: str, lane: str) -> int | None:
+    """How many test workers one run of the check on the lane `lane` uses: the project's
+    lane table's `workers`, else the check's own; None when neither declares one."""
+    found = own.workers(own.project_lanes(settings, repo).get(lane))
+    return found if found is not None else own.workers(
         own.build_setting(settings, repo, "check"))
 
 
@@ -277,7 +296,7 @@ def queued(settings, repo: str) -> bool:
 
 def scoped(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of a queue project's `check.scoped`, placeholders and `{base}` as
-    written but `{memory_mib}`, filled as `declared` fills it; None when the repo is no
+    written but `{memory_mib}` and `{workers}`, filled as `declared` fills them; None when the repo is no
     queue project or names no scoped command. With `lane`, the words that lane runs
     (`lane_words`)."""
     found = own.build_setting(settings, repo, "check")
@@ -286,7 +305,7 @@ def scoped(settings, repo: str, lane: str | None = None) -> list[str] | None:
         return None
     if lane is not None:
         return lane_words(settings, repo, lane, "scoped")
-    return own.fill_memory(shlex.split(found["scoped"]), found)
+    return own.fill_figures(shlex.split(found["scoped"]), found)
 
 
 def fill_base(words: Sequence[str], base: str | None) -> list[str]:
@@ -716,6 +735,7 @@ class _Look:
     local_due: bool = False
     first_commit_at: str | None = None
     memory_mib: int | None = None
+    workers: int | None = None
     full: bool = False
     given_timeout_s: float | None = None
     own_timeout_s: float | None = None
@@ -847,12 +867,14 @@ class LockLimits:
 
 
 def lock_fields(taken: check_line.Taken) -> dict:
-    """What a run's record says of the check lock's place it held: `check_lock`, its
-    estimate (`estimate_mib`) when its need was its own by its pick, and for a run
+    """What a run's record says of the check lock's place it held: `check_lock`, the
+    test workers it declared (`workers`) when it declared them, its estimate (`estimate_mib`) when its need was its own by its pick, and for a run
     started beside others the `available_mib` and `need_mib` read when it took it, with
     the room it kept for the running checks to grow (`reserved_mib`) when it reserved
     it."""
     found: dict = {"check_lock": taken.k}
+    if taken.workers is not None:
+        found["workers"] = taken.workers
     if taken.decision.own_need is not None:
         found["estimate_mib"] = taken.decision.own_need.estimate_mib
     if taken.beside:
@@ -861,6 +883,67 @@ def lock_fields(taken: check_line.Taken) -> dict:
         if taken.decision.reserved_mib is not None:
             found["reserved_mib"] = taken.decision.reserved_mib
     return found
+
+
+def check_cap(memory_mib: int | None, *, env=None):
+    """The run cap for an admitted check that declares `memory_mib`, or None when
+    check caps are off. Plan it before the check takes a lock place, so a machine with
+    no cap backend refuses without entering the line. With caps required, a check with
+    no figure is refused, and a check cap that is off needs a cap already above it."""
+    policy = own.check_cap_policy(env)
+    if memory_mib is None:
+        if policy.required:
+            raise proc.CapError("this machine requires a memory cap "
+                                "(memory_cap.required), but this check declares no "
+                                "memory_mib")
+        return None
+    if policy.checks:
+        plan = proc.cap_plan(proc.Cap(memory_mib, group="checks", kind="run",
+                                     name="check"), env=env)
+        plan.refuse()
+        return plan
+    if policy.required and proc.capped_here(env) is None:
+        raise proc.CapError("this machine requires a memory cap "
+                            "(memory_cap.required), but memory_cap.checks is off and "
+                            "there is no cap above this check")
+    return None
+
+
+def cap_fields(plan, code: int | None, output: Path | None = None) -> dict:
+    """What a check record says of `plan`: its figure, and a memory end where the
+    backend reports one. A watch reports it only in the run's output, `output`: it ends
+    the run's tree with SIGTERM and then SIGKILL, so the run reads ended by a signal,
+    and the watch's own line near the output's end says the end was memory."""
+    if plan is None:
+        return {}
+    found = {"cap_mib": plan.cap.max_mib}
+    if plan.backend == "scope":
+        try:
+            done = proc.run(
+                ["systemctl", "--user", "show", "--property=Result", "--value",
+                 plan.unit], timeout_s=10, stdin_data="")
+        except (OSError, subprocess.TimeoutExpired):
+            done = None
+        if done is not None and done.returncode == 0 and done.stdout.strip() == "oom-kill":
+            found["cap_end"] = "memory"
+    elif plan.backend == "job" and code == _WINDOWS_NO_MEMORY:
+        found["cap_end"] = "memory"
+    elif (plan.backend == "watch" and code is not None and code < 0
+          and output is not None and _watch_ended_for_memory(output)):
+        found["cap_end"] = "memory"
+    return found
+
+
+def _watch_ended_for_memory(output: Path) -> bool:
+    """Whether the end of the run's output `output` holds the watch's memory line."""
+    try:
+        with open(output, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _WATCH_TAIL_BYTES))
+            tail = fh.read()
+    except OSError:
+        return False
+    return _WATCH_MEMORY_END.search(tail) is not None
 
 
 def check(name: str, stage: str, *, by: str, step: str | None = None,
@@ -968,8 +1051,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         if found.lanes:
             return _choose(found, fix, held=held, keep=keep, settings=settings,
                            lane=lane)
-        return _run(found, found.argv, found.timeout_s, fix,
-                    held=held, memory_mib=found.memory_mib, keep=keep)
+        return _run(found, found.argv, found.timeout_s, fix, held=held,
+                    memory_mib=found.memory_mib, workers=found.workers, keep=keep)
 
     def event(view, result):
         before = first[0]
@@ -979,7 +1062,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         gate = {} if not gated else {PRECHECK: gated[-1]}
         if before.ci is not None:
             return _ci_entries(before, result, stage=stage, name=name, gate=gate)
-        code, duration_s, output, taken = result
+        code, duration_s, output, taken, cap = result
         on_lane = isinstance(taken, _OnLane)
         argv = taken.argv if on_lane else before.argv
         ran_argv.append(argv)
@@ -989,7 +1072,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "exit_code": code, "duration_s": duration_s,
             "output": places.contract_home(output),
             **_pick_fields(before),
-            **(taken.fields() if on_lane else lock_fields(taken)),
+            **(_lane_fields(taken, settings, before) if on_lane else lock_fields(taken)),
+            **cap,
             **_first_at(before), **gate})
 
     def gate_and_keep(view):
@@ -1043,11 +1127,12 @@ class _Held:
 
 @contextmanager
 def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
+                workers: int | None = None,
                 now: bool = False) -> Iterator[check_line.Taken]:
     """Hold a place of the machine's check lock for the block, taken in the order the
     runs asked for it (`check_line.slot`), or refused at once where `held.wait` is false
     and no place can be taken now. `memory_mib` is what the run declares it holds at
-    most. With `now`, it takes a place only when one can be taken now, and raises
+    most, and `workers` the test workers it declares it uses. With `now`, it takes a place only when one can be taken now, and raises
     `check_line.NotFree` otherwise, having taken nothing. The block gets the place
     taken, to name its output and its command in the holder record
     (`check_line.update_holder`, `check_line.name_first`)."""
@@ -1058,14 +1143,15 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
               "repo": None if build is None else build.repo,
               **_pick_fields(found)}
     if now:
-        with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
-                             wait=False, say=held.say,
+        with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
+                             limits=held.limits, wait=False, say=held.say,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
         return
     try:
-        with check_line.slot(path, fields, memory_mib=memory_mib, limits=held.limits,
-                             wait=held.wait, say=held.say, on_poll=held.on_poll,
+        with check_line.slot(path, fields, memory_mib=memory_mib, workers=workers,
+                             limits=held.limits, wait=held.wait, say=held.say,
+                             on_poll=held.on_poll,
                              available=held.available or check_line.available_mib) as taken:
             yield taken
     except check_line.NotFree as exc:
@@ -1077,20 +1163,25 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
 
 def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
          fix: str, *, held: _Held, memory_mib: int | None = None,
-         keep: ExitStack | None = None) -> tuple:
+         workers: int | None = None, keep: ExitStack | None = None) -> tuple:
     """Run `argv` in the build's worktree, holding a place of the machine's check lock,
     its output to a new file in the scratch folder: its exit code (None when ended at
     `timeout_s`), duration, output file and the place it held (`check_line.Taken`). The
     place is taken (`_check_lock`) and the run made under it (`run_held`), with no time
     between them. With `keep`, the place is held in that stack, let go when the caller
     closes it, not when the run ends."""
+    try:
+        plan = check_cap(memory_mib, env=held.env)
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
+                          f"{found.worktree}: {exc}", fix) from None
     with ExitStack() as own_stack:
         taken = (own_stack if keep is None else keep).enter_context(
-            _check_lock(held, found, memory_mib=memory_mib))
+            _check_lock(held, found, memory_mib=memory_mib, workers=workers))
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
-                                    timeout_s=timeout_s, fix=fix)
-        return code, duration_s, output, taken
+                                    timeout_s=timeout_s, fix=fix, cap=plan)
+        return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
 def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
@@ -1109,15 +1200,20 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         except sending.LaneError as exc:
             raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
     try:
+        plan = check_cap(found.memory_mib, env=held.env)
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(found.argv)} could not be started in "
+                          f"{found.worktree}: {exc}", fix) from None
+    try:
         taken = keep.enter_context(_check_lock(held, found, memory_mib=found.memory_mib,
-                                               now=True))
+                                               workers=found.workers, now=True))
     except check_line.NotFree as exc:
         why = [exc.words]
     else:
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
-                                    timeout_s=found.timeout_s, fix=fix)
-        return code, duration_s, output, taken
+                                    timeout_s=found.timeout_s, fix=fix, cap=plan)
+        return code, duration_s, output, taken, cap_fields(plan, code, output)
     return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
                                initial_why=why, one_cycle=not held.wait)
 
@@ -1144,9 +1240,14 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     check lock's figures `limits`. A wait gives `on_wait` its reason with those figures,
     and its words."""
     try:
+        plan = check_cap(found.memory_mib, env=held.env)
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(found.argv)} could not be started in "
+                          f"{found.worktree}: {exc}", fix) from None
+    try:
         taken = keep.enter_context(check_line.coordinated_place(
             lock_file(held.env), ticket, _coordinated_fields(found, held),
-            memory_mib=found.memory_mib, limits=lambda: limits,
+            memory_mib=found.memory_mib, workers=found.workers, limits=lambda: limits,
             available=held.available or check_line.available_mib))
     except check_line.NotFree as exc:
         on_wait((exc.reason or exc.words, limits.at_once, limits.need_mib,
@@ -1156,8 +1257,8 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     on_taken(taken)
     output = output or _output_file(found.scratch)
     code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
-                                timeout_s=found.timeout_s, fix=fix)
-    return code, duration_s, output, taken
+                                timeout_s=found.timeout_s, fix=fix, cap=plan)
+    return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
 def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
@@ -1346,8 +1447,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             finally:
                 poll.close()
                 check_line.leave(lock_path, away)
+            cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
+            if ran.cap_end is not None:
+                cap["cap_end"] = ran.cap_end
             return (ran.exit_code, ran.duration_s, output,
-                    _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+                    _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
     finally:
         close_all()
         current = check_line.ticket_at(ticket)
@@ -1429,8 +1533,11 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 finally:
                     poll.close()
                     check_line.leave(lock_path, away)
+                cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
+                if ran.cap_end is not None:
+                    cap["cap_end"] = ran.cap_end
                 return (ran.exit_code, ran.duration_s, output,
-                        _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+                        _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
         finally:
             poll.close()
             current = check_line.ticket_at(ticket)
@@ -1457,8 +1564,11 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
     output = _output_file(found.scratch)
     ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
                        brought=found.brought, say=say)
+    cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
+    if ran.cap_end is not None:
+        cap["cap_end"] = ran.cap_end
     return (ran.exit_code, ran.duration_s, output,
-            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+            _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
 
 
 def _lane_argv(found: _Look, lane: str, *, settings) -> tuple[list[str], list[str]]:
@@ -1501,7 +1611,7 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
 
 
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
-             timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
+             timeout_s: float | None, fix: str = "", cap=None) -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
     only. The place's holder record names the output file, working directory and the
@@ -1510,7 +1620,9 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     whose peak is remembered for its repo and step; the command runs with the place's
     tag, with the caller's environment as `gitreads.git_env` gives it, and everything it
     started is ended before this returns, however it ends: SIGINT first, then SIGKILL
-    `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
+    `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap plan made
+    before the place was taken. Raises `RoundsError` with `fix` when the command can't
+    be started."""
     check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
@@ -1519,7 +1631,7 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
                             cwd=cwd, output=output, first_signal="SIGINT",
                             grace_s=GRACE_S, tag=taken.tag,
                             on_start=functools.partial(check_line.name_first, taken.path),
-                            end_leftovers=True)
+                            end_leftovers=True, cap=cap)
         code: int | None = done.returncode
     except subprocess.TimeoutExpired:
         code = None
@@ -1665,7 +1777,8 @@ def _by_ci(found: _Look, *, again: str, held: _Held) -> _ByCi:
     if found.local_due:
         local = _run(found, found.local_argv, found.timeout_s,
                      f"fix ci.local in the settings, then {again}", held=held,
-                     memory_mib=found.ci.local_memory_mib)
+                     memory_mib=found.ci.local_memory_mib,
+                     workers=found.ci.local_workers)
         if local[0] != 0:
             # A failed local run stops the check there: CI is not read.
             return _ByCi(pushed, local, ref=ref, already=already)
@@ -1694,12 +1807,12 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
     pushed = ({} if result.ref is None
               else {"pushed": {"remote": result.pushed, "ref": result.ref}})
     if result.local is not None:
-        code, duration_s, output, taken = result.local
+        code, duration_s, output, taken, cap = result.local
         entries.append(write.Entry(RAN, {
             "stage": stage, "step": ci.LOCAL, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
-            "output": places.contract_home(output), **lock_fields(taken),
+            "output": places.contract_home(output), **lock_fields(taken), **cap,
             **pushed, **_first_at(before), **gate}))
     if result.reading is not None:
         found = result.reading
@@ -1874,7 +1987,8 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     found.given_timeout_s, found.own_timeout_s, found.full = timeout_s, own_timeout_s, full
     found.brought = commissioned.get("brought")
     if step is None:
-        found.memory_mib = own.memory_mib(own.build_setting(settings, build.repo, "check"))
+        table = own.build_setting(settings, build.repo, "check")
+        found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         _gate_look(found, state, settings, root=root, name=name, stage=stage)
     if step is None and queued(settings, build.repo):
         _queue_look(found, full=full, name=name, stage=stage)
@@ -1922,6 +2036,13 @@ def _read_pick(found: _Look, *, settings, say) -> tuple[list[str] | None, str | 
         return None, None
     pick_dir = table.get(own.PICK_DIR_KEY, "{name}")
     return packages, pick_dir
+
+
+def _lane_fields(taken: _OnLane, settings, before: _Look) -> dict:
+    """What a run on a lane's record says of where it ran (`_OnLane.fields`), with the
+    test workers the lane's table, else the check's, declares (`lane_workers`)."""
+    workers = lane_workers(settings, before.build.repo, taken.lane)
+    return {**taken.fields(), **({} if workers is None else {"workers": workers})}
 
 
 def _pick_fields(found: _Look) -> dict:
@@ -2191,7 +2312,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "lock_setting", "lock_limits", "LockLimits",
            "lock_fields", "fill",
            "declared",
-           "values", "queued", "scoped", "lane_words", "lane_memory_mib", "fill_base",
+           "values", "queued", "scoped", "lane_words", "lane_memory_mib", "lane_workers",
+           "fill_base",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "report_steps", "first_commit_at", "committed_stamp",

@@ -318,6 +318,8 @@ class Stage:
     #: Who declared it and when.
     actor: str
     at: str
+    #: The pages its build's shots always take in, each `<module>[:<route>]`.
+    render_pages: tuple[str, ...] = ()
     #: The builds of other rounds that must be finished before it starts, each
     #: `<project>/<slug>:B<n>`.
     needs: tuple[str, ...] = ()
@@ -916,7 +918,8 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         round=event.get("round"), after=_ids(event.get("after")),
         slices=tuple(copy.deepcopy(slices)) if isinstance(slices, list) else (),
         why=event.get("why") or None, version=version,
-        actor=event["actor"], at=event["at"], needs=_ids(event.get("needs"))))
+        actor=event["actor"], at=event["at"],
+        render_pages=_ids(event.get("render_pages")), needs=_ids(event.get("needs"))))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
@@ -1160,6 +1163,7 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "repair": _repair,
     "round.closed": _round_closed,
     "queue.join": _kept,
+    "queue.urgent": _kept,
     "queue.left": _kept,
     "queue.batch": _kept,
     "queue.landed": _kept,

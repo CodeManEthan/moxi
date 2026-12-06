@@ -95,15 +95,17 @@ INTERNAL_ENV = {
     "MOXI_COMMS_NAME": "comms stamp: the session's comms name, the handoff key of a "
                        "session the launcher did not start",
     "MOXI_LAUNCHER_REQUEST": "launcher stamp: the request id of the launch that started "
-                             "this session, read by cache's timer",
+                             "this session, read where a session finds its own launch; "
+                             "cache's timer asks without it",
     "MOXI_LAUNCHER_RELAUNCH": "launcher stamp: the session is a relaunch, whose handoff "
                               "comes in its first turn",
-    "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm, read by "
-                               "a cache watcher started before the timer asked by "
-                               "MOXI_LAUNCHER_REQUEST",
+    "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
+                               "cache's timer asks without it, by the launch log, and "
+                               "only a user's own subscription may filter by it",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "launcher stamp: the launch clears its session "
                                        "once its cache expires, or compacts it shortly "
-                                       "before, read by cache's timer",
+                                       "before; cache's timer asks without it, by the "
+                                       "launch log",
     "MOXI_LAUNCHER_TURNS": "test seam: the import name of a module that stands in for "
                            "turns' API in the first-turn sender",
     "MOXI_LAUNCHER_SLOTS": "test seam: the import name of a module that stands in for "

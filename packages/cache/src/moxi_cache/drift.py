@@ -8,8 +8,10 @@ lowered it, and the row's `seconds` and `checked` it was lowered from. STATE, no
 describes this box's route. The lifetime table is code and changes only by a commit; this
 file is what reads have learned since.
 
-`Store(learn=True)` takes an exclusive lock on `STATE/cache/drift.lock` for the life of
-the process, loads the record once, and writes a lowering by atomic replace before the
+`Store(learn=True)` takes the core's exclusive lock (`moxi.files.lock`, without waiting)
+on `STATE/cache/drift.lock` for the life of the process, which the system frees when the
+process ends however it ends, on Linux, macOS and Windows; the lock file stays and is no
+sign that a learner runs. It loads the record once, and writes a lowering by atomic replace before the
 read that found it returns. It keeps the newest turn judged per thread, so each read
 judges only turns it has not judged before. A second process asking to learn gets a
 read-only store and one log line. A read-only store creates nothing and writes nothing:
@@ -35,13 +37,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import sys
-import tempfile
 import threading
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from moxi.files import LockTimeout, atomic_write, lock, private_dir
 from moxi.paths import Layout
 
 from . import clock as _clock
@@ -49,7 +50,6 @@ from .clock import Clock, unknown
 
 log = logging.getLogger("moxi.cache")
 
-_WINDOWS = sys.platform == "win32"
 
 MODULE = "cache"
 RECORD_NAME = "drift.json"
@@ -179,18 +179,11 @@ def judge(record: Record, table) -> tuple:
 
 
 def write(path, entries) -> None:
-    """The whole record, atomically. Raises OSError."""
+    """The whole record, atomically (`moxi.files.atomic_write`, 0600, in a private
+    directory). Raises OSError."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".drift.")
-    try:
-        with os.fdopen(fd, "w") as fh:
-            json.dump({"entries": entries}, fh, indent=1, sort_keys=True)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    private_dir(path.parent)
+    atomic_write(path, json.dumps({"entries": entries}, indent=1, sort_keys=True))
 
 
 def entry_of(observation: dict) -> dict:
@@ -214,7 +207,7 @@ class Store:
         self.path = record_path(env)
         self.lock_path = lock_path(env)
         self.learning = False
-        self._lock_fd: int | None = None
+        self._held: AbstractContextManager[None] | None = None
         self._mutex = threading.RLock()
         self._judged: dict = {}
         self._unwritten: set = set()
@@ -226,30 +219,31 @@ class Store:
         self._stamp = _stamp(self.path)
 
     def _take_lock(self) -> bool:
+        held = lock(self.lock_path, timeout_s=0)
         try:
-            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            private_dir(self.lock_path.parent)
+            held.__enter__()
+        except (LockTimeout, RuntimeError) as exc:
+            # RuntimeError: another store of this process holds the lock already.
+            holder = getattr(exc, "holder", None)
+            by = f" (process {holder} holds its lock)" if holder else ""
+            log.warning("cache: another process is learning into %s%s; this process reads "
+                        "it and does not learn", self.path, by)
+            return False
         except OSError as exc:
-            log.warning("cache: could not open %s (%s); this process reads the drift "
-                        "record and does not learn", self.lock_path, exc.strerror or exc)
+            log.warning("cache: could not take %s (%s); this process reads the drift "
+                        "record and does not learn", self.lock_path,
+                        getattr(exc, "strerror", None) or exc)
             return False
-        if not _try_lock(fd, shared=False):
-            os.close(fd)
-            log.warning("cache: another process is learning into %s; this process reads "
-                        "it and does not learn", self.path)
-            return False
-        self._lock_fd = fd
+        self._held = held
         return True
 
     def close(self) -> None:
         """Release the lock, if this store holds it. The store reads only afterwards."""
         with self._mutex:
-            if self._lock_fd is not None:
-                try:
-                    _unlock(self._lock_fd)
-                finally:
-                    os.close(self._lock_fd)
-                    self._lock_fd = None
+            if self._held is not None:
+                held, self._held = self._held, None
+                held.__exit__(None, None, None)
             self.learning = False
 
     def __enter__(self) -> Store:
@@ -352,55 +346,20 @@ def open_store(*, learn: bool) -> Store:
 
 def learner_holds_lock(env=None) -> bool | None:
     """Whether some process holds the learning lock now: True, False, or None when there
-    is no lock file. Opens the file read-only and creates nothing."""
+    is no lock file. Tries the same core lock without waiting: a timeout means held, taking
+    it means free (and it is let go at once). A missing file is not created."""
     path = lock_path(env)
-    try:
-        fd = os.open(path, os.O_RDONLY)
-    except FileNotFoundError:
-        return None
-    except OSError:
+    if not path.exists():
         return None
     try:
-        if not _try_lock(fd, shared=True):
-            return True
-        _unlock(fd)
-        return False
-    finally:
-        os.close(fd)
-
-
-def _try_lock(fd: int, *, shared: bool) -> bool:
-    """Take the lock on `fd` without waiting: True when taken, False when another holds
-    it. POSIX: `flock`, shared or exclusive. Windows has no shared lock, so there
-    `msvcrt.locking` takes the file's first byte; a probe holds it only for its check."""
-    if _WINDOWS:
-        import msvcrt
-
-        os.lseek(fd, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
+        with lock(path, timeout_s=0):
             return False
+    except LockTimeout:
         return True
-    import fcntl
-
-    try:
-        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except RuntimeError:          # this process holds it
+        return True
     except OSError:
-        return False
-    return True
-
-
-def _unlock(fd: int) -> None:
-    if _WINDOWS:
-        import msvcrt
-
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        return
-    import fcntl
-
-    fcntl.flock(fd, fcntl.LOCK_UN)
+        return None
 
 
 __all__ = ["UNREADABLE", "UNWRITTEN", "DriftView", "Record", "Store", "load", "judge",

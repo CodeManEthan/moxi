@@ -69,6 +69,7 @@ after = []
 why = ""
 files = 12
 packages = ["search", "index"]
+render_pages = ["search", "search:proj-a/notes"]
 
   [[stage.slice]]
   id = "1a"
@@ -191,8 +192,9 @@ def test_every_key_of_a_design_block_is_read(design):
     assert [(one.id, one.what, one.minutes) for one in build.slices] == [
         ("1a", "the index and its reader", 40), ("1b", "the search verb", 30)]
     assert (build.files, build.packages) == (12, ("search", "index"))
+    assert build.render_pages == ("search", "search:proj-a/notes")
     assert (later.after, later.slices) == (("B1",), ())
-    assert (later.files, later.packages) == (None, None)
+    assert (later.files, later.packages, later.render_pages) == (None, None, ())
     assert later.why == "links can wait for the index to be in use"
     assert (child.id, child.repo, child.branch, child.round) == (
         "B3", None, None, "proj-b/search-page")
@@ -308,6 +310,12 @@ WRONG_VALUES = [
     ("[[stage]]", STAGE, 'packages = "rounds"', '`packages` is "rounds", not a list'),
     ("[[stage]]", STAGE, 'packages = ["two words"]', "which is not a package's name"),
     ("[[stage]]", STAGE, 'packages = ["rounds", "rounds"]', "`packages` names rounds twice"),
+    ("[[stage]]", STAGE, "render_pages = []", "`render_pages` is empty; a stage that names no page leaves the key out"),
+    ("[[stage]]", STAGE, 'render_pages = "rounds"', '`render_pages` is "rounds", not a list'),
+    ("[[stage]]", STAGE, 'render_pages = ["two words"]', "which is not <module> or <module>:<route>"),
+    ("[[stage]]", STAGE, 'render_pages = ["rounds:"]', "which is not <module> or <module>:<route>"),
+    ("[[stage]]", STAGE, "render_pages = [3]", "holds a page that is an int, not a page's name"),
+    ("[[stage]]", STAGE, 'render_pages = ["rounds", "rounds"]', "`render_pages` names rounds twice"),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b"', '`round` is "proj-b", which is not a round\'s name'),
     ("[[stage]]", {"id": 'id = "B1"'}, 'round = "proj-b/Not A Slug"', "which is not a round's name"),
     ("[[trace]]", TRACE, 'id = "Q1"', '`id` is "Q1", which is not S<n>, C<n> or R<n>'),
@@ -482,7 +490,13 @@ def test_a_stage_is_a_build_or_a_round_and_not_both(block):
     [problem] = problems(path)
     assert problem.line == line_with(path, "files = 3")
     assert "names a round and has `files` too" in problem.what
-    assert "no repo, branch, size or slices of its own" in problem.what
+    assert "no repo, branch, size, pages or slices of its own" in problem.what
+
+    path = block(entry("[[stage]]", {"id": 'id = "B1"', "round": 'round = "proj-b/child"'},
+                       'render_pages = ["rounds"]'))
+    [problem] = problems(path)
+    assert problem.line == line_with(path, "render_pages =")
+    assert "names a round and has `render_pages` too" in problem.what
 
 
 @pytest.mark.parametrize(("left_out", "says"), [
@@ -566,6 +580,7 @@ FILL = {
     ("[[stage]]", "needs"): ["[]", '["proj-b/other:B1"]'],
     ("[[stage]]", "why"): '"it is the first"', ("[[stage]]", "round"): '"proj-b/child"',
     ("[[stage]]", "files"): "6", ("[[stage]]", "packages"): '["search"]',
+    ("[[stage]]", "render_pages"): '["search"]',
     ("[[stage.slice]]", "id"): '"1a"', ("[[stage.slice]]", "what"): '"the index"',
     ("[[stage.slice]]", "minutes"): "40",
     ("[[trace]]", "id"): '"S1"', ("[[trace]]", "as"): '"amended"',
@@ -620,6 +635,7 @@ def test_the_empty_block_is_refused_as_it_stands_and_read_once_filled(design):
     assert [(stage.id, stage.repo, stage.round) for stage in read.stages] == [
         ("B1", "proj-a", None), ("B2", None, "proj-b/child")]
     assert read.stages[0].slices[0].minutes == 40
+    assert read.stages[0].render_pages == ("search",)
     assert read.traces[0].question == "Q1"
     assert read.commitments[0].where == "the index"
 

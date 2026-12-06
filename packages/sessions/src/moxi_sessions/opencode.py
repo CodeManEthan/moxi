@@ -155,6 +155,30 @@ def _sqlite():
 
 # --- the connection ---------------------------------------------------------------------
 
+def _windows_read_only_uri(path: str) -> str:
+    r"""SQLite's read-only URI for an absolute Windows drive, UNC or long path.
+
+    A long path keeps its `\\?\` prefix in the URI path, so a path over the ordinary
+    path-length limit stays readable. SQLite still resolves the name itself: one ending
+    in a dot opens the file of that name without the dot, prefix or not.
+    """
+    from urllib.parse import quote
+
+    prefix = "file://" if path.startswith("\\\\") else "file:///"
+    return prefix + quote(path.replace("\\", "/"), safe="/:") + "?mode=ro"
+
+
+def _read_only_uri(path: Path) -> str:
+    """SQLite's read-only URI for `path`, including Windows long and UNC forms."""
+    path = path.absolute()
+    if os.name != "nt":
+        return path.as_uri() + "?mode=ro"
+    # Keep a UNC name in the URI path. A `file://server/...` authority is not a UNC name
+    # to SQLite when the server is `localhost`; SQLite discards that authority and opens
+    # a local `/share/...` path instead.
+    return _windows_read_only_uri(str(path))
+
+
 def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None,
               _source: str | None) -> int:
     """The authorizer every connection runs under: the reads, pragmas, transaction
@@ -183,7 +207,7 @@ def connect(path: str | Path):
     if not os.access(path, os.R_OK):
         raise Unreadable(f"the OpenCode database {path} cannot be read")
     try:
-        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True,
+        conn = sqlite3.connect(_read_only_uri(path), uri=True,
                                timeout=BUSY_MS / 1000, isolation_level=None)
     except sqlite3.Error as exc:
         raise Unreadable(f"the OpenCode database {path} could not be opened ({exc})") from exc
