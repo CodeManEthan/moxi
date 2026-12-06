@@ -2,6 +2,10 @@
 
 ## 0.1.5 (unreleased)
 
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
   asked by `moxi install` under the core's rules, suggesting no, in place of the
