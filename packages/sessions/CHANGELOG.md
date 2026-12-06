@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.11 (unreleased)
+## Unreleased
 
 - With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
   plugin kept for the session as Hooks items, each after its call or by its time, read

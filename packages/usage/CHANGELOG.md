@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
 - Every time usage shows follows the core's time zone and clock settings: the limits
   reset and fill words, the marks and doctor moments, the requests clock, the day

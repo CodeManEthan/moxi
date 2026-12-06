@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.8 (unreleased)
+## Unreleased
 
 - A package whose metadata can't be read no longer fails the timer's tick, `moxi cache
   timers` or `doctor`. The timer keeps your config's subscriptions and those of the modules
@@ -19,7 +19,6 @@
   `CLAUDE_CONFIG_DIR="~/x"` now expands under the supplied environment's home instead of
   being read as a literal `~` folder.
 
-## 0.1.7 (unreleased)
 
 - The package metadata records why its operating-system support remains Linux-only.
 - With launcher installed, a warm row whose launch carries launcher's `next_keep_alive_at`
@@ -51,7 +50,6 @@
   module imports `records`. It keeps its fields, equality, hash and repr, and refuses
   assignment with a plain `AttributeError`.
 
-## 0.1.6 (unreleased)
 
 - Every setting carries page fields, which `moxi config cache show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
@@ -75,7 +73,6 @@
 - A watcher already running when cache updates to 0.1.6 writes no `asks` until it
   restarts on 0.1.6.
 
-## 0.1.5 (unreleased)
 
 - The watcher writes its reading, `watch.json` beside the clock records, after every
   tick: when it last ticked, when it last listed Claude Code's live sessions (null until

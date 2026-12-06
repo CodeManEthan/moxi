@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
 
 - The watch: a second timer, `watch` (`moxi-launcher-watch`, every 5 minutes), declared
   at run time with no switch so a launcher config the gate can't read doesn't stop it.
@@ -117,7 +117,6 @@
   `MOXI_MEMORY_SUBCONSCIOUS` or `MOXI_MEMORY_SUBCONSCIOUS_ROUTE`, and the `memory` extra
   is gone, since nothing of the launcher needs memory now.
 
-## 0.1.4 (unreleased)
 
 - On Claude Code, a child preset may start `fresh`: a launch of its own into a slot (its
   row's kind reads `child`), on the harness its preset names or its parent's, whose context

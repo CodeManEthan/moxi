@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
 - The doctor's `personal-data` row, `off` while the `personal-data` extra is not
   installed, now says so in a field of its own: `moxi doctor --json` writes

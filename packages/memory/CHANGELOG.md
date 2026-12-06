@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
 - The subconscious is only the `subconscious` child preset: memory runs no recall of its
   own. Gone: the subagent route, the detached recall starter and child, the stream, take,

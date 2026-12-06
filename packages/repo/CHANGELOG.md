@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## Unreleased
 
 - Every time repo shows follows the core time zone and clock settings: the `refused
   since` line of `moxi repo specs` (an epoch number before), the doctor's `last commit

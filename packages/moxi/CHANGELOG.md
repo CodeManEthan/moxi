@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.13 (unreleased)
+## Unreleased
 
 - The catalogue lists remote, which runs commands on recorded machines in work
   directories that clean up even when the sender stops. The module is marked
@@ -87,7 +87,6 @@
   with no program and no tool mark, and a program or mark of yours this process's tree or
   start environment holds; one `ok` row lists the harnesses it knows.
 
-## 0.1.12 (unreleased)
 
 - The core refuses a write into a real place while a pytest run is active: an audit
   hook, installed only in a process that can be under pytest, raises
@@ -266,7 +265,6 @@
   zone database can't load is ignored. No other process reads `TZ` for shown times.
 - The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
-## 0.1.11 (unreleased)
 
 - `moxi.units.register_task(key, command, at=, mark=, cwd=, limit_minutes=)` and
   `remove_task(key, mark=)` register and remove one command's timer task on Windows, for
@@ -424,7 +422,6 @@
   `moxi config unset` removes its line from the file. A module that marks a key `left_out` needs `moxi>=0.1.11`: an older core refuses its
   schema for the unknown field.
 
-## 0.1.10 (unreleased)
 
 - `moxi.doctor.Row` gains `needs`, given by keyword: on an `off` row given because a
   module or an extra is not installed, it names that part, a module (`projects`) or
@@ -439,7 +436,6 @@
 - The catalogue gains `memory` (`moxi-memory`), marked unreleased, so `moxi install memory`
   and `moxi modules --available` know it by name. Its version is 6.
 
-## 0.1.9 (unreleased)
 
 - A settings key may carry page fields, which say how a settings page shows it: `label`,
   `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal` and
@@ -463,7 +459,6 @@
   named only the schema's file. The exit code is still 3.
 - The core's own keys carry their page fields.
 
-## 0.1.8 (unreleased)
 
 - `moxi.proc.run` takes `output`, a file path: the child's stdout and stderr both go
   straight to that file, created 0600 or appended to, so a long run's output is not held

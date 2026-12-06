@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
 - The band of pages is shown by default wider than a phone (above 720 px), and stays
   shown across a pick, Escape, a click on the page and a focus moving away. The page's

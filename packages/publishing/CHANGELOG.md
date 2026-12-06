@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
 
 - `bump` takes the release version from the CHANGELOG: a version its newest dated
   heading names is raised by `--part`, and an undated one is released as it stands

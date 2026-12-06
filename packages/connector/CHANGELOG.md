@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## Unreleased
 
 - Interface 4 adds the shared Moxi identifier contract and keyed startup sections.
   Identifiers are strict lowercase selectors; a keyed `last-handoff` read receives only
@@ -57,7 +57,6 @@
   the chat as a user turn it may not show, which a handoff filed in that turn, asked or
   not, carries to later starts; each with its bounds.
 
-## 0.1.1 (unreleased)
 
 - The times the connector shows follow the core's time settings (`time.zone`,
   `time.clock`) through `moxi.times`: `status`'s last call and `log`'s rows to the

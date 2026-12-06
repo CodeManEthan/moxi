@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## Unreleased
 
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`
   and `api.check`): references for the new questions the message asks with `--ask`,
