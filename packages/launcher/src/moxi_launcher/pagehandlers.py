@@ -1,4 +1,4 @@
-"""The handlers of the launcher's page.
+"""The handlers of the launcher's page server.
 
 The reads answer from the launcher's own calls: the catalog (`catalog.offered`'s rows, as
 the UI shell's form reads them), the presets file checked (`presets.check`), the launch
@@ -199,7 +199,7 @@ from .resume import sessions as past_sessions
 
 _ui = modules.load("ui", interface=3)
 if not _ui.ok:
-    raise ImportError(f"the launcher's page needs the ui module: {_ui.reason}")
+    raise ImportError(f"the launcher's page server needs the ui module: {_ui.reason}")
 lb = _ui.api.loopback
 
 #: The detail of a read that failed in a way it did not expect.
@@ -354,15 +354,26 @@ def child_keys() -> dict[str, Any]:
                               for name, spec in children.REPORT_KEYS.items()]}
 
 
+#: The note a child key a fork leaves unused carries on the page.
+_UNUSED_FOR_FORK = "unused for a fork"
+
+
 def child_fields(harness: str, available: Callable[[str], bool]) -> dict[str, Any]:
-    """The generated definition, attachment, report and catalog fields for children."""
+    """The generated definition, attachment, report and catalog fields for children.
+
+    A start's list holds the catalog rows that start takes, none named as a child key, and
+    for a fork each key it leaves unused (`children.FORK_UNUSED`), shown off with the note
+    `unused for a fork`: the form draws that descriptor in the key's place."""
     keys = child_keys()
     definition, report = keys["definition_fields"], keys["report_fields"]
     attachment = [entry for entry in definition if entry["name"] != "from"]
-    rows = [row for row in (*catalog.launcher(), *catalog.load(harness)) if row.settable]
+    rows = [row for row in (*catalog.launcher(), *catalog.load(harness))
+            if row.settable and row.name not in children.KEYS]
     fresh = [field(row, available, harness) for row in rows]
     fork = [field(row, available, harness) for row in rows
             if row.fork == "own" or row.name in children.FORK_ROWS]
+    fork += [{**entry, "needs_absent": True, "note": _UNUSED_FOR_FORK}
+             for entry in definition if entry["name"] in children.FORK_UNUSED]
     return {"definition_fields": definition, "attachment_fields": attachment,
             "report_fields": report, "rows_by_start": {"fork": fork, "fresh": fresh}}
 
@@ -378,7 +389,8 @@ def fields(harness: str, available: Callable[[str], bool]) -> list[dict[str, Any
 
 def read_catalog(call: Any) -> dict[str, Any]:
     """`GET /api/catalog`: per harness, the rows a launch may set; and the keys a child
-    preset takes, which the page types a child's table by whatever harness it runs on."""
+    preset takes, which Home's preset sheet types a child's table by whatever harness it
+    runs on."""
     with call.busy("read"):
         try:
             from moxi.harnesses import display_name

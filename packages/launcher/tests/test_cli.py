@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from moxi import exit as codes
 from moxi import modules, proc
 from moxi import store as core_store
 from moxi.config import ConfigError
+from moxi_dev.testing import time_settings
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
@@ -549,12 +551,13 @@ def test_log_with_no_launch_log_lists_nothing_and_makes_nothing(capsys):
 
 
 def test_log_lists_newest_first(capsys):
+    time_settings("Asia/Kolkata", "12-hour")
     stored("r-old", created="2026-10-29T10:00:00.000000Z")
     stored("r-new", created="2026-10-30T10:00:00.000000Z")
     code, out, _ = run(["log"], capsys)
     assert code == codes.OK
     first_line, second = out.splitlines()
-    assert first_line.startswith("2026-10-30T10:00:00Z  r-new  codex/headless  started")
+    assert first_line.startswith("2026-10-30 3:30:00 PM  r-new  codex/headless  started")
     assert first_line.endswith("seat.coder  /work") and "r-old" in second
 
 
@@ -605,10 +608,11 @@ def test_log_json_and_paging_go_to_the_store(monkeypatch, capsys):
         seen.update(kwargs)
         return ['{"request_id": "r-1"}']
     monkeypatch.setattr(store, "log_lines", log_lines)
-    code, out, _ = run(["log", "--json", "--limit", "3", "--before", "2026-10-30"],
+    code, out, _ = run(["log", "--json", "--limit", "3", "--before", "2026-10-30T12:00:00Z"],
                        capsys)
     assert (code, out) == (codes.OK, '{"request_id": "r-1"}\n')
-    assert seen == {"limit": 3, "before": "2026-10-30"}
+    assert seen == {"limit": 3, "before": datetime(2026, 10, 30, 12, 0,
+                                                   tzinfo=timezone.utc)}
 
 
 def test_log_json_expands_the_values(capsys):
@@ -687,6 +691,25 @@ def test_presets_show_a_name_shows_every_preset_of_it(capsys):
     assert out.split("\n\n")[0].splitlines() == [
         "[seat.planner]", 'harness = "claude"', 'identity = "planner"', 'cwd = "/work"']
     assert "[project.planner]" in out and "scratch = true" in out
+
+
+def test_presets_show_child_marks_the_keys_a_fork_leaves_unused(capsys):
+    write_presets('[child.fork]\nbrief = "look"\n\n'
+                  '[child.fresh]\nstart = "fresh"\ncontext = "prompt"\n')
+    code, out, _ = run(["presets", "show", "child.fork"], capsys)
+    assert code == codes.OK
+    lines = out.splitlines()
+    assert 'context = "none"   # unused for a fork' in lines
+    assert "context_turns = 3   # unused for a fork" in lines
+    assert 'brief = "look"' in lines
+    shown = json.loads(run(["presets", "show", "child.fork", "--json"], capsys)[1])
+    assert shown["unused"] == ["context", "context_turns"]
+    assert shown["values"]["context"] == "none"
+    code, out, _ = run(["presets", "show", "child.fresh"], capsys)
+    assert code == codes.OK
+    assert 'context = "prompt"' in out.splitlines() and "unused" not in out
+    shown = json.loads(run(["presets", "show", "child.fresh", "--json"], capsys)[1])
+    assert shown["unused"] == []
 
 
 def test_presets_show_one_kind(capsys):

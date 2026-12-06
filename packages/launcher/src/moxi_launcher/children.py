@@ -34,7 +34,8 @@ over the saved preset. Named in a preset's nested table or with `--child`, it is
 **The keys** are `KEYS` and the `report` table's `REPORT_KEYS`, each general; a child
 preset may also set catalog rows. A fork takes only rows whose `fork` class is `own`, or
 the tool-limit rows (`FORK_ROWS`); a fork setting a copied row is refused
-(`child-fork-row`). A fresh child takes any row.
+(`child-fork-row`). A fresh child takes any row. A fork leaves the context keys
+(`FORK_UNUSED`) unused: setting one on a fork is refused (`child-key`).
 
 **Refusals**, each a `ChildRefused` with its code: `unknown-child`, `child-conflict`,
 `child-key` (a key no child takes, a key of the wrong type or out of range, a `from`
@@ -153,10 +154,14 @@ REPORT_KEYS: Mapping[str, KeySpec] = MappingProxyType({
 #: run limits, which the child may make narrower than the copied parent rows.
 FORK_ROWS = frozenset({"tool_limit", "tool_limit_list", "run_limit_s",
                        "run_limit_calls"})
+#: The child keys a fork leaves unused: it carries the session's own conversation, so
+#: the context a fresh child copies means nothing to it. A fork setting one is refused
+#: (`child-key`); `show` and the page mark them unused for a fork.
+FORK_UNUSED = frozenset({"context", "context_turns"})
 #: The catalog rows a subagent route can enforce on its fork request.
 _SUBAGENT_ROWS = frozenset({"tool_limit", "tool_limit_list"})
 #: The harnesses a launch runs no children on: a child there is refused `child-needs`, and
-#: the page's catalog sends such a harness no child form.
+#: the page server's catalog sends such a harness no child form.
 NO_CHILDREN = frozenset({"codex"})
 #: The values this launcher can't run yet, by key: a child naming one is refused
 #: `not-yet`, naming the value. Every value of every key runs now, so it is empty.
@@ -545,10 +550,11 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
             and not _BRIEF_FROM.fullmatch(str(settings["brief_from"])):
         refuse("child-key", f"brief_from {settings['brief_from']!r} must be "
                "<module>.<name>", "name a module's brief builder")
-    if not reads_refused("start") \
-            and settings["start"] == "fork" and "context" in values:
-        refuse("child-key", "a fork takes no context: it carries the session's own",
-               "drop context, or set start = \"fresh\"")
+    if not reads_refused("start") and settings["start"] == "fork":
+        for key in sorted(FORK_UNUSED):
+            if key in values and not reads_refused(key):
+                refuse("child-key", f"a fork takes no {key}: it carries the session's "
+                       "own conversation", f"drop {key}, or set start = \"fresh\"")
     if not reads_refused("start") and settings["start"] == "fork":
         for row_name in rows:
             found = catalog.row(harness, row_name)
@@ -972,7 +978,8 @@ def resolve_on(cat: Catalogue, *, harness: str,
 
 def show(cat: Catalogue, name: str) -> dict[str, object]:
     """`moxi launcher presets show child.NAME`: the preset resolved (its `from` taken in),
-    every key at its value, with where it came from."""
+    every key at its value, with where it came from, and `unused`: the keys its start
+    leaves unused (`FORK_UNUSED` for a fork, none for a fresh child)."""
     saved = cat.resolved(name)
     settings: dict[str, object] = {k: _copy(s.default) for k, s in KEYS.items()}
     settings.pop("from", None)
@@ -983,7 +990,8 @@ def show(cat: Catalogue, name: str) -> dict[str, object]:
         else:
             settings[key] = _plain(value)
     settings["report"] = report
-    return {"name": name, "origin": saved.origin, "values": settings}
+    unused = sorted(FORK_UNUSED) if settings["start"] == "fork" else []
+    return {"name": name, "origin": saved.origin, "values": settings, "unused": unused}
 
 
 def customization(cat: Catalogue, name: str) -> dict[str, object]:
@@ -1013,6 +1021,7 @@ __all__ = [
     "ChildRefused",
     "DECLINED",
     "FORK_ROWS",
+    "FORK_UNUSED",
     "GROUP",
     "KEYS",
     "KeySpec",

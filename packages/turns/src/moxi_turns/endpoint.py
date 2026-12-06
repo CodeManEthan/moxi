@@ -19,7 +19,8 @@ Codex or OpenCode host). This module is its harness-free core; an adapter
   (`kept.py`), and removes it only on the asker's `ack` of its `ref`;
 - hands every delivery and command to the harness on one ordered worker (below);
 - checks a session command's consent and its idle snapshot;
-- asks the session's stop handler at each Stop, bounded by its wait;
+- checks a reporting child's report, asks the `stop` listeners and then asks the
+  session's stop handler at each Stop, all bounded by the stop wait;
 - asks the registered listeners at `ready` and `prompt` and passes back what they
   answer, and tells them of `turn`, `gone` and `usage`;
 - asks the `after-tool` rows after a tool call (`after_tool`) and keeps each row's floor
@@ -77,6 +78,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import deque
@@ -403,6 +405,9 @@ class Endpoint:
         #: needs no turn of its own ends with (`on_steer_carried`).
         self._last_closed: Turn | None = None
         self._attached = False
+        #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
+        #: directory is gone (not on Windows).
+        self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         self._asks = itertools.count(1)
         self._gone: str | None = None
@@ -462,10 +467,12 @@ class Endpoint:
     # -- life --------------------------------------------------------------------------
 
     def prepare(self) -> "Endpoint":
-        """Attach the adapter and make the endpoint's directory (0700), without opening
-        the address. An adapter that needs the directory before callers may find the
-        endpoint (the Claude half's `mod.sock`) calls this first; `open()` calls it too.
-        Safe to repeat."""
+        """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
+        directory (0700), without opening the address. An adapter that needs the
+        directory before callers may find the endpoint (the Claude half's `mod.sock`)
+        calls this first; `open()` calls it too. Safe to repeat."""
+        from moxi import files
+
         if not self._attached:
             self.harness.attach(self)
             self._attached = True
@@ -474,6 +481,12 @@ class Endpoint:
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
+        if self._life is None and sys.platform != "win32":
+            # Held before the directory exists, so a directory with no hello.json whose
+            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
+            self._life = life
         self.dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         return self
@@ -623,6 +636,7 @@ class Endpoint:
             protocol.remove_lock(self.address)
         with contextlib.suppress(Exception):
             self.harness.close()
+        self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -683,6 +697,19 @@ class Endpoint:
                 (self.dir / name).unlink()
         with contextlib.suppress(OSError):
             self.dir.rmdir()
+
+    def _end_life(self) -> None:
+        """Let `protocol.life_lock` go. Its file goes with it once the directory is
+        gone; a directory left in place keeps it, so a finder's `sweep_unopened` can
+        clear the directory."""
+        life, self._life = self._life, None
+        if life is None:
+            return
+        gone = not os.path.lexists(self.dir)
+        life.close()
+        if gone:
+            with contextlib.suppress(OSError):
+                protocol.life_lock(self.dir).unlink()
 
     # -- the adapter's side ------------------------------------------------------------
 
@@ -1334,15 +1361,28 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: a reporting child's check first (`report`), then the
-        stop handler. A string holds the turn open with that text as the reason; None
-        (no handler, no answer in time) lets it end. The handler waits what is left of
-        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        """A Stop of the main loop: a reporting child's check first (`report`), the
+        `stop` listeners, then the stop handler. A string holds the turn open with that
+        text as the reason; None (no handler, no answer in time) lets it end. Each step
+        waits what is left of `stop_handler.wait_ms`, so all stay inside the harness's
+        bound. A second try (`stop_hook_active`) still tells the listeners but ignores
+        their answers, so a listener holds a Stop once; the report check and the handler
+        act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
             refused = self.reporter.at_stop()
             if refused:
                 return refused
+        left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
+        listener_wait_s = min(self.listen_wait_s, left_s)
+        listener_reason = turns_listeners.ask(
+            self.registry,
+            self._event("stop", turn_id=facts.turn_id),
+            listener_wait_s,
+            after=self.floors.after_call,
+        )
+        if listener_reason and facts.stop_hook_active is not True:
+            return listener_reason
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:

@@ -54,6 +54,47 @@ def test_a_start_writes_the_row_with_its_label_and_the_time(conn):
                             written=100.0)
 
 
+def test_a_read_writes_the_cwd_and_a_blank_one_keeps_it(conn):
+    table.write_start(conn, "claude", "s1", "alpha", now=100.0)
+    assert table.row(conn, "claude", "s1").cwd is None
+    table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/alpha", now=151.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
+    table.write_read(conn, "claude", "s1", newest=160.0, cwd="", now=161.0)
+    assert table.row(conn, "claude", "s1").cwd == "/home/you/alpha"
+    table.write_read(conn, "claude", "s1", newest=170.0, cwd="/home/you/beta-wt",
+                     main_cwd="/home/you/beta", now=171.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta-wt", "/home/you/beta")
+    table.write_read(conn, "claude", "s1", newest=180.0, now=181.0)
+    assert table.row(conn, "claude", "s1").main_cwd == "/home/you/beta"
+    table.write_read(conn, "claude", "s1", newest=190.0, cwd="/home/you/beta", now=191.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta", None)
+
+
+def test_a_read_of_the_same_cwd_with_no_main_place_keeps_the_stored_one(conn):
+    table.write_read(conn, "claude", "s1", newest=150.0, cwd="/home/you/beta-wt",
+                     main_cwd="/home/you/beta", now=151.0)
+    table.write_read(conn, "claude", "s1", newest=160.0, cwd="/home/you/beta-wt", now=161.0)
+    row = table.row(conn, "claude", "s1")
+    assert (row.cwd, row.main_cwd) == ("/home/you/beta-wt", "/home/you/beta")
+
+
+def test_a_store_from_before_the_cwd_gains_the_column():
+    old_conn = store.connect(state.path())
+    store.migrate(old_conn, state.SCHEMA[:4])
+    old_conn.execute("INSERT INTO sessions (harness, session_id, label, settled, newest, written) "
+                "VALUES ('claude', 's1', 'alpha', 0, 1.0, 1.0)")
+    old_conn.commit()
+    old_conn.close()
+    conn = state.connect()
+    try:
+        assert table.row(conn, "claude", "s1").cwd is None
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(state.SCHEMA)
+    finally:
+        conn.close()
+
+
 def test_a_later_start_keeps_the_label_and_the_newest_time(conn):
     table.write_start(conn, "claude", "s1", "alpha", now=100.0)
     table.write_read(conn, "claude", "s1", newest=150.0, kind="seat", settled=True, now=151.0)

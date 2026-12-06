@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- The contract check counts `memgate` among the core modules another module may import.
+- With `memory_cap.tests` on, the pytest plugin re-runs every top-level test run started
+  as pytest (`python -m pytest` or a pytest console script) under the core's memory cap at
+  its worker-count figures, with the same interpreter, and `moxi-dev timed` runs under
+  the one-worker cap; a `pytest.main` called in-process by another program runs in place
+  and says so in its header. `check --static` and `--only` use
+  `memory_cap.static_max_mib`. `memory_cap.dev_scopes` moves `check` and `cap` to the
+  same cross-platform core cap where their skip rules find a host, bound to their outer
+  process and grouped by actual check admission; `cap --workers N` chooses its figures.
+  All switches and figures still ship off. With `memory_cap.required`, the old `none`,
+  CI and host escapes cannot start work uncapped. A core config that can't be read counts
+  as every cap off, and says so.
+- Added stateless `moxi-dev precheck show`, `run` and `settings` commands. They expose
+  the check's static, stamp, lint and touched-package test work as short memory-capped
+  parts, with power-of-two test shards, bounded runs and detached completion for work
+  that cannot split, a single test that outlasts its bound included. The commands write
+  only worktree-local logs and run state; callers hand parts back on standard input, and
+  no pass record or cache is kept by moxi-dev.
+- The pytest kit accepts `MOXI_TEST_SHARD=k/n`, partitions collected node ids by a
+  stable SHA-256 residue, and records the shard and the count of tests it runs with
+  durations, as soon as collection ends, so a run ended early still has it.
+  `moxi-dev check` clears it and every other selection variable inherited from its
+  caller, so its package suites remain whole.
+
 - The release step reads a CHANGELOG's one `## Unreleased` section: it sits above
   every version heading, the first version heading after it is dated, and the version
   is the newest dated one or an undated one above it. Each other shape fails with its
@@ -23,6 +47,7 @@
   matrices of `ci.yml` and `queue.yml`. The browser jobs set short apt timeouts, retry an
   apt failure over a 12-minute window, and skip the fallback fonts' apt step when DejaVu
   Sans is there.
+- The contract check counts `archives` among the core modules another module may import.
 - A test run keeps the Playwright driver and browser's temp in its owned directory only
   while `ui_browser` starts them, without moving the pytest process, another fixture or
   a test. A RAM run uses an owned directory on disk, killed runs leave it for the next

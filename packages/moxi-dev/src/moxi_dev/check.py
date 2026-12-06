@@ -7,8 +7,8 @@ step 2 alone, as `uv run --locked moxi-dev check --only STEP [PATH...]` for one 
 alone, or
 as `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print
 what step 3 picks (see the end).
-It first reads the worker count and the memory figures, and runs the check in a memory
-scope of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
+It first reads the worker count and the memory figures, and runs the check under a memory
+cap of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
 the scope and watches it, and the steps below run in the scope, as `python -m moxi_dev
 check` with the same arguments. A bad worker count or figure stops it there. Where no
 scope is made (`MOXI_TEST_MEMORY_MAX_MIB=none`, not Linux, CI, no systemd user manager
@@ -16,7 +16,13 @@ with the memory controller) the steps run in place, and the summary's memory fie
 why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
 caller started sweeps what test runs left (`moxi_dev.temp.sweep`): quietly when the
 check printed its own summary, else with its line before the outer's summary or its
-signal. `--only`, `--static` and `--pick` run no tests and make no scope.
+signal. Which cap the outer starts follows `moxi_dev.scope.choose`: the skip rules hold
+unless `memory_cap.required` is true, and where they find a host, `memory_cap.dev_scopes`
+true takes the cap from the core, bound to that outer and in `checks` only under an
+admitted check, else in `tests`. `--static` and
+`--only` run under a bound core run cap at `memory_cap.static_max_mib` outside an
+admitted check when the figure is above 0. Inside a run cap they run in place. `--pick`
+runs no test and makes no scope.
 
 The check then reads the workspace and the changed paths; a bad workspace or base stops
 it there, before any step runs. Then, in order:
@@ -263,20 +269,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
-from moxi import proc
+from moxi import config, proc
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, pronouns, refs, release, rename,
                ruff_check, scope, stamp, tags, temp)
-from .scope import SCOPE_ENV, WORKERS_ENV
+from .scope import CORE_SCOPE_ENV, SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
-                      LEAVE_OUT_ENV, PARENT_PID_ENV, STACKS_AT_ENV, STACKS_ENV, TIERS_ENV,
-                      TIMED_ENV)
+                      LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
+                      STACKS_ENV, TIERS_ENV, TIMED_ENV)
 
 PYTHON = "3.12"
 ENV_DIR = Path(".moxi-dev") / f"env-{PYTHON}"
 LINT_DIR = Path(".moxi-dev") / "lint"
 RUN_DIR = Path(".moxi-dev") / "run"       # this run's changed paths and suites' durations
+SYNC_ARGS = (
+    "uv",
+    "sync",
+    "--locked",
+    "--all-packages",
+    "--all-extras",
+    "--all-groups",
+    "--python",
+    PYTHON,
+)
 #: Seconds one package's test run may take before the check ends it, in place of
 #: `SUITE_BOUND_S`.
 SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
@@ -286,8 +302,9 @@ SUITE_BOUND_S = 900.0
 #: How the check's suites hand tests to their workers: pytest-xdist's work stealing. Each
 #: worker starts with an even, contiguous share of the collection, and one that runs out
 #: takes half of what the busiest has left, so slow tests in neighbouring files are spread
-#: over the workers instead of queued on one.
-DIST_ARGS = ("--dist", "worksteal")
+#: over the workers instead of queued on one. The check, the pre-check's parts and its
+#: settings all read them here, so the three agree.
+DIST_ARGS: tuple[str, ...] = ("--dist", "worksteal")
 #: The most workers a suite takes that runs browser tests with declared browser tooling
 #: (`declares_browser`). Under work stealing every worker of such a suite drives its own
 #: Chromium until it exits, so its memory grows
@@ -638,12 +655,74 @@ def _base_env(env: Mapping[str, str]) -> dict[str, str]:
 #: than the package's own configuration says; the kit's selection and durations
 #: variables are the check's own to set, and the memory scope's marker names the
 #: check's own scope.
-SUITE_DROPPED_ENV = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "PYTEST_ADDOPTS", TIERS_ENV,
-                     CHANGED_ENV, FINDING_ENV, DURATIONS_ENV, TIMED_ENV, LEAVE_OUT_ENV,
-                     SCOPE_ENV)
+SUITE_DROPPED_ENV = tuple(dict.fromkeys((
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "PYTEST_ADDOPTS",
+    *SELECTION_ENV,
+    CORE_SCOPE_ENV,
+    DURATIONS_ENV,
+    SCOPE_ENV,
+)))
+
+STATIC_STEPS = (
+    "tags",
+    "refs",
+    "names",
+    "ruff",
+    "renames",
+    "release",
+    "pronouns",
+    "machine",
+)
+
+
+@dataclass(frozen=True)
+class SuiteCommand:
+    """One package suite's command, directory and complete environment."""
+
+    argv: tuple[str, ...]
+    cwd: Path
+    env: Mapping[str, str]
+
+
+def sync_suite_env(root: Path, env: Mapping[str, str], run: Run
+                   ) -> tuple[Path, dict[str, str]] | None:
+    """Sync the check environment and return its venv and suite environment."""
+    base_env = _base_env(env)
+    venv = root / ENV_DIR
+    if run(SYNC_ARGS, root, {**base_env, "UV_PROJECT_ENVIRONMENT": str(venv)}) != 0:
+        return None
+    suite_env = {key: value for key, value in base_env.items()
+                 if key not in SUITE_DROPPED_ENV}
+    suite_env.update({"VIRTUAL_ENV": str(venv),
+                      "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
+                                                            base_env.get("PATH")]))})
+    return venv, suite_env
+
+
+def suite_command(package: Package, venv: Path, workers: Sequence[str],
+                  suite_env: Mapping[str, str], *, browser_args: Sequence[str],
+                  browser_env: Mapping[str, str], durations_file: Path,
+                  selection_env: Mapping[str, str], stacks_env: Mapping[str, str]
+                  ) -> SuiteCommand:
+    """Build a suite exactly as the check and pre-check run it."""
+    python = str(venv_program(venv, "python"))
+    env = {**suite_env, **selection_env, **browser_env, TIMED_ENV: "hold",
+           DURATIONS_ENV: str(durations_file), **stacks_env}
+    return SuiteCommand(argv=(python, "-m", "pytest", *workers, *DIST_ARGS, *browser_args),
+                        cwd=package.path, env=env)
 
 #: pytest's exit code when it ran no test.
 NO_TESTS = 5
+
+
+def suite_tiers(changed: Sequence[str] | None) -> str:
+    """The `TIERS_ENV` value the suites run under: every tier for a `--full` run
+    (`changed` None), and none, the plain tiers with what the changed paths lift, for a
+    scoped run or a pre-check part. The caller's own value never reaches a suite
+    (`SUITE_DROPPED_ENV`)."""
+    return "all" if changed is None else ""
+
 
 #: The marker expression a browser package's suite runs with when Chromium starts: what
 #: a plain run deselects (moxi_dev.testing's tiers), less the browser tier.
@@ -1001,40 +1080,42 @@ class _Steps:
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,
-        extra and group, recorded in the result; the environment and the lint's and
-        suites' variables for it, or None when the sync failed."""
-        env = _base_env(self.check_env)
-        venv = self.root / ENV_DIR
-        synced = self.run(["uv", "sync", "--locked", "--all-packages", "--all-extras",
-                           "--all-groups", "--python", PYTHON],
-                          self.root, {**env, "UV_PROJECT_ENVIRONMENT": str(venv)}) == 0
-        self.result.sync = "pass" if synced else "fail"
-        if not synced:
-            return None
-        suite_env = {key: value for key, value in env.items()
-                     if key not in SUITE_DROPPED_ENV}
-        return venv, {**suite_env, "VIRTUAL_ENV": str(venv),
-                      "PATH": os.pathsep.join(filter(None, [str(venv_bin(venv)),
-                                                            env.get("PATH")]))}
+        extra and group (`sync_suite_env`), recorded in the result; the environment and the
+        lint's and suites' variables for it, or None when the sync failed."""
+        synced = sync_suite_env(self.root, self.check_env, self.run)
+        self.result.sync = "pass" if synced is not None else "fail"
+        return synced
 
     def static(self) -> bool:
         """The tag, comment-reference, naming, Ruff, renames, release, pronoun and
         machine-text steps over the whole tree, each run even when one before it failed;
         True when all passed."""
-        ok = self.tags()
-        ok = self.references() and ok
-        ok = self.names() and ok
-        ok = self.ruff() and ok
-        ok = self.renames() and ok
-        ok = self.release() and ok
-        ok = self.pronouns() and ok
-        return self.machine() and ok
+        ok = True
+        for name in STATIC_STEPS:
+            ok = self.static_step(name) and ok
+        return ok
+
+    def static_step(self, name: str) -> bool:
+        """Run one name in `STATIC_STEPS`; True when it passed."""
+        methods = {
+            "machine": self.machine,
+            "names": self.names,
+            "pronouns": self.pronouns,
+            "refs": self.references,
+            "release": self.release,
+            "renames": self.renames,
+            "ruff": self.ruff,
+            "tags": self.tags,
+        }
+        if name not in methods:
+            raise CheckError(f"unknown static step {name!r}")
+        return methods[name]()
 
     def selection_env(self, work: Path) -> dict[str, str]:
         """The kit's variables for what the suites run besides the plain run."""
         env = {}
         if self.changed is None:
-            env[TIERS_ENV] = "all"
+            env[TIERS_ENV] = suite_tiers(None)
         else:
             listed = work / "changed-paths"
             listed.write_text("".join(path + "\0" for path in self.changed),
@@ -1058,7 +1139,6 @@ class _Steps:
         # inherit them. The suite's own arm keeps a set already published.
         if (published := publish_real_places()) is not None:
             env[REAL_PLACES_ENV] = published
-        python = str(venv_program(venv, "python"))
         ok, ran = True, False
         # Each package's (passed, tests); passed None: it ran nothing.
         runs: dict[str, tuple[bool | None, dict | None]] = {}
@@ -1071,13 +1151,17 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
+            command = suite_command(
+                package, venv, self.suite_workers(package), suite_env,
+                browser_args=args,
+                browser_env=extra,
+                durations_file=where,
+                selection_env=env,
+                stacks_env=self.stacks_env(stacks_dir),
+            )
             code: int | None
             try:
-                code = run([python, "-m", "pytest", *self.suite_workers(package),
-                            *DIST_ARGS, *args],
-                           package.path,
-                           {**env, **extra, TIMED_ENV: "hold", DURATIONS_ENV: str(where),
-                            **self.stacks_env(stacks_dir)},
+                code = run(command.argv, command.cwd, command.env,
                            timeout_s=self.suite_bound_s)
             except subprocess.TimeoutExpired:
                 code = None
@@ -1545,6 +1629,14 @@ def main(argv: list[str]) -> int:
                         "--static")
     if args.package and (args.static or args.only or args.pick):
         _parser().error("--package cannot be combined with --static, --only or --pick")
+    if args.static or args.only:
+        try:
+            capped = _static_outer(argv)
+        except (config.ConfigError, proc.CapError, scope.ScopeError) as exc:
+            print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+            return 2
+        if capped is not None:
+            return capped
     try:
         root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
     except CheckError as exc:
@@ -1564,13 +1656,39 @@ def main(argv: list[str]) -> int:
         result = check(root, static=True)
         print(result.line(), flush=True)
         return result.code
-    unit = scope.inner_unit(os.environ)
+    held = proc.capped_here()
+    core_inner = scope.core_inner(os.environ)
+    unit = (held.unit or core_inner) if core_inner and held is not None \
+        and held.kind == "run" else scope.inner_unit(os.environ)
     if unit is None:
         # A marker that names no scope this process is in counts for nothing: the outer
         # and all it starts run without it.
         env = {key: value for key, value in os.environ.items() if key != SCOPE_ENV}
         return _outer(root, args, argv, env)
     return _inner(root, args, unit)
+
+
+def _static_outer(argv: Sequence[str]) -> int | None:
+    """Start a static or `--only` run in its configured run cap; None means in place."""
+    policy = scope.read_policy(say=lambda text: print(f"moxi-dev check: {text}",
+                                                      file=sys.stderr, flush=True))
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        return None
+    if policy.static_max_mib <= 0:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   "(memory_cap.required); set "
+                                   "memory_cap.static_max_mib above 0")
+        return None
+    cap = proc.Cap(policy.static_max_mib, group=scope.run_group(held), kind="run",
+                   name="static")
+    child = proc.spawn([sys.executable, "-m", "moxi_dev", "check", *argv],
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=cap)
+    if isinstance(child, int):
+        raise RuntimeError("a non-detached capped start returned no child")
+    code = child.wait()
+    return 128 - code if code < 0 else code
 
 
 def _say(text: str) -> None:
@@ -1591,13 +1709,18 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     started = time.monotonic()
     try:
         found = scope.figures(env, int(worker_args(env)[1]))
-    except (CheckError, scope.ScopeError) as exc:
+        policy = scope.read_policy(env, say=lambda text: _say(f"moxi-dev check: {text}"))
+        if found is None and policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
+                                   "is not allowed")
+    except (CheckError, config.ConfigError, scope.ScopeError) as exc:
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         result = Result(commit=_commit_or_unknown(root), code=2)
         print(result.line(), flush=True)
         return result.code
     system = scope.System(env=env)
-    host = scope.find_host(system) if found is not None else None
+    plan, host = scope.choose(found, system, policy, name="check")
     why = scope.skip_reason(found, host)
     if why is not None:
         result = check(root, full=args.full, base=args.base, finding=args.finding,
@@ -1612,8 +1735,14 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     outer = scope.Outer(kind="check",
                         command=[sys.executable, "-m", "moxi_dev", "check", *argv],
                         found=found, host=host, system=system,
-                        description=f"moxi-dev check in {root}", say=_say)
-    outcome = outer.run(env)
+                        description=f"moxi-dev check in {root}", plan=plan, say=_say)
+    try:
+        outcome = outer.run(env)
+    except proc.CapError as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+        result = Result(commit=_commit_or_unknown(root), code=2)
+        print(result.line(), flush=True)
+        return result.code
     # The inner's summary, when it printed one, stays the last line: that sweep is quiet.
     swept = _sweep_after(outcome)
     if swept and (outcome.signum is not None or outcome.memory is not None):

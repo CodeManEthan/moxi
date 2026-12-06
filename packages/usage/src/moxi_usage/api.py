@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 9, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 11, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -21,6 +21,13 @@ harness name to the root that launch recorded. A caller that reads a session und
 recorded root loads usage with `interface=8`.
 Interface 9 adds the queue stop's stamps and way-out value, `session_readers`, and
 `fired_purposes`, an independent typed read of a session's notice and queue-stop firing.
+Interface 10 is interface 9 plus the `skills` report kind and `skills_answer`, marked
+below: how often each skill was loaded in the last 30 days, and whether every transcript
+in the window was read. A caller that reads skill loads loads usage with `interface=10`.
+Interface 11 is interface 10 plus the stop's hand-in, marked below: `STOP_ROOT_ENV`,
+`hand_in` with `HandIn` and `HandInStep`, and `stop_state` with `StopState`. A caller
+that stamps a round folder for a stopped session, or reads a run's hand-in, loads usage
+with `interface=11`.
 
 Model facts (`moxi_usage.models`):
 
@@ -147,6 +154,26 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   and the crossing. Under interface 3, `STOP_AT_ENV` and `STOP_HANDOFFS_ENV`: the stop's
   mark and the self-relaunch handoff folder. Interface 9 adds `STOP_HANDOFF_ENV` and
   `STOP_WAY_OUT_ENV` for a queue stop's exact hand-off file and purpose.
+  Under interface 11, `STOP_ROOT_ENV`: the one round folder a stopped session may also
+  write its `.md` notes in.
+
+The stop's hand-in (`moxi_usage.stop`), under interface 11:
+
+* `hand_in(session_id, *, harness, stamps=None, cwd=None, record_path=None, env=None,
+  session_roots=None)`: the hand-in steps the run's record shows, as `HandIn`: each
+  `HandInStep` (a call the stop would let a stopped run make, read by the stop's own
+  allowlist with the run's hand-in roots from `stamps` and its commands) with its start,
+  its end when the record holds its result, and its own limit in seconds when its words
+  name one (a `timeout` duration, `moxi rounds check`'s `--timeout-s`, else 3600 s for
+  the check); `open_steps` and `last_end`. A `Read`, `Skill`, `ToolSearch` or a call the
+  stop would refuse is no step. `seen` is false, with the reason, for a harness whose
+  tool names the allowlist doesn't know, a record with no tool calls, or one none of
+  whose calls the allowlist knows by name: the caller can't tell a run's hand-in there.
+* `stop_state(session_id, *, harness, stamps=None, record_path=None, env=None,
+  session_roots=None)`: whether the run has passed its stop mark, as `StopState`:
+  `latched` (its stop's latch is written), `past_mark` (latched, or the record holds a
+  request at or past the stop mark, the `MOXI_USAGE_WARN_AT` mark `stamps` gives, in
+  tokens at the session's own restart point), the newest context and the mark's tokens.
 
 Reports (`moxi_usage.reports`):
 
@@ -174,9 +201,22 @@ Reports (`moxi_usage.reports`):
   its tokens by class, cost and its split, its context against the model's window, its
   turn, and the agent's compactions placed between the rows. A keyword a kind does not
   read is refused, so an unfiltered answer is never read as a filtered one.
-  The last kind, `status`, is the index itself: one row per lane with its state, files,
+  The kind `status` is the index itself: one row per lane with its state, files,
   excluded, held and duplicate counts, and the last pass and schema version in `total`;
   it takes only `harness`.
+* Under interface 10, the kind `skills` (`moxi_usage.skills`): the skill loads of the
+  last 30 days, today included, in `tz`, counted once per harness, main session, agent,
+  turn and skill name. It takes only `tz` and `fresh`. Its rows are one per harness,
+  skill name, folder and mechanism (`via`): `harness`, `name`, `dir` (the folder the
+  harness loaded from, `\\` as `/`, no trailing `/`, lower-cased after a drive letter;
+  None where the record gave none), `via`, `counts` (one per day), `loads`, `last_at` and
+  `in` (indexes into the main sessions). Its `total` holds `days`, `sessions` (each
+  `{harness, session}`), `loads`, `complete`, `missing` (what was not read, by code:
+  `index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`, `archived`, and
+  `unsure`, the records it left out because it could not tell them, which alone leaves
+  `complete` true) and `last_pass`. `skills_answer(report)` gives it as one object,
+  `{tz, days, rows, sessions, complete, missing, last_pass}`, what `moxi usage skills
+  --json` prints.
 * Under interface 5, `session_resume(session, *, harness=None, env=None)`: what a cold
   resume of a session would pay to write its context to the cache again, as `Resume`:
   the context's tokens (the whole prompt of the newest request of the session's main
@@ -212,8 +252,8 @@ _HOMES: dict[str, str] = {
                      "room", "Room", "WindowRoom", "check_rule", "rule", "Rule",
                      "LimitMark", "RuleError"), "limits"),
     **dict.fromkeys(("windows",), "windows"),
-    **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume"),
-                    "reports"),
+    **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume",
+                     "skills_answer"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
     **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint", "threshold", "Threshold", "stamp",
@@ -239,6 +279,8 @@ _HOMES: dict[str, str] = {
         "WARN_AT_ENV",
     ), "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
+    **dict.fromkeys(("HandIn", "HandInStep", "STOP_ROOT_ENV", "StopState", "hand_in",
+                     "stop_state"), "stop"),
     "Crossing": "mark",
 }
 

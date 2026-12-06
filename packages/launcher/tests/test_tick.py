@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import exit as codes
+from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
                            queue, queue_store, rotation, store, targets, tick, waiter)
@@ -613,8 +614,8 @@ def test_a_person_only_harness_holds_the_job(usage, brief, tmp_path, monkeypatch
 
 def test_work_no_entry_accepts_holds_the_job(usage, brief, tmp_path):
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
     add(brief, tmp_path, "--id", "j")
+    rotation.save("a1", {"accepts": ["check"]})
     run_tick(usage)
     assert find("j").reason == "no-entry-accepts build"
 
@@ -1687,15 +1688,78 @@ def test_a_job_held_by_an_entry_is_stall_told_with_the_jobs_behind_it(usage, bri
     """A hold no entry can lift is a stall like no room; the count is the job and the
     jobs held behind it."""
     write_rotation(("a1", HARNESS_A, 1))
-    rotation.save("a1", {"accepts": ["check"]})
-    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
     add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    write_rotation(("b1", HARNESS_B, 1))
     start = datetime.now(timezone.utc)
     comms = Comms()
     run_tick(usage, comms=comms, at=start)
     run_tick(usage, comms=comms, at=start + timedelta(minutes=61))
     assert [t for _, _, t in comms.sent if "wait on" in t] == [
-        "queue: j: 2 job(s) wait on no-entry-accepts build."]
+        f"queue: j: 2 job(s) wait on {HARNESS_A}: harness-not-in-rotation."]
+
+
+def test_a_job_no_entry_takes_is_told_within_ten_minutes_then_hourly(usage, brief,
+                                                                    tmp_path):
+    """An entry taken out of rotation after the job was added: the job is told on its own
+    clock, naming the entry out of rotation, and never also as a stall."""
+    write_rotation(("a1", HARNESS_A, 1), ("a2", HARNESS_A, 1))
+    rotation.save("a1", {"accepts": ["check"]})
+    add(brief, tmp_path, "--id", "j", "--harness", HARNESS_A, "--notify", "lead")
+    add(brief, tmp_path, "--id", "k", "--after", "j", "--notify", "lead")
+    rotation.save("a2", {"in_rotation": False})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+
+    def told_at(minutes):
+        run_tick(usage, comms=comms, at=start + timedelta(minutes=minutes))
+        return [(to, t) for _, to, t in comms.sent
+                if t.startswith("queue: j:") and ("waits on" in t or "wait on" in t)]
+
+    assert told_at(0) == []
+    assert find("j").reason == "no-entry-accepts build"
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES - 1) == []
+    text = (f"queue: j: j waits on no-entry-accepts build: no entry in rotation can take "
+            f"work build on harness {HARNESS_A}; out of rotation, a2 ({HARNESS_A}) would "
+            "take it. Held behind it: 1 job(s), first k.")
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES) == [(["lead"], text)]
+    assert tick.NO_ENTRY_FIRST_MINUTES <= 10
+    # k waits on j too, and could not run after it either: it is told on its own.
+    assert [t for _, _, t in comms.sent if t.startswith("queue: k: k waits on after j; "
+                                                         "no-entry-accepts build")]
+    for minutes in (30, 61, tick.NO_ENTRY_FIRST_MINUTES + 59):
+        assert len(told_at(minutes)) == 1
+    assert told_at(tick.NO_ENTRY_FIRST_MINUTES + 60) == [(["lead"], text)] * 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 119)) == 2
+    assert len(told_at(tick.NO_ENTRY_FIRST_MINUTES + 120)) == 3
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=130))
+    assert find("j").state == "running"
+    assert "no_entry_since" not in find("j").settings
+
+
+def test_a_job_whose_hold_lifts_stops_its_no_entry_clock(usage, brief, tmp_path):
+    write_rotation(("a1", HARNESS_A, 1))
+    add(brief, tmp_path, "--id", "j", "--notify", "lead")
+    rotation.save("a1", {"accepts": ["check"]})
+    start = datetime.now(timezone.utc)
+    comms = Comms()
+    run_tick(usage, comms=comms, at=start)
+    assert find("j").settings["no_entry_since"]
+    usage.full.add(HARNESS_A)
+    rotation.save("a1", {"accepts": ["build"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=1))
+    assert find("j").reason.startswith("no-room a1")
+    assert "no_entry_since" not in find("j").settings
+    rotation.save("a1", {"accepts": ["check"]})
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=2))
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=6))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == []
+    run_tick(usage, comms=comms, at=start + timedelta(minutes=7))
+    assert [t for _, _, t in comms.sent if "waits on" in t] == [
+        "queue: j: j waits on no-entry-accepts build: no entry in rotation can take work "
+        "build on any harness; no entry out of rotation takes it either. Held behind it: "
+        "0 job(s)."]
 
 
 def test_a_job_held_by_its_chain_by_hand_or_by_a_busy_place_is_no_stall(
@@ -1747,6 +1811,31 @@ def test_queue_list_shows_entries_then_jobs(usage, brief, tmp_path, capsys):
     assert cli.main(["queue", "list", "--json"]) == codes.OK
     data = json.loads(capsys.readouterr().out)
     assert [e["name"] for e in data["entries"]] == ["a1", "b1"]
+
+
+def test_queue_list_shows_a_headless_codex_wrap_note(monkeypatch, capsys):
+    from moxi_launcher import compose
+
+    file = presets.path()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("""\
+[project.codex-queue]
+harness = "codex"
+identity = "coder"
+
+[rotation.codex]
+harness = "codex"
+preset = "project.codex-queue"
+
+[rotation.codex.limit]
+wrap_marks = [{ window = "5h", percent = 92 }]
+""")
+    monkeypatch.setattr(compose, "installed", lambda: frozenset({"comms", "turns"}))
+    monkeypatch.setattr(compose, "host_script", lambda: "/host")
+
+    assert cli.main(["queue", "list"]) == codes.OK
+    assert "wrap_marks can't reach its runs: headless Codex runs as codex exec" in \
+        capsys.readouterr().out
 
 
 def test_queue_tick_by_hand_with_the_switch_off(capsys, monkeypatch):
@@ -2644,9 +2733,10 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
                                                                          tmp_path):
     from moxi_launcher import room
 
+    time_settings("UTC", "24-hour")
     at = datetime(2026, 11, 29, 14, 20, tzinfo=timezone.utc)
-    assert room.expected(at.timestamp()) == "2026-11-29 14:20Z"
-    assert room.expected(at) == "2026-11-29 14:20Z"
+    assert room.expected(at.timestamp()) == "2026-11-29 14:20"
+    assert room.expected(at) == "2026-11-29 14:20"
     assert room.expected("14:20") == "14:20"
 
     class Epoch(Usage):
@@ -2663,12 +2753,12 @@ def test_room_expected_is_printed_as_a_time_and_told_on_a_limit_cut_off(usage, b
     comms = Comms()
     run_tick(epoch, Launcher(), comms=comms)
     assert any("j was cut off by claude's limit; it continues when room returns "
-               "(expected 2026-11-29 14:20Z)." in t for _, _, t in comms.sent)
+               "(expected 2026-11-29 14:20)." in t for _, _, t in comms.sent)
     epoch.full = {HARNESS_A}
     add(brief, tmp_path, "--id", "k", "--harness", HARNESS_A)
     write_rotation(("a1", HARNESS_A, 3))
     run_tick(epoch, Launcher())
-    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20Z)"
+    assert find("k").reason == "no-room a1: 5h at 93% (room expected 2026-11-29 14:20)"
 
 
 # -- queue remove --end and a waiter settling meanwhile --------------------------------------

@@ -149,6 +149,7 @@ from pathlib import Path
 
 from moxi import exit as codes
 from moxi import store as core_store
+from moxi import times
 from moxi.config import ConfigError
 
 TYPE_CHECKING = False
@@ -343,19 +344,31 @@ def _preview(args: argparse.Namespace, prog: str) -> int:
 
 def _bad_bounds(args: argparse.Namespace, prog: str, verb: str) -> int | None:
     """USAGE, after saying why, when `--limit` or `--before` can't page a list."""
-    from . import store
-
     if args.limit is not None and args.limit < 1:
         print(f"{prog} {verb}: --limit must be 1 or more", file=sys.stderr)
         return codes.USAGE
     if args.before is not None:
         try:
-            store.parse_time(args.before)
-        except ValueError:
-            print(f"{prog} {verb}: --before {args.before!r} is not a time; give UTC ISO "
-                  "8601, such as 2026-10-30T12:00:00Z", file=sys.stderr)
+            from datetime import datetime, timezone
+
+            datetime.fromtimestamp(times.read_local(args.before), timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            print(f"{prog} {verb}: --before {args.before!r} is not a time; give one such "
+                  "as 2026-11-08 7:12 PM, Nov 8 19:12 or 2026-11-08T19:12:00Z",
+                  file=sys.stderr)
             return codes.USAGE
     return None
+
+
+def _before(args: argparse.Namespace):
+    """`--before` as a moment for the store: what `read_local` reads it as, in UTC;
+    None when no `--before` was given. A `--before` already refused by `_bad_bounds`
+    never reaches here."""
+    if args.before is None:
+        return None
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(times.read_local(args.before), timezone.utc)
 
 
 def _log(args: argparse.Namespace, prog: str) -> int:
@@ -369,10 +382,10 @@ def _log(args: argparse.Namespace, prog: str) -> int:
     if args.table != "launches":
         return _log_table(args)
     if args.json:
-        for line in store.log_lines(limit=args.limit, before=args.before):
+        for line in store.log_lines(limit=args.limit, before=_before(args)):
             print(line)
         return codes.OK
-    rows = _log_rows(args.limit, args.before)
+    rows = _log_rows(args.limit, _before(args))
     if not rows:
         print("no launches", file=sys.stderr)
         return codes.OK
@@ -429,7 +442,7 @@ def _log_table(args: argparse.Namespace) -> int:
     from . import store
 
     if args.json:
-        for line in store.table_lines(args.table, limit=args.limit, before=args.before):
+        for line in store.table_lines(args.table, limit=args.limit, before=_before(args)):
             print(line)
         return codes.OK
     try:
@@ -440,7 +453,7 @@ def _log_table(args: argparse.Namespace) -> int:
         rows = []
     else:
         try:
-            rows = store.table(conn, args.table, limit=args.limit, before=args.before)
+            rows = store.table(conn, args.table, limit=args.limit, before=_before(args))
         finally:
             conn.close()
     if not rows:
@@ -463,14 +476,17 @@ def table_line(table: str, row) -> str:
     if table == "declarations":
         used = f"used by {row.request_id}" if row.request_id else "unused"
         new = ", new" if row.new else ""
-        return (f"{row.created_at[:19]}Z  {row.declaration_id}  {row.name} ({row.kind}"
+        return (f"{times.moment(row.created_at, show_seconds=True)}  "
+                f"{row.declaration_id}  {row.name} ({row.kind}"
                 f"{new})  owner {row.owner}  by {row.actor}  {used}")
     if table == "runs":
-        return f"{row.created_at[:19]}Z  {relaunch.run_line(row)}"
+        return f"{times.moment(row.created_at, show_seconds=True)}  {relaunch.run_line(row)}"
     if table == "exits":
         return exits.exit_line(row)
-    shut = "open" if row.released_at is None else f"released {row.released_at[:19]}Z"
-    return f"{row.opened_at[:19]}Z  {row.name}  launch {row.request_id}  {shut}"
+    shut = ("open" if row.released_at is None
+            else f"released {times.moment(row.released_at, show_seconds=True)}")
+    return (f"{times.moment(row.opened_at, show_seconds=True)}  {row.name}  "
+            f"launch {row.request_id}  {shut}")
 
 
 def log_line(row, *, stale: bool = False, end: str | None = None) -> str:
@@ -483,7 +499,8 @@ def log_line(row, *, stale: bool = False, end: str | None = None) -> str:
     if end:
         state += f", {end}"
     preset = f"{row.preset_kind}.{row.preset_name}" if row.preset_name else "-"
-    return (f"{row.created_at[:19]}Z  {row.request_id}  {row.harness}/{row.target}  "
+    return (f"{times.moment(row.created_at, show_seconds=True)}  {row.request_id}  "
+            f"{row.harness}/{row.target}  "
             f"{state}  {preset}  {row.cwd}")
 
 
@@ -678,8 +695,10 @@ def _presets_show(args: argparse.Namespace, found) -> int:
         print(f"[child.{name}]   # from {shown_child['origin']}")
         values = dict(shown_child["values"])
         report = values.pop("report")
+        unused = set(shown_child["unused"])
         for key, value in values.items():
-            print(f"{key} = {catalog.toml_literal(value)}")
+            mark = "   # unused for a fork" if key in unused else ""
+            print(f"{key} = {catalog.toml_literal(value)}{mark}")
         print(f"\n[child.{name}.report]")
         for key, value in report.items():
             print(f"{key} = {catalog.toml_literal(value)}")
@@ -1070,7 +1089,7 @@ def _exits(args: argparse.Namespace, prog: str) -> int:
     bad = _bad_bounds(args, prog, "exits")
     if bad is not None:
         return bad
-    return _listed(args, exits.exits(limit=args.limit, before=args.before), "exits")
+    return _listed(args, exits.exits(limit=args.limit, before=_before(args)), "exits")
 
 
 def _sessions(args: argparse.Namespace, prog: str) -> int:
@@ -1079,7 +1098,7 @@ def _sessions(args: argparse.Namespace, prog: str) -> int:
     bad = _bad_bounds(args, prog, "sessions")
     if bad is not None:
         return bad
-    return _listed(args, resume.sessions(limit=args.limit, before=args.before), "sessions")
+    return _listed(args, resume.sessions(limit=args.limit, before=_before(args)), "sessions")
 
 
 def _resume(args: argparse.Namespace, prog: str) -> int:
@@ -1435,7 +1454,7 @@ def build_parser(prog: str = "moxi launcher") -> argparse.ArgumentParser:
                           "holds, declarations or queue (the run queue's events)")
     log.add_argument("--limit", type=int, metavar="N", help="list at most N launches")
     log.add_argument("--before", metavar="TIME",
-                     help="list launches made before TIME (UTC ISO 8601)")
+                     help="list launches made before TIME (a time, such as 2026-11-08 7:12 PM)")
     log.add_argument("--json", action="store_true", help="print one JSON object per line")
     log.add_argument("--machine", metavar="NAME",
                      help="list the launches of the recorded machine NAME, asked over ssh")
@@ -1605,7 +1624,7 @@ def _act_parsers(verbs) -> None:
                                    description=f"List {what}.")
         listing.add_argument("--limit", type=int, metavar="N", help="list at most N")
         listing.add_argument("--before", metavar="TIME",
-                             help="list those before TIME (UTC ISO 8601)")
+                             help="list those before TIME (a time, such as 2026-11-08 7:12 PM)")
         listing.add_argument("--json", action="store_true",
                              help="print one JSON object per line")
 

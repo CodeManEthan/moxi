@@ -80,6 +80,8 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
                                          # `codex` extra is installed); imports nothing
+    turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
+                                         # refuse these flags (exit 2), or None
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
                               # | None: a live Codex host's `usage.codex_limits` (via
                               # "host"), else an app-server of its own ("app-server")
@@ -164,7 +166,9 @@ _WHERE = {
     **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
                      "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
+    "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
+    "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
@@ -191,14 +195,16 @@ _WHERE = {
 }
 
 __all__ = [
-    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex", "codex_host_available", "opencode",
-    "opencode_host_available",
+    "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
+    "codex_host_available", "claude_host_refusal", "opencode", "opencode_host_available",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
     "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
     "Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost", "Ended", "Ran",
     "Shells", "LeftShell", "Failed", "Ready", "TurnStarted", "TurnSteered", "TurnEnded",
-    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS", "REPORT_ENV",
+    "DeliveryRef", "Gone", "StopFacts", "SessionEvent", "Fired", "HOLDS",
+    "FORK_OF_ENV",
+    "REPORT_ENV",
     "Duty", "CAPABILITIES", "OUTCOMES", "DELIVERY_REFUSALS", "COMMAND_REFUSALS", "READY_SOURCES",
     "COMMANDS", "COMMANDS_ENV", "STALE_AFTER_S", "Guard", "ToolCall", "Prompt", "Allow",
     "Deny", "TouchedFile", "touched_files", "DIALECTS", "MARK_KINDS", "SCRIPT_SOURCES",

@@ -377,7 +377,8 @@ def test_preview_composes_what_resolve_returns(monkeypatch):
     assert list(got.argv) == [
         "claude", "--session-id", SID, "--append-system-prompt-file",
         str(Layout("launcher").state_dir() / "runs" / "r1.prompt.md"),
-        "--model", "opus", "-n", "20261108-1245-work", "--permission-mode", "default"]
+        "--model", "opus", "-n", "20261108-1245-work", "--permission-mode", "default",
+        "--settings", str(Layout("launcher").state_dir() / "runs" / "r1.settings.json")]
     assert got.target == "terminal" and got.mode == "interactive"
     # It starts nothing and writes nothing of the launcher's.
     assert not (Layout("launcher").state_dir() / "runs").exists()
@@ -466,7 +467,9 @@ def test_a_scratch_launch_works_in_a_dir_named_by_its_session_name(tmp_path):
                          "target": "headless", "brief": "b", "name": "planner-1"})
     got = compose.build(Request(), resolved, modules=frozenset())
     where = str(common.scratch_root() / "planner-1")
-    assert list(got.argv[3:7]) == ["-c", "check_for_update_on_startup=false", "-C", where]
+    assert list(got.argv[3:9]) == [
+        "-c", "check_for_update_on_startup=false",
+        "-c", "model_auto_compact_token_limit=10000000", "-C", where]
     assert "--skip-git-repo-check" in got.argv and got.values["cwd"] == where
     # Only the path: the launch makes the folder.
     assert not common.scratch_dir("planner-1").exists()
@@ -510,7 +513,8 @@ add_dir = ["{tmp_path}"]
     assert list(got.argv) == [
         "claude", "--session-id", SID, "--append-system-prompt-file", prompt_file,
         "--model", "opus", "--effort", "high", "--add-dir", str(tmp_path),
-        "-n", f"20261108-1245-{tmp_path.name}-lead", "--permission-mode", "acceptEdits"]
+        "-n", f"20261108-1245-{tmp_path.name}-lead", "--permission-mode", "acceptEdits",
+        "--settings", str(Layout("launcher").state_dir() / "runs" / "r1.settings.json")]
     assert "handoff dir:" in got.prompt_file.text      # the seat's name is its key
     assert got.values["mode"] == "interactive" and got.values["off_posture"] is False
     resolved = presets.resolve(request)

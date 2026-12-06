@@ -1,0 +1,745 @@
+"""The export of one project's sessions (which sessions it takes, what it writes, the
+rewrite of only what changed, the filter, the commit and push, its refusals) and the
+import that builds an index from it."""
+
+import json
+import os
+
+import moxi_secrets
+import pytest
+from moxi.paths import Layout
+from moxi_sessions import api
+
+from moxi_memory import export, links, rows, state, table
+from moxi_memory import ingest
+from moxi_memory.cli import main
+
+T = api.testing
+TOKEN = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z5A"     # a 40-character token
+CONFIG = {"harnesses": ["claude"], "index.include_subagents": False,
+          "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
+
+
+def run(mode="walk", **kw):
+    kw.setdefault("config", dict(CONFIG))
+    kw.setdefault("launcher", links.Link(links.NONE))
+    kw.setdefault("then", lambda args: None)
+    return ingest.run(mode, None, None, **kw)
+
+
+_serial = [0]
+
+
+def session(cwd, *texts, sid=None):
+    _serial[0] += 1
+    n = _serial[0]
+    t = T.ClaudeTranscript(api.root("claude"),
+                           session_id=sid or f"0190b000-0000-7000-8000-{n:012x}", cwd=str(cwd))
+    t._count = n * 1000
+    for text in texts:
+        t.user(text)
+        t.assistant(f"an answer to {text}")
+    t.write()
+    return t
+
+
+def repo(path):
+    (path / ".git").mkdir(parents=True)
+    return path
+
+
+def worktree(main, tree):
+    gitdir = main / ".git" / "worktrees" / tree.name
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n")
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    return tree
+
+
+def configure(text):
+    path = Layout("memory").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def names(*words):
+    path = Layout("secrets").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    listed = ", ".join(f'"{w}"' for w in words)
+    path.write_text(f"[private_names]\nwords = [{listed}]\n", encoding="utf-8")
+
+
+def files_in(out_dir):
+    return sorted(p.name for p in (out_dir / "sessions").iterdir())
+
+
+def lines_of(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.fixture
+def world(tmp_path):
+    """Two projects named `api` in different folders, a worktree of the first, a nested
+    repo inside it, and the export folder."""
+    a = repo(tmp_path / "a" / "api")
+    b = repo(tmp_path / "b" / "api")
+    (a / "pkg").mkdir()
+    inner = repo(a / "vendor" / "lib")
+    wt = worktree(a, tmp_path / "wt" / "api-feature")
+    out = tmp_path / "out"
+    out.mkdir()
+    return {"a": a, "b": b, "inner": inner, "wt": wt, "out": out, "tmp": tmp_path}
+
+
+def test_only_sessions_inside_the_root_are_exported_whatever_the_label(world):
+    mine = session(world["a"] / "pkg", "work in a")
+    theirs = session(world["b"], "work in b")
+    in_tree = session(world["wt"], "work in a worktree")
+    nested = session(world["inner"], "work in the nested repo")
+    run()
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 2 and done.nested == 1
+    assert files_in(world["out"]) == sorted([f"{mine.session_id}.jsonl",
+                                             f"{in_tree.session_id}.jsonl"])
+    assert theirs.session_id not in " ".join(files_in(world["out"]))
+    assert nested.session_id not in " ".join(files_in(world["out"]))
+    assert any("1 in a nested project" in line for line in done.lines)
+
+
+def test_a_worktree_session_stays_in_once_its_worktree_is_gone(world):
+    import shutil
+
+    t = session(world["wt"], "worktree work")
+    run()
+    shutil.rmtree(world["wt"])
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
+    run("rebuild")
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert files_in(world["out"]) == [f"{t.session_id}.jsonl"] and done.sessions == 1
+
+
+def test_the_nearest_root_of_export_dirs_takes_a_nested_projects_sessions(world):
+    inner_out = world["tmp"] / "inner-out"
+    inner_out.mkdir()
+    sub = world["a"] / "sub"
+    sub.mkdir()
+    configure(f'[export.dirs]\n"{world["a"]}" = "{world["out"]}"\n'
+              f'"{sub}" = "{inner_out}"\n')
+    outer = session(world["a"], "outer work")
+    inner = session(sub, "inner work")
+    run()
+    done = export.export(world["a"], push=False)
+    assert done.ok and done.to == str(world["out"]) and done.nested == 1
+    assert files_in(world["out"]) == [f"{outer.session_id}.jsonl"]
+    done = export.export(sub, push=False)
+    assert done.ok and files_in(inner_out) == [f"{inner.session_id}.jsonl"]
+
+
+def test_a_session_with_no_cwd_recorded_is_left_out_and_counted(world):
+    t = session(world["a"], "old work")
+    run()
+    with state.connect() as sc:
+        sc.execute("UPDATE sessions SET cwd = NULL, main_cwd = NULL")
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 0 and done.no_cwd == 1
+    assert any("1 with no folder recorded" in line for line in done.lines)
+    run("rebuild")
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.sessions == 1 and files_in(world["out"]) == [f"{t.session_id}.jsonl"]
+
+
+def test_a_scratch_launch_is_left_out(world):
+    t = session(world["a"], "scratch work")
+    run()
+    with state.connect() as sc:
+        sc.execute("UPDATE sessions SET kind = ?", (table.SCRATCH,))
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.sessions == 0 and done.scratch == 1
+    assert t.session_id
+
+
+def test_a_child_launch_is_left_out_and_counted_with_scratch_and_fork(world):
+    session(world["a"], "child preset work")
+    run()
+    with state.connect() as sc:
+        sc.execute("UPDATE sessions SET kind = ?", (table.CHILD,))
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.sessions == 0 and done.scratch == 1
+    assert not list(world["out"].rglob("*.jsonl"))
+    assert any("1 launched as scratch, fork or child" in line for line in done.lines)
+
+
+# -- a fork's own turns ---------------------------------------------------------------------
+
+#: When the launcher wrote a fork's launch row, in epoch seconds: a whole second, so a time
+#: a millisecond before it is written exactly.
+FORKED_AT = 1_796_544_000.0
+PARENT_ID = "0190b000-0000-7000-8000-00000000f000"
+FORK_ID = "0190b000-0000-7000-8000-00000000f001"
+FORK2_ID = "0190b000-0000-7000-8000-00000000f002"
+
+
+def timed(cwd, sid, *turns):
+    """A transcript whose user lines are written at the times given: (time, text)."""
+    _serial[0] += 1
+    t = T.ClaudeTranscript(api.root("claude"), session_id=sid, cwd=str(cwd), step=0.0)
+    t._count = _serial[0] * 1000
+    for at, text in turns:
+        t.clock = at
+        t.user(text)
+    t.write()
+    return t
+
+
+def launch_row(request_id, session_id, at, **more):
+    """A launch row written to the launch log by the launcher itself, at `at` (epoch
+    seconds); returns the row's `created_at` as the log holds it."""
+    from datetime import datetime, timezone
+
+    store = pytest.importorskip("moxi_launcher.store")
+    conn = store.connect()
+    try:
+        row = store.insert(conn, request_id=request_id, by="someone", harness="claude",
+                           target="slot", cwd="/work", values={"cwd": "/work"},
+                           argv=["claude"], env={}, posture="operator",
+                           session_id=session_id,
+                           at=store.stamp(datetime.fromtimestamp(at, timezone.utc)),
+                           **more).row
+    finally:
+        conn.close()
+    return row.created_at
+
+
+def mark(kind, *session_ids):
+    with state.connect() as sc:
+        for sid in session_ids:
+            sc.execute("UPDATE sessions SET kind = ? WHERE session_id = ?", (kind, sid))
+
+
+def texts_of(out_dir, sid):
+    return [line["text"] for line in lines_of(out_dir / "sessions" / f"{sid}.jsonl")]
+
+
+COPIED = ((FORKED_AT - 60, "copied from the parent long before"),
+          (FORKED_AT - 0.001, "copied a millisecond before the fork"))
+OWN = ((FORKED_AT, "the fork's own turn at its launch"),
+       (FORKED_AT + 5, "the fork's own later turn"))
+
+
+def test_a_fork_exports_its_own_turns_from_its_launch_on(world):
+    timed(world["a"], PARENT_ID, *COPIED)
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    created = launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    assert created.endswith("Z") and export.epoch(created) == FORKED_AT
+    run()
+    mark(table.FORK, FORK_ID)
+    with state.connect() as sc:
+        assert sc.execute("SELECT kind FROM sessions WHERE session_id = ?",
+                          (FORK_ID,)).fetchone()[0] == "fork"
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 2 and done.scratch == 0
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
+    assert texts_of(world["out"], PARENT_ID) == [text for _, text in COPIED]
+    times = [line["time"] for line in lines_of(world["out"] / "sessions"
+                                                   / f"{FORK_ID}.jsonl")]
+    assert times == [FORKED_AT, FORKED_AT + 5]
+
+
+def test_a_resumed_fork_keeps_the_cutoff_of_its_first_launch(world):
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    launch_row("f2", FORK_ID, FORKED_AT + 3, fork_of=PARENT_ID, resume_of="f1",
+               starting_s=0.0)
+    run()
+    mark(table.FORK, FORK_ID)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 1
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
+
+
+def test_a_fork_of_a_fork_leaves_out_its_parents_and_grandparents_turns(world):
+    second = ((FORKED_AT + 100, "the second fork's own turn"),)
+    timed(world["a"], PARENT_ID, *COPIED)
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    timed(world["a"], FORK2_ID, *COPIED, *OWN, *second)
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    launch_row("f2", FORK2_ID, FORKED_AT + 100, fork_of=FORK_ID)
+    run()
+    mark(table.FORK, FORK_ID, FORK2_ID)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 3
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in OWN]
+    assert texts_of(world["out"], FORK2_ID) == [text for _, text in second]
+
+
+def _forks_left_out_whole(world):
+    timed(world["a"], PARENT_ID, *COPIED)
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    run()
+    mark(table.FORK, FORK_ID)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 1 and done.scratch == 1
+    assert files_in(world["out"]) == [f"{PARENT_ID}.jsonl"]
+    assert any("1 launched as scratch, fork or child" in line for line in done.lines)
+
+
+def test_without_the_launcher_a_fork_is_left_out_whole_and_counted(world, monkeypatch):
+    import moxi.modules
+
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    real = moxi.modules.available
+    monkeypatch.setattr(moxi.modules, "available",
+                        lambda name: name != "launcher" and real(name))
+    assert links.launcher_forks().state == links.NONE
+    _forks_left_out_whole(world)
+
+
+def test_a_launcher_without_interface_6_leaves_a_fork_out_whole(world, monkeypatch):
+    import moxi.modules
+
+    module = pytest.importorskip("moxi_launcher.module")
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    monkeypatch.setattr(module, "INTERFACES", frozenset({1, 2, 3, 4, 5}))
+    moxi.modules.reset()
+    try:
+        link = links.launcher_forks()
+        assert link.state == links.NONE and links.NO_INTERFACE in link.reason
+        _forks_left_out_whole(world)
+    finally:
+        moxi.modules.reset()
+
+
+def test_a_fork_the_launcher_doesnt_know_or_cant_read_is_left_out_whole(world,
+                                                                        monkeypatch):
+    launcher_api = pytest.importorskip("moxi_launcher.api")
+    _forks_left_out_whole(world)
+
+    def busy(ids, **kw):
+        raise launcher_api.Busy("the launch log is busy")
+
+    launch_row("f1", FORK_ID, FORKED_AT, fork_of=PARENT_ID)
+    monkeypatch.setattr(launcher_api, "fork_points", busy)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.scratch == 1 and files_in(world["out"]) == [
+        f"{PARENT_ID}.jsonl"]
+
+
+def test_a_fork_made_by_hand_has_no_kind_and_is_exported_whole(world):
+    timed(world["a"], FORK_ID, *COPIED, *OWN)
+    run()
+    with state.connect() as sc:
+        assert sc.execute("SELECT kind FROM sessions WHERE session_id = ?",
+                          (FORK_ID,)).fetchone()[0] is None
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.sessions == 1 and done.scratch == 0
+    assert texts_of(world["out"], FORK_ID) == [text for _, text in (*COPIED, *OWN)]
+
+
+def test_the_launcher_extra_admits_the_launcher_with_fork_points():
+    from importlib.metadata import requires
+
+    from packaging.requirements import Requirement
+
+    [req] = [req for req in map(Requirement, requires("moxi-memory"))
+             if req.name == "moxi-launcher" and req.marker
+             and req.marker.evaluate({"extra": "launcher"})]
+    assert "0.1.5" in req.specifier and "0.2.0" not in req.specifier
+    assert export.LEFT_KINDS == (table.SCRATCH, table.CHILD)
+
+
+def test_the_files_hold_the_rows_and_never_the_roots_path(world):
+    t = session(world["a"], "a prompt about widgets")
+    run()
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.root_name == "api"
+    got = lines_of(world["out"] / "sessions" / f"{t.session_id}.jsonl")
+    assert {line["tier"] for line in got} == {1}
+    assert {line["kind"] for line in got} >= {"user", "assistant"}
+    prompt = next(line for line in got if line["text"] == "a prompt about widgets")
+    assert prompt["session_id"] == t.session_id and prompt["harness"] == "claude"
+    assert len(prompt["key"]) == export.KEY_CHARS and "|" not in prompt["key"]
+    manifest = json.loads((world["out"] / export.MANIFEST).read_text())
+    assert manifest == {"format": export.FORMAT, "redact_version": manifest["redact_version"],
+                        "export_redact_version": rows.redact_version(),
+                        "sets": ["credentials", "broad", "private-names"],
+                        "root_name": "api"}
+    for path in world["out"].rglob("*"):
+        if path.is_file():
+            assert str(world["tmp"]) not in path.read_text()
+
+
+def test_only_what_changed_is_rewritten_and_a_session_that_left_is_removed(world):
+    first = session(world["a"], "first")
+    second = session(world["a"], "second")
+    run()
+    assert export.export(world["a"], to=world["out"], push=False).written == 2
+    stamp = os.stat(world["out"] / "sessions" / f"{first.session_id}.jsonl").st_mtime_ns
+    again = export.export(world["a"], to=world["out"], push=False)
+    assert (again.written, again.removed) == (0, 0)
+    second.user("more on the second")
+    second.flush()
+    run()
+    again = export.export(world["a"], to=world["out"], push=False)
+    assert (again.written, again.removed) == (1, 0)
+    assert os.stat(world["out"] / "sessions"
+                   / f"{first.session_id}.jsonl").st_mtime_ns == stamp
+    os.remove(second.path)
+    run("rebuild")
+    again = export.export(world["a"], to=world["out"], push=False)
+    assert (again.sessions, again.removed) == (1, 1)
+    assert files_in(world["out"]) == [f"{first.session_id}.jsonl"]
+
+
+def test_a_hit_is_redacted_in_the_file_and_counted(world):
+    names("acmecorp")
+    t = session(world["a"], "the acmecorp deal is on")
+    run()
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert done.ok and done.redactions >= 1
+    body = (world["out"] / "sessions" / f"{t.session_id}.jsonl").read_text()
+    assert "acmecorp" not in body and "[REDACTED:" in body
+
+
+def test_the_root_dir_name_goes_through_the_filter(world):
+    secret_root = repo(world["tmp"] / "acmecorp")
+    names("acmecorp")
+    session(secret_root, "plain work")
+    run()
+    done = export.export(secret_root, to=world["out"], push=False)
+    assert done.ok and "acmecorp" not in done.root_name
+    assert "acmecorp" not in (world["out"] / export.MANIFEST).read_text()
+    assert not any("acmecorp" in line for line in done.lines)
+
+
+def test_a_set_that_cant_run_stops_the_export_before_anything_is_written(world,
+                                                                          monkeypatch):
+    session(world["a"], "work")
+    run()
+
+    def broken(text, sets):
+        raise moxi_secrets.SetUnavailable("private_names.words can't be read")
+
+    monkeypatch.setattr(rows, "redact", broken)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert not done.ok and "nothing was written" in done.refused
+    assert list(world["out"].iterdir()) == []
+
+
+def test_a_set_that_fails_mid_export_writes_nothing(world, monkeypatch):
+    session(world["a"], "work")
+    run()
+    real = rows.redact
+    calls = []
+
+    def fails_later(text, sets):
+        calls.append(text)
+        if len(calls) > 3:
+            raise moxi_secrets.SetUnavailable("private_names.words can't be read")
+        return real(text, sets)
+
+    monkeypatch.setattr(rows, "redact", fails_later)
+    done = export.export(world["a"], to=world["out"], push=False)
+    assert not done.ok and list(world["out"].iterdir()) == []
+
+
+def test_refusals_name_what_to_do(world, tmp_path):
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"])
+    assert not done.ok and "export.dirs names no export folder for" in done.refused
+    done = export.export(world["a"], to=tmp_path / "missing", push=False)
+    assert not done.ok and "is not a folder; clone" in done.refused
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    done = export.export(None, to=world["out"], cwd=plain, push=False)
+    assert not done.ok and "--root" in done.refused
+
+
+def test_an_export_into_the_projects_own_checkout_is_refused(world):
+    session(world["a"], "work")
+    run()
+    for to in (world["a"], world["a"].parent, world["wt"]):
+        for push in (True, False):
+            done = export.export(world["a"], to=to, push=push)
+            assert not done.ok and "own checkout" in done.refused, (to, push)
+    configure(f'[export.dirs]\n"{world["a"]}" = "{world["a"]}"\n')
+    done = export.export(world["a"])
+    assert not done.ok and "own checkout" in done.refused
+    assert not (world["a"] / export.MANIFEST).exists()
+    assert not (world["wt"] / export.MANIFEST).exists()
+
+
+def test_a_worktree_of_the_projects_repo_is_refused_when_the_root_is_a_subfolder(
+        tmp_path):
+    import subprocess
+
+    mono = tmp_path / "mono"
+    subprocess.run(["git", "init", "-q", str(mono)], check=True)
+    subprocess.run(["git", "-C", str(mono), "-c", "user.name=t", "-c",
+                    "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+                   check=True)
+    tree = tmp_path / "mono-wt"
+    subprocess.run(["git", "-C", str(mono), "worktree", "add", "-q", str(tree)], check=True)
+    (mono / "api").mkdir()
+    session(mono / "api", "work")
+    run()
+    for push in (True, False):
+        done = export.export(mono / "api", to=tree, push=push)
+        assert not done.ok and "own checkout" in done.refused, push
+    assert not (tree / export.MANIFEST).exists() and not (tree / "sessions").exists()
+
+
+def test_another_worktree_of_a_bare_repo_or_a_place_in_its_work_tree_is_refused(
+        tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        *args], check=True, capture_output=True)
+
+    src = tmp_path / "src"
+    git("init", "-q", str(src))
+    git("-C", str(src), "commit", "-q", "--allow-empty", "-m", "x")
+    bare = tmp_path / "proj.git"
+    git("clone", "-q", "--bare", str(src), str(bare))
+    wt1, wt2 = tmp_path / "wt1", tmp_path / "wt2"
+    git("-C", str(bare), "worktree", "add", "-q", str(wt1))
+    git("-C", str(bare), "worktree", "add", "-q", str(wt2))
+    (wt1 / "api").mkdir()
+    (wt1 / "docs").mkdir()
+    session(wt1 / "api", "work")
+    run()
+    cases = [(wt1 / "api", wt2), (wt1, wt2), (wt1 / "api", wt1 / "docs")]
+    for root, to in cases:
+        for push in (True, False):
+            done = export.export(root, to=to, push=push)
+            assert not done.ok and "own checkout" in done.refused, (root, to, push)
+    for to in (wt2, wt1 / "docs"):
+        assert not (to / export.MANIFEST).exists() and not (to / "sessions").exists()
+
+
+def test_the_root_defaults_to_the_git_work_tree_and_a_worktree_stands_for_its_main(
+        tmp_path):
+    import subprocess
+
+    main_tree = tmp_path / "proj"
+    subprocess.run(["git", "init", "-q", str(main_tree)], check=True)
+    subprocess.run(["git", "-C", str(main_tree), "-c", "user.name=t", "-c",
+                    "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+                   check=True)
+    tree = tmp_path / "proj-wt"
+    subprocess.run(["git", "-C", str(main_tree), "worktree", "add", "-q", str(tree)],
+                   check=True)
+    (main_tree / "pkg").mkdir()
+    assert export.project_root(cwd=main_tree / "pkg") == str(main_tree)
+    assert export.project_root(cwd=tree) == str(main_tree)
+
+
+def test_the_cli_prints_the_lines_and_exits_with_the_code(world, capsys):
+    session(world["a"], "work")
+    run()
+    assert main(["export", "--root", str(world["a"]), "--to", str(world["out"]),
+                 "--no-push"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("memory export: api to ")
+    assert main(["export", "--root", str(world["a"])]) == 1
+    assert "refused" in capsys.readouterr().out
+
+
+# -- the commit and push -----------------------------------------------------------------
+
+def git(*args, cwd=None):
+    import subprocess
+
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True).stdout
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """A clone of an empty bare repo, the export folder a user keeps."""
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote))
+    clone_dir = tmp_path / "clone"
+    git("clone", "-q", str(remote), str(clone_dir))
+    git("-C", str(clone_dir), "checkout", "-q", "-b", "main")
+    return clone_dir, remote
+
+
+def test_an_export_commits_and_pushes_through_repos_committer(world, clone):
+    from moxi_memory import api
+
+    clone_dir, remote = clone
+    assert links.repo().ready
+    t = session(world["a"], "work to push")
+    run()
+    done = api.export(world["a"], to=clone_dir)
+    assert done.ok and done.commit.startswith("repo: memory/export committed")
+    assert "pushed main" in done.commit and done.lines[-1] == done.commit
+    pushed = git("--git-dir", str(remote), "ls-tree", "-r", "--name-only", "main")
+    assert pushed.split() == ["export.json", f"sessions/{t.session_id}.jsonl"]
+    assert "memory: export of api" in git("--git-dir", str(remote), "log", "-1",
+                                          "--format=%s", "main")
+    again = api.export(world["a"], to=clone_dir)
+    assert again.ok and "nothing to commit" in again.commit
+
+
+def test_no_push_writes_the_files_and_commits_nothing(world, clone):
+    clone_dir, remote = clone
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=clone_dir, push=False)
+    assert done.ok and done.commit is None and (clone_dir / export.MANIFEST).is_file()
+    assert git("-C", str(clone_dir), "status", "--porcelain").strip()
+    assert main(["export", "--root", str(world["a"]), "--to", str(clone_dir),
+                 "--no-push"]) == 0
+
+
+def test_an_export_dir_that_is_no_clones_top_is_refused_when_pushing(world, clone):
+    clone_dir, _ = clone
+    inside = clone_dir / "deeper"
+    inside.mkdir()
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=inside)
+    assert not done.ok and "top of a git clone" in done.refused
+    assert export.export(world["a"], to=inside, push=False).ok
+
+
+def test_the_repo_extra_asks_for_a_repo_whose_commit_takes_wait_s():
+    from importlib.metadata import requires
+
+    from packaging.requirements import Requirement
+
+    [req] = [req for req in map(Requirement, requires("moxi-memory"))
+             if req.name == "moxi-repo" and req.marker
+             and req.marker.evaluate({"extra": "repo"})]
+    assert "0.1.1" not in req.specifier and "0.1.2" in req.specifier
+
+
+def test_memory_offers_export_as_interface_3():
+    import moxi.modules
+
+    from moxi_memory import api, module
+
+    assert module.INTERFACES == frozenset({2, 3})
+    moxi.modules.reset()
+    found = moxi.modules.load("memory", interface=3)
+    assert found.ok, found.reason
+    assert found.api.export is api.export
+
+
+def test_without_repo_the_export_writes_and_says_to_commit(world, monkeypatch):
+    monkeypatch.setattr(links, "repo", lambda: links.Link(links.NONE,
+                                                          reason="repo is not installed"))
+    session(world["a"], "work")
+    run()
+    done = export.export(world["a"], to=world["out"])
+    assert done.ok and done.commit is None
+    assert done.lines[-1] == (f"memory export: not committed: {export.REPO_INSTALL} turns "
+                              f"it on; commit and push {world['out']} yourself")
+
+
+# -- the import ------------------------------------------------------------------------------
+
+def fresh_machine():
+    """Forget this machine's index and session table, as on a machine with neither."""
+    import shutil
+
+    from moxi_memory import settings
+
+    shutil.rmtree(settings.cache_dir() / "index", ignore_errors=True)
+    for path in settings.state_dir().glob("state.db*"):
+        path.unlink()
+
+
+def test_an_import_builds_a_searchable_index_and_turns_ingest_off(world):
+    from moxi_memory import api, importer, settings
+
+    mine = session(world["a"], "the zebrafish pipeline broke")
+    session(world["b"], "the zebrafish in the other project")
+    run()
+    assert export.export(world["a"], to=world["out"], push=False).sessions == 1
+    fresh_machine()
+    done = importer.import_export(world["out"])
+    assert done.ok and done.sessions == 1 and done.rows >= 2 and done.root_name == "api"
+    assert "ingest stays off" in done.lines[0]
+    assert str(settings.read()["import.from"]) == str(world["out"])
+    hits = api.search("zebrafish").hits
+    assert {h.session_id for h in hits} == {mine.session_id}
+    assert api.search("zebrafish", project="api").hits
+    with state.connect() as sc:
+        row = table.row(sc, "claude", mine.session_id)
+    assert row.settled and row.label == "api"
+    assert api.status(with_backlog=False).imported_from == str(world["out"])
+    report = run(config=settings.read())
+    assert report.imported and "import.from" in report.line()
+    assert {h.session_id for h in api.search("zebrafish").hits} == {mine.session_id}
+
+
+def test_the_cli_import_and_a_refused_ingest(world, capsys):
+    session(world["a"], "work")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    fresh_machine()
+    assert main(["import", str(world["out"])]) == 0
+    assert capsys.readouterr().out.startswith("memory import: 1 session")
+    assert main(["ingest"]) == 1 and main(["reindex"]) == 1
+    assert "moxi config unset memory import.from" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"format": 2}, "export format 2"),
+    ({"redact_version": 999}, "redact version 999"),
+    ({"export_redact_version": 999}, "redact version 999"),
+    ({"redact_version": "3"}, "no redact_version"),
+])
+def test_an_export_it_cant_read_is_refused(world, change, why):
+    from moxi_memory import importer
+
+    session(world["a"], "work")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    path = world["out"] / export.MANIFEST
+    path.write_text(json.dumps({**json.loads(path.read_text()), **change}))
+    done = importer.import_export(world["out"])
+    assert not done.ok and why in done.refused
+
+
+def test_a_bad_line_stops_the_import_and_leaves_the_index(world):
+    from moxi_memory import api, importer
+
+    t = session(world["a"], "the walrus memo")
+    run()
+    export.export(world["a"], to=world["out"], push=False)
+    with (world["out"] / "sessions" / f"{t.session_id}.jsonl").open("a") as fh:
+        fh.write('{"tier": 1, "key": "x"}\n')
+    done = importer.import_export(world["out"])
+    assert not done.ok and "line" in done.refused and "no harness" in done.refused
+    assert api.search("walrus").hits
+    assert importer.imported_from(__import__("moxi_memory").settings.read()) is None
+    assert not importer.import_export(world["tmp"]).ok
+
+
+# -- the doctor ------------------------------------------------------------------------------
+
+def test_the_doctor_row_names_each_project_and_what_is_missing(world, clone):
+    from moxi_memory import doctor
+
+    def row():
+        return next(r for r in doctor.rows() if r.name == "export")
+
+    assert row().state == "off"
+    clone_dir, _ = clone
+    configure(f'[export.dirs]\n"{world["a"]}" = "{clone_dir}"\n'
+              f'"{world["b"]}" = "{world["tmp"] / "nowhere"}"\n')
+    found = row()
+    assert found.state == "warn" and "2 projects" in found.detail
+    assert "nowhere isn't there" in found.detail
+    configure(f'[export.dirs]\n"{world["a"]}" = "{clone_dir}"\n')
+    assert row().state == "ok"
+    configure(f'[import]\nfrom = "{clone_dir}"\n')
+    found = row()
+    assert found.state == "ok" and "came from the export" in found.detail

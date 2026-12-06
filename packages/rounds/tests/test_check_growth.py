@@ -1,8 +1,9 @@
 """What a running check uses and is expected to reach: the holder's samples of its run's
 memory (`check_line.tree_mib`, `check_line.sampling`), the peaks file beside the check
 lock (`check_line.remember_peak`, `check_line.expected_mib`), and the expected peak a
-holder record carries. Real processes on every system; every lock and file is in the
-test's own state folder."""
+holder record carries, with the default peak figures and with `check_lock.peak_runs` and
+`check_lock.peak_min_runs` set in rounds' config. Real processes on every system; every
+lock and file is in the test's own state folder."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from test_check_slots import fields, lock
 
-from moxi_rounds import check_line, checking, write
+from moxi_rounds import check_line, checking, settings, write
 
 PY = sys.executable
 
@@ -154,6 +155,41 @@ def test_hold_writes_expect_mib_when_known(fenced):
         assert check_line.holder(path)["expect_mib"] == 800
     with check_line.slot(path, {**fields(), "step": "ci.local"}, wait=False):
         assert "expect_mib" not in check_line.holder(path)
+
+
+def test_the_peaks_keep_and_read_peak_runs_and_peak_min_runs_set_in_the_file(
+        fenced, write_config, tmp_path, monkeypatch):
+    write_config("[check_lock]\npeak_runs = 3\npeak_min_runs = 2\n")
+    limits = checking.LockLimits(settings.load())
+    figures = {"peak_runs": limits().peak_runs, "peak_min_runs": limits().peak_min_runs}
+    path = lock()
+
+    check_line.remember_peak(path, "proj-a", "check", 100, peak_runs=figures["peak_runs"])
+    assert check_line.expected_mib(path, "proj-a", "check", **figures) is None
+    for peak in (900, 300, 200):
+        check_line.remember_peak(path, "proj-a", "check", peak,
+                                 peak_runs=figures["peak_runs"])
+    assert json.loads(check_line.peaks_file(path).read_text(encoding="utf-8")) == {
+        "proj-a": {"check": [900, 300, 200]}}
+    assert check_line.expected_mib(path, "proj-a", "check", **figures) == 900
+    check_line.remember_peak(path, "proj-a", "check", 400, peak_runs=figures["peak_runs"])
+    assert check_line.expected_mib(path, "proj-a", "check", **figures) == 400
+
+    with check_line.slot(path, fields(), limits=limits, wait=False):
+        assert check_line.holder(path)["expect_mib"] == 400
+    with check_line.slot(path, {**fields(), "step": "ci.local"}, limits=limits, wait=False):
+        assert "expect_mib" not in check_line.holder(path)
+
+    monkeypatch.setattr(check_line, "SAMPLE_S", 0.05)
+    out = tmp_path / "record.json"
+    with check_line.slot(path, fields(), limits=limits, wait=False) as taken:
+        code, _duration_s = checking.run_held(
+            taken, [PY, "-c", SAMPLED, str(check_line.holder_file(taken.path)), str(out)],
+            cwd=tmp_path, output=tmp_path / "check.log", timeout_s=60)
+    assert code == 0
+    runs = json.loads(check_line.peaks_file(path).read_text(encoding="utf-8"))["proj-a"]
+    assert runs["check"][:2] == [200, 400] and len(runs["check"]) == 3
+    assert runs["check"][2] >= json.loads(out.read_text(encoding="utf-8"))["peak_mib"]
 
 
 def test_update_holder_from_two_threads_keeps_every_field(fenced):

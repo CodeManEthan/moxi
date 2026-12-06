@@ -13,6 +13,7 @@ import pytest
 from moxi import exit as codes
 from moxi import modules
 from moxi.config import ConfigError
+from moxi.paths import Layout
 
 from moxi_launcher import catalog, presets
 from moxi_launcher.catalog import NeedsModule
@@ -247,6 +248,25 @@ def test_each_later_layer_wins():
     assert got.chosen == {"model", "effort"}
 
 
+def test_claude_launch_config_rows_follow_the_normal_layers():
+    text = ('[defaults]\nsettings = "/config/default.json"\n'
+            '[seat.builder]\nsettings = "/config/builder.json"\n'
+            'strict_mcp_config = true\n')
+    got = resolve(text, seat="builder")
+    assert got.values["settings"] == "/config/builder.json"
+    assert got.values["strict_mcp_config"] is True
+    assert got.sources["settings"] == presets.PRESET
+    assert got.sources["strict_mcp_config"] == presets.PRESET
+
+
+def test_a_settings_row_with_a_posture_entry_is_refused_in_a_preset():
+    with pytest.raises(presets.BadPreset) as caught:
+        resolve('[seat.s]\nsettings = \'{"permissions":{"defaultMode":"plan"}}\'\n',
+                seat="s")
+    assert caught.value.found.key == "settings"
+    assert caught.value.found.code == "owned"
+
+
 def test_typed_flags_win_over_the_preset_through_the_parser():
     found = presets.read(write('[seat.planner]\nmodel = "opus"\neffort = "high"\n'))
     parsed = catalog.parse(["--model", "sonnet", "--weird", "--", "x"], "claude",
@@ -283,6 +303,47 @@ def test_a_profile_root_is_refused_for_a_harness_without_a_profile_variable(tmp_
 def test_defaults_for_another_harness_are_left_out():
     got = resolve('[defaults]\nsandbox = "read-only"\nmodel = "opus"\n')
     assert "sandbox" not in got.values and got.values["model"] == "opus"
+
+
+def test_a_muse_clashing_defaults_config_is_left_out_only_for_muse():
+    text = ('[defaults]\nconfig = '
+            '["sandbox_workspace_write.network_access=true"]\n')
+
+    codex = resolve(text, typed={"harness": "codex"})
+    assert codex.values["config"] == ["sandbox_workspace_write.network_access=true"]
+    assert codex.sources["config"] == presets.DEFAULTS
+    assert codex.warnings == ()
+
+    claude = resolve(text, typed={"harness": "claude"})
+    assert "config" not in claude.values
+    assert claude.warnings == ()
+
+    muse = resolve(text, typed={"harness": "muse"})
+    assert muse.values["config"] == []
+    assert muse.sources["config"] == presets.LEFT_OUT
+    assert muse.warnings == (
+        "config is left out: the config key sandbox_workspace_write.network_access "
+        "sets what the posture row disable_sandbox sets, where the posture check can't "
+        "see it; leave sandbox_workspace_write.network_access out, and set "
+        "disable_sandbox with --disable-sandbox instead, so the posture check sees it",
+    )
+
+    [warning] = problems(text)
+    assert (warning.where, warning.key, warning.code, warning.level) == (
+        "defaults", "config", "owned", presets.WARNING)
+    assert "a Muse Code launch with no preset leaves config out" in warning.problem
+
+
+@pytest.mark.parametrize("item", ["approval_x=1", "contributor.enabled=false"])
+def test_each_muse_only_defaults_config_fence_leaves_the_row_out(item):
+    text = f'[defaults]\nconfig = ["{item}"]\n'
+    assert errors(text) == []
+    [warning] = problems(text)
+    assert (warning.key, warning.code, warning.level) == (
+        "config", "owned", presets.WARNING)
+    assert item.partition("=")[0] in warning.problem
+    got = resolve(text, typed={"harness": "muse"})
+    assert got.sources["config"] == presets.LEFT_OUT
 
 
 def test_the_harness_comes_from_typed_then_preset_then_defaults():
@@ -943,6 +1004,10 @@ def test_the_exit_rule_needs_comms(monkeypatch):
                                         ("recycle_on_expiry", "compact")])
 def test_the_cache_timer_rows_are_left_out_of_a_headless_launch_with_an_identity(
         monkeypatch, row, value):
+    if value == "compact":
+        path = Layout("launcher").config_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[compaction]\nenabled = true\n", encoding="utf-8")
     monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
     got = headless_launch(monkeypatch, headless_comms("claude", "codex"), harness="claude",
                           brief="b", **{row: value})
@@ -1174,6 +1239,11 @@ def test_a_good_file_checks_clean(tmp_path):
     ('[seat.s]\nextra_flags = ["--dangerously-skip-permissions"]\n', "seat.s",
      "extra_flags", "owned"),
     ('[defaults]\nconfig = ["sandbox_mode=read-only"]\n', "defaults", "config", "owned"),
+    # Muse's config row is fenced as its passed-on -c is: posture keys and held keys.
+    ('[seat.m]\nharness = "muse"\nconfig = ["permissions.x=1"]\n', "seat.m", "config",
+     "owned"),
+    ('[seat.m]\nharness = "muse"\nconfig = ["contributor_mode=false"]\n', "seat.m",
+     "config", "owned"),
     ('[defaults]\nextra_flags = ["--dangerously-skip-permissions"]\n', "defaults",
      "extra_flags", "owned"),
     ('[defaults]\nextra_flags = ["--approve-for-me"]\n', "defaults", "extra_flags",
