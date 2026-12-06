@@ -40,14 +40,15 @@ A fork (`Context.fork_of`, the session it forks) passes `--session-id <U>`, the 
 for it, then `--resume <parent> --fork-session`: Claude Code starts the new session from a
 copy of the parent's conversation and leaves the parent as it is.
 
-**The bypass warning's skip key.** A slot launch in `bypassPermissions` (the mode its
-argv passes) carries `skipDangerousModePermissionPrompt: true` for that launch only, in a
-run file of its own, `<runs>/<request id>.settings.json`, passed as `--settings <file>`
-after the rows. When the launch gives settings of its own, in its `settings` row or as a
-`--settings` among its extra flags, the run file holds those settings with the key added
-(the user's file is read, never changed), and the run file's `--settings` takes the place
-of the user's, so the argv holds one. A terminal or headless launch, or one in another
-mode, carries no key.
+**Per-run settings.** With automatic compaction off, every launch carries
+`autoCompactEnabled: false` and `idleCompaction: false` in a run file of its own,
+`<runs>/<request id>.settings.json`, passed as `--settings <file>` after the rows. A slot
+launch in `bypassPermissions` also carries `skipDangerousModePermissionPrompt: true`.
+When the launch gives settings of its own, in its `settings` row or as a `--settings`
+among its extra flags, the run file holds those settings with the launcher's keys laid
+over them (the user's file is read, never changed), and the run file's `--settings` takes
+the place of the user's, so the argv holds one. A terminal or headless launch, or one in
+another mode, carries no bypass key.
 
 **Settings.** A launch gives its settings once: a `settings` row together with a passed-on
 `--settings` is refused in every target, since Claude reads only one. A `settings` row
@@ -74,6 +75,7 @@ from . import common
 from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
 HARNESS = "claude"
+DISABLE_AUTO_COMPACT_ENV = "DISABLE_AUTO_COMPACT"
 #: Where the launch additions go among the rows.
 ADDITIONS = "<launch additions>"
 #: The rows in the order they are composed. A launch sets one of `session_id` and
@@ -178,10 +180,15 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     additions = ctx.additions if (turns and not identity) else None
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(HARNESS, extra, mode_)
-    settings_file = None
+    managed_settings: dict[str, object] = {}
+    if not ctx.compaction_enabled:
+        managed_settings.update({"autoCompactEnabled": False, "idleCompaction": False})
     if mode_ == "interactive" and common.skip_key_owed(HARNESS, values):
+        managed_settings[common.SKIP_BYPASS_WARNING] = True
+    settings_file = None
+    if managed_settings:
         settings_file = common.settings_file(ctx.runs_dir, ctx.request_id,
-                                             ctx.user_settings)
+                                             ctx.user_settings, managed_settings)
         extra = common.without_settings(extra)
 
     rows = catalog.load(HARNESS).rows
@@ -216,10 +223,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if additions is not None:
         warnings += list(additions.notes)
     env = common.stamps(ctx.request_id, turns=turns, additions=additions,
+                        fork_of=ctx.fork_of,
                         warn_at=str(values.get("warn_at") or "") or None,
                         notes_dir=str(values.get("notes_dir") or "") or None,
                         granted=common.commands(values),
                         options=ctx.options(values))
+    if not ctx.compaction_enabled:
+        env[DISABLE_AUTO_COMPACT_ENV] = "1"
     env.update(tool_limit.stamps(HARNESS, values, cwd))
     env.update(run_limit.stamps(values))
     recorded = common.recorded(HARNESS, asked, mode_, fit.not_applied)
@@ -230,9 +240,19 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        env=env, values=recorded, prompt=prompt, first=first,
                        brief=ctx.brief, prompt_file=prompt_file,
                        settings_file=settings_file, not_applied=fit.not_applied,
-                       warnings=tuple(warnings))
+                       warnings=tuple(warnings),
+                       compaction_controlled=not ctx.compaction_enabled)
 
 
-__all__ = ["ADDITIONS", "FORK_FLAG", "HARNESS", "ORDER", "WRAPPER_ROWS", "comms_identity",
-           "compose",
-           "display_name", "mode"]
+__all__ = [
+    "ADDITIONS",
+    "DISABLE_AUTO_COMPACT_ENV",
+    "FORK_FLAG",
+    "HARNESS",
+    "ORDER",
+    "WRAPPER_ROWS",
+    "comms_identity",
+    "compose",
+    "display_name",
+    "mode",
+]

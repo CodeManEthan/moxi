@@ -772,23 +772,30 @@ def _article(word: str) -> str:
 
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
-    typed meets from `defaults` (checked values): the rules between rows, as
-    `_value_rules` lays them, each keyed by the row its rule names; and, for a relaunch
-    those rules let through, the first item of the self-relaunch test that needs no
-    launch folder (`selfrecycle.missing`), keyed `recycle_at_limit`. The handoff folder's
-    item needs the launch's folder, so the launch tells it. A harness that is not offered
-    the key (its catalog's `links` leave the row's module out) leaves it out of its
-    launches, so meets nothing. One met on every harness offered the key says "a launch
-    with no preset"; one met on some names the harness."""
+    typed meets from `defaults` (checked values): a Muse-only config fence that leaves
+    the default out, the rules between rows as `_value_rules` lays them, each keyed by
+    the row its rule names; and, for a relaunch those rules let through, the first item
+    of the self-relaunch test that needs no launch folder (`selfrecycle.missing`), keyed
+    `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
+    tells it. A harness that is not offered the key (its catalog's `links` leave the row
+    out) meets nothing. One met on every harness offered the key says "a launch with no
+    preset"; one met on some names the harness."""
     from . import selfrecycle
 
     met: dict[tuple, list[str]] = {}
     for harness in catalog.HARNESSES:
+        launch_defaults = defaults
+        left_out = _contextual_default_problem(defaults, harness)
+        if left_out is not None:
+            met.setdefault((left_out.key, "left-out", left_out.problem, left_out.hint,
+                            left_out.code), []).append(harness)
+            launch_defaults = {key: value for key, value in defaults.items()
+                               if key != left_out.key}
         bare = Preset("project", "", MappingProxyType({"harness": harness}))
-        refused = _value_rules(bare, {}, defaults, harness, avail)
+        refused = _value_rules(bare, {}, launch_defaults, harness, avail)
         if refused:
             found = refused[0]
-            met.setdefault((found.key, True, found.problem, found.hint, found.code),
+            met.setdefault((found.key, "refused", found.problem, found.hint, found.code),
                            []).append(harness)
             continue
         if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
@@ -800,16 +807,20 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
             values=defaults, source=DEFAULTS, unplaced=True,
             slots_here=lambda: avail(slots.MODULE) and catalog.slots_here())
         if missing is not None:
-            met.setdefault((RECYCLE_AT_LIMIT, False, missing.problem, missing.hint,
+            met.setdefault((RECYCLE_AT_LIMIT, "relaunch", missing.problem, missing.hint,
                             "relaunch-" + missing.item), []).append(harness)
     out = []
-    for (key, is_refused, problem, hint, code), harnesses in met.items():
+    for (key, outcome, problem, hint, code), harnesses in met.items():
         takers = [h for h in catalog.HARNESSES if key in catalog.offered(h, avail)]
         name = harness_table.display_name(harnesses[0])
         who = ("a launch with no preset" if len(harnesses) == len(takers)
                else f"{_article(name)} {name} launch with no preset")
-        words = (f"{who} is refused: {problem}" if is_refused else
-                 f"recycle_at_limit relaunch does nothing on {who}: it {problem}")
+        if outcome == "refused":
+            words = f"{who} is refused: {problem}"
+        elif outcome == "left-out":
+            words = f"{who} leaves {key} out: {problem}"
+        else:
+            words = f"recycle_at_limit relaunch does nothing on {who}: it {problem}"
         out.append(Problem("defaults", key, words, hint, code, WARNING))
     return out
 
@@ -851,12 +862,15 @@ def _check_defaults(table: Mapping[str, object], avail) -> tuple[dict, list[Prob
         if problem is None and key in values:
             # A default reaches every launch of each harness that takes the row; a
             # harness that passes nothing on leaves `extra_flags` out of its launches.
+            # Muse's config fence is contextual: a clashing default is left out only
+            # when the selected launch is Muse.
+            harnesses = ([h for h in catalog.HARNESSES if catalog.passes_on(h)]
+                         if key == catalog.EXTRA else
+                         [h for h in catalog.HARNESSES if key in catalog.load(h)])
+            if key == CONFIG:
+                harnesses = [h for h in harnesses if h != "muse"]
             problem = _passed_on_problem(where, key, values[key],
-                                         [h for h in catalog.HARNESSES
-                                          if catalog.passes_on(h)]
-                                         if key == catalog.EXTRA
-                                         else [h for h in catalog.HARNESSES
-                                               if key in catalog.load(h)])
+                                         harnesses)
         if problem is not None:
             values.pop(key, None)
             if problem.code == RETIRED:
@@ -870,18 +884,32 @@ def _passed_on_problem(where: str, key: str, value: object,
                        harnesses: Sequence[str]) -> Problem | None:
     """The refusal every launch of one of `harnesses` would meet at compose for `value`
     of `key`: flags passed on (`extra_flags`) that spell an owned or a posture row, or
-    stand in for one, and config overrides (`config`) keyed as a posture row."""
+    stand in for one, and config overrides (`config`) keyed as a posture row or with a
+    key the harness holds (`catalog.HELD_KEYS`)."""
     for harness in harnesses:
         try:
             if key == catalog.EXTRA:
                 catalog.refuse_passthrough(harness, value)
             elif key == CONFIG:
+                catalog.refuse_held_keys(harness, value)
                 catalog.refuse_posture_keys(harness, value)
             elif key == "settings":
                 catalog.refuse_posture_settings(harness, str(value))
         except (Owned, catalog.NoPassthrough) as exc:
             return Problem.of(where, key, exc)
     return None
+
+
+def _contextual_default_problem(defaults: Mapping[str, object],
+                                harness: str) -> Problem | None:
+    """The Muse config fence met by this launch's `[defaults]` value, if any.
+
+    Codex validates the shared `config` row in `_check_defaults`. Muse's prefix keys are
+    its own, so they are checked only for a Muse launch and leave that default out.
+    """
+    if harness != "muse" or CONFIG not in defaults:
+        return None
+    return _passed_on_problem("defaults", CONFIG, defaults[CONFIG], (harness,))
 
 
 def _check_preset(preset: Preset, base_harness: str, avail,
@@ -2497,6 +2525,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
     if harness not in catalog.HARNESSES:
         raise BadValue("harness", f"harness cannot be {harness!r}",
                        "set it to one of " + ", ".join(map(repr, catalog.HARNESSES)))
+    contextual_left_out = _contextual_default_problem(from_defaults, harness)
+    if contextual_left_out is not None:
+        from_defaults.pop(contextual_left_out.key, None)
     if not catalog.passes_on(harness):
         # `[defaults]` serves every harness: one that passes nothing on leaves its
         # `extra_flags` out, and the others still take it.
@@ -2504,6 +2535,9 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
 
     chosen_preset: dict = {}
     warnings: list[str] = [left_out_words(p.problem, p.hint) for p in retired]
+    if contextual_left_out is not None:
+        warnings.append(f"{contextual_left_out.key} is left out: "
+                        f"{contextual_left_out.problem}; {contextual_left_out.hint}")
     if preset is not None:
         chosen_preset, problems = _check_preset(preset, defaults.get("harness")
                                                 or shipped_harness, avail, harness=harness)
@@ -2533,8 +2567,10 @@ def layered(request, *, harness: str | None = None, presets: Presets | None = No
         for source, layer in layers:
             if name in layer:
                 values[name], sources[name] = _unset_as_default(row, layer[name]), source
-        if name in left_out or (sources[name] == SHIPPED
-                                and any(p.key == name for p in retired)):
+        if name in left_out or (sources[name] == SHIPPED and (
+                any(p.key == name for p in retired)
+                or contextual_left_out is not None
+                and contextual_left_out.key == name)):
             sources[name] = LEFT_OUT
     _one_spelling(layers, rows, values, sources)
 

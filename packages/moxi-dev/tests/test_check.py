@@ -781,6 +781,19 @@ def test_the_suites_drop_what_could_make_them_serial(repo):
         assert env["PYTEST_DEBUG_TEMPROOT"] == "/var/tmp"
 
 
+def test_the_suites_drop_every_selection_variable_the_kit_reads(repo):
+    runs = Runs()
+    given_env = {"PATH": "/usr/bin", **{name: "stray" for name in testing.SELECTION_ENV}}
+    run_check(repo, runs, full=True, env=given_env)
+    suites = [env for cmd, _, env in runs.calls if "pytest" in cmd]
+    assert suites
+    for env in suites:
+        assert testing.SHARD_ENV not in env
+        assert env[testing.TIERS_ENV] == "all" and env[testing.TIMED_ENV] == "hold"
+        assert all(env.get(name) != "stray" for name in testing.SELECTION_ENV)
+    assert set(testing.SELECTION_ENV) <= set(check.SUITE_DROPPED_ENV)
+
+
 def test_each_suite_and_nothing_else_runs_under_the_default_bound(repo):
     runs = Runs()
     run_check(repo, runs, full=True)
@@ -1074,6 +1087,109 @@ def test_a_stale_lock_stops_before_the_sync(repo):
             "stamps not run | web not run | sync not run | lint not run") in result.line()
 
 
+def _no_whole_tree_step(monkeypatch):
+    """Make every whole-tree step fail loudly if it runs."""
+    def ran(*args, **kw):
+        raise AssertionError("a whole-tree step ran")
+    for module in (check.tags, check.refs, check.naming, check.ruff_check,
+                   check.pronouns, check.machine_text):
+        monkeypatch.setattr(module, "scan", ran)
+    monkeypatch.setattr(check, "_stamps", ran)
+    monkeypatch.setattr(check, "_web", ran)
+
+
+def _one_rule(package, work, members):
+    return [check.lint.Command("rules", ["lint-imports", "--config", "c"])]
+
+
+PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
+                 "ruff not run | renames not run | release not run | pronouns not run | "
+                 "machine not run | stamps not run | web not run | sync pass | lint pass")
+
+
+def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
+        repo, monkeypatch):
+    commit_file(repo, "packages/sessions/x.py")
+    _no_whole_tree_step(monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, packages=["comms", "sessions"], plan=_one_rule)
+    assert result.code == 0
+    assert result.packages == ["sessions", "comms"]
+    sync, *rest = runs.calls
+    assert sync[0][:3] == ["uv", "sync", "--locked"]
+    assert [(Path(cmd[0]).stem, cwd.name) for cmd, cwd, _ in rest] == [
+        ("lint-imports", "sessions"), ("lint-imports", "comms"),
+        ("python", "sessions"), ("python", "comms")]
+    assert result.lint == [("sessions", True), ("comms", True)]
+    assert PACKAGE_SKIPS in result.line() and LINE.match(result.line())
+
+
+def test_a_package_the_change_does_not_pick_exits_2(repo, monkeypatch, capsys):
+    commit_file(repo, "packages/sessions/x.py")
+    runs = Runs()
+    result = run_check(repo, runs, packages=["sessions", "turns"])
+    assert result.code == 2 and runs.calls == []
+    assert ("moxi-dev check: --package turns: the change does not pick it\n"
+            in capsys.readouterr().err)
+
+
+def test_package_with_full_keeps_the_named_package(repo, monkeypatch):
+    _no_whole_tree_step(monkeypatch)
+    runs = Runs()
+    result = run_check(repo, runs, full=True, with_dependents=False, packages=["turns"])
+    assert result.code == 0 and result.packages == ["turns"]
+    assert [name for name, _ in runs.suites()] == ["turns"]
+    assert runs.calls[-1][2][testing.TIERS_ENV] == "all"
+
+
+def test_package_with_or_without_the_dependents_keeps_the_named_package(
+        repo, monkeypatch, capsys):
+    commit_file(repo, "packages/sessions/x.py")
+    _no_whole_tree_step(monkeypatch)
+    # Without the dependents cache is not picked. (This runs first: a check leaves its
+    # run folder in the tree, which then picks every package.)
+    result = run_check(repo, Runs(), with_dependents=False, packages=["cache"])
+    assert result.code == 2
+    assert "--package cache: the change does not pick it" in capsys.readouterr().err
+    runs = Runs()
+    result = run_check(repo, runs, packages=["cache"])
+    assert result.code == 0 and result.packages == ["cache"]
+    assert [name for name, _ in runs.suites()] == ["cache"]
+
+
+def test_a_failed_lint_under_package_still_stops_before_the_suites(repo, monkeypatch):
+    commit_file(repo, "packages/sessions/x.py")
+    _no_whole_tree_step(monkeypatch)
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "lint-imports": 1})
+    result = run_check(repo, runs, packages=["sessions"], plan=_one_rule)
+    assert result.code == 1 and runs.suites() == []
+    assert "| lint fail (sessions) |" in result.line()
+
+
+@pytest.mark.parametrize("args", [["--static"], ["--only", "refs"], ["--pick"]])
+def test_package_takes_no_mode_that_runs_no_package_step(repo, monkeypatch, capsys, args):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--package", "turns", *args])
+    assert stop.value.code == 2
+    assert ("--package cannot be combined with --static, --only or --pick"
+            in capsys.readouterr().err)
+    assert runs.calls == []
+
+
+def test_main_passes_every_package_to_the_check(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(check, "check", lambda root, **kw: seen.append(kw) or check.Result())
+    monkeypatch.chdir(repo)
+    check.main(["--with-dependents", "--base", "main", "--package", "turns",
+                "--package", "comms", "--finding", "L1"])
+    check.main(["--full", "--package", "turns"])
+    check.main([])
+    assert [kw["packages"] for kw in seen] == [["turns", "comms"], ["turns"], []]
+
+
 def test_a_failed_sync_runs_no_suite(repo):
     runs = Runs({lambda cmd, cwd: cmd[:2] == ["uv", "sync"]: 1})
     result = run_check(repo, runs, full=True)
@@ -1116,6 +1232,40 @@ def test_the_release_step_runs_whatever_the_change_picks(repo, capsys):
             "renames none | release fail |") in result.line()
     assert ("moxi-dev check: packages/turns: CHANGELOG.md: its first version heading is "
             "0.0.9, but project.version is 0.1.0;") in capsys.readouterr().out
+
+
+def bump_sessions(repo: Path) -> None:
+    """Commit sessions' version raised to 0.1.1, as a build that bumps would."""
+    manifest = repo / "packages/sessions/pyproject.toml"
+    commit_file(repo, "packages/sessions/pyproject.toml",
+                manifest.read_text().replace('version = "0.1.0"', 'version = "0.1.1"'))
+
+
+def test_a_scoped_check_refuses_a_version_changed_since_the_fork(repo, capsys):
+    bump_sessions(repo)
+    result = run_check(repo, Runs())
+    assert result.code == 1 and result.release == "fail"
+    assert ("moxi-dev check: packages/sessions: project.version: 0.1.0 at the fork, 0.1.1 "
+            "here; a build leaves the version alone") in capsys.readouterr().out
+
+
+def test_a_scoped_check_lets_a_release_commit_change_the_version(repo):
+    bump_sessions(repo)
+    commit_file(repo, "packages/sessions/CHANGELOG.md",
+                "# Changelog\n\n## 0.1.1 (2026-02-01)\n\n- next\n\n"
+                "## 0.1.0 (2026-01-01)\n\n- The first release.\n")
+    result = run_check(repo, Runs())
+    assert result.code == 0 and result.release == "pass"
+
+
+@pytest.mark.parametrize("mode", [{"full": True}, {"static": True}])
+def test_full_and_static_compare_nothing_with_a_fork(repo, mode):
+    bump_sessions(repo)
+    # The CHANGELOG reads the new shape, so the bump alone is what a fork would refuse.
+    commit_file(repo, "packages/sessions/CHANGELOG.md",
+                "# Changelog\n\n## Unreleased\n\n## 0.1.0 (2026-01-01)\n")
+    result = run_check(repo, Runs(), **mode)
+    assert result.release == "pass"
 
 
 def test_a_release_problem_fails_the_check_and_stops_it_before_the_packages(repo, capsys):
@@ -1325,6 +1475,53 @@ def test_without_chromium_the_browser_tests_are_left_out_with_a_line_saying_why(
                         r"plain pass \d+\.\d+s", match["suites"])
 
 
+def test_without_chromium_a_marked_test_outside_a_browser_named_file_is_left_out(
+        browser_repo, capsys):
+    marked = browser_repo / "packages" / "plain" / "tests" / "test_it.py"
+    marked.write_text("""\
+import pytest
+
+@pytest.mark.browser
+def test_it():
+    pass
+""")
+    runs = Runs()
+
+    result = run_check(browser_repo, runs, full=True,
+                       probe=Probe("Executable doesn't exist at /x/chrome"))
+
+    assert result.code == 0
+    plain_env = next(env for cmd, cwd, env in runs.calls
+                     if "pytest" in cmd and cwd.name == "plain")
+    assert plain_env[testing.LEAVE_OUT_ENV] == "browser"
+    assert "plain" in result.no_browser
+    assert "plain's browser tests are left out" in capsys.readouterr().err
+
+
+def test_with_chromium_a_package_found_by_its_marker_alone_keeps_every_worker(
+        browser_repo, monkeypatch):
+    (browser_repo / "packages" / "plain" / "tests" / "test_it.py").write_text("""\
+import pytest
+
+@pytest.mark.browser
+def test_it():
+    pass
+""")
+    monkeypatch.setattr(check, "cpu_count", lambda: 16)
+    loaded = {p.dir: (p.browser, p.declares_browser)
+              for p in check.load_workspace(browser_repo)}
+    assert loaded == {"ui": (True, True), "mod": (True, True), "plain": (True, False)}
+    runs = Runs()
+
+    result = run_check(browser_repo, runs, full=True, probe=Probe(),
+                       env={"PATH": "/usr/bin", "MOXI_TEST_WORKERS": "8"})
+
+    assert result.code == 0
+    suites = dict(runs.suites())
+    assert suites["plain"][3:] == ["-n", "8", *check.DIST_ARGS, "-m", check.WITH_BROWSER]
+    assert suites["ui"][3:] == ["-n", "6", *check.DIST_ARGS, "-m", check.WITH_BROWSER]
+
+
 def test_no_browser_package_picked_means_no_probe(browser_repo):
     git(browser_repo, "switch", "-q", "-c", "work")
     commit_file(browser_repo, "packages/plain/x.py")
@@ -1349,17 +1546,22 @@ def test_the_probe_says_why_chromium_cant_start(tmp_path):
     assert "could not run" in check.chromium_probe(tmp_path / "missing", {})
 
 
-def test_the_real_workspace_runs_browser_tests_for_its_page_packages():
+def test_the_real_workspace_finds_declared_and_marked_browser_packages():
     if not (REPO / "packages" / "ui" / "pyproject.toml").is_file():
         pytest.skip("not run from the repository (an sdist has no workspace)")
     found = [p for p in check.load_workspace(REPO) if p.browser]
     # The page packages known here, not all of them: the next one joins without a change.
-    assert {"cache", "comms", "ui"} <= {p.dir for p in found}
+    declared = set()
     for package in found:
         data = tomllib.loads((package.path / "pyproject.toml").read_text())
-        assert any(check.requirement_name(r) == "moxi-ui"
-                   and "testing" in check.requirement_extras(r)
-                   for r in check._requirement_strings(data)), package.dir
+        if any(check.requirement_name(r) == "moxi-ui"
+               and "testing" in check.requirement_extras(r)
+               for r in check._requirement_strings(data)):
+            declared.add(package.dir)
+    assert {"cache", "comms", "ui"} <= declared
+    assert "moxi-dev" in {package.dir for package in found}
+    assert "pytest.mark.browser" in (
+        REPO / "packages" / "moxi-dev" / "tests" / "test_temp_kit.py").read_text()
 
 
 # --- the built web files ---------------------------------------------------------------
@@ -1648,14 +1850,17 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
                              (check.machine_text, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
-                            lambda root, real=real, name=module.__name__:
-                            scanned.append(name) or real(root))
+                            lambda root, real=real, name=module.__name__, **kw:
+                            scanned.append((name, kw)) or real(root, **kw))
     runs = Runs()
     result = run_check(repo, runs, static=True)
     assert result.code == 0 and runs.calls == [], "no command runs: no lock, sync or suite"
-    assert scanned == ["moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming",
-                       "moxi_dev.ruff_check", "moxi_dev.release", "moxi_dev.pronouns",
-                       "moxi_dev.machine_text"]
+    assert [name for name, _ in scanned] == [
+        "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
+        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text"]
+    assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
+    assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
+                                  "release", "pronouns", "machine")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "

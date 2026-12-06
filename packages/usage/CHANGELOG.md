@@ -2,6 +2,39 @@
 
 ## 0.2.2 (unreleased)
 
+- A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
+  owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
+  needs. It goes through comms' interface 5, so the `comms` extra now asks for
+  moxi-comms 0.3.2 or newer; against an older comms such a row's firing is recorded and
+  sent to no one.
+- Live warn and stop marks are capped at 90% of each session's reported context window,
+  or its model-table window when none is reported. A hard mark uses that bound even
+  before the calls give a restart point. The stop guard reads each Claude record forward
+  before every call and latches on a hard-mark request or a compaction past the warn
+  mark, without waiting for the after-tool listener.
+- The worker ceiling accepts empty-by-default `[[ceiling.scopes]]` rows. A row matches
+  from a line's start in an agent's first prompt and gives that agent live `<k>x` warn
+  and stop marks, its hand-in commands, and an optional existing absolute hand-off root
+  captured as `root`. Unmatched agents keep the fixed token-growth rule.
+- The token index keeps skill loads. The pass asks sessions for its `skill_load` records
+  beside the requests and keeps them in a new `loads` table that follows its files: held,
+  replaced and deleted with them, and each load's id counted once by the same claim as a
+  request, with a copy the harness marks never the one counted and a copy still waiting
+  for its outcome listed after the row that has it. The index moves to version 5; the
+  first pass after it, and after sessions raises the version of `skill_load`, reads every
+  transcript again.
+- `moxi usage skills` and the `skills` report (interface 10, with `skills_answer`) count
+  each skill's loads in the last 30 days, once per skill per turn per agent, with the
+  sessions that loaded it, and say whether every transcript in the window was read, and
+  what was not, by code (`index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`,
+  `archived`, and `unsure` for the records it could not tell). The page server answers
+  the same at `GET /api/skill-loads?tz=`, with `running`. A Codex agent that opens a
+  listed `SKILL.md` to review it counts as a load, as Codex records it like a use; the same
+  review in another harness does not. usage now needs moxi-sessions 0.2.11, the first
+  that serves `skill_load`.
+- A pass writes when it started into the index before it reads, so a reader can tell a
+  pass that runs now, or one that stopped short, from the last whole one.
+
 - Every time usage shows follows the core's time zone and clock settings: the limits
   reset and fill words, the marks and doctor moments, the requests clock, the day
   reports are cut in, and every time on the page, through the shared formatter. Days

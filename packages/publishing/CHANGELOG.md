@@ -2,6 +2,12 @@
 
 ## 0.1.0 (unreleased)
 
+- `bump` takes the release version from the CHANGELOG: a version its newest dated
+  heading names is raised by `--part`, and an undated one is released as it stands
+  unless the raise is higher. It refuses a version below the newest dated one, a package
+  the gate's check 4 would refuse, an empty `## Unreleased` section and a cycle in the
+  run's `dependencies`, says when a dated version has no release tag here, and prints
+  the order to tag the run in. It keeps the files' line endings.
 - `tags` holds the readers a release and `moxi-dev check` share: `read_changelog`
   (the `## Unreleased` headings, the section under the first, the version headings
   above the newest dated one, and that dated heading), `requirement_floor` (a
