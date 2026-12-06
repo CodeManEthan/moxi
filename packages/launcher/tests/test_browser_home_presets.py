@@ -12,8 +12,9 @@ values; a tool denied under a preset beside the preset's own rule; and, at phone
 palette that fills the screen with `Close`.
 
 A second, small install holds only ui and the launcher: no projects, so a project
-preset's Project cell is empty, and no sessions, so `Open` goes to the launcher's page; a
-presets file that can't be read shows both triggers and its problem at each palette's foot.
+preset's Project cell is empty, and no sessions, so `Open` opens the launch's row in
+Home's Launches list; a presets file that can't be read shows both triggers and its
+problem at each palette's foot.
 
 The full shell runs the fake slots in slots' place, and both a fake `claude` first on
 their `PATH`, so no launch starts a real session. The full shell's log is seeded with one
@@ -572,7 +573,7 @@ def test_at_each_width_the_palettes_open_inside_the_page(shell, fake, ui_context
 
 # --- the small install -----------------------------------------------------------------------
 
-def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the_launcher(
+def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the_launch_on_home(
         small, ui_contexts, size):
     page = ui_contexts(small, viewport=size).pages[0]
     piece = kit.open_home(page)
@@ -592,7 +593,11 @@ def test_without_projects_a_project_preset_names_no_project_and_open_goes_to_the
         menu = open_palette(piece, "seat")
         expect(menu.locator("[data-count]")).to_have_text("5 seats · 1 running")
         menu.locator('.pr[data-preset="seat:reviewer"]').get_by_role("link", name="Open reviewer").click()
-        expect(page).to_have_url(re.compile(r"/m/launcher/$"))
+        # Without sessions, the launch's row in Home's Launches list, opened.
+        expect(page).to_have_url(re.compile(f"/m/ui/#launch-{request_id}$"))
+        row = page.locator(f"moxi-launcher-launches li[data-request='{request_id}']")
+        expect(row).to_have_attribute("data-open", "true")
+        expect(row.locator("[data-field='request']")).to_have_text(f"launch {request_id}")
     finally:
         kit.end(small, request_id)
 
