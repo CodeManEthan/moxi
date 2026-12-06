@@ -4386,6 +4386,7 @@ rounds	packages/rounds/src/moxi_rounds/ruling.py	return f"Answered by {ref.strip
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	_check_folders_apart	_check_rounds_dirs_apart
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	has_notes_folder	has_notes_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	_check_folders_apart(settings)	use	_check_folders_apart	_check_rounds_dirs_apart
+rounds	packages/rounds/src/moxi_rounds/settings.py	PICK_DIR_KEY = "folder"	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/settings.py	except NoFolder as none:	use	none	exc
 rounds	packages/rounds/src/moxi_rounds/settings.py	folder = os.path.expanduser(table["dir"])	use	folder	rounds_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	folder = os.path.join(folders.notes_dir(name), folder)	use	folder	rounds_dir
@@ -5357,6 +5358,7 @@ rounds	packages/rounds/tests/test_project_settings.py	-	name	test_an_absolute_di
 rounds	packages/rounds/tests/test_project_settings.py	-	name	test_two_relative_dirs_in_one_notes_folder_are_refused	test_two_relative_dirs_in_one_notes_dir_are_refused
 rounds	packages/rounds/tests/test_project_settings.py	-	name	test_two_tables_whose_dirs_reach_one_folder_are_refused	test_two_tables_whose_dirs_reach_one_dir_are_refused
 rounds	packages/rounds/tests/test_project_settings.py	-	name	test_two_tables_with_a_folder_each_pass_the_check	test_two_tables_with_a_dir_each_pass_the_check
+rounds	packages/rounds/tests/test_project_settings.py	assert error.fix == "remove it; pick takes `command`, `folder` and `timeout_s`"	keep	folder	folder
 rounds	packages/rounds/tests/test_questions.py	test_a_question_parked_until_a_round_reads_open_once_that_round_is_closed	name	closed	on_closed
 rounds	packages/rounds/tests/test_queue_batch.py	return {"event": queue_file.JOIN, "round": name, "stage": "B1", "tip": "a" * 40,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	queue_file.append("proj-a", {"event": queue_file.LEFT, "round": OTHER, "stage": "B1",	keep	round	round
