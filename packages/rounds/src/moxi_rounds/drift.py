@@ -382,12 +382,13 @@ def _trial_of(answer: dict, generated: tuple[str, ...]) -> dict:
             "why": f"trial merge not read: {answer.get('why') or 'git gave no answer'}"}
 
 
-def line(stage: str, drift: dict) -> str:
+def line(stage: str, drift: dict, *, format_times: bool = False) -> str:
     """A build's drift in words, from its data: `target moved 4 commits under B2; 0
     paths meet` or `...; 2 paths meet: re-check owed`, with the shared and ignored
     paths changed and a merge into the branch after the count when there are any, then
     what a trial merge read (`...; trial merge clean: left to the lander (read <when>)`).
-    A re-check owed with no path meeting and no shared path changed says why."""
+    A re-check owed with no path meeting and no shared path changed says why. The
+    trial's time stays UTC ISO unless format_times."""
     if drift["rule"] == NOT_MOVED:
         return f"target has not moved under {stage}"
     if drift["moved"] is None or (drift["owed"] and drift["ranges"]["build"] is None):
@@ -403,7 +404,7 @@ def line(stage: str, drift: dict) -> str:
         text += f", {_plural(len(drift['ignored']), 'ignored path')} changed"
     if drift["merged_in"]:
         text += ", merged into the branch"
-    text += _trial_words(drift.get("trial"))
+    text += _trial_words(drift.get("trial"), format_times=format_times)
     if not drift["owed"]:
         return text
     # With no path meeting and no shared path changed, the counts don't say why.
@@ -412,8 +413,9 @@ def line(stage: str, drift: dict) -> str:
     return text + ": re-check owed"
 
 
-def _trial_words(trial: dict | None) -> str:
-    """The trial's part of a drift's line, with when git answered where it did."""
+def _trial_words(trial: dict | None, *, format_times: bool = False) -> str:
+    """The trial's part of a drift's line, with when git answered where it did; that
+    time stays UTC ISO unless format_times."""
     if not trial:
         return ""
     words = {TRIAL_CLEAN: "trial merge clean: left to the lander",
@@ -422,7 +424,10 @@ def _trial_words(trial: dict | None) -> str:
              TRIAL_NOT_READ_YET: "trial not read yet"}.get(trial["state"])
     if words is None:
         words = f"trial merge conflicts on {_plural(len(trial['paths']), 'path')}"
-    return f"; {words}" + (f" (read {times.moment(trial['at'])})" if trial.get("at") else "")
+    if not trial.get("at"):
+        return f"; {words}"
+    at = times.moment(trial["at"]) if format_times else trial["at"]
+    return f"; {words} (read {at})"  # noqa: MX7 -- generated notes keep UTC ISO
 
 
 __all__ = ["LOCKFILES", "TRIAL_CLEAN", "TRIAL_GENERATED", "TRIAL_CONFLICT",

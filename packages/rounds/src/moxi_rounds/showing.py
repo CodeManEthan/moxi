@@ -600,11 +600,12 @@ def _drift(found: Shown, build: builds.Build, status: builds.Status | None) -> d
     return None if read is None else read.data()
 
 
-def drift_line(stage: str, one: dict) -> str:
-    """A build's drift in words, or what kept it from being read."""
+def drift_line(stage: str, one: dict, *, format_times: bool = False) -> str:
+    """A build's drift in words, or what kept it from being read; its trial's time stays
+    UTC ISO unless format_times."""
     if "problem" in one:
         return f"drift not read: {one['problem']['reason']}"
-    return drift.line(stage, one)
+    return drift.line(stage, one, format_times=format_times)
 
 
 def build_verdict(state: states.State, build: builds.Build) -> dict | None:
@@ -753,7 +754,7 @@ def _build_lines(listed: list) -> list[str]:
             lines.append(f"    {build_verdict_line(one['verdict'])}")
             lines.append(f"      report: {one['verdict']['report']}")
         if one.get("drift") is not None:
-            lines.append(f"    {drift_line(one['stage'], one['drift'])}")
+            lines.append(f"    {drift_line(one['stage'], one['drift'], format_times=True)}")
         lines += [f"    {finish_action_line(action)}" for action in one.get("finish", ())]
         lines += [f"    {kept_line(kept)}" for kept in one.get("kept", ())]
         lines += [f"    {finding_line(finding)}" for finding in one.get("findings", ())]
