@@ -8,6 +8,15 @@
   in either relaunch environment list, and the doctor reports usage-store agreement.
   A fork base compares its entry's usage account with its rows, so a base built under one
   account is not forked under another.
+- Shown times follow the core time settings: the log, the exit log, the past-sessions
+  list, a session's state, holds, the run queue (its page and the fork base's budget
+  notice included), `log --machine` and `log --all-machines`, and a launch's name are in
+  the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
   asked by `moxi install` under the core's rules, suggesting no, in place of the
@@ -144,6 +153,11 @@
   so its trust screen does not hold the session or write a saved trust choice; an
   explicit no-trust choice is refused for that target. Grok's startup probe found only
   its nonblocking, off-by-default data-sharing card, which Moxi leaves unanswered.
+- Interface 6 adds `fork_points(session_ids)`: each fork's parent session id and when the
+  launcher wrote its first launch row (`ForkPoint`), read in one opening of the launch
+  log. A resumed fork is followed back to the launch that made it, so it keeps its first
+  time; an id that is no fork, no launch holds, or whose first launch the log no longer
+  holds answers None.
 - Interface 5 adds `launch_child(name, parent=None, text=None)`: a caller with no
   session of its own launches a child preset, its invocation minted and turns' report
   duty stamped with the target `caller`, and reads its checked report with

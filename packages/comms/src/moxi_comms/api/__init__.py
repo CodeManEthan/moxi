@@ -198,10 +198,10 @@ every other refusal and comms' `unknown` end the send.
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
   its bind isn't answered in the wrapper's wait, and never starts the harness without
   the name. A comms without it has wrappers that start the harness anyway.
-* `HEADLESS`: a frozenset of harness names, `{"codex"}`: the harnesses whose comms
-  wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session with
-  no window that holds its name and ends by its exit rule. A comms without it has no
-  headless launch.
+* `HEADLESS`: a frozenset of harness names, `{"claude", "codex"}`: the harnesses whose
+  comms wrapper takes `--headless`, `--exit WHEN` and `--brief`/`--brief-file`, a session
+  with no window that holds its name and ends by its exit rule. A comms without it has
+  no headless launch; a comms whose set lacks a harness has none for that harness.
 * `parse_exit(values, *, harness)`: the one parser of a headless launch's exit rule (the
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent

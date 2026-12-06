@@ -254,7 +254,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
+import { api, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 import {
   boxAddress, NOTHING_TO_RESUME, PAST_LABEL, pastLine, resumePlace, resumeWords, sessionRead,
 } from "./address-model.ts";
@@ -1742,14 +1742,14 @@ export class LauncherPrompt extends LitElement {
 
   /** The slug a new inbox folder takes now, from the box's text. */
   get #slug(): string {
-    return inboxSlug(this.brief, slugDate(new Date()), (this.#known.inbox ?? []).map((one) => one.slug));
+    return inboxSlug(this.brief, slugDate(times, Date.now() / 1000), (this.#known.inbox ?? []).map((one) => one.slug));
   }
 
   /** Every row of the place menu, before a search. */
   #menuRows(): MenuRow[] {
     return menuRows({ places: this.places, listed: this.#known.listed, inbox: this.#known.inbox, running: this.running,
                       scratch: takesScratch(this.fields), newInbox: takesInbox(this.fields), slug: this.#slug,
-                      home: this.#home }, this.pick ?? { kind: "choose" }, new Date());
+                      home: this.#home }, this.pick ?? { kind: "choose" }, times, Date.now() / 1000);
   }
 
   /** The rows the open tab shows for what is typed. */
@@ -1917,7 +1917,7 @@ export class LauncherPrompt extends LitElement {
 
   /** When the launch the fill came from was made, as the page says it. */
   get #lastWhen(): string {
-    return this.last === null ? "" : lastWhen(this.#fillAt ?? "", new Date());
+    return this.last === null ? "" : lastWhen(this.#fillAt ?? "", times, Date.now() / 1000);
   }
 
   /** `· From last launch <label>` on the line, once a value is filled, or `· Default <label>`
@@ -3496,7 +3496,7 @@ export class LauncherPrompt extends LitElement {
     const adds = addList(this.fields, draft.template);
     const refused = named?.refused ?? null;
     const savable = !this.saving && named !== null && named.save !== null && refused === null;
-    const now = new Date();
+    const now = Date.now() / 1000;
     return html`<div class="tpl" data-editor>
       <div class="tl"><span class="k">${PIECES_WORD}</span><span class="toks">${tokens(draft.template).map((token, at) =>
         html`<button type="button" class="tok" aria-label=${`Take out ${token.piece}`}
@@ -3505,9 +3505,9 @@ export class LauncherPrompt extends LitElement {
           html`<button type="button" class="row" data-piece=${piece} @click=${() => this.#pickName(withPiece(draft.template,
             piece))}><span class="name">${piece}</span></button>`)}`)}</span></div>
       ${date === null ? nothing : html`<div class="tl"><span class="k">${DATE_WORD}</span><span>${this.#nameMenu("name-date",
-        html`${dateSample(date, now)}`, `${DATE_WORD} ${dateSample(date, now)}`, html`${DATE_FORMATS.map((format) =>
+        html`${dateSample(date, times, now)}`, `${DATE_WORD} ${dateSample(date, times, now)}`, html`${DATE_FORMATS.map((format) =>
           html`<button type="button" class="row" data-format=${format} @click=${() => this.#pickName(withDate(draft.template,
-            format))}><span class="name">${dateSample(format, now)}</span><span class="t">${format}</span></button>`)}`)}</span></div>`}
+            format))}><span class="name">${dateSample(format, times, now)}</span><span class="t">${format}</span></button>`)}`)}</span></div>`}
       <div class="tl"><span class="k">${WRITTEN}</span><input class="written" type="text" aria-label="The template as written"
         autocomplete="off" spellcheck="false" .value=${draft.template}
         @input=${(event: Event) => this.#editTemplate((event.target as HTMLInputElement).value)}></div>
@@ -3617,25 +3617,25 @@ export class LauncherPrompt extends LitElement {
   /** `Run again` and the recents under the box; absent with none. */
   #recentLine() {
     if (this.#personOnly || this.recents.length === 0) return nothing;
-    const now = new Date();
+    const now = Date.now() / 1000;
     return html`<div class="again" data-recents><span class="k">${RUN_AGAIN}</span> <span class="items">${
       this.recents.map((recent) => this.#recent(recent, now))}</span></div>`;
   }
 
-  #recent(recent: Recent, now: Date) {
+  #recent(recent: Recent, now: number) {
     const on = this.pointed === recent.id;
     const card = on && this.card !== null && this.card.id === recent.id ? this.card : null;
     return html`<span class="rec" data-recent=${recent.id} @mouseenter=${() => this.#point(recent)}
       @mouseleave=${() => this.#unpoint(recent)}><button type="button" class=${on ? "on" : ""}
         aria-describedby=${card === null ? nothing : CARD_ID} @focus=${() => this.#point(recent)}
         @blur=${() => this.#unpoint(recent)} @click=${() => void this.#runAgain(recent)}><b>${recent.head}</b><span
-        class="t">${placeTime(recent.at, now)}</span></button>${card === null ? nothing : this.#card(recent, card)}</span>`;
+        class="t">${placeTime(recent.at, times, now)}</span></button>${card === null ? nothing : this.#card(recent, card)}</span>`;
   }
 
   /** The card under a recent: what a click runs and where, then what the click does. A recent
    * that can't run again shows its head and when, and why. */
   #card(recent: Recent, card: Card) {
-    const when = lastWhen(recent.at, new Date());
+    const when = lastWhen(recent.at, times, Date.now() / 1000);
     const act = cardAct(card.answer, card.run, recent, this.targets);
     const answer = card.answer;
     const top = answer.refused === null ? this.#cardRuns(recent, answer.request, answer.shows, when)
@@ -3842,7 +3842,7 @@ export class LauncherPrompt extends LitElement {
     const status = this.flight.status;
     if (status === null || !following(this.flight)) return;
     const answer = await api("launcher", status.path);
-    if (mine === this.#pressed) this.#landed(followed(this.flight, answer));
+    if (mine === this.#pressed) this.#landed(followed(this.flight, answer, times));
   }
 
   /** Takes the followed launch's or resume's next state. One that started empties the box,
@@ -3897,7 +3897,7 @@ export class LauncherPrompt extends LitElement {
    * entry says of it once read, its id until then or without one. */
   #pastLine() {
     if (this.#address?.state !== "resume") return nothing;
-    const text = pastLine(this.#address.id, this.#resume, { projects: this.#withProjects, home: this.#home, now: new Date() });
+    const text = pastLine(this.#address.id, this.#resume, { projects: this.#withProjects, home: this.#home, times, now: Date.now() / 1000 });
     return html`<p class="past" data-line="past"><span class="k">${PAST_LABEL}</span><span class="f">${text}</span></p>`;
   }
 
@@ -3943,7 +3943,7 @@ export class LauncherPrompt extends LitElement {
   }
 
   #runMenu(targets: Targets, run: Run) {
-    const menu = runMenu(targets, run);
+    const menu = runMenu(targets, run, times);
     return html`<div class="menu run" data-menu="run">
       ${menu.slots.map((row) => this.#runRow(row))}
       ${menu.slots.length > 0 ? html`<hr>` : nothing}
@@ -4073,7 +4073,7 @@ export class LauncherPrompt extends LitElement {
         LEAVE_OUT}</button></p>`)}${left.map((name) => html`<p class="dim" data-left-child=${name}>${name}: ${
         LEFT_OUT_HERE} <code>${childLeaveOutFlag(name)}</code> <button type="button" data-act="put-back"
         aria-label=${`${PUT_BACK} ${name}`} @click=${() => this.#leaveOutChild(name, shown.run)}>${PUT_BACK}</button></p>`)}`,
-    })}</div>`;
+    }, times)}</div>`;
   }
 
   /** The brief the applied preset or `[defaults]` writes inline, as the line under the box

@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi_dev.testing import assert_no_raw_times, time_settings
 
 from launcher_fake_harness import Harness
 from moxi_launcher import (api, cli, forkbase, live, presets, queue, queue_store,
@@ -852,6 +853,27 @@ def test_a_spent_budget_sends_jobs_fresh_with_one_notice(world):
     finally:
         conn.close()
     assert len(notes) == 1 and "2 first" in notes[0].detail["text"]
+
+
+@pytest.mark.parametrize(("clock", "until"), [("12-hour", "2026-12-02 5:30:00 PM"),
+                                              ("24-hour", "2026-12-02 17:30:00")])
+def test_the_budget_notice_says_when_it_frees_in_the_setting(world, clock, until):
+    time_settings("Asia/Kolkata", clock)
+    world.write(table=world.table(builds_per_day=2))
+    add_build(world, "ready", 0, generation_of="old")
+    add_build(world, "ready", 10, generation_of="older")
+    for job_id in "abcdef":
+        world.add(job_id)
+    run(T0 + timedelta(minutes=20))
+    conn = store.connect()
+    try:
+        [note] = [e for e in queue_store.events_log(conn) if e.kind == "notice"
+                  and (e.once_key or "").startswith("base-budget:")]
+    finally:
+        conn.close()
+    text = note.detail["text"]
+    assert f"its jobs start fresh until {until}, when the oldest build" in text
+    assert_no_raw_times(text, clock)
 
 
 @pytest.mark.parametrize(("failures", "minutes_after", "made"), [

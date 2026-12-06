@@ -23,7 +23,9 @@ is an optional link, asked through `moxi.modules.load` where the feature needs i
 #: checked report read through turns; `alive`, whether a session still runs, read
 #: from the launch log and the process table (None for a session no launch holds); and
 #: `usage_state_home`, the usage store last observed by a queue tick.
-INTERFACES = frozenset({1, 2, 3, 4, 5})
+#: Interface 6 adds `fork_points`: each fork's parent session id and when its first
+#: launch was written, a resumed fork followed back to the launch that made it.
+INTERFACES = frozenset({1, 2, 3, 4, 5, 6})
 API = "moxi_launcher.api"
 #: What `moxi launcher` runs, in process, as `main(argv, prog="moxi launcher")`.
 CLI = "moxi_launcher.cli:main"
