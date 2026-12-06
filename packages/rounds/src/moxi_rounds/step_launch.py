@@ -37,7 +37,8 @@ def _resolve_brief(stored: str | None, round_dir: Path) -> str | None:
 
 def queue_work(*, settings=None) -> list[dict]:
     """Every step across every open round whose active worker record has `queued` set
-    and that `next_step.read` reports as ready with no waits.
+    and that `next_step.read` reports as ready with no waits. It runs no trial merge: a
+    build's drift reads the kept trial answer only (`run_trial` false).
 
     Each row is `{"round", "stage", "step", "role", "brief", "brief_sha256", "harness"}`.
     Unreadable rounds and projects with no rounds folder are skipped. Writes nothing.
@@ -57,7 +58,7 @@ def queue_work(*, settings=None) -> list[dict]:
             queued = step_workers.queued_steps(round_state)
             if not queued:
                 continue
-            said = next_step.read(summary.name, settings=settings)
+            said = next_step.read(summary.name, settings=settings, run_trial=False)
             if "unreadable" in said:
                 continue
             ready = {
