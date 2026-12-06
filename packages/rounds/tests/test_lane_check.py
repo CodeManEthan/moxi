@@ -119,10 +119,10 @@ def test_with_this_machine_busy_the_check_goes_to_a_free_lane(build, lanes, hold
     assert (event["lane"], event["lane_host"], event["lane_check_lock"]) == (
         "far", serving.host_name(), 1)
     assert "check_lock" not in event
+    assert (event["workers"], event["argv"][-1]) == (2, "2")
     # The record holds the lane's words filled with this machine's root and the lane's
     # workers; the far side ran them with its own tree's.
     assert event["argv"] == [*lanes.words, "lane", str(repo.root), tree.rev(), "2"]
-    assert event["workers"] == 2
     found = lanes.out(event)
     assert found["words"][:2] == ["lane", found["cwd"]]
     assert Path(found["cwd"]).parent == lanes.lane.trees
