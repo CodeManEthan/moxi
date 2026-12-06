@@ -197,17 +197,16 @@ project's), and to its builder (the build's current builder field, or for a buil
 `queued` flag is set the comms name bound to its builder claim's session, read through
 comms' `owner`), only while comms reads that name held by a running session; with no
 claim or no bound name for a queued build, no builder is told and that reason is carried
-if the notice reaches nobody. With no lead recorded, that is recorded. A notice
-that reached no name (no lead, the builder not held, each send refused, failed or, once
-it is no longer tried, unsent) goes to the project's director once, naming who it could
-not reach and why. When a member
+if the notice reaches nobody. The configured queue owner is a primary recipient of every
+notice, with those names as de-duplicated copies. A notice whose named copies all fail
+goes to the project's director once, naming who it could not reach and why. When a member
 ends, each member ejected for a conflict with it is told too, with what to do now: after
 a landing, merge the target and finish again; after an ejection or a leave, finish again
 as it is. In a repo with `generated_files`, each text that tells a builder to merge the
 target names `moxi rounds merge-target` to do it. A pause, and a
 wait on the target's checkout, go to the project's director (`director`), and "no
-director set" is recorded where none is. Each message is recorded once, as `told`, and
-one comms could not take is tried again at each pass for `telling.UNSENT_S`.
+director set" is recorded where none is. Each message is recorded per recipient as
+`told`; comms' shared teller owns all retries under the original key.
 """
 
 from __future__ import annotations
@@ -381,9 +380,19 @@ class _Pass:
     # -- the pass ------------------------------------------------------------------------
 
     def run(self) -> None:
-        for ended in self.teller.retry(reread=self.reread_owner):
+        retried = self.teller.retry(reread=self.reread_owner)
+        handled: set[str] = set()
+        for ended in retried:
+            if ended.get("delivery") != telling.UNSENT:
+                continue
+            source = _member_source_key(ended)
+            if source is None or source in handled:
+                continue
             self.tell_unsent(ended)
+            handled.add(source)
         queue = queue_file.read(self.repo, self.env)
+        if self._escalate_unsent(queue, handled=handled):
+            queue = queue_file.read(self.repo, self.env)
         if self.ci is None:
             if queue.queued() and queue.paused is None:
                 self.pause(f"{self.repo} has no ci setting, so a candidate has no CI to "
@@ -394,6 +403,58 @@ class _Pass:
             self.batches(queue)
         finally:
             self.main_afterwards()
+
+    def _escalate_unsent(self, queue: queue_file.Queue, *, handled: set[str]) -> bool:
+        """Tell the director once for any final-unsent member notice not yet escalated.
+
+        Scans `queue` in memory so historic unsent notices that already have a local
+        director row, reached another recipient, or were dropped cause no extra queue
+        reads or comms sends even after comms' keep window expires.
+        """
+        if self.teller.comms is None:
+            return False
+        newest: dict[str, dict] = {}
+        dropped: set[str] = set()
+        director_done: set[str] = set()
+        for one in queue.told:
+            local = str(one.get("key") or "")
+            newest[local] = one
+            if one.get("delivery") == telling.DROPPED:
+                dropped.add(local)
+            source = _director_source_key(one)
+            if source is not None:
+                director_done.add(source)
+        by_source: dict[str, list[dict]] = {}
+        for one in newest.values():
+            if not one.get("member"):
+                continue
+            source = _member_source_key(one)
+            if source is None:
+                raw = one.get("source_key")
+                source = (raw if isinstance(raw, str) and raw
+                          else str(one.get("key") or "").rsplit(":", 1)[0])
+            by_source.setdefault(source, []).append(one)
+        escalated = False
+        for source, rows in by_source.items():
+            if source in handled or source in director_done:
+                continue
+            unsent = next((one for one in rows
+                           if one.get("delivery") == telling.UNSENT
+                           and str(one.get("key") or "") not in dropped
+                           and _member_source_key(one) is not None), None)
+            if unsent is None:
+                continue
+            tried = [one for one in rows
+                     if not one.get("owner") or one.get("delivery") == telling.NOBODY]
+            if not tried or any(
+                    one.get("delivery") not in telling.NOT_DELIVERED
+                    or one.get("delivery") == telling.OFFLINE
+                    or one.get("retryable") is True for one in tried):
+                continue
+            self.tell_unsent(unsent, queue=queue)
+            director_done.add(source)
+            escalated = True
+        return escalated
 
     def batches(self, queue: queue_file.Queue) -> None:
         """Advance each running batch, cascade a batch whose lower batch did not land,
@@ -1545,10 +1606,11 @@ class _Pass:
             for one in event.get("covers") or []:
                 _builder, lead = self.people(str(one["round"]), str(one["stage"]))
                 if lead is not None and lead != owner:
-                    self.teller.tell(lead, "red", f"red:{head}:{lead}",
-                                     f"{said} It covers your landing of {one['round']} "
-                                     f"{one['stage']} at {str(one['landing'])[:12]}. "
-                                     f"{covered} {owns}.")
+                    self.teller.tell_many(
+                        [lead], "red", f"red:{head}:{lead}",
+                        f"{said} It covers your landing of {one['round']} "
+                        f"{one['stage']} at {str(one['landing'])[:12]}. "
+                        f"{covered} {owns}.")
             self.reach_owner(event, "red", f"red:{head}",
                              f"{said} {covered} {owns}. Land the fix with moxi rounds "
                              "finish --urgent; the queue keeps landing builds that add no "
@@ -1569,8 +1631,8 @@ class _Pass:
         owner = red.get("owner")
         state = self.identity(owner) if owner else "no owner"
         if owner:
-            self.teller.tell(owner, about, f"{key}:{owner}", text, owner_state=state,
-                             spell=red.get("head"), spell_key=key)
+            self.teller.tell_many([str(owner)], about, key, text, owner_state=state,
+                                  spell_owner=owner, spell=red.get("head"), spell_key=key)
         self.tell_no_session(red, key, text, owner, state)
 
     def tell_no_session(self, red: dict, key: str, text: str, owner: str | None,
@@ -1580,32 +1642,35 @@ class _Pass:
         if state == HELD or self.teller.comms is None:
             return
         director = self.director()
-        self.teller.tell(director, "director", f"{key}:director:{director}",
-                         self.director_notice(red, text, owner, state),
-                         why_nobody="no director set", owner=owner, owner_state=state,
-                         director_state=self.identity(director) if director else None,
-                         spell=red.get("head"), spell_key=key)
+        self.teller.tell_many(
+            [director] if director else [], "director", f"{key}:director",
+            self.director_notice(red, text, owner, state),
+            why_nobody="no director set", spell_owner=owner, owner_state=state,
+            spell_director=director,
+            director_state=self.identity(director) if director else None,
+            spell=red.get("head"), spell_key=key)
 
-    def reread_owner(self, record: dict, fields: dict) -> str | None:
+    def reread_owner(self, record, fields: dict) -> str | None:
         """Before a red spell's notice is tried again, read its owner's state again: an
         owner with no running session now gets the director told, once; a director's
         notice whose owner has one now is no longer owed, and that is why."""
         head = fields.get("spell")
         if head is None:
             return None
-        to_director = record.get("about") == "director"
-        owner = fields.get("owner") if to_director else record.get("to")
+        to_director = fields.get("about") == "director"
+        owner = fields.get("spell_owner")
         if not owner:
             return None
         state = self.identity(str(owner))
         fields["owner_state"] = state
         if to_director:
-            director = record.get("to")
+            director = fields.get("spell_director")
             fields["director_state"] = self.identity(str(director)) if director else None
             return f"{owner} has a running session now" if state == HELD else None
         red = queue_file.read(self.repo, self.env).main_at(str(head))
         if red is not None:
-            self.tell_no_session(red, str(fields.get("spell_key")), str(record.get("text")),
+            self.tell_no_session(red, str(fields.get("spell_key")),
+                                 str(getattr(record, "text", "")),
                                  str(owner), state)
         return None
 
@@ -2241,7 +2306,7 @@ class _Pass:
             self.end_batch(batch, PAUSED_WHY, groups=self.restart_groups(batch))
         self.say(f"lander of {self.repo}: the queue is paused: {reason}")
         self.tell_director(
-            "paused", f"paused:{paused['at']}",  # noqa: MX7 -- at is part of a message key
+            "paused", f"paused:{paused['at']}:{len(queue_file.read(self.repo, self.env).events)}",  # noqa: MX7 -- at is part of a message key
             f"{self.repo}'s queue is paused: {reason}. Only urgent members land until "
             f"it is resumed: moxi rounds queue --repo {self.repo} --resume, once that "
             "is dealt with.")
@@ -2264,7 +2329,8 @@ class _Pass:
     def tell_director(self, about: str, key: str, text: str) -> None:
         """Tell the project's director about the queue as a whole."""
         to = self.director()
-        self.teller.tell(to, about, f"{key}:{to}", text, why_nobody="no director set")
+        self.teller.tell_many([to] if to else [], about, key, text,
+                              why_nobody="no director set")
 
     def _builder_of(self, name: str, round_state: states.State,
                     build: builds.Build) -> tuple[str | None, str | None]:
@@ -2324,27 +2390,30 @@ class _Pass:
         passed = None
         if builder and builder != lead and not self.teller.can_receive(builder):
             passed, builder = builder, None
-        for to in [one for one in dict.fromkeys((lead, builder)) if one]:
-            self.teller.tell(to, about, f"{key}:{to}", text,
-                             member=[member.name, member.stage])
-        if lead is None:
-            self.teller.tell(None, about, f"{key}:lead", text,
-                             why_nobody=f"{member.name} has no lead recorded",
-                             member=[member.name, member.stage])
+        recipients = [one for one in dict.fromkeys((lead, builder)) if one]
+        self.teller.tell_many(
+            recipients, about, key, text,
+            why_nobody=(f"{member.name} has no lead recorded" if lead is None
+                        else f"{member.name} has no live recipient recorded"),
+            member=[member.name, member.stage])
         self.tell_unreached(key, text, passed=passed, passed_why=builder_why)
 
-    def tell_unsent(self, ended: dict) -> None:
+    def tell_unsent(self, ended: dict, *,
+                    queue: queue_file.Queue | None = None) -> None:
         """After the send `ended` was recorded `unsent`: when it was a send of a
         member's notice, tell the director if no send of that notice reached a name."""
-        to, member = ended.get("to"), ended.get("member")
-        if not to or not member or len(member) != 2:
+        key = _member_source_key(ended)
+        if key is None:
             return
-        key = str(ended.get("key")).removesuffix(f":{to}")
+        member = ended.get("member")
+        current = queue_file.read(self.repo, self.env) if queue is None else queue
         builder, lead, builder_why = self.people_detail(str(member[0]), str(member[1]))
-        sent = {one.get("to") for one in self.sends(key)}
+        sent = {one.get("to") for one in telling.sends_of(current, key)
+                if one.get("member")}
         passed = builder if builder and builder != lead and builder not in sent else None
         self.tell_unreached(key, str(ended.get("text")), passed=passed,
-                            passed_why=None if passed or builder in sent else builder_why)
+                            passed_why=None if passed or builder in sent else builder_why,
+                            queue=current)
 
     def sends(self, key: str) -> list[dict]:
         """The newest record of each send of the member's notice `key`."""
@@ -2352,16 +2421,23 @@ class _Pass:
                 if one.get("member")]
 
     def tell_unreached(self, key: str, text: str, *, passed: str | None,
-                       passed_why: str | None = None) -> None:
+                       passed_why: str | None = None,
+                       queue: queue_file.Queue | None = None) -> None:
         """When no send of the member's notice `key`, whose text is `text`, reached a
-        name (none was a delivery, and none is still tried), tell the director once,
-        under `<key>:director`, naming who was not reached and why; `passed` is the
-        builder passed over, never sent to, and `passed_why` why a queued build had no
-        builder to send to."""
-        tried = self.sends(key)
+        name (none was a delivery, and none is still tried) and no director follow-up
+        is already recorded, tell the director once, under `<key>:director`, naming
+        who was not reached and why; `passed` is the builder passed over, never sent
+        to, and `passed_why` why a queued build had no builder to send to."""
+        current = queue_file.read(self.repo, self.env) if queue is None else queue
+        if telling.sends_of(current, f"{key}:director"):
+            return
+        tried = [one for one in telling.sends_of(current, key)
+                 if one.get("member")
+                 and (not one.get("owner") or one.get("delivery") == telling.NOBODY)]
         if self.teller.comms is None or not tried or any(
                 one.get("delivery") not in telling.NOT_DELIVERED
-                or one.get("delivery") == telling.OFFLINE for one in tried):
+                or one.get("delivery") == telling.OFFLINE
+                or one.get("retryable") is True for one in tried):
             return
         reasons = [f"{one.get('to') or 'no lead'}: {one.get('delivery')}"
                    + (f" ({one['why']})" if one.get("why") else "") for one in tried]
@@ -2371,9 +2447,10 @@ class _Pass:
         elif passed_why is not None:
             reasons.append(f"builder: not sent ({passed_why})")
         director = self.director()
-        self.teller.tell(director, "director", f"{key}:director",
-                         f"For the director of {self.repo}: {text} It reached nobody: "
-                         + "; ".join(reasons) + ".", why_nobody="no director set")
+        self.teller.tell_many(
+            [director] if director else [], "director", f"{key}:director",
+            f"For the director of {self.repo}: {text} It reached nobody: "
+            + "; ".join(reasons) + ".", why_nobody="no director set")
 
     def tell_excused(self, member: queue_file.Member, who: str, fields: dict) -> None:
         """Tell main's owner, while a red spell holds, that a member landed past the
@@ -2383,11 +2460,12 @@ class _Pass:
         if red is None or not red.get("owner"):
             return
         owner = str(red["owner"])
-        self.teller.tell(owner, "excused", f"excused:{who}:{member.line}:{owner}",
-                         f"{who} landed in {self.repo}'s queue at "
-                         f"{str(fields.get('landing') or '')[:12]} past failures main has "
-                         f"too, in the red spell since {str(red.get('since'))[:12]} you "
-                         f"own: {failing.said(fields['excused'])}.")
+        self.teller.tell_many(
+            [owner], "excused", f"excused:{who}:{member.line}",
+            f"{who} landed in {self.repo}'s queue at "
+            f"{str(fields.get('landing') or '')[:12]} past failures main has "
+            f"too, in the red spell since {str(red.get('since'))[:12]} you "
+            f"own: {failing.said(fields['excused'])}.")
 
     def tell_end(self, member: queue_file.Member, kind: str, fields: dict) -> None:
         """Tell a member's end, and tell each member ejected for a conflict with it
@@ -2437,6 +2515,30 @@ class _Pass:
             QueueGit(self.root).run_git("branch", "-D", "--quiet", branch, ok=(0, 1))
         except GitError as exc:
             self.say(f"lander of {self.repo}: {branch} is not deleted: {exc}")
+
+
+def _member_source_key(record: dict) -> str | None:
+    """The logical notice key of a member send record, or None for any other row."""
+    to, member = record.get("to"), record.get("member")
+    if not to or not member or len(member) != 2:
+        return None
+    source = record.get("source_key")
+    if isinstance(source, str) and source:
+        return source
+    return str(record.get("key") or "").removesuffix(f":{to}")
+
+
+def _director_source_key(record: dict) -> str | None:
+    """The member notice key a director follow-up row belongs to, or None."""
+    source = record.get("source_key")
+    if isinstance(source, str) and source.endswith(":director"):
+        return source.removesuffix(":director")
+    if record.get("about") != "director":
+        return None
+    local = str(record.get("key") or "")
+    to = record.get("to")
+    base = local.removesuffix(f":{to}") if to else local.rsplit(":", 1)[0]
+    return base.removesuffix(":director") if base.endswith(":director") else None
 
 
 def _package_list(packages) -> str:

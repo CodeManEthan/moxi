@@ -38,10 +38,10 @@ job, launch and session. `add_base` adds a base job and its registry row in one
 transaction.
 
 Every write is one transaction. `sweep` deletes ended jobs and their events older than
-`queue.keep_days`, and base builds that ended before then, except those of a generation
-whose builds failed `LATCH_FAILURES` times in a row, so a latched generation stays
-latched; a job bound by another's `after` reads, once swept, as the end it was
-swept with, kept on the binding.
+`queue.keep_days` only after every notice obligation is resolved, and base builds that
+ended before then, except those of a generation whose builds failed `LATCH_FAILURES`
+times in a row, so a latched generation stays latched; a job bound by another's `after`
+reads, once swept, as the end it was swept with, kept on the binding.
 """
 
 from __future__ import annotations
@@ -717,9 +717,17 @@ def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,
     moment = store.parse_time(at) if at else datetime.now(timezone.utc)
     cutoff = store.stamp(moment - timedelta(days=keep_days))
     with store._writing(conn):
-        old = conn.execute(
+        candidates = conn.execute(
             "SELECT seq, state FROM queue_jobs WHERE state IN ('done','failed','removed') "
-            "AND ended_at < ? ORDER BY ended_at LIMIT ?", (cutoff, limit)).fetchall()
+            "AND ended_at < ? ORDER BY ended_at", (cutoff,)).fetchall()
+        old = []
+        for seq, state in candidates:
+            notices = [_event(values) for values in conn.execute(
+                _EVENT_SELECT + " WHERE job_seq = ? AND kind = 'notice'", (seq,))]
+            if all(notice_resolved(notice) for notice in notices):
+                old.append((seq, state))
+            if len(old) >= limit:
+                break
         ends = dict(old)
         if ends:
             for job in [_job(v) for v in conn.execute(
@@ -776,8 +784,23 @@ def event_line(event: QueueEvent) -> str:
         to = detail.get("to")
         names = ", ".join(to) if isinstance(to, list) else (to or "-")
         state = (event.told or {}).get("state") or "not yet told"
-        sent = f"  to {names or '-'}, {state}"
+        owner = (event.told or {}).get("owner") or {}
+        owner_words = (f"; owner {owner.get('name') or '-'} "
+                       f"{owner.get('state') or 'not-sent'}" if owner else "")
+        copies = (event.told or {}).get("copies") or []
+        copy_words = ("; copies " + ", ".join(
+            f"{one.get('name') or '-'} {one.get('state') or 'not-sent'}"
+            for one in copies) if copies else "")
+        sent = f"  to {names or '-'}, {state}{owner_words}{copy_words}"
     return f"{times.moment(event.at, show_seconds=True)}  {job}  {event.kind}  {words}{sent}".rstrip()
+
+
+def notice_resolved(event: QueueEvent) -> bool:
+    """Whether a notice reached the configured owner, or, when it had none, at least
+    one intended named recipient. Older `sent` records predate the explicit flag."""
+    told = event.told or {}
+    resolved = told.get("resolved")
+    return resolved if isinstance(resolved, bool) else told.get("state") == "sent"
 
 
 __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "PICKABLE",
@@ -785,6 +808,7 @@ __all__ = ["BASE_STATES", "ENDED", "FIRST_RANK", "HOLDING", "LATCH_FAILURES", "P
            "Ranked", "add", "add_base", "add_event", "bases", "building", "end_base",
            "failures_in_a_row", "get_base",
            "event_line", "events", "events_log", "find", "get", "get_event", "has_once",
-           "ids_like", "jobs", "last_event", "last_once", "mark_last_run", "of_request",
+           "ids_like", "jobs", "last_event", "last_once", "mark_last_run",
+           "notice_resolved", "of_request",
            "positions", "set_told", "sweep", "trying", "untold", "update", "walk_key",
            "walk_order", "walked_by_seq", "write_first_ranks"]
