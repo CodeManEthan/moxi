@@ -281,16 +281,22 @@ def _reach_of(found: Mapping) -> tuple[tuple[str, ...] | None, float | None]:
     """The words of `ci.reach` and its time limit, or `(None, None)` when it is absent.
     `{base}` is left for the run to fill. The config check has already refused a reach
     that is not a command."""
-    reach = found.get("reach")
-    if not isinstance(reach, Mapping) or not isinstance(reach.get("command"), str):
+    return packages_command(found.get("reach"))
+
+
+def packages_command(table) -> tuple[tuple[str, ...] | None, float | None]:
+    """The words and time limit of a command table that prints packages, or
+    ``(None, None)`` when it has no command. ``{base}`` stays for the run to fill. The
+    config check has already refused a command that does not split or a bad limit."""
+    if not isinstance(table, Mapping) or not isinstance(table.get("command"), str):
         return None, None
     try:
-        words = tuple(shlex.split(reach["command"]))
+        words = tuple(shlex.split(table["command"]))
     except ValueError:
         return None, None
     if not words:
         return None, None
-    raw = reach.get("timeout_s", own.REACH_TIMEOUT_S)
+    raw = table.get("timeout_s", own.REACH_TIMEOUT_S)
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
         return words, float(own.REACH_TIMEOUT_S)
     return words, float(raw)
@@ -302,12 +308,20 @@ def run_reach(declared: Declared, *, cwd, base: str) -> tuple[list[str] | None, 
     if declared.reach is None:
         return None, "the project declares no reach"
     limit = declared.reach_timeout_s if declared.reach_timeout_s is not None else 300
-    argv = [word.replace("{base}", base) for word in declared.reach]
+    return run_packages(declared.reach, limit, cwd=cwd, base=base)
+
+
+def run_packages(words: Sequence[str], timeout_s: float, *, cwd,
+                 base: str) -> tuple[list[str] | None, str | None]:
+    """Run a command that prints one JSON object holding a ``packages`` list at the
+    commit checked out in ``cwd``, with ``{base}`` filled. The packages it printed, or
+    None and why it failed."""
+    argv = [word.replace("{base}", base) for word in words]
     try:
-        done = proc.run(argv, timeout_s=limit, env=gitreads.git_env(), cwd=cwd,
+        done = proc.run(argv, timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
                         stdin_data="")
     except subprocess.TimeoutExpired:
-        return None, f"ran past its limit of {limit:g} s"
+        return None, f"ran past its limit of {timeout_s:g} s"
     except OSError as exc:
         return None, f"could not run: {exc}"
     if done.returncode != 0:
@@ -803,6 +817,7 @@ __all__ = [
     "newest",
     "now_of",
     "overlap_problem",
+    "packages_command",
     "picks_in",
     "prefix_of",
     "read",
@@ -812,6 +827,7 @@ __all__ = [
     "ref_problem",
     "run_jobs",
     "run_of",
+    "run_packages",
     "run_reach",
     "stood_for",
     "why_not",

@@ -113,6 +113,12 @@ def test_a_reach_that_is_not_a_command_is_refused(reach, key, words):
     assert error.key == key and words in error.problem
 
 
+def test_a_reach_s_unknown_key_is_refused_in_reach_s_own_words():
+    error = refusal(project(ci_with_reach('{ command = "echo", extra = 1 }')))
+    assert error.problem == "is not a key of reach"
+    assert error.fix == "remove it; reach takes `command` and `timeout_s`"
+
+
 def test_reach_left_out_declares_none(write_config):
     write_config(project('check = { command = "make" }\n'
                          'ci = { workflows = ["ci.yml"], local = "none" }'))

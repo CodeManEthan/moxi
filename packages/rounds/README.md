@@ -1731,6 +1731,16 @@ would split it and run with no shell; its words may hold `{round}`, `{stage}`,
 `memory_mib`, the most memory one run of that command holds (see The machine's check
 lock).
 
+A queue project's `check` may also name `pick = { command, timeout_s, folder }`. Before
+a scoped check takes its ticket, rounds runs the command once in the build's worktree,
+with `{base}` filled by the scoped run's merge-base. It prints one JSON object whose
+`packages` is a list of names. `folder`, `"{name}"` by default, is a relative folder
+template that places each package in the run's root. A successful pick is copied into
+the ticket and holder record and written as `pick` and `pick_folder` in `check.ran`.
+The command uses the same runner, parser, 300-second default and failure words as
+`ci.reach`; a failure is said once and the check continues with no pick. Full checks,
+command steps and `ci.local` runs do not run a pick. No project declares one by default.
+
 **The pre-check.** A project's `check` may also name `precheck_run` and `settings`,
 which come together, and `precheck_from`; with none of them, nothing here runs.
 `precheck_run` is the command line `moxi rounds precheck` runs for one part of a build's
@@ -1983,6 +1993,8 @@ merges the queued builds (see The merge queue). A queue project's `check` also n
 `scoped`, the command line `moxi rounds check` runs for a build, with `{base}` filled in
 as the merge-base of the build's tip and its target, as in `scoped = "uv run moxi-dev
 check --base {base}"`; `land = "queue"` with no `scoped` is refused.
+The optional `check.pick` table runs before that scoped command takes a check-lock
+ticket; the full command runs no pick.
 `defaults.batches_at_once` (and a project's `batches_at_once`) sets the merge queue's
 stack cap. It must be a whole
 number of at least 1, and defaults to 1. `defaults.director` (and a project's `director`)
@@ -2030,6 +2042,8 @@ themselves in their order. Within those groups, a higher-priority ticket goes fi
 equal priorities stay FIFO. `moxi rounds line --first ROUND STAGE` raises a waiting
 ticket's priority and records who set it; a running waiter keeps the old code and
 competes under its old order until it ends. The lock still prevents two runs at once.
+A scoped run's successful package pick and folder template travel in its ticket and
+holder record, and the doctor's row names the pick while the run holds its place.
 
 An automatic lane-capable check adds its eligible lane names to its ticket. Each lane
 has its own head among those tickets, so a check eligible only for one lane does not
