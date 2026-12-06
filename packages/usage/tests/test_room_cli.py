@@ -117,12 +117,11 @@ def test_a_flag_that_is_not_a_pair_is_refused_with_the_other_problems(capsys):
     ]
 
 
-def test_a_harness_with_no_reader_is_no_room(capsys):
+def test_a_window_groks_reader_does_not_give_is_no_room(capsys):
     assert cli.main(["room", "grok", "--mark", "5h=90", "--no-pull"]) == 1
     said = capsys.readouterr()
     assert said.err == ""
-    assert said.out == "grok has no reader, so a limit rule cannot be read\n"
-    assert not readings.path().exists()
+    assert said.out == "grok's reader does not give 5h\n"
 
 
 def test_an_unread_window_says_the_harness_has_not_reported_it(capsys):

@@ -20,7 +20,7 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "own-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME"):
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "GROK_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
 
@@ -44,8 +44,9 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
     rows = list(doctor.rows())
     assert [(r.module, r.name, r.state) for r in rows] == [
         ("sessions", "claude", "off"), ("sessions", "codex", "off"),
-        ("sessions", "opencode", "off"), ("sessions", "cowork", "off"),
-        ("sessions", "archives", "off"),
+        ("sessions", "opencode", "off"), ("sessions", "muse", "off"),
+        ("sessions", "grok", "off"), ("sessions", "antigravity", "off"),
+        ("sessions", "cowork", "off"), ("sessions", "archives", "off"),
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
         ("sessions", "guard", "off")]
@@ -58,9 +59,11 @@ def test_readable_roots_are_ok(home):
     db = OpenCodeDb(home / ".local" / "share" / "opencode")
     db.session()
     db.write()
+    (home / ".grok" / "sessions").mkdir(parents=True)
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
-        "claude": "ok", "codex": "ok", "opencode": "ok"}
+        "claude": "ok", "codex": "ok", "opencode": "ok", "muse": "off",
+        "grok": "ok", "antigravity": "off"}
     assert "nothing was imported" in rows["codex"].detail
     assert "read only" in rows["opencode"].detail
 
@@ -79,14 +82,17 @@ def test_a_codex_imports_file_that_parses_is_ok_and_one_that_does_not_warns(home
 def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
     write_config(own_config, f'[claude]\nprojects = "{tmp_path / "gone"}"\n'
                              f'[codex]\nsessions = "{tmp_path / "gone2"}"\n'
-                             f'[opencode]\ndatabase = "{tmp_path / "gone.db"}"\n')
+                             f'[opencode]\ndatabase = "{tmp_path / "gone.db"}"\n'
+                             f'[grok]\nsessions = "{tmp_path / "gone3"}"\n')
     rows = by_name()
     assert {name: row.state for name, row in rows.items()} == {
-        "claude": "warn", "codex": "warn", "opencode": "warn"}
+        "claude": "warn", "codex": "warn", "opencode": "warn", "muse": "off",
+        "grok": "warn", "antigravity": "off"}
     assert rows["claude"].detail == (f"claude.projects names {tmp_path / 'gone'}, "
                                      "which does not exist")
     assert "codex.sessions names" in rows["codex"].detail
     assert "opencode.database names" in rows["opencode"].detail
+    assert "grok.sessions names" in rows["grok"].detail
 
 
 def test_a_root_that_is_not_a_dir_warns(home):
