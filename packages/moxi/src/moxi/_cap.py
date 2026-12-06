@@ -57,6 +57,9 @@ U_KEYS = ("anon", "shmem", "kernel", "slab_reclaimable")
 #: The core's settings this module reads, each shipped 0 or false.
 POLICY_KEYS = ("memory_cap.checks", "memory_cap.dev_scopes", "memory_cap.required",
                "memory_cap.static_max_mib", "memory_cap.tests", "memory_cap.tests_max_mib")
+#: The memory gate's settings (`moxi.memgate`), read with them, each shipped 0.
+GATE_KEYS = ("memory_gate.job_need_mib", "memory_gate.psi_some_avg60_max",
+             "memory_gate.reserve_mib")
 #: What each backend measures, as the doctor names it.
 MEASURES = {
     "scope": "the cgroup's charge, page cache reclaimed before the kernel acts at MemoryMax",
@@ -537,8 +540,9 @@ def _watch_cap(env: Mapping[str, str], above: HeldCap | None) -> HeldCap | None:
 
 @dataclass(frozen=True)
 class Policy:
-    """The core's `memory_cap.*` settings as one read: which caps are on, the figures
-    that are settings, and whether every run must be capped."""
+    """The core's `memory_cap.*` and `memory_gate.*` settings as one read: which caps
+    are on, the figures that are settings, whether every run must be capped, and the
+    memory gate's figures (`reserve_mib` 0: the gate is off)."""
 
     required: bool = False
     tests: bool = False
@@ -546,6 +550,9 @@ class Policy:
     dev_scopes: bool = False
     checks: bool = False
     tests_max_mib: int = 0
+    reserve_mib: int = 0
+    psi_some_avg60_max: float = 0.0
+    job_need_mib: int = 0
 
     def on(self) -> list[str]:
         """The keys whose caps are on, by name."""
@@ -554,19 +561,19 @@ class Policy:
 
 
 def cap_policy(env: Mapping[str, str] | None = None) -> Policy:
-    """The `memory_cap.*` keys read from the core's config file now, so a change shows at
-    the next call. A figure below 0 raises `moxi.config.ConfigError`, as a file that
-    can't be read does."""
+    """The `memory_cap.*` and `memory_gate.*` keys read from the core's config file now,
+    so a change shows at the next call. A figure below 0 raises
+    `moxi.config.ConfigError`, as a file that can't be read does."""
     from . import config
 
     settings = config.load("moxi", config._core_schema(), env=env)
     values = {}
-    for key in POLICY_KEYS:
+    for key in (*POLICY_KEYS, *GATE_KEYS):
         value = settings[key]
-        if key.endswith("_mib") and value < 0:
-            raise config.ConfigError(settings.file, key, f"is {value}, below 0",
-                                     "set it to 0 or more MiB")
-        values[key.removeprefix("memory_cap.")] = value
+        if not isinstance(value, bool) and value < 0:
+            fix = "set it to 0 or more MiB" if key.endswith("_mib") else "set it to 0 or more"
+            raise config.ConfigError(settings.file, key, f"is {value}, below 0", fix)
+        values[key.partition(".")[2]] = value
     return Policy(**values)
 
 
@@ -636,7 +643,7 @@ def _group_row(policy: Policy, system: System):
     return Row("moxi", "memory cap tests group", "ok", detail)
 
 
-__all__ = ["BACKENDS", "CAP_JOB_ENV", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GROUPS",
-           "HeldCap", "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy",
+__all__ = ["BACKENDS", "CAP_JOB_ENV", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GATE_KEYS",
+           "GROUPS", "HeldCap", "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy",
            "capped_argv", "capped_here", "doctor_rows", "find_host", "set_group_figure",
            "slice_name"]

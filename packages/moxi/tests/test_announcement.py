@@ -159,12 +159,12 @@ def test_units_from_is_kept_as_a_string_and_never_called(site):
 # --- ANNOUNCES ---------------------------------------------------------------------------
 
 def test_a_newer_schema_is_broken_and_says_to_upgrade(site):
-    site.module("alpha", ANNOUNCES="4",
-                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_four': 1}}")
+    site.module("alpha", ANNOUNCES="5",
+                DAEMONS="{'relay': {'command': 'x', 'a_key_from_schema_five': 1}}")
     found = modules.load("alpha")
     assert found.state == BROKEN
-    assert found.reason == "announces schema 4; this moxi knows up to 3; upgrade moxi"
-    assert modules.ANNOUNCES == 3
+    assert found.reason == "announces schema 5; this moxi knows up to 4; upgrade moxi"
+    assert modules.ANNOUNCES == 4
 
 
 SWITCHED = ("{'relay': {'command': 'moxi-alpha-relay', 'socket': {'setting': 'port', "
@@ -207,6 +207,35 @@ def test_a_timers_stop_is_refused_under_schema_two_and_read_under_three(site):
     modules.reset()
     found = modules.load("alpha")
     assert found.state == PRESENT and found.timers["tick"]["stop"] == "process"
+
+
+SLICED = "{'relay': {'command': 'moxi-alpha-relay', 'slice': 'moxi-sessions.slice'}}"
+
+
+def test_a_daemons_slice_is_refused_under_schema_three_and_read_under_four(site):
+    """A daemon's `slice` came with schema 4: a module that announces less can't mean it."""
+    site.module("alpha", ANNOUNCES="3", DAEMONS=SLICED)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert found.reason == (
+        "its announcement moxi_alpha.module has DAEMONS['relay'] slice = "
+        "'moxi-sessions.slice', a daemon key that comes with ANNOUNCES = 4; the module "
+        "announces 3")
+    site.module("alpha", ANNOUNCES="4", DAEMONS=SLICED)
+    sys.modules.pop("moxi_alpha.module", None)
+    modules.reset()
+    found = modules.load("alpha")
+    assert found.state == PRESENT and found.daemons["relay"]["slice"] == "moxi-sessions.slice"
+
+
+@pytest.mark.parametrize("value", ["'app.slice'", "'moxi.slice'", "'moxi-a-b.slice'",
+                                   "'moxi-sessions'", "1"])
+def test_a_daemons_slice_is_one_of_moxis(site, value):
+    site.module("alpha", ANNOUNCES="4",
+                DAEMONS="{'relay': {'command': 'moxi-alpha-relay', 'slice': %s}}" % value)
+    found = modules.load("alpha")
+    assert found.state == BROKEN
+    assert "slice" in found.reason and "moxi-<group>.slice" in found.reason
 
 
 def test_a_timers_stop_is_group_or_process(site):
