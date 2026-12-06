@@ -427,6 +427,17 @@ def test_the_doctor_shows_the_holder_and_the_line_in_order(tmp_path):
                                f"2. pid {pid} proj-a/z B1 for 0 min")
 
 
+def test_the_doctor_names_a_holders_pick(tmp_path):
+    output = tmp_path / "check-1.log"
+    output.write_text("running", encoding="utf-8")
+    hold_check_lock(output, pick=["a", "b"], pick_folder="packages/{name}")
+
+    row = by_name()["check lock"]
+
+    assert row.state == "ok", row
+    assert "(proj-a/x B1, repo proj-a, pick a, b)" in row.detail
+
+
 def test_the_doctor_warns_of_a_quiet_holder(tmp_path):
     import time
 
