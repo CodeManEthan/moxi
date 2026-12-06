@@ -1643,6 +1643,7 @@ The settings, each a flag of `queue add`:
 | `--wall-clock-s N` | the rotation entry's `wall_clock_s` | how long each of the job's runs may last, in seconds, 60 to 86400, before its waiter ends it |
 | `--again JOB` | none | copy an ended job's brief and settings, its harness list included, then lay the flags given over them; a `--harness` given replaces the whole list. A base job's copy is an ordinary job: its fork-base build is not copied |
 | `--declaration ID` | none | the mark `moxi launcher declare` gave, checked at add and used by the job's first run |
+| `--urgent` | off | mark the job urgent: the pick takes it ahead of every job in its group that is not urgent; an `--again` copy keeps the mark |
 | `--no-reuse` | off | launch every run fresh: the job never forks a fork base or asks for one, and is never made to wait or end for one (below). It is a queue setting, not a launch row, so the job's rows are the same as without it; `queue show` names it. A command job takes none (`command-takes-no-reuse`) |
 
 ### Command jobs
@@ -1714,6 +1715,16 @@ other setting and reserves no entry or folder. A reason can still hold a moved j
 the pick walks on to the jobs behind it. A held job keeps its rank but has no position;
 after release, it returns where its rank puts it. `--clear` removes a job's rank and puts
 it back in added order. `--again` copies no rank.
+
+**Urgent jobs.** `queue add --urgent` marks a job urgent, for a fix that must not wait
+behind the rest (a build marked urgent in moxi rounds asks for its fix job this way).
+Within its group, continuing or waiting, the pick takes every urgent job before any job
+that is not, and `queue first` ranks still order the urgent jobs among themselves and
+the rest among themselves: a job moved first that is not urgent comes after every urgent
+one. A continuation still comes before every waiting job. The mark is the `urgent`
+setting, written at add and copied by `--again`; nothing else sets or clears it, and the
+launcher reads no other module's state for it. `queue list` and `queue show` say
+`urgent` for such a job.
 
 The command refuses an unknown id (`no-job`), an id named twice (`named-twice`), a
 launching or running job on a move (`not-waiting`), and an ended job (`ended`). A refusal

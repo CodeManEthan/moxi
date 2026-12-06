@@ -7,9 +7,11 @@ as JSON (`settings`), and its runs (`runs`, one mapping per run, oldest first: t
 number, the request id minted for it before its launch, its rotation entry, the branch
 and HEAD it started on, its waiter and its end; its hand-off file is not stored, it is
 `queue/<job id>/<run number>.md` beside the launch log). `seq` orders the jobs
-as they were added. The `first_rank` settings key puts a job before those in added order;
-within the continuing and waiting groups, `walk_order` sorts ranked jobs by rank and then
-the rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
+as they were added. The `urgent` settings key, set at add, puts a job ahead of every job
+in its group that has none; the `first_rank` settings key puts a job before those in
+added order. Within the continuing and waiting groups, `walk_order` sorts the urgent jobs
+first, and within the urgent jobs and within the rest, ranked jobs by rank and then the
+rest by `seq`. Only `write_first_ranks` writes or removes that key. `update` keeps the
 stored value through every other settings write. A job id is held by at most one job not
 yet ended, compared without case; an ended job's id may be taken again.
 
@@ -70,6 +72,8 @@ PICKABLE = ("waiting", "continuing")
 #: The settings key holding the rank `queue first` gives a job: an int, a lower one walked
 #: first; absent for a job in added order. Only `write_first_ranks` sets or removes it.
 FIRST_RANK = "first_rank"
+#: The settings key that marks a job urgent (`queue add --urgent`): true, or absent.
+URGENT = "urgent"
 
 #: A base build's states and the failures in a row that latch its generation.
 BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
@@ -133,6 +137,10 @@ class Job:
     @property
     def ended(self) -> bool:
         return self.state in ENDED
+
+    @property
+    def urgent(self) -> bool:
+        return self.settings.get(URGENT) is True
 
     @property
     def first_rank(self) -> int | None:
@@ -374,16 +382,16 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
-def walk_key(job: Job) -> tuple[bool, int, int]:
-    """A job's order within its continuing or waiting group: ranked jobs by rank, then
-    the rest, each by `seq`."""
+def walk_key(job: Job) -> tuple[bool, bool, int, int]:
+    """A job's order within its continuing or waiting group: urgent jobs first, then
+    within each, ranked jobs by rank, then the rest, each by `seq`."""
     rank = job.first_rank
-    return (rank is None, rank if rank is not None else 0, job.seq)
+    return (not job.urgent, rank is None, rank if rank is not None else 0, job.seq)
 
 
 def walk_order(jobs: Iterable[Job]) -> list[Job]:
-    """The jobs the pick walks: continuations, then waiting jobs, each by rank and
-    added order."""
+    """The jobs the pick walks: continuations, then waiting jobs, each urgent first, then
+    by rank and added order."""
     found = list(jobs)
     return (sorted((job for job in found if job.state == "continuing"), key=walk_key)
             + sorted((job for job in found if job.state == "waiting"), key=walk_key))

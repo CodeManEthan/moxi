@@ -206,6 +206,13 @@ PRECHECK = "precheck"
 
 _OUTPUT_NAME = re.compile(r"check-([0-9]+)\.log")
 _PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
+#: Windows' STATUS_NO_MEMORY, which a capped job uses to end every process in it.
+_WINDOWS_NO_MEMORY = 0xC0000017
+#: The line a watch (`moxi.capwatch`) prints on its run's stderr before it ends the run
+#: for memory, and how much of the run's output's end is read for it.
+_WATCH_MEMORY_END = re.compile(rb"^moxi capwatch: ended the run \(pid [0-9]+\) for memory:",
+                               re.MULTILINE)
+_WATCH_TAIL_BYTES = 64 * 1024
 #: The clock and the sleep the waits in the check line use. A test that fakes them
 #: patches these, never the `time` module every thread in the process shares.
 _monotonic = time.monotonic
@@ -863,6 +870,67 @@ def lock_fields(taken: check_line.Taken) -> dict:
     return found
 
 
+def check_cap(memory_mib: int | None, *, env=None):
+    """The run cap for an admitted check that declares `memory_mib`, or None when
+    check caps are off. Plan it before the check takes a lock place, so a machine with
+    no cap backend refuses without entering the line. With caps required, a check with
+    no figure is refused, and a check cap that is off needs a cap already above it."""
+    policy = own.check_cap_policy(env)
+    if memory_mib is None:
+        if policy.required:
+            raise proc.CapError("this machine requires a memory cap "
+                                "(memory_cap.required), but this check declares no "
+                                "memory_mib")
+        return None
+    if policy.checks:
+        plan = proc.cap_plan(proc.Cap(memory_mib, group="checks", kind="run",
+                                     name="check"), env=env)
+        plan.refuse()
+        return plan
+    if policy.required and proc.capped_here(env) is None:
+        raise proc.CapError("this machine requires a memory cap "
+                            "(memory_cap.required), but memory_cap.checks is off and "
+                            "there is no cap above this check")
+    return None
+
+
+def cap_fields(plan, code: int | None, output: Path | None = None) -> dict:
+    """What a check record says of `plan`: its figure, and a memory end where the
+    backend reports one. A watch reports it only in the run's output, `output`: it ends
+    the run's tree with SIGTERM and then SIGKILL, so the run reads ended by a signal,
+    and the watch's own line near the output's end says the end was memory."""
+    if plan is None:
+        return {}
+    found = {"cap_mib": plan.cap.max_mib}
+    if plan.backend == "scope":
+        try:
+            done = proc.run(
+                ["systemctl", "--user", "show", "--property=Result", "--value",
+                 plan.unit], timeout_s=10, stdin_data="")
+        except (OSError, subprocess.TimeoutExpired):
+            done = None
+        if done is not None and done.returncode == 0 and done.stdout.strip() == "oom-kill":
+            found["cap_end"] = "memory"
+    elif plan.backend == "job" and code == _WINDOWS_NO_MEMORY:
+        found["cap_end"] = "memory"
+    elif (plan.backend == "watch" and code is not None and code < 0
+          and output is not None and _watch_ended_for_memory(output)):
+        found["cap_end"] = "memory"
+    return found
+
+
+def _watch_ended_for_memory(output: Path) -> bool:
+    """Whether the end of the run's output `output` holds the watch's memory line."""
+    try:
+        with open(output, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - _WATCH_TAIL_BYTES))
+            tail = fh.read()
+    except OSError:
+        return False
+    return _WATCH_MEMORY_END.search(tail) is not None
+
+
 def check(name: str, stage: str, *, by: str, step: str | None = None,
           full: bool = False, timeout_s: float | None = None, settings=None,
           wait_s: float = write.WAIT_S, at: str | None = None,
@@ -979,7 +1047,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
         gate = {} if not gated else {PRECHECK: gated[-1]}
         if before.ci is not None:
             return _ci_entries(before, result, stage=stage, name=name, gate=gate)
-        code, duration_s, output, taken = result
+        code, duration_s, output, taken, cap = result
         on_lane = isinstance(taken, _OnLane)
         argv = taken.argv if on_lane else before.argv
         ran_argv.append(argv)
@@ -990,6 +1058,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
             "output": places.contract_home(output),
             **_pick_fields(before),
             **(taken.fields() if on_lane else lock_fields(taken)),
+            **cap,
             **_first_at(before), **gate})
 
     def gate_and_keep(view):
@@ -1084,13 +1153,18 @@ def _run(found: _Look, argv: Sequence[str], timeout_s: float | None,
     place is taken (`_check_lock`) and the run made under it (`run_held`), with no time
     between them. With `keep`, the place is held in that stack, let go when the caller
     closes it, not when the run ends."""
+    try:
+        plan = check_cap(memory_mib, env=held.env)
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(argv)} could not be started in "
+                          f"{found.worktree}: {exc}", fix) from None
     with ExitStack() as own_stack:
         taken = (own_stack if keep is None else keep).enter_context(
             _check_lock(held, found, memory_mib=memory_mib))
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, argv, cwd=found.worktree, output=output,
-                                    timeout_s=timeout_s, fix=fix)
-        return code, duration_s, output, taken
+                                    timeout_s=timeout_s, fix=fix, cap=plan)
+        return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
 def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
@@ -1109,6 +1183,11 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
         except sending.LaneError as exc:
             raise Refused([Unmet(exc.reason, exc.fix or held.again)]) from None
     try:
+        plan = check_cap(found.memory_mib, env=held.env)
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(found.argv)} could not be started in "
+                          f"{found.worktree}: {exc}", fix) from None
+    try:
         taken = keep.enter_context(_check_lock(held, found, memory_mib=found.memory_mib,
                                                now=True))
     except check_line.NotFree as exc:
@@ -1116,8 +1195,8 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     else:
         output = _output_file(found.scratch)
         code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
-                                    timeout_s=found.timeout_s, fix=fix)
-        return code, duration_s, output, taken
+                                    timeout_s=found.timeout_s, fix=fix, cap=plan)
+        return code, duration_s, output, taken, cap_fields(plan, code, output)
     return _coordinated_choose(found, fix, held=held, keep=keep, settings=settings,
                                initial_why=why, one_cycle=not held.wait)
 
@@ -1144,6 +1223,11 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     check lock's figures `limits`. A wait gives `on_wait` its reason with those figures,
     and its words."""
     try:
+        plan = check_cap(found.memory_mib, env=held.env)
+    except OSError as exc:
+        raise RoundsError(f"the command {shlex.join(found.argv)} could not be started in "
+                          f"{found.worktree}: {exc}", fix) from None
+    try:
         taken = keep.enter_context(check_line.coordinated_place(
             lock_file(held.env), ticket, _coordinated_fields(found, held),
             memory_mib=found.memory_mib, limits=lambda: limits,
@@ -1156,8 +1240,8 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     on_taken(taken)
     output = output or _output_file(found.scratch)
     code, duration_s = run_held(taken, found.argv, cwd=found.worktree, output=output,
-                                timeout_s=found.timeout_s, fix=fix)
-    return code, duration_s, output, taken
+                                timeout_s=found.timeout_s, fix=fix, cap=plan)
+    return code, duration_s, output, taken, cap_fields(plan, code, output)
 
 
 def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
@@ -1346,8 +1430,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             finally:
                 poll.close()
                 check_line.leave(lock_path, away)
+            cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
+            if ran.cap_end is not None:
+                cap["cap_end"] = ran.cap_end
             return (ran.exit_code, ran.duration_s, output,
-                    _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+                    _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
     finally:
         close_all()
         current = check_line.ticket_at(ticket)
@@ -1429,8 +1516,11 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 finally:
                     poll.close()
                     check_line.leave(lock_path, away)
+                cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
+                if ran.cap_end is not None:
+                    cap["cap_end"] = ran.cap_end
                 return (ran.exit_code, ran.duration_s, output,
-                        _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+                        _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
         finally:
             poll.close()
             current = check_line.ticket_at(ticket)
@@ -1457,8 +1547,11 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
     output = _output_file(found.scratch)
     ran = sending.send(lane, machine, request, worktree=found.worktree, output=output,
                        brought=found.brought, say=say)
+    cap = ({"cap_mib": ran.cap_mib} if ran.cap_mib is not None else {})
+    if ran.cap_end is not None:
+        cap["cap_end"] = ran.cap_end
     return (ran.exit_code, ran.duration_s, output,
-            _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
+            _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
 
 
 def _lane_argv(found: _Look, lane: str, *, settings) -> tuple[list[str], list[str]]:
@@ -1501,7 +1594,7 @@ def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
 
 
 def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output: Path,
-             timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
+             timeout_s: float | None, fix: str = "", cap=None) -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
     only. The place's holder record names the output file, working directory and the
@@ -1510,7 +1603,9 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
     whose peak is remembered for its repo and step; the command runs with the place's
     tag, with the caller's environment as `gitreads.git_env` gives it, and everything it
     started is ended before this returns, however it ends: SIGINT first, then SIGKILL
-    `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
+    `GRACE_S` later (read at the call). `cap`, when given, is the memory-cap plan made
+    before the place was taken. Raises `RoundsError` with `fix` when the command can't
+    be started."""
     check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
@@ -1519,7 +1614,7 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
                             cwd=cwd, output=output, first_signal="SIGINT",
                             grace_s=GRACE_S, tag=taken.tag,
                             on_start=functools.partial(check_line.name_first, taken.path),
-                            end_leftovers=True)
+                            end_leftovers=True, cap=cap)
         code: int | None = done.returncode
     except subprocess.TimeoutExpired:
         code = None
@@ -1694,12 +1789,12 @@ def _ci_entries(before: _Look, result: _ByCi, *, stage: str, name: str,
     pushed = ({} if result.ref is None
               else {"pushed": {"remote": result.pushed, "ref": result.ref}})
     if result.local is not None:
-        code, duration_s, output, taken = result.local
+        code, duration_s, output, taken, cap = result.local
         entries.append(write.Entry(RAN, {
             "stage": stage, "step": ci.LOCAL, "commit": before.tip,
             "merge_base": before.merge_base, "argv": recorded_argv(before.local_argv),
             "exit_code": code, "duration_s": duration_s,
-            "output": places.contract_home(output), **lock_fields(taken),
+            "output": places.contract_home(output), **lock_fields(taken), **cap,
             **pushed, **_first_at(before), **gate}))
     if result.reading is not None:
         found = result.reading
