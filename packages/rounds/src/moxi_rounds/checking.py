@@ -82,8 +82,10 @@ them: each takes a ticket in the lock's line and tries only once no live ticket 
 of it. A run starts beside others only when its command's table (the check, or
 `ci.local`) and every holder declare `memory_mib` and the free memory covers the need
 (with `check_lock.reserve_growth`, less the room each running check may still grow
-into, from the peaks its repo and step reached before); a command step of the user's
-own declares none, so it runs only alone. The run that holds
+into, from the peaks its repo and step reached before); with `check_lock.by_package`
+the need is the run's own estimate, from the peaks the packages it picked reached, plus
+`reserve_mib` and `growth_mib`. A command step of the user's own declares no
+`memory_mib`, so it runs only alone. The run that holds
 a place keeps a holder record naming its round, stage, step, repo, output file, the
 place, its `memory_mib`, a scoped run's pick when present, and its command's tag and
 first process, which the doctor's check lock row reads. The command runs with that tag
@@ -96,11 +98,12 @@ only when no ticket waits and one can be taken now, and is refused at once other
 naming the holders, the number waiting and, when memory is short, the reading and the
 need, with nothing run or recorded. A run that waits past
 `check_lock.stall_notice_minutes` tells its round's lead once (`check_wait`). The record
-of a run names its place (`check_lock`)
-and, for one started beside others, the reading and the need it met, and the room it
-kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
-moved during is caught by step 3. A waiting run reads `check_lock.at_once`, `need_mib`
-and `reserve_growth` again at every poll (`LockLimits`, which loads rounds' settings
+of a run names its place (`check_lock`), its estimate (`estimate_mib`) when its need was
+its own by its pick, and, for one started beside others, the reading and the need it met,
+and the room it kept for growth (`reserved_mib`) when it reserved it. A wait that a tip
+moved during is caught by step 3. A waiting run reads the `check_lock` figures
+(`at_once`, `need_mib`, `reserve_growth`, `by_package`, `reserve_mib`, `growth_mib`,
+`peak_runs` and `peak_min_runs`) again at every poll (`LockLimits`, which loads rounds' settings
 only when the file has changed), so an edit reaches runs already waiting; while the
 file can't be read, it keeps the figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
@@ -458,7 +461,7 @@ def read_tip(worktree: Path, branch: str) -> Tip:
 
 def seen_of(state: states.State, name: str, *, settings,
             read: Mapping[str, open_builds.OpenBuild] | None = None,
-            tips: Mapping[str, str] | None = None) -> dict:
+            tips: Mapping[str, str] | None = None, run_trial: bool = False) -> dict:
     """What git and the settings say now of each open build of the round `name`, by
     stage, as the step function reads it (`steps.Seen`). `read` is the round's open
     builds by stage as `open_builds` read them, read here when left out. `tips` holds,
@@ -467,7 +470,11 @@ def seen_of(state: states.State, name: str, *, settings,
     that can't be read is given with its problem. Under no stage (`None`) is what the
     round's own steps read: the project's `ratify` setting, given whatever is open
     where the round's flow has a `ratify` step, and what `commission` refuses on while
-    `design.md` changed since its current version was frozen. Nothing is written."""
+    `design.md` changed since its current version was frozen. Nothing is written,
+    except with `run_trial`: a reader that decides a finish's drift gate (`finish`, the
+    join, `next` of a round, `verdict`'s note of what finish waits for) runs the trial
+    merge of each build whose drift asks for one, and keeps its answer
+    (`drift.with_trial`); every other reader reads the kept answer."""
     from . import closing, skips, steps, versions
 
     found: dict = {}
@@ -492,6 +499,7 @@ def seen_of(state: states.State, name: str, *, settings,
         read = open_builds.of_round(name, [one.repo for one in opened], settings=settings,
                                     tips=tips)
     tips = tips or {}
+    ran: dict | None = {} if run_trial else None
     for build in opened:
         now = read.get(build.stage)
         if now is None or now.problem is not None or now.status is None:
@@ -515,9 +523,11 @@ def seen_of(state: states.State, name: str, *, settings,
                      or set(Git(root).present([before, head])) != {before, head}
                      else Git(root).is_ancestor(before, head))
             since, moved = _since_verdict(state, build, now.status, Git(root),
-                                          head=head, settings=settings)
+                                          head=head, settings=settings,
+                                          run_trial=run_trial, ran=ran)
             reported = {step: _since_verdict(state, build, now.status, Git(root),
-                                             head=head, settings=settings, step=step)
+                                             head=head, settings=settings, step=step,
+                                             run_trial=run_trial, ran=ran)
                         for step in report_steps(state)}
             private = _private_held(settings, build, commissioned, Git(root), head)
             first_at = first_commit_at(Git(root), build.base, head)
@@ -597,11 +607,13 @@ def _tree(commissioned: Mapping, worktree: Path, *, here: bool) -> str | None:
 
 def _since_verdict(state: states.State, build: builds.Build, status: builds.Status,
                    git: Git, *, head: str | None, settings,
-                   step: str = findings.VERIFY_BUILD):
+                   step: str = findings.VERIFY_BUILD, run_trial: bool = False,
+                   ran: dict | None = None):
     """The commits from the head the build's newest verdict read to `head`, None when
-    it has no verdict or git does not hold that head; and the build's drift (`drift`).
-    With `step` a report step of the user's own, the same against that step's newest
-    verdict: each step is read on its own reports."""
+    it has no verdict or git does not hold that head; and the build's drift (`drift`),
+    its trial merge run with `run_trial`, once for each tip and target `ran` holds
+    (`drift.with_trial`). With `step` a report step of the user's own, the same against
+    that step's newest verdict: each step is read on its own reports."""
     from . import drift
 
     verdict = drift.newest_verdict(state, build, step)
@@ -609,7 +621,8 @@ def _since_verdict(state: states.State, build: builds.Build, status: builds.Stat
         return None, None
     since = (tuple(git.between(verdict.head, head))
              if verdict.head and git.present([verdict.head]) else None)
-    return since, drift.of_build(state, build, status, git, settings=settings, step=step)
+    return since, drift.of_build(state, build, status, git, settings=settings, step=step,
+                                 run_trial=run_trial, ran=ran)
 
 
 def _ci_now(settings, build: builds.Build, *, name: str, root, tip: str | None):
@@ -699,26 +712,32 @@ def lock_file(env=None) -> Path:
     return paths.locks_dir(env) / LOCK_FILE
 
 
+#: The check lock's figures `lock_setting` reads, each with its default where the
+#: settings hold no such key: a bool for a switch, else a whole number.
+_LOCK_DEFAULTS = {field.name: field.default for field in dataclasses.fields(check_line.Limits)
+                  if field.name != "problem"} | {"at_once": 1, "need_mib": 0}
+
+
 def lock_setting(settings, key: str) -> int | bool:
-    """The machine's `check_lock.<key>` as the settings give it: `at_once` or
-    `need_mib`, a whole number, or `reserve_growth`, a bool; each its default where the
-    settings hold no such key."""
-    if key == "reserve_growth":
+    """The machine's `check_lock.<key>` as the settings give it: `at_once`, `need_mib`,
+    `reserve_mib`, `growth_mib`, `peak_runs` or `peak_min_runs`, a whole number, or
+    `reserve_growth` or `by_package`, a bool; each its default where the settings hold
+    no such key."""
+    default = _LOCK_DEFAULTS[key]
+    if isinstance(default, bool):
         try:
             return settings[f"check_lock.{key}"] is True
         except KeyError:
-            return False
+            return default
     try:
         return int(settings[f"check_lock.{key}"])
     except (KeyError, TypeError):
-        return 1 if key == "at_once" else 0
+        return default
 
 
 def lock_limits(settings) -> check_line.Limits:
-    """The check lock's three figures as `settings` give them (`lock_setting`)."""
-    return check_line.Limits(at_once=lock_setting(settings, "at_once"),
-                             need_mib=lock_setting(settings, "need_mib"),
-                             reserve_growth=lock_setting(settings, "reserve_growth"))
+    """The check lock's figures as `settings` give them (`lock_setting`)."""
+    return check_line.Limits(**{key: lock_setting(settings, key) for key in _LOCK_DEFAULTS})
 
 
 def _file_stamp(path) -> tuple | None:
@@ -776,11 +795,14 @@ class LockLimits:
 
 
 def lock_fields(taken: check_line.Taken) -> dict:
-    """What a run's record says of the check lock's place it held: `check_lock`, and for
-    a run started beside others the `available_mib` and `need_mib` read when it took
-    it, with the room it kept for the running checks to grow (`reserved_mib`) when it
-    reserved it."""
+    """What a run's record says of the check lock's place it held: `check_lock`, its
+    estimate (`estimate_mib`) when its need was its own by its pick, and for a run
+    started beside others the `available_mib` and `need_mib` read when it took it, with
+    the room it kept for the running checks to grow (`reserved_mib`) when it reserved
+    it."""
     found: dict = {"check_lock": taken.k}
+    if taken.decision.own_need is not None:
+        found["estimate_mib"] = taken.decision.own_need.estimate_mib
     if taken.beside:
         found.update(available_mib=taken.decision.available_mib,
                      need_mib=taken.decision.need_mib)
@@ -1410,16 +1432,17 @@ def run_held(taken: check_line.Taken, argv: Sequence[str], *, cwd: Path, output:
              timeout_s: float | None, fix: str = "") -> tuple[int | None, float]:
     """Run `argv` in `cwd` under the place `taken` already held, its output to `output`:
     its exit code (None when ended at `timeout_s`) and duration, which counts the run
-    only. The place's holder record names the output file, and the command's first
-    process once it starts, and holds its memory as sampled (`check_line.sampling`),
+    only. The place's holder record names the output file, working directory and the
+    command's first process once it starts, and holds its memory as sampled
+    (`check_line.sampling`),
     whose peak is remembered for its repo and step; the command runs with the place's
     tag, with the caller's environment less every `GIT_` variable, and everything it
     started is ended before this returns, however it ends: SIGINT first, then SIGKILL
     `GRACE_S` later (read at the call). Raises `RoundsError` with `fix` when the command can't be started."""
-    check_line.update_holder(taken.path, output=str(output))
+    check_line.update_holder(taken.path, output=str(output), cwd=str(cwd))
     started = time.monotonic()
     try:
-        with check_line.sampling(taken.path):
+        with check_line.sampling(taken.path, peak_runs=taken.limits.peak_runs):
             done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
                             cwd=cwd, output=output, first_signal="SIGINT",
                             grace_s=GRACE_S, tag=taken.tag,

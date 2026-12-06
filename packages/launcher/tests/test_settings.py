@@ -8,7 +8,7 @@ import json
 import pytest
 
 from moxi import cli
-from moxi.config import COMMON_MAX, DEFAULT, FILE, Schema
+from moxi.config import COMMON_MAX, DEFAULT, FILE, ConfigError, Schema
 from moxi.paths import Layout
 
 from moxi_launcher import settings
@@ -98,6 +98,18 @@ def test_a_key_set_in_the_file_wins():
     assert current.source("ready.wait_s") == FILE
     assert current["startup.trust_dialog"] is True
     assert current["first.wait_s"] == 120
+
+
+@pytest.mark.parametrize("key", ["pass_env", "director_pass_env"])
+def test_relaunch_cannot_pass_the_usage_store_locator(key):
+    text = f'[relaunch]\n{key} = ["MOXI_USAGE_STATE_HOME"]\n'
+    with pytest.raises(ConfigError, match="canonical store"):
+        settings.check(text)
+    path = Layout("launcher").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError, match="canonical store"):
+        settings.current()
 
 
 # -- page fields: how the settings page shows each key --------------------------------------

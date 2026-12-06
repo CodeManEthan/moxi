@@ -528,6 +528,39 @@ def test_a_lowered_need_admits_a_waiting_run_without_a_restart(fenced, holder, m
         other.stdin.close()
 
 
+def test_turning_by_package_on_admits_a_waiting_run_by_its_estimate(fenced, holder,
+                                                                    monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    for _ in range(5):
+        check_line.remember_peak(lock(), "proj-a", "check", 2048)
+    other = hold(holder, 1, memory_mib=7168)
+    reader = Reader(at_once=2, need_mib=14592)
+    waiter = Waiter(reader)
+    try:
+        waiter.polls(5)
+        assert waiter.said == [MEMORY_LINE.format(need="14.2G", poll=0.01)]
+
+        reader.set(by_package=True, reserve_mib=4096, growth_mib=6144)
+        waiter.polls(3)
+        assert waiter.taken is None and waiter.failed is None
+        reader.set(growth_mib=4096)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+        assert waiter.taken.decision.need_mib == 10240
+        assert waiter.taken.decision.own_need == check_line.Need(2048, 4096, 4096,
+                                                                 by_pick=False)
+        assert waiter.said[1] == (
+            "check lock 2 of 2 is free; waiting for memory: 11.7G available, a check "
+            "needs 12.0G (its repo's estimate 2.0G, 4.0G reserve and 6.0G for the rest "
+            "of the machine); read every 0.01 s")
+        assert waiter.said[2].endswith(
+            " s, beside proj-a/other B1 (11.7G available, 10.0G needed)")
+        assert check_line.holder(waiter.taken.path)["expect_mib"] == 2048
+    finally:
+        waiter.end()
+        other.stdin.close()
+
+
 def test_a_raised_at_once_opens_a_place_to_a_waiting_run(fenced, holder, monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     other = hold(holder, 1, memory_mib=7168)
