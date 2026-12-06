@@ -108,8 +108,11 @@ only when the file has changed), so an edit reaches runs already waiting; while 
 file can't be read, it keeps the figures read last and says so once. A run's own
 `memory_mib` is read once, when it starts.
 
-**Lanes.** A project may send its check to lanes, other machines its
-`[projects.<key>.lanes.<name>]` tables name (`sending`). Only a run of the repo's check
+**Lanes.** A project may send its check to lanes, machines of the machines record its
+`[projects.<key>.lanes.<name>]` tables name by the machine's name (`sending`). A lane
+whose machine can't be used (`settings.lane_absent`) is passed over by a plain check with
+one line saying why and the fix, and refuses `lane` before anything is sent; a run never
+waits on it. Only a run of the repo's check
 as this machine would run it may go: the scoped check and `--full` in a queue project,
 `--full` in a project with CI, the declared check in any other; a check by CI and a
 command step of the user's own run here. Such a run tries here first. When it must wait,
@@ -170,6 +173,10 @@ LOCK_FILE = "check.lock"
 
 _OUTPUT_NAME = re.compile(r"check-([0-9]+)\.log")
 _PLACEHOLDER = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
+#: The clock and the sleep the waits in the check line use. A test that fakes them
+#: patches these, never the `time` module every thread in the process shares.
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
 # -- what a gate compares ----------------------------------------------------------------
@@ -863,6 +870,7 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
     run_as = CHECK if step is None else step
     again = f"moxi rounds check {name} {stage}" + ("" if step is None else f" --step {step}")
     looked: dict[int, _Look] = {}
+    passed_over: set[str] = set()
     pick_read = False
     picked: tuple[list[str] | None, str | None] = (None, None)
 
@@ -872,7 +880,8 @@ def check(name: str, stage: str, *, by: str, step: str | None = None,
                           settings=settings, again=again, timeout_s=timeout_s,
                           by_ci=step is None and not full, full=full)
             if step is None:
-                _lanes_look(found, settings, lane=lane, urgent=urgent, again=again)
+                _lanes_look(found, settings, lane=lane, urgent=urgent, again=again,
+                            say=say, said=passed_over)
             looked[id(view)] = found
         return looked[id(view)]
 
@@ -1098,18 +1107,18 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
 def _restore_ticket(lock_path: Path, away: Path, lane: str, *, again: str) -> Path:
     """Retry a refused restore for one stale-ticket interval."""
-    deadline = time.monotonic() + check_line.TICKET_STALE_S
+    deadline = _monotonic() + check_line.TICKET_STALE_S
     while True:
         restored = check_line.restore(lock_path, away, lane)
         if restored is not None:
             return restored
-        if time.monotonic() >= deadline:
+        if _monotonic() >= deadline:
             check_line.leave(lock_path, away)
             raise Refused([Unmet(
                 f"the check ticket {away} could not be restored after "
                 f"{check_line.TICKET_STALE_S:g} s, so nothing ran",
                 again)])
-        time.sleep(check_line.LINE_POLL_S)
+        _sleep(check_line.LINE_POLL_S)
 
 
 def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
@@ -1123,7 +1132,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     ticket = check_line.take(lock_path, _coordinated_fields(found, held))
     output: Path | None = None
     why = list(initial_why)
-    wait_started = time.monotonic()
+    wait_started = _monotonic()
     local_reason: list[tuple | None] = [None]
     figures = check_line.FiguresSaid()
 
@@ -1136,7 +1145,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     def on_local_taken(taken: check_line.Taken) -> None:
         if not one_cycle and local_reason[0] is not None:
-            say(check_line._got_words(taken, time.monotonic() - wait_started))
+            say(check_line._got_words(taken, _monotonic() - wait_started))
 
     if one_cycle:
         try:
@@ -1154,7 +1163,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     reconnect = {lane: 0.0 for lane in found.lanes}
     last_reason: dict[str, str] = {}
     unreached: dict[str, str] = {}
-    last_progress = time.monotonic()
+    last_progress = _monotonic()
     previous_state: tuple | None = None
 
     def lane_failed(lane: str, exc: Exception) -> None:
@@ -1185,15 +1194,15 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             for lane in tuple(polls):
                 if lane not in owned:
                     polls.pop(lane).close()
-            now = time.monotonic()
+            now = _monotonic()
             for lane in found.lanes:
                 if lane not in owned:
                     continue
                 if lane not in polls and now >= reconnect[lane]:
-                    request, _here, machine = _lane_request(
-                        found, lane, settings=settings, wait=False, poll=True,
-                        name=held.name)
                     try:
+                        request, _here, machine = _lane_request(
+                            found, lane, settings=settings, wait=False, poll=True,
+                            name=held.name)
                         polls[lane] = sending.PollSession(lane, machine, request, say=say)
                     except sending.LaneError as exc:
                         reconnect[lane] = now + LANE_RECONNECT_S
@@ -1208,7 +1217,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         polls.pop(lane, None)
                         reconnect[lane] = now + LANE_RECONNECT_S
                         lane_failed(lane, exc)
-            tick = time.monotonic() + check_line.LINE_POLL_S
+            tick = _monotonic() + check_line.LINE_POLL_S
             placed: tuple[str, sending.PollSession] | None = None
             for lane, poll in tuple(polls.items()):
                 try:
@@ -1216,7 +1225,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 except sending.LaneError as exc:
                     polls.pop(lane, None)
                     poll.close()
-                    reconnect[lane] = time.monotonic() + LANE_RECONNECT_S
+                    reconnect[lane] = _monotonic() + LANE_RECONNECT_S
                     lane_failed(lane, exc)
                     continue
                 if answer is None:
@@ -1239,7 +1248,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                                       for lane, owner in
                                       check_line.lane_owners(lock_path).items())),
                          tuple(sorted(last_reason.items())))
-                now = time.monotonic()
+                now = _monotonic()
                 if previous_state is not None and state != previous_state:
                     last_progress = now
                 previous_state = state
@@ -1251,9 +1260,9 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if held.on_poll is not None:
                     held.on_poll(ticket, {lane: unreached[lane] for lane in found.lanes
                                           if lane in unreached})
-                remaining = tick - time.monotonic()
+                remaining = tick - _monotonic()
                 if remaining > 0:
-                    time.sleep(remaining)
+                    _sleep(remaining)
                 continue
             lane, poll = placed
             local = _local_coordinated(found, fix, held=held, keep=keep, ticket=ticket,
@@ -1269,8 +1278,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             close_all()
             try:
                 output = output or _output_file(found.scratch)
-                _request, here, _machine = _lane_request(
-                    found, lane, settings=settings, wait=False, poll=True, name=held.name)
+                _far, here = _lane_argv(found, lane, settings=settings)
                 try:
                     ran = poll.finish(worktree=found.worktree, output=output,
                                       brought=found.brought)
@@ -1311,9 +1319,9 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         if lane not in check_line.own_lanes(lock_path, ticket, lanes=[lane]):
             why.append(f"lane {lane} has an earlier eligible check")
             continue
-        request, here, machine = _lane_request(found, lane, settings=settings,
-                                               wait=False, poll=True, name=held.name)
         try:
+            request, here, machine = _lane_request(found, lane, settings=settings,
+                                                   wait=False, poll=True, name=held.name)
             poll = sending.PollSession(lane, machine, request, say=say)
             poll.ask()
         except sending.LaneError as exc:
@@ -1322,7 +1330,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             continue
         try:
             while True:
-                tick = time.monotonic() + check_line.LINE_POLL_S
+                tick = _monotonic() + check_line.LINE_POLL_S
                 try:
                     answer = poll.read(tick)
                 except sending.LaneError as exc:
@@ -1398,20 +1406,33 @@ def _on_lane(found: _Look, lane: str, *, settings, wait: bool, say, name: str) -
             _OnLane(lane, ran.host, ran.check_lock, tuple(here)))
 
 
-def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
-                  name: str) -> tuple[dict, list[str], Mapping]:
-    """The request, locally filled argv and machine table for one lane."""
-    from . import sending
-
+def _lane_argv(found: _Look, lane: str, *, settings) -> tuple[list[str], list[str]]:
+    """The words the check runs on `lane`: filled for the far side, which fills
+    `{root}`, and filled here, as the run is recorded."""
     build = found.build
-    used = own.project_lanes(settings, build.repo)[lane]
-    machine = own.lane(settings, lane)
     words = (None if found.full else scoped(settings, build.repo, lane)) or declared(
         settings, build.repo, lane)
     far = fill(words, {key: value for key, value in found.values.items() if key != "root"})
     here = fill(words, found.values)
     if not found.full and queued(settings, build.repo):
         far, here = fill_base(far, found.merge_base), fill_base(here, found.merge_base)
+    return far, here
+
+
+def _lane_request(found: _Look, lane: str, *, settings, wait: bool, poll: bool,
+                  name: str) -> tuple[dict, list[str], Mapping]:
+    """The request, locally filled argv and machine table for one lane. Raises
+    `sending.Unreachable` when the lane's machine can no longer be used (the record
+    changed since the lane was chosen)."""
+    from . import sending
+
+    build = found.build
+    used = own.project_lanes(settings, build.repo)[lane]
+    machine = own.lane(settings, lane)
+    if machine is None:
+        reason, fix = own.lane_absent(settings, lane) or ("it can't be used", "")
+        raise sending.Unreachable(lane, f"lane {lane}: {reason}", fix)
+    far, here = _lane_argv(found, lane, settings=settings)
     limit = next((one for one in (found.given_timeout_s, used.get("timeout_s"),
                                   found.own_timeout_s) if one is not None),
                  DEFAULT_TIMEOUT_S)
@@ -1938,12 +1959,14 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
 
 
 def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
-                again: str) -> None:
+                again: str, say=None, said: set[str] | None = None) -> None:
     """The lanes a run of the repo's check asks (`found.lanes`), in the order the
     project's table names them: the one `lane` names, or with none named every lane the
-    project names, unless `urgent`. Only a run that may go asks any: one by CI runs
-    here, and with `lane` named is refused, as is a lane the project names no table
-    for."""
+    project names whose machine can be used, unless `urgent`. Only a run that may go asks
+    any: one by CI runs here, and with `lane` named is refused, as is a lane the project
+    names no table for or whose machine can't be used (`settings.lane_absent`), before
+    anything is sent. A lane passed over is said to `say` once, `lane <name>: <reason>;
+    <fix>`, its name then kept in `said`."""
     build = found.build
     if build is None or found.unmet or found.argv is None:
         return
@@ -1955,15 +1978,30 @@ def _lanes_look(found: _Look, settings, *, lane: str | None, urgent: bool,
         return
     named = list(own.project_lanes(settings, build.repo))
     if lane is None:
-        found.lanes = () if urgent else tuple(
-            one for one in named if own.lane(settings, one) is not None)
+        if urgent:
+            found.lanes = ()
+            return
+        usable = []
+        for one in named:
+            absent = own.lane_absent(settings, one)
+            if absent is None:
+                usable.append(one)
+            elif say is not None and (said is None or one not in said):
+                say(f"lane {one}: {absent[0]}; {absent[1]}")
+                if said is not None:
+                    said.add(one)
+        found.lanes = tuple(usable)
         return
-    if lane not in named or own.lane(settings, lane) is None:
+    if lane not in named:
         listed = ", ".join(named) if named else "none"
         found.unmet.append(Unmet(
             f"{build.repo} sends no check to a lane {lane}: its lanes are {listed}",
-            f"name one of them, or add [lanes.{lane}] and [projects.{build.repo}.lanes."
-            f"{lane}] to {paths.LAYOUT.config_file()}"))
+            f"name one of them, or add [projects.{build.repo}.lanes.{lane}] to "
+            f"{paths.LAYOUT.config_file()}"))
+        return
+    absent = own.lane_absent(settings, lane)
+    if absent is not None:
+        found.unmet.append(Unmet(f"lane {lane}: {absent[0]}", absent[1]))
         return
     found.lanes = (lane,)
 

@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 11, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 12, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -28,6 +28,11 @@ Interface 11 is interface 10 plus the stop's hand-in, marked below: `STOP_ROOT_E
 `hand_in` with `HandIn` and `HandInStep`, and `stop_state` with `StopState`. A caller
 that stamps a round folder for a stopped session, or reads a run's hand-in, loads usage
 with `interface=11`.
+Interface 12 is interface 11 plus the passive job-observation protocol and its launcher
+account contract: `begin_job`, `finish_job`, `JobStart`, `JobResult`, `account_home`,
+`state_home`, `AccountHome`, `ACCOUNT_ENV`, and `usage_account` on `limits` and `room`.
+A caller that selects a usage account or brackets a queued run loads usage with
+`interface=12`.
 
 Model facts (`moxi_usage.models`):
 
@@ -44,8 +49,8 @@ Model facts (`moxi_usage.models`):
 
 Limits (`moxi_usage.limits`):
 
-* `limits(*, harness=None, now=None, pull=True)`: one `Row` per plan window of Claude
-  and Codex, or of one `harness`, at `now` (epoch seconds; None is the clock): its
+* `limits(*, harness=None, usage_account=None, now=None, pull=True)`: one `Row` per plan window of Claude,
+  Codex and Grok, or of one `harness`, at `now` (epoch seconds; None is the clock): its
   state (`fresh`, `reset` or `unavailable`, with a reason), percent used, reset time,
   the age of its reading, counted from the last report of those figures, when the window
   is filling, `full_at`, the time it
@@ -89,7 +94,7 @@ Spend against a window (`moxi_usage.spend`):
 
 Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.windows`):
 
-* `room(harness, rule=None, *, now=None, pull=True)`: whether `harness` has room under
+* `room(harness, rule=None, *, usage_account=None, now=None, pull=True)`: whether `harness` has room under
   a limit rule, as a `Room`. No rule, meaning no marks and no wrap marks, is room,
   reason `no-rule`. A percent mark is over when the used percent is at or past its
   percent, and a pace mark when the used percent is strictly above its line, a reset
@@ -103,7 +108,30 @@ Room (under interface 6; `moxi_usage.limits`, and `windows` from `moxi_usage.win
 * `check_rule(harness, mapping)`: every problem with the rule's shape, and a harness
   with no reader or a main window its reader does not give. It reads no reading.
 * `windows(harness)`: the main windows that harness's reader can give (`5h` and `7d`
-  for Claude and Codex), or none when it has no reader.
+  for Claude and Codex, `7d` for Grok), or none when it has no reader.
+
+Passive job observations (under interface 12; `moxi_usage.jobs`):
+
+* `begin_job(run_id, entry, harness, usage_account, work, model, started_at)`: record a
+  queue run's stable identity, account source-root proof, plan epoch and nearest window
+  readings not later than its start, returning a `JobStart` handle. Repeating the same
+  call is harmless; changing an immutable fact is refused.
+* `finish_job(start, ended_at, outcome, session_id=None)`: durably record the end first,
+  index the account's sessions root, join only the exact source session, and copy its
+  normalized token vectors and usable window boundaries into the compact job tables.
+  The returned `JobResult` names the session and telemetry states and row counts. A
+  failed read remains a recorded end and an unavailable or error state; repeating the
+  same call retries safely.
+
+Launcher account selection (under interface 12; `moxi_usage.client`):
+
+* `account_home(harness, usage_account=None)`: the selected account id, source root and
+  non-secret harness-home variable/value. A harness with two configured accounts needs
+  an explicit id. A default account removes the harness-home override.
+* `state_home()`: the canonical usage state directory resolved by this process.
+* `ACCOUNT_ENV`: the launch stamp that records the selected account id.
+* `STATE_HOME_ENV`: the locator for the installation's canonical store, never an account
+  selector.
 
 Context (`moxi_usage.context`):
 
@@ -111,7 +139,7 @@ Context (`moxi_usage.context`):
   is, or one of its agents', from its newest request, as a `Context`: `tokens` (the
   whole prompt), `window` (the one the harness reported, else the model table's) and
   `percent`, each `UNKNOWN` with a `reason` when it cannot be said; `text()` prints
-  the line with its denominator. `harness` None asks Claude, Codex and OpenCode, and a
+  the line with its denominator. `harness` None asks every session harness, and a
   session more than one holds is not taken: `found` is false, as for a session or agent
   not found, and `reason` names the harnesses. It reads through sessions alone, so it
   works without turns.
@@ -240,10 +268,6 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-#: The variable that moves usage's state root, including its index, readings, fired
-#: marks, worker-ceiling markers, stop latches and restart point.
-STATE_HOME_ENV = "MOXI_USAGE_STATE_HOME"
-
 #: Each name's home module, under this package; `UNKNOWN` is sessions'.
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("model_facts", "models", "context_window", "table", "summary",
@@ -279,6 +303,9 @@ _HOMES: dict[str, str] = {
         "WARN_AT_ENV",
     ), "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
+    **dict.fromkeys(("begin_job", "finish_job", "JobStart", "JobResult"), "jobs"),
+    **dict.fromkeys(("account_home", "state_home", "AccountHome", "ACCOUNT_ENV",
+                     "STATE_HOME_ENV"), "client"),
     **dict.fromkeys(("HandIn", "HandInStep", "STOP_ROOT_ENV", "StopState", "hand_in",
                      "stop_state"), "stop"),
     "Crossing": "mark",
