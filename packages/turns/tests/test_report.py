@@ -120,6 +120,13 @@ def test_the_start_line_and_the_held_answer_say_the_check_runs_at_the_stop():
     assert rp.HELD == "report held: the check runs when you stop. Stop now."
 
 
+def test_the_start_line_is_the_one_duty_text_in_brackets():
+    d = duty(fields=("Found",), references=("path",), nothing_found="none")
+    assert rp.duty_line(d) == f"[turns: {rp.duty_text(d)}]"
+    assert rp.duty_text(d).startswith("you are the child 'sub'. Before you stop")
+    assert "[" not in rp.duty_text(d) and "]" not in rp.duty_text(d)
+
+
 # -- the check --------------------------------------------------------------------------
 
 
@@ -175,6 +182,14 @@ def test_the_route_is_read_from_its_group():
 
 
 # -- the steps at the child's stop ------------------------------------------------------
+
+
+def test_a_launch_marked_for_a_one_word_close_holds_with_that_answer(tmp_path):
+    r, _, _ = reporter(tmp_path)
+    r.end_in_one_word()
+    assert r.hold("Found: it") == rp.HELD_ONE_WORD
+    assert rp.HELD_ONE_WORD == ("report held: the check runs when you stop. End with one "
+                                "word.")
 
 
 def test_a_passing_report_is_announced_then_posted_then_let_through(tmp_path):

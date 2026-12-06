@@ -13,7 +13,7 @@ const BOARD = {
   columns: [{ id: "design", label: "design", part: "round" }],
   waiting: { questions: [{ holder: "kestrel/a", id: "Q1", text: "Which?" }], parked_questions: [], decisions: [], waits: [],
              parked: 1 },
-  recent: [], rounds: [ROUND], closed: [], unreadable: [],
+  recent: [], rounds: [ROUND], closed: [], unreadable: [], notices: [],
 };
 const UP = { now: 1000, ...BOARD };
 

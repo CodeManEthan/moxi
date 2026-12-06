@@ -35,7 +35,8 @@ from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, freezing, log, opening, options, ruling, verdicts
+from moxi_rounds import (asking, freezing, log, notices, opening, options, queue_file, ruling,
+                         telling, verdicts)
 from page_kit import BUSY, SHUT
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
@@ -930,6 +931,33 @@ def test_a_closed_rounds_name_opens_its_card(shell, ui_page):
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("archive")
     expect(pop).to_contain_text("Ended")
+
+
+def test_stalls_and_unresolved_queue_notices_are_visible(
+        ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+        key = [BUSY, "B1", "check"]
+        notices.append({"event": notices.SEEN, "obligation": key,
+                        "revision": "browser-stall"}, now=0)
+        notices.append({"event": notices.DUE, "obligation": key,
+                        "revision": "browser-stall"}, now=3600)
+        notices.append({"event": notices.SENT, "obligation": key,
+                        "revision": "browser-stall", "delivery": [{
+                            "to": "owner-a", "delivery": telling.ERROR, "owner": True,
+                            "why": "socket broke", "message_id": None}]}, now=3600)
+        queue_file.append("kestrel", {
+            "event": queue_file.TOLD, "key": "landed:lead", "to": "lead-a",
+            "about": "B1 landed", "text": "B1 landed on main.",
+            "delivery": telling.REFUSED, "why": "lead-a is unbound"})
+
+    panel = open_panel(times_page(own))
+    expect(panel.locator('[data-stall="B1:check"]')).to_contain_text(
+        "Stalled at B1 check; owner-a error (socket broke)")
+    unresolved = panel.get_by_role("region", name="Unresolved queue notices")
+    expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
+    expect(unresolved).to_contain_text("refused (lead-a is unbound)")
 
 
 def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_width_check):

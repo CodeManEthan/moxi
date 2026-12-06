@@ -26,9 +26,16 @@ run for one stage and counts as done. It skips no step: the stage's `finish` is 
 a step that waits on its gates. `action_live` lists the ones that stand, and
 `finish_actions` reads them.
 
+**A skip of the pre-check**, `skip-precheck:<stage>`, lets one stage's check run
+without the pre-check's gate (`checking`). It skips no step either, and it is no `skip:`
+item, so no reader of skipped steps sees it: a step of the user's own named `precheck`
+is skipped by `skip:precheck:<stage>`, a ruling of another form. `precheck_skipped`
+gives the one that stands for a stage.
+
 `parse` reads an item, `gates` are what the ruling's form runs under the lock and
 `fields` what its event holds beside the item; `parse_action` and `action_gates` are
-the same for a skip of a finish action.
+the same for a skip of a finish action, and `parse_precheck` and `precheck_gates` for a
+skip of the pre-check.
 """
 
 from __future__ import annotations
@@ -47,6 +54,9 @@ SKIP = corrections.SKIP
 #: What starts the item of a skip of one finish action; the stage's id follows, then
 #: `=` and the action's id.
 SKIP_ACTION = corrections.SKIP_ACTION
+
+#: What starts the item of a skip of the pre-check's gate; the stage's id follows.
+SKIP_PRECHECK = corrections.SKIP_PRECHECK
 
 #: The questions step, which is skipped for one stage though it is a step of the round.
 QUESTIONS = "docket"
@@ -245,6 +255,55 @@ def action_live(state: states.State) -> tuple[ActionSkip, ...]:
     return tuple(found)
 
 
+def precheck_item(stage: str) -> str:
+    """The item of the skip of the pre-check's gate for `stage`."""
+    return f"{SKIP_PRECHECK}{stage}"
+
+
+def parse_precheck(text: str) -> str | None:
+    """The stage the item `text` lets past the pre-check's gate; None for an item that
+    is no skip of the pre-check. Raises `BadArgument` for one that can't be read."""
+    if not text.startswith(SKIP_PRECHECK):
+        return None
+    stage = text[len(SKIP_PRECHECK):]
+    if not questions.STAGE.fullmatch(stage):
+        raise BadArgument(f"{text!r} does not say which stage's check runs without the "
+                          "pre-check", f"say {SKIP_PRECHECK}B<n>")
+    return stage
+
+
+def precheck_gates(stage: str, *, name: str,
+                   supersedes: str | None = None) -> list[write.Gate]:
+    """The gates of the skip of the pre-check for `stage` on the round `name`: the stage
+    is one of the round's, and the pre-check is not skipped for it already, unless this
+    skip names that one in `supersedes` and replaces it."""
+    show = f"moxi rounds show {name}"
+    mine = precheck_item(stage)
+
+    def names_a_stage_of_the_round(view):
+        if not questions.unrecorded((stage,), view.state):
+            return None
+        return Unmet(f"{stage} is not a stage of {name}: "
+                     f"{questions.stages_said(view.state)}", show)
+
+    def is_not_skipped_already(view):
+        first = corrections.standing(view.state, mine)
+        if first is None or first.id == supersedes:
+            return None
+        return Unmet(f"the pre-check of {stage} is skipped already, by {first.id}; a "
+                     "second skip replaces the first and names it",
+                     f"moxi rounds rule {name} {mine} --record PTR --supersedes "
+                     f"{first.id}")
+
+    return [names_a_stage_of_the_round, is_not_skipped_already]
+
+
+def precheck_skipped(state: states.State, stage: str) -> states.Ruling | None:
+    """The ruling that stands and lets `stage`'s check run without the pre-check's
+    gate; None when none does."""
+    return corrections.standing(state, precheck_item(stage))
+
+
 def live(state: states.State) -> tuple[Skip, ...]:
     """The skips of the round `state` is of that stand, oldest first."""
     found = []
@@ -272,4 +331,5 @@ def is_skipped(state: states.State, step: str, stage: str | None = None) -> bool
 
 __all__ = ["SKIP", "SKIP_ACTION", "QUESTIONS", "NEVER", "Skip", "ActionSkip", "item",
            "of_a_stage", "parse", "said", "gates", "fields", "action_item", "parse_action",
-           "action_gates", "action_live", "live", "is_skipped"]
+           "action_gates", "action_live", "SKIP_PRECHECK", "precheck_item",
+           "parse_precheck", "precheck_gates", "precheck_skipped", "live", "is_skipped"]

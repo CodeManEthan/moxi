@@ -813,7 +813,7 @@ class Watcher:
                      to: str | None) -> None:
         """Tell the director, once, the before/after lines of each round landed 7 to
         `EXPECT_DAYS` days ago whose design names expected effects."""
-        told = {str(one.get("key")) for one in queue.told}
+        told = {str(one.get("source_key") or one.get("key")) for one in queue.told}
         for name, at in landed_rounds(records).items():
             age = records.now - at
             if age < WEEK or age > timedelta(days=EXPECT_DAYS):

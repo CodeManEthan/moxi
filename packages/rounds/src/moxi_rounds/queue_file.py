@@ -13,6 +13,8 @@ The kinds:
   `urgent` or not, by `by`.
 - `left`: a member left (`reason`: "by hand", "moved", or the gate that failed), by
   `by`.
+- `urgent`: a member waiting at `tip` was made urgent, by `by`, after it joined: it is
+  taken from then on as if it had joined urgent.
 - `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`B`),
   `branch` and `members`, `on`, the batch below it when stacked, and `source`,
   `[batch id, index]`, when it is one of the groups an ended batch named) or ended
@@ -41,6 +43,9 @@ The kinds:
   landed), the landings it `covers` and, for red, its `failures` and its red
   spell: the head the spell started at (`since`), main's `owner` and the build that
   makes it the owner (`owning`), and `starts` on the run that starts the spell.
+- `flaky`: one test a focused retest excused as flaky at main, with its repo-wide key,
+  batch, main head, candidate and rolling seven-day count; `listed` marks the excuse
+  that put it on the flake list.
 - `told`: a message the lander sent or could not send, with what comms reported.
 
 Several batches run at once while candidates stack, or while a red batch is split
@@ -80,6 +85,7 @@ BATCH = "batch"
 RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
+FLAKY = "flaky"
 WAITING = "waiting"
 PAUSED = "paused"
 RESUMED = "resumed"
@@ -88,9 +94,26 @@ GREEN = "green"
 TOLD = "told"
 HOLD = "hold"
 RELEASED = "released"
+URGENT = "urgent"
 #: Every kind of event the file holds.
-KINDS = (JOIN, LEFT, BATCH, RUN, LANDED, EJECTED, WAITING, PAUSED, RESUMED, RED, GREEN,
-         TOLD, HOLD, RELEASED)
+KINDS = (
+    BATCH,
+    EJECTED,
+    FLAKY,
+    GREEN,
+    HOLD,
+    JOIN,
+    LANDED,
+    LEFT,
+    PAUSED,
+    RED,
+    RELEASED,
+    RESUMED,
+    RUN,
+    TOLD,
+    URGENT,
+    WAITING,
+)
 
 #: A batch's states: built and not yet ended, or ended.
 BUILT = "built"
@@ -123,7 +146,8 @@ def queue_file(repo: str, env=None) -> Path:
 class Member:
     """One build in the queue, from its newest `join`: the round `name`, the `stage`,
     the tip `tip` it joined at, the target's head `main` then, whether it is `urgent`,
-    who joined it (`by`), when (`joined_at`) and its join's line (`line`, from 1).
+    who joined it (`by`), when (`joined_at`) and its join's line (`line`, from 1);
+    `urgent_by`, who made it urgent after it joined (an `urgent` event).
     `state` is `QUEUED`, `IN_BATCH`, or the kind of its end (`LANDED`, `EJECTED`,
     `LEFT`); `batch` the batch it is in or ended in; `reason` why it left or was
     ejected; `blocker`, for a conflict, the member (`<round> <stage>`) or target it
@@ -143,6 +167,7 @@ class Member:
     landing: str | None = None
     blocker: str | None = None
     ended_at: str | None = None
+    urgent_by: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -309,6 +334,9 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             tip=str(event.get("tip")), main=event.get("main"),
             urgent=bool(event.get("urgent")), by=event.get("by"),
             joined_at=event.get("at"), line=line)
+    elif kind == URGENT and member is not None and member.waiting \
+            and event.get("tip") == member.tip:
+        member.urgent, member.urgent_by = True, event.get("by")
     elif kind in (LEFT, LANDED, EJECTED) and member is not None \
             and event.get("tip") in (None, member.tip) and (
                 member.waiting or _landed_late(member, event)):
@@ -429,8 +457,42 @@ def append(repo: str, event: dict, env=None) -> dict:
         return add(event)
 
 
-__all__ = ["QUEUE_DIR", "QUEUE_FILE", "KINDS", "JOIN", "LEFT", "BATCH", "RUN", "LANDED",
-           "EJECTED", "WAITING", "PAUSED", "RESUMED", "RED", "GREEN", "TOLD", "HOLD",
-           "RELEASED", "BUILT", "ENDED", "QUEUED", "IN_BATCH", "HELD", "BY_HAND", "MOVED", "READ_KIND",
-           "BRANCH_PREFIX", "queue_dir", "queue_file", "Member", "Batch", "Queue", "read",
-           "fold", "appending", "append"]
+__all__ = [
+    "BATCH",
+    "BRANCH_PREFIX",
+    "BUILT",
+    "BY_HAND",
+    "Batch",
+    "EJECTED",
+    "ENDED",
+    "FLAKY",
+    "GREEN",
+    "HELD",
+    "HOLD",
+    "IN_BATCH",
+    "JOIN",
+    "KINDS",
+    "LANDED",
+    "LEFT",
+    "MOVED",
+    "Member",
+    "PAUSED",
+    "QUEUE_DIR",
+    "QUEUE_FILE",
+    "QUEUED",
+    "Queue",
+    "READ_KIND",
+    "RED",
+    "RELEASED",
+    "RESUMED",
+    "RUN",
+    "TOLD",
+    "URGENT",
+    "WAITING",
+    "append",
+    "appending",
+    "fold",
+    "queue_dir",
+    "queue_file",
+    "read",
+]

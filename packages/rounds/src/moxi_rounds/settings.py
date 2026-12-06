@@ -6,7 +6,10 @@ stand. Every key is read at its use, so an edit takes effect at the next command
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`. It reads the text against the schema, then holds it to rounds' own rules
 (`check`): `flows`, `models` and `projects` are tables the schema gives no item type, so
-what a flow and a project table may hold is checked here.
+what a flow and a project table may hold is checked here. Where the core requires memory
+caps (`memory_cap.required`), `check_text` alone also refuses a project's check or
+`ci.local` table with no `memory_mib`; `load` does not, so every other command reads the
+file as it stands.
 
 A setting is read for a round or for a build. `round_setting` reads one of `ROUND_KEYS`
 for the round's home project; `build_setting` reads one of `BUILD_KEYS` for the build's
@@ -17,22 +20,35 @@ way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `moxi rounds brief` writes for that role.
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
+`render_settings` reads the render table of a build's repo: each key of `defaults.render`
+from the project's `[projects.<key>.render]` first, key by key, and its `brief`, which
+only a project's render table holds. A render page is named `<module>` or
+`<module>:<route>` (`page_problem`).
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
 no project, so they are read as they stand (`settings["sweep.armed"]`).
 
-**Lanes.** `[lanes.<name>]`, also this machine's, names another machine a check can be
-sent to: its ssh destination (`host`), the command line that runs Moxi there (`moxi`),
-the words that run the ssh client here (`ssh`, used as given, never split), how long
-reaching it may take (`connect_timeout_s`) and the lock file that machine's own
-scheduled work holds (`shared_lock`), which the far side takes for each run; `lane`
-gives one with its defaults filled in. A project sends checks only to the lanes its own
-`[projects.<key>.lanes.<name>]` tables name, in the order it names them
-(`project_lanes`): each may give the words the check runs there (`command`, `scoped`),
-its time limit and `memory_mib` there, and the `preflight` lines run there before each
-run. `check_text` prints, after its check, a note for each lane table that gives its own
-words, with the project's words beside them (`lane_notes`): the two copies can drift. It
-prints them for `moxi config` (check, set and unset), not for the doctor, which runs the
-same check for its settings row and gives rows, not notes (`_under_doctor`).
+**Lanes.** A lane is a machine of the machines record (`moxi machines`), named by the
+machine's name: the record says how to reach it, how Moxi runs there and how long reaching
+it may take, and rounds keeps none of that. `[lanes.<name>]`, this machine's and
+optional, holds only the lock file that machine's own scheduled work holds
+(`shared_lock`), which the far side takes for each run. A `[lanes.<name>]` that still
+holds a machine's detail (`MOVED_LANE_KEYS`, which never shipped in a release) is refused
+with the commands that move it into the record (`move_fix`). `lane` gives a lane as rounds
+uses it, its machine read from the record at each call, or None when the lane can't be
+used, and `lane_absent` says why and what fixes it: machines isn't installed, the record
+lacks the machine, its `reach` is `none`, or the record can't be read. rounds reads no
+role of a machine: a project lane runs on any machine reached by ssh.
+
+A project sends checks only to the lanes its own `[projects.<key>.lanes.<name>]` tables
+name, in the order it names them (`project_lanes`), each needing no `[lanes.<name>]`: each
+may give the words the check runs there (`command`, `scoped`), its time limit and
+`memory_mib` there, and the `preflight` lines run there before each run. `check_text`
+prints, after its check, a note for each lane table that gives its own words, with the
+project's words beside them (`lane_notes`): the two copies can drift; and a note for each
+project lane whose machine can't be used, or one when machines isn't installed
+(`machine_notes`): the record is another module's, so what it lacks is never a refusal
+here. It prints them for `moxi config` (check, set and unset), not for the doctor, which
+runs the same check for its settings row and gives rows, not notes (`_under_doctor`).
 
 A project's table is `[projects.<key>]`, and its name finds the project the way the
 projects list finds one: ignoring case. So `project_table` gives the same table for
@@ -86,9 +102,10 @@ def check_text(text: str) -> None:
     from moxi import config
 
     checked = check(config.check_text(MODULE, schema(), text))
+    _check_required_memory(checked)
     if _under_doctor():
         return
-    for line in lane_notes(checked):
+    for line in (*lane_notes(checked), *machine_notes(checked)):
         print(line, file=sys.stderr)
 
 
@@ -121,11 +138,18 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
+                                settings["defaults.ci_server_error_minutes"])
+    _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
+                         settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
+    for key in RENDER_KEYS:
+        _RENDER_CHECKS[key](settings.file, f"defaults.{RENDER_KEY}.{key}",
+                            settings[f"defaults.{RENDER_KEY}.{key}"])
     _check_role_brief(settings.file, "defaults.role_brief", settings["defaults.role_brief"])
     _check_lanes(settings.file, settings["lanes"])
     named: dict[str, str] = {}
@@ -140,7 +164,7 @@ def check(settings):
         _check_project(settings.file, name, table)
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
-                                 table[LANES_KEY], settings["lanes"])
+                                 table[LANES_KEY])
     _check_rounds_dirs_apart(settings)
     return settings
 
@@ -149,7 +173,7 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at",
+              "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
               "stage_packages")
 #: The round keys that cap one stage of a design: the files it declares, and its
@@ -161,7 +185,8 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
-              "director", "private_files", "generated_files", "batches_at_once", "role_brief")
+              "director", "private_files", "generated_files", "batches_at_once",
+              "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -169,11 +194,27 @@ PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
 BRIEF_ROLES = ("build", "fix", "merge", "check")
 #: A project's own table of the lanes it sends checks to, `[projects.<key>.lanes.<name>]`.
 LANES_KEY = "lanes"
+#: The table of the render settings, `[defaults.render]` and a project's
+#: `[projects.<key>.render]`.
+RENDER_KEY = "render"
+#: The keys of `defaults.render`, each of which a project's render table may set too.
+RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
+               "timeout_s")
+#: The keys only a project's render table holds, each with what it reads when left out.
+RENDER_PROJECT_KEYS = {"brief": ()}
+#: How a render page is named, in words, for a refusal to say.
+PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
-LANE_KEYS = ("host", "moxi", "ssh", "connect_timeout_s", "shared_lock")
+LANE_KEYS = ("shared_lock",)
 PROJECT_LANE_KEYS = ("command", "scoped", "timeout_s", "memory_mib", "preflight")
-#: What a lane reads where its table leaves a key out.
-LANE_DEFAULTS = {"moxi": "moxi", "ssh": ("ssh",), "connect_timeout_s": 10}
+#: A machine's details, which the machines record keeps: a `[lanes.<name>]` holding one
+#: is refused with the commands that move it there (`move_fix`). Each is
+#: `moxi machines add`'s flag for it.
+MOVED_LANE_KEYS = {"host": "--host", "moxi": "--moxi", "ssh": "--ssh",
+                   "connect_timeout_s": "--connect-timeout-s"}
+#: The module that keeps the machines record, and the interface rounds reads it at.
+MACHINES = "machines"
+MACHINES_INTERFACE = 1
 #: The switch of the watched-paths guard, a key of this machine's.
 GUARD_SWITCH = "watched_paths_guard.enabled"
 
@@ -194,6 +235,8 @@ BASE_FIELD = "{base}"
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
+#: The core's two `memory_cap` keys a check's cap reads.
+_CHECK_POLICY_KEYS = ("memory_cap.required", "memory_cap.checks")
 #: The least and the most minutes `check_lock.stall_notice_minutes` takes.
 STALL_NOTICE_MINUTES = (10, 1440)
 
@@ -244,6 +287,41 @@ def build_setting(settings, repo: str, key: str):
                        *own_lines.get(role, ())] for role in BRIEF_ROLES}
     value = _setting(settings, repo, key)
     return finish_actions(value) if key == "finish" else value
+
+
+def render_settings(settings, repo: str) -> dict:
+    """The render settings of the project `repo`, a copy: each key of `RENDER_KEYS` from
+    the project's `[projects.<key>.render]` table, else from `defaults.render`, and each
+    of `RENDER_PROJECT_KEYS` from the project's table, else what it reads when left out.
+    """
+    import copy
+
+    own_table = project_table(settings, repo).get(RENDER_KEY)
+    own_table = own_table if isinstance(own_table, Mapping) else {}
+    found = {key: own_table[key] if key in own_table
+             else settings[f"defaults.{RENDER_KEY}.{key}"] for key in RENDER_KEYS}
+    found.update({key: own_table.get(key, unset)
+                  for key, unset in RENDER_PROJECT_KEYS.items()})
+    return {key: list(value) if isinstance(value, (list, tuple)) else value
+            for key, value in copy.deepcopy(found).items()}
+
+
+def has_render_command(settings, repo: str) -> bool:
+    """Whether the project `repo`'s own render table gives a `command`."""
+    own_table = project_table(settings, repo).get(RENDER_KEY)
+    return isinstance(own_table, Mapping) and bool(own_table.get("command"))
+
+
+def page_problem(page) -> str | None:
+    """What makes `page` no render page's name, or None when nothing does. A page is
+    named `<module>`, or `<module>:<route>` for one view of it: the module is letters,
+    digits, `.`, `_` and `-`, starting with a letter or a digit, and the route is
+    text with no space or control character in it."""
+    if not isinstance(page, str):
+        return f"is {flows.kind_of(page)}, not a page's name"
+    if not _PAGE.fullmatch(page):
+        return f"is {page!r}, which is not {PAGE_FORM}"
+    return None
 
 
 def generated_files(settings, repo: str) -> dict | None:
@@ -306,15 +384,58 @@ def fill_memory(words, table) -> list[str]:
     return [str(word).replace(MEMORY_FIELD, str(found)) for word in words]
 
 
+def machines_api():
+    """machines' API (`moxi_machines.api`) at the interface rounds reads, or None when
+    machines isn't installed or can't be loaded."""
+    from moxi import modules
+
+    found = modules.load(MACHINES, interface=MACHINES_INTERFACE)
+    return found.api if found.ok else None
+
+
 def lane(settings, name: str) -> dict | None:
-    """The lane `name` as `[lanes.<name>]` gives it, each key left out at its default
-    (`LANE_DEFAULTS`; `shared_lock` None); None when the settings name no such lane."""
-    found = settings["lanes"].get(name)
-    if not isinstance(found, Mapping):
+    """The lane `name` as rounds uses it: `machine`, the record's machine of that name
+    (ignoring case); its `host`, `moxi` and `connect_timeout_s`, read from it; and
+    `shared_lock`, from `[lanes.<name>]`, None when that table gives none. None when the
+    lane can't be used, which `lane_absent` says why."""
+    machine, _absent = _lane_machine(name)
+    if machine is None:
         return None
-    filled = {"shared_lock": None, **LANE_DEFAULTS, **found}
-    filled["ssh"] = [str(word) for word in filled["ssh"]]
-    return filled
+    table = settings["lanes"].get(name)
+    shared = table.get("shared_lock") if isinstance(table, Mapping) else None
+    return {"machine": machine, "host": machine.host, "moxi": machine.moxi,
+            "connect_timeout_s": machine.connect_timeout_s, "shared_lock": shared}
+
+
+def lane_absent(settings, name: str) -> tuple[str, str] | None:
+    """Why the lane `name` can't be used, and the command that fixes it, as `(reason,
+    fix)`; None when it can (`lane` gives it). `settings` is taken for `lane`'s sake:
+    the reason reads only the record."""
+    return _lane_machine(name)[1]
+
+
+def _lane_machine(name: str) -> tuple[object, tuple[str, str] | None]:
+    """The record's machine named `name`, reached over ssh, with None; or None with why
+    the lane can't be used and its fix."""
+    from moxi import config
+
+    api = machines_api()
+    if api is None:
+        return None, ("machines isn't installed, so no lane is used",
+                      "moxi install machines")
+    try:
+        machine = api.machine(name)
+    except config.ConfigError as exc:
+        return None, (f"the machines record can't be read: {exc.problem}",
+                      "moxi config machines check")
+    if machine is None:
+        return None, (f"the machines record has no machine {name}",
+                      f"moxi machines add {name}")
+    if not machine.by_ssh:
+        return None, (f"the machine {machine.name} has reach none, so Moxi doesn't reach "
+                      "it from here",
+                      f"moxi machines set {machine.name} --reach ssh --host <host>")
+    return machine, None
 
 
 def project_lanes(settings, repo: str) -> dict[str, dict]:
@@ -350,6 +471,30 @@ def lane_notes(settings) -> list[str]:
     return lines
 
 
+def machine_notes(settings) -> list[str]:
+    """A note for each project lane whose machine can't be used (`lane_absent`), or one
+    note, when machines isn't installed and a project names a lane: the record is
+    another module's, so what it lacks is never a refusal here."""
+    named: dict[str, list[str]] = {}
+    for project, table in settings["projects"].items():
+        if not isinstance(table, Mapping) or not isinstance(table.get(LANES_KEY), Mapping):
+            continue
+        for name in table[LANES_KEY]:
+            named.setdefault(name, []).append(project)
+    if not named:
+        return []
+    if machines_api() is None:
+        return [f"note: projects name lanes ({', '.join(named)}), and machines isn't "
+                "installed, so no lane is used; fix: moxi install machines"]
+    lines = []
+    for name, projects in named.items():
+        absent = lane_absent(settings, name)
+        if absent is not None:
+            where = ", ".join(f"[projects.{one}.{LANES_KEY}.{name}]" for one in projects)
+            lines.append(f"note: lane {name} ({where}): {absent[0]}; fix: {absent[1]}")
+    return lines
+
+
 def finish_actions(actions) -> list[dict]:
     """The finish `actions` of a config, each a copy with its `id`: a merge's or a push's
     is its kind when it names none."""
@@ -367,15 +512,21 @@ def _check_project(file, name, table) -> None:
         where = f"{key}.{other}"
         if other == LANES_KEY:
             continue
+        if other == RENDER_KEY:
+            _check_project_render(file, where, value)
+            continue
         if other not in ROUND_KEYS and other not in BUILD_KEYS and other not in PROJECT_KEYS:
             raise ConfigError(
                 file, where, "is not a key of a project table",
                 "remove it; a project table takes "
-                + ", ".join((*ROUND_KEYS, *BUILD_KEYS, *PROJECT_KEYS, LANES_KEY)))
+                + ", ".join((*ROUND_KEYS, *BUILD_KEYS, *PROJECT_KEYS, LANES_KEY,
+                             RENDER_KEY)))
         if other in _PROJECT_ONLY or other in PROJECT_KEYS:
             _PROJECT_CHECKS[other](file, where, value)
         elif other != "dir":
             _check_as_default(file, where, other, value)
+        if other == "stall_notice_minutes":
+            _check_stall_minutes(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
@@ -407,6 +558,9 @@ def _check_project(file, name, table) -> None:
     if "batches_at_once" in table:
         _check_batches_at_once(file, f"{key}.batches_at_once",
                                table["batches_at_once"])
+    if "ci_server_error_minutes" in table:
+        _check_server_error_minutes(file, f"{key}.ci_server_error_minutes",
+                                    table["ci_server_error_minutes"])
     if "role_brief" in table:
         _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
@@ -434,6 +588,67 @@ def _check_as_default(file, where, name, value) -> None:
         raise ConfigError(file, where,
                           f"is {flows.kind_of(value)}, not {_KIND_WORDS[kind]}",
                           f"give {_KIND_WORDS[kind]}, as defaults.{name} takes")
+
+
+def _check_project_render(file, where, value) -> None:
+    """Hold a project's `[projects.<key>.render]` table to the keys it may set and to
+    what each of them takes."""
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          f"write the project's render settings as a [{where}] table")
+    for key, given in value.items():
+        if key not in _RENDER_CHECKS:
+            raise ConfigError(
+                file, f"{where}.{key}", "is not a key of a project's render table",
+                "remove it; a project's render table takes "
+                + ", ".join((*RENDER_KEYS, *RENDER_PROJECT_KEYS)))
+        _RENDER_CHECKS[key](file, f"{where}.{key}", given)
+
+
+def _check_render_paths(file, where, value) -> None:
+    _check_drift_ignore(file, where, value, every="so every commit would change a page")
+
+
+def _check_widths(file, where, value, *, empty_ok: bool) -> None:
+    """A list of viewport widths in CSS pixels: whole numbers from 1 up, each once;
+    `empty_ok` says the list may be empty."""
+    if not isinstance(value, list) or not all(
+            isinstance(item, int) and not isinstance(item, bool) for item in value):
+        raise ConfigError(file, where, "is not a list of whole numbers",
+                          "give each width in CSS pixels, as [390, 1280]")
+    if not value and not empty_ok:
+        raise ConfigError(file, where, "is empty, so no page would be shot",
+                          "give at least one width in CSS pixels, as [390, 1280]")
+    for item in value:
+        if item < 1:
+            raise ConfigError(file, where, f"holds {item}, below 1",
+                              "give each width in CSS pixels, from 1 up")
+    twice = [item for item in dict.fromkeys(value) if value.count(item) > 1]
+    if twice:
+        raise ConfigError(file, where, f"holds {twice[0]} twice",
+                          "give each width once")
+
+
+def _check_pages(file, where, value) -> None:
+    _check_strings(file, where, value)
+    for page in value:
+        problem = page_problem(page)
+        if problem is not None:
+            raise ConfigError(file, where, f"holds a page that {problem}",
+                              f"name each page {PAGE_FORM}, as rounds or "
+                              "rounds:proj-a/search")
+    twice = [page for page in dict.fromkeys(value) if value.count(page) > 1]
+    if twice:
+        raise ConfigError(file, where, f"names {twice[0]} twice", "name each page once")
+
+
+def _check_whole(file, where, value, *, least: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not an int",
+                          f"give a whole number, at least {least}")
+    if value < least:
+        raise ConfigError(file, where, f"is {value}, below {least}",
+                          f"give a whole number, at least {least}")
 
 
 def _check_sitting_at(file, where, value) -> None:
@@ -495,6 +710,21 @@ def _check_batches_at_once(file, where, value) -> None:
                           "give how many merge-queue batches may run at once: 1 or more")
 
 
+def _check_server_error_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many minutes a lander reads a candidate's CI again "
+                          "through server errors before it pauses: 0 or more")
+
+
+def _check_stall_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 10 <= value <= 1440:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 10 through 1440",
+                          "give how many unchanged minutes make a round step stalled, "
+                          "from 10 through 1440")
+
+
 def _check_need(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
@@ -542,47 +772,77 @@ def _check_stall_notice(file, where, value) -> None:
 
 
 def _check_memory_mib(file, where, value) -> None:
-    """A check's `memory_mib`: the most memory one run of its command holds, a whole
-    number of MiB, at least `MEMORY_MIB_MIN`."""
+    """A check's `memory_mib`: 1.2 times the most memory one run of its command holds,
+    rounded up to the next 256 MiB, as a whole number of MiB at least
+    `MEMORY_MIB_MIN`."""
     if isinstance(value, bool) or not isinstance(value, int) or value < MEMORY_MIB_MIN:
         raise ConfigError(file, where,
                           f"is {value!r}, not a whole number of at least {MEMORY_MIB_MIN}",
-                          "give the most memory one run of the command holds, in MiB "
+                          "give memory_mib: 1.2 x the most memory one run holds, in MiB "
                           "(the MemoryMax its cap enforces), or leave it out to run the "
                           "command only alone")
 
 
+def _check_required_memory(settings) -> None:
+    """Where the core requires caps, every configured local check has its MemoryMax.
+    The project's lane tables fall back to its check's figure, so they need no second
+    figure. Only `check_text` runs this, not `load`: a missing figure refuses the check
+    that would run without it (`checking.check_cap`), not every rounds command. A core
+    file that can't give its policy is left to the core's own check, which names it."""
+    from moxi import config, proc
+
+    try:
+        required = proc.cap_policy().required
+    except config.ConfigError:
+        return
+    if not required:
+        return
+    for name, project in settings["projects"].items():
+        tables = [("check", project.get("check"))]
+        ci = project.get("ci")
+        if isinstance(ci, dict) and ci.get("local") != "none":
+            tables.append(("ci.local", ci.get("local")))
+        for label, table in tables:
+            if isinstance(table, dict) and "memory_mib" not in table:
+                raise ConfigError(
+                    settings.file, f"projects.{name}.{label}.memory_mib",
+                    "is missing while memory_cap.required is true",
+                    "give memory_mib: 1.2 x the most memory one run holds")
+
+
+def check_cap_policy(env=None):
+    """The core's cap policy (`moxi.proc.cap_policy`) as a check's cap reads it. A
+    figure the core refuses that a check's cap doesn't read, such as
+    `memory_cap.static_max_mib` below 0, leaves the check reading only
+    `memory_cap.required` and `memory_cap.checks`; the doctor names the bad figure.
+    Any other `ConfigError` is raised."""
+    from moxi import config, proc
+
+    try:
+        return proc.cap_policy(env)
+    except ConfigError as exc:
+        if exc.key is None or not exc.key.startswith("memory_cap.") \
+                or exc.key in _CHECK_POLICY_KEYS:
+            raise
+    read = config.load("moxi", Schema.from_resource("moxi", "settings.toml"), env=env)
+    return proc.Policy(required=read["memory_cap.required"],
+                       checks=read["memory_cap.checks"])
+
+
 def _check_lanes(file, value) -> None:
-    """Each `[lanes.<name>]`: a table of `LANE_KEYS` with a `host`; `moxi` a command
-    line; `ssh` a non-empty list of non-empty strings; `connect_timeout_s` a number of
-    seconds above 0; `shared_lock` a path."""
+    """Each `[lanes.<name>]`: a table of `LANE_KEYS`, `shared_lock` a path. One that
+    still holds a machine's detail (`MOVED_LANE_KEYS`) is refused with `move_fix`."""
     for name, table in value.items():
         where = f"lanes.{name}"
+        moved = [key for key in MOVED_LANE_KEYS
+                 if isinstance(table, Mapping) and key in table]
+        if moved:
+            raise ConfigError(file, f"{where}.{moved[0]}",
+                              f"holds {_and(moved)}, "
+                              + ("a machine's detail" if len(moved) == 1
+                                 else "a machine's details")
+                              + ", which the machines record keeps", move_fix(name, table))
         _check_table_keys(file, where, table, LANE_KEYS, "lane")
-        if not isinstance(table.get("host"), str) or not table["host"].strip():
-            raise ConfigError(file, f"{where}.host",
-                              "is missing" if "host" not in table else "is not a host",
-                              "give the ssh destination as the ssh client takes it: a "
-                              "Host of your ssh config, or user@host")
-        if "moxi" in table and (not isinstance(table["moxi"], str)
-                                or not table["moxi"].strip()):
-            raise ConfigError(file, f"{where}.moxi", "is not a command line",
-                              "give the command line that runs Moxi on that machine, as "
-                              'its login shell reads it, or leave it out for "moxi"')
-        ssh = table.get("ssh", ["ssh"])
-        if (not isinstance(ssh, list) or not ssh
-                or not all(isinstance(word, str) and word for word in ssh)):
-            raise ConfigError(file, f"{where}.ssh",
-                              "is not a non-empty list of non-empty strings",
-                              'give the words that run the ssh client here, such as '
-                              '["ssh"], or leave it out')
-        timeout_s = table.get("connect_timeout_s", 10)
-        if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
-                or timeout_s <= 0):
-            raise ConfigError(file, f"{where}.connect_timeout_s",
-                              f"is {timeout_s!r}, not a number of seconds above 0",
-                              "give how long reaching the host may take, in seconds, or "
-                              "leave it out for 10")
         if "shared_lock" in table and (not isinstance(table["shared_lock"], str)
                                        or not table["shared_lock"].strip()):
             raise ConfigError(file, f"{where}.shared_lock", "is not a path",
@@ -590,20 +850,56 @@ def _check_lanes(file, value) -> None:
                               "scheduled work holds, or leave it out")
 
 
-def _check_project_lanes(file, where, value, lanes) -> None:
-    """A project's `lanes`: a table of tables, each naming a lane `[lanes]` has, with
-    `PROJECT_LANE_KEYS`."""
+def move_fix(name: str, table: Mapping, *, windows: bool | None = None,
+             installed: bool | None = None) -> str:
+    """The commands that move the machine's details a `[lanes.<name>]` `table` holds into
+    the machines record, one line each: `moxi install machines` when machines isn't
+    installed (`installed`, read now when None); `moxi machines add` with each value as
+    its own flag, written for this system's shell (`windows`, this system's when None:
+    Windows' quoting there, POSIX quoting elsewhere); then the keys to remove."""
+    import shlex
+    import subprocess
+    import sys
+
+    windows = sys.platform == "win32" if windows is None else windows
+    installed = machines_api() is not None if installed is None else installed
+    words = ["moxi", "machines", "add", str(name)]
+    for key, flag in MOVED_LANE_KEYS.items():
+        if key not in table:
+            continue
+        values = table[key] if key == "ssh" and isinstance(table[key], list) else [table[key]]
+        for value in values:
+            given = _flag_value(value)
+            # A word that starts with a dash would read as a flag of its own.
+            words += [f"{flag}={given}"] if given.startswith("-") else [flag, given]
+    line = subprocess.list2cmdline(words) if windows else shlex.join(words)
+    moved = [key for key in MOVED_LANE_KEYS if key in table]
+    lines = ([] if installed else ["moxi install machines"]) + [
+        line, f"then remove {_and(moved)} from [lanes.{name}]"]
+    return "\n".join(lines)
+
+
+def _flag_value(value) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _and(words) -> str:
+    words = list(words)
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _check_project_lanes(file, where, value) -> None:
+    """A project's `lanes`: a table of tables, each named by a machine's name, with
+    `PROJECT_LANE_KEYS`. Whether the record holds the machine is read at use, and noted
+    by `machine_notes`, never refused here."""
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           f"write each lane the project uses as a [{where}.<name>] table")
     for name, table in value.items():
         at = f"{where}.{name}"
         _check_table_keys(file, at, table, PROJECT_LANE_KEYS, "project's lane")
-        if name not in lanes:
-            known = ", ".join(lanes) or "none"
-            raise ConfigError(file, at, f"names the lane {name}, which [lanes] does not "
-                              f"have (its lanes: {known})",
-                              f"add [lanes.{name}] with its host, or remove [{at}]")  # noqa: MX7 -- at is a config path
         for key in ("command", "scoped"):
             if key in table:
                 _check_command_line(file, f"{at}.{key}", table[key])  # noqa: MX7 -- at is a config path
@@ -885,21 +1181,25 @@ PROJECT_CHECK_KEYS = (
     "command",
     "memory_mib",
     "pick",
+    "precheck",
     "precheck_from",
     "precheck_run",
+    "precheck_timeout_s",
     "scoped",
     "settings",
     "timeout_s",
 )
-#: The keys of a project's check table that turn the pre-check on, which come together.
-PRECHECK_KEYS = ("precheck_run", "settings")
+#: The keys of a project's check table that turn the pre-check and its gate on, which
+#: come together: the gate's command, the part's and the settings command.
+PRECHECK_KEYS = ("precheck", "precheck_run", "settings")
 
 
 def _check_project_check(file, where, value) -> None:
     """The project's own check: a check (`_check_check`) that may also name `scoped`, a
-    scoped check's `pick`, and the pre-check's command lines, `precheck_run` and
-    `settings`, which come together, with `precheck_from`, the commit of the repo the
-    pre-check applies from, which needs them."""
+    scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
+    and `settings`, which come together, with `precheck_from`, the commit of the repo
+    the pre-check applies from, and `precheck_timeout_s`, the limit on the gate's and
+    the settings command, which need them."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
@@ -915,8 +1215,16 @@ def _check_project_check(file, where, value) -> None:
         missing = next(key for key in PRECHECK_KEYS if key not in value)
         raise ConfigError(file, f"{where}.{missing}",
                           f"is missing, and {named[0]} needs it",
-                          "the pre-check's precheck_run and settings come together: "
-                          "name both, or neither")
+                          "the pre-check's precheck, precheck_run and settings come "
+                          "together: name all three, or none")
+    if "precheck_timeout_s" in value:
+        flows.check_timeout(file, f"{where}.precheck_timeout_s",
+                            value["precheck_timeout_s"])
+        if not named:
+            raise ConfigError(file, f"{where}.precheck_timeout_s",
+                              "sets a limit for a pre-check the table doesn't run",
+                              "name precheck, precheck_run and settings too, or remove "
+                              "it")
     if "precheck_from" in value:
         commit = value["precheck_from"]
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -927,7 +1235,8 @@ def _check_project_check(file, where, value) -> None:
         if not named:
             raise ConfigError(file, f"{where}.precheck_from",
                               "names a commit for a pre-check the table doesn't run",
-                              "name precheck_run and settings too, or remove it")
+                              "name precheck, precheck_run and settings too, or "
+                              "remove it")
 
 
 def _check_command_line(file, where, command) -> None:
@@ -1093,10 +1402,28 @@ def _unclosed(part: str) -> bool:
 
 
 #: The keys of `ci`.
-_CI_KEYS = ("workflows", "local", "remote", "ref", "full_ref", "status", "ids", "jobs",
-            "status_timeout_s", "reach")
+_CI_KEYS = (
+    "full_ref",
+    "ids",
+    "jobs",
+    "local",
+    "reach",
+    "ref",
+    "remote",
+    "retest",
+    "status",
+    "status_timeout_s",
+    "workflows",
+)
 #: The keys of `ci.reach`.
 _REACH_KEYS = ("command", "timeout_s")
+#: The keys of `ci.retest`.
+_RETEST_KEYS = (
+    "command",
+    "jobs",
+    "memory_mib",
+    "timeout_s",
+)
 #: How long a `reach` command may run when its table leaves `timeout_s` out, in seconds.
 REACH_TIMEOUT_S = 300
 #: The keys of a `ci.workflows` entry written as a table.
@@ -1157,6 +1484,64 @@ def _check_ci(file, where, value) -> None:
     flows.check_timeout(file, f"{where}.status_timeout_s", value.get("status_timeout_s"))
     if "reach" in value:
         _check_reach(file, f"{where}.reach", value["reach"])
+    if "retest" in value:
+        _check_retest(file, f"{where}.retest", value["retest"])
+
+
+def _check_retest(file, where, value) -> None:
+    """`ci.retest`: a bounded command with standalone `{tests}` and a JUnit report."""
+    import shlex
+
+    if not isinstance(value, dict):
+        raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
+                          'write it as { command = "tool {tests} --junit {report}", '
+                          'timeout_s = 600 }')
+    for other in value:
+        if other not in _RETEST_KEYS:
+            raise ConfigError(file, f"{where}.{other}", "is not a key of retest",
+                              "remove it; retest takes " + ", ".join(_RETEST_KEYS))
+    command = value.get("command")
+    if command is None:
+        raise ConfigError(file, f"{where}.command", "is missing",
+                          "give the command as one string with {tests} and {report}")
+    if not isinstance(command, str):
+        raise ConfigError(file, f"{where}.command", "is not a string",
+                          "give the command as one string")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise ConfigError(file, f"{where}.command",
+                          f"does not split into words ({exc})",
+                          "close every quote, as you would in a shell") from None
+    if not words:
+        raise ConfigError(file, f"{where}.command", "splits into no words",
+                          "name the command to run")
+    if "{tests}" not in words:
+        problem = ("has {tests} inside a longer word" if any("{tests}" in word
+                                                              for word in words)
+                   else "has no standalone {tests} word")
+        raise ConfigError(file, f"{where}.command", problem,
+                          "put {tests} by itself, so each test becomes one argument")
+    if not any("{report}" in word for word in words):
+        raise ConfigError(file, f"{where}.command", "has no {report}",
+                          "give the command the JUnit report path as {report}")
+    timeout_s = value.get("timeout_s")
+    if timeout_s is None:
+        raise ConfigError(file, f"{where}.timeout_s", "is missing",
+                          "give how long one run may take, in seconds: timeout_s = 600")
+    if (isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float))
+            or timeout_s <= 0):
+        raise ConfigError(file, f"{where}.timeout_s",
+                          "is not a number of seconds above 0",
+                          "give how long one run may take, in seconds: timeout_s = 600")
+    if "memory_mib" in value:
+        _check_memory_mib(file, f"{where}.memory_mib", value["memory_mib"])
+    if "jobs" in value and (not isinstance(value["jobs"], list)
+                            or not all(isinstance(one, str) and one.strip()
+                                       for one in value["jobs"])):
+        raise ConfigError(file, f"{where}.jobs",
+                          "is not a list of non-empty job name patterns",
+                          'give job names or patterns, as jobs = ["scoped", "browser *"]')
 
 
 def _check_reach(file, where, value, *, name="reach", extra=()) -> None:
@@ -1386,6 +1771,22 @@ _PROJECT_CHECKS = {
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
 
+#: How each key of a render table is checked, `defaults.render`'s and a project's.
+_RENDER_CHECKS = {
+    "enabled": _check_bool,
+    "paths": _check_render_paths,
+    "widths": lambda file, where, value: _check_widths(file, where, value,
+                                                       empty_ok=False),
+    "dark_widths": lambda file, where, value: _check_widths(file, where, value,
+                                                            empty_ok=True),
+    "pages": _check_pages,
+    "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
+    "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
+    "brief": _check_strings}
+
+#: A render page's name: a module, and after a `:` the route of one view of it.
+_PAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[^\s\x00-\x1f\x7f]+)?")
+
 _KIND_WORDS = {"string": "a string", "bool": "a boolean", "int": "an int"}
 
 
@@ -1403,35 +1804,49 @@ __all__ = [
     "LAND_FINISH",
     "LAND_QUEUE",
     "LANES_KEY",
-    "LANE_DEFAULTS",
     "LANE_KEYS",
+    "MACHINES",
+    "MACHINES_INTERFACE",
     "MEMORY_FIELD",
     "MEMORY_MIB_MIN",
     "MERGE",
     "MODULE",
+    "MOVED_LANE_KEYS",
+    "PAGE_FORM",
     "PRECHECK_KEYS",
     "PROJECT_CHECK_KEYS",
     "PROJECT_KEYS",
     "PROJECT_LANE_KEYS",
     "PUSH",
+    "RENDER_KEY",
+    "RENDER_KEYS",
+    "RENDER_PROJECT_KEYS",
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
     "STAGE_CAPS",
     "STALL_NOTICE_MINUTES",
     "build_setting",
     "check",
+    "check_cap_policy",
     "check_text",
     "fill_memory",
     "finish_actions",
     "generated_files",
     "has_notes_dir",
+    "has_render_command",
     "lane",
+    "lane_absent",
     "lane_notes",
     "load",
+    "machine_notes",
+    "machines_api",
     "memory_mib",
+    "move_fix",
+    "page_problem",
     "project_lanes",
     "project_setting",
     "project_table",
+    "render_settings",
     "round_setting",
     "schema",
 ]
