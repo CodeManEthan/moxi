@@ -2634,6 +2634,15 @@ Set with `moxi config set launcher <key> <value>`:
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
 
+The three `startup.*` screen settings are the launcher's install questions. With slots
+installed, `moxi install launcher` asks each once, suggesting no; an answer you gave
+before, a key already set in the config file, is kept and not asked again. With no one at
+the keyboard (a script, or a run inside an agent's session) install leaves them off and
+records nothing, and the Settings page lists them under the launcher's install choices,
+counted by the shell's "install choices to review" line, until you answer them there or
+set them with `moxi config set`. Without slots install doesn't ask them; a later
+`moxi install launcher` with slots installed does.
+
 ## Install
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), with Claude Code or
@@ -2650,8 +2659,9 @@ moxi install launcher
 ```
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds the launcher beside it, runs its setup and offers each module under
-Optional links as an extra (`--with turns,comms`, say, answers ahead). The repository's
+second adds the launcher beside it, offers each module under Optional links as an extra
+(`--with turns,comms`, say, answers ahead) and, with slots installed, asks the install
+questions under Settings. The repository's
 README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi`
 command and lists the other modules.
 
