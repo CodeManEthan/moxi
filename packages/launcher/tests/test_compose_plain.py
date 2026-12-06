@@ -512,6 +512,23 @@ def test_a_key_the_control_sets_is_refused_while_compaction_is_off(work, config,
     assert not got.compaction_controlled
 
 
+@pytest.mark.parametrize("extra", [
+    ("--context-compaction-hard-threshold", "0.5"),
+    ("--context-compaction-hard-threshold=0.5",),
+    ("--context-compaction-soft-threshold", "0.5"),
+    ("--context-compaction-soft-threshold=0.5",),
+])
+def test_a_dedicated_flag_for_a_controlled_key_is_refused(work, extra):
+    with pytest.raises(plain.CompactionKey) as caught:
+        resolved_launch(work, "muse", target="headless", brief="go", extra=extra,
+                        compaction=False)
+    assert caught.value.code == "compaction-off" and caught.value.row == "config"
+    assert "compaction.enabled true" in caught.value.hint
+    # With compaction on, the setting is the user's to make.
+    got = resolved_launch(work, "muse", target="headless", brief="go", extra=extra)
+    assert not got.compaction_controlled
+
+
 def test_other_muse_settings_pass_beside_the_control(work):
     strategy = 'context_compaction.strategy="summary-preserved-suffix/v1"'
     got = resolved_launch(work, "muse", target="terminal", compaction=False,

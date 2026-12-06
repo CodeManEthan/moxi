@@ -27,8 +27,8 @@ pass on (`passthrough`) and the environment names taken out of the child's
    is refused.
 5. **Compaction.** With the launcher's `compaction.enabled` off, a mode that has a
    per-run control (`compaction_off` in its table) adds its words after the rows and
-   its names to the environment, and the launch counts as controlled; a `config` item
-   or a passed-on override that sets a key the control sets is refused
+   its names to the environment, and the launch counts as controlled; a `config` item,
+   a passed-on override or the dedicated flag for a key the control sets is refused
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
 6. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
@@ -154,8 +154,8 @@ def config_items(flags: Iterable[str], words: Sequence[str]) -> list[str]:
 def refuse_compaction_keys(harness: str, cat: catalog.Catalog,
                            control: catalog.CompactionControl,
                            items: Iterable[object], extra: Sequence[str]) -> None:
-    """Raise `CompactionKey` when a `config` item of `items` or an override passed on in
-    `extra` sets a key that `control` sets through the harness's `config` row's flags."""
+    """Raise `CompactionKey` when `items` or `extra` sets a key that `control` sets,
+    through the harness's `config` row or the key's dedicated long flag."""
     row = cat.rows.get(CONFIG)
     if row is None or row.flag is None:
         return
@@ -164,6 +164,15 @@ def refuse_compaction_keys(harness: str, cat: catalog.Catalog,
     for item in [*map(str, items), *config_items(flags, extra)]:
         key = item.partition("=")[0].strip()
         if key in owned:
+            raise CompactionKey(
+                CONFIG, f"{harness} launches set {key} themselves while "
+                        "compaction.enabled is off",
+                f"leave {key} out, or set compaction.enabled true")
+    dedicated = {f"--{key.replace('_', '-').replace('.', '-')}": key for key in owned}
+    for word in extra:
+        flag = word.partition("=")[0]
+        if flag in dedicated:
+            key = dedicated[flag]
             raise CompactionKey(
                 CONFIG, f"{harness} launches set {key} themselves while "
                         "compaction.enabled is off",
