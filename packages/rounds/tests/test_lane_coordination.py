@@ -222,9 +222,9 @@ def test_a_restore_refused_for_one_stale_interval_ends_and_removes_the_away_reco
     path = check_line.take(lock(), fields("p/refused", ["far"]))
     gone = away(path, "far")
     clock = [10.0, 10.5, 11.0]
-    monkeypatch.setattr(checking.time, "monotonic",
+    monkeypatch.setattr(checking, "_monotonic",
                         lambda: clock.pop(0) if clock else 11.0)
-    monkeypatch.setattr(checking.time, "sleep", lambda _wait_s: None)
+    monkeypatch.setattr(checking, "_sleep", lambda _wait_s: None)
     monkeypatch.setattr(check_line, "TICKET_STALE_S", 1.0)
     monkeypatch.setattr(check_line, "restore", lambda *_args: None)
 
@@ -244,8 +244,8 @@ def test_a_refused_removal_is_left_for_the_next_line_scan(fenced, monkeypatch):
         return real_unlink(self, *args, **kwargs)
 
     clock = iter((20.0, 21.0))
-    monkeypatch.setattr(check_line.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(check_line.time, "sleep", lambda _wait_s: None)
+    monkeypatch.setattr(check_line, "_monotonic", lambda: next(clock))
+    monkeypatch.setattr(check_line, "_sleep", lambda _wait_s: None)
     monkeypatch.setattr(check_line, "REMOVE_RETRY_S", 1.0)
     monkeypatch.setattr(Path, "unlink", refuse)
 
