@@ -95,6 +95,23 @@ the core's README lists them). [docs/settings.md](https://github.com/CodeManEtha
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
+## The band of pages
+
+The band lists every page by name under the top line, the day's pages first and the
+setup pages after. While it is shown it takes room there and the page moves down under
+it, so none of the page is under it. Wider than a phone (above 720 px) it is shown until
+you hide it: the current page's name in the top line hides it and shows it again, the
+browser keeps that choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape
+or a click on the page leaves it as it is. At a phone's width it starts hidden on every
+page: the page's name opens it and a pick hides it again, and that open and close is not
+kept. Wider than a phone, Escape, a click on the page and a focus moving away leave it as
+it is, the list keys stay with the page, and Tab walks it in the document's order, after
+the top line. At a phone's width the opened band closes on Escape, which gives the focus
+back to the page's name, on a click outside the top line and the band, and on a focus you
+move outside them; while it is open the list keys are quiet, and Tab goes from the page's
+name to the band's first name and from its last to Settings. The window form has no
+band.
+
 ## A module's page in the band
 
 A module's component named `page`, with `place: "page"`, is a name in the band of pages
@@ -124,7 +141,10 @@ the right end, with any act of line one after it; under them a leading phrase, a
 what was last said and the row's acts;
 and an opened state for content under the row. `/m/ui/client.js` defines it, so a page
 places it with attributes and bundles nothing. It draws nothing for an attribute that is
-unset, and a row opens by its lines only when it carries `toggles`.
+unset, and a row opens by its lines only when it carries `toggles`. Every row but the last
+in its parent draws a 1 px `--moxi-border` bottom divider; leave a hidden row out of the
+list rather than hiding it with `hidden`, so the last shown row draws no divider beside
+the list's own bottom edge.
 [docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
 
@@ -171,9 +191,10 @@ keyLine.textContent = keys.line;  // "j k move, Enter read, o pop out, / find, E
 - `listKeys(on)` takes `j`, `k`, Enter, `o`, `/` and Escape on the document, each calling
   the page's handler; a key with no handler is not taken. The keys are quiet while a field
   is typed in (Escape leaves the field), while the confirm sheet is open (Escape closes
-  the sheet alone), while the shell's band of pages is open (Escape closes the band
-  alone) and while a popover is open (Escape sends the popover's `moxi-popover-close`
-  alone; one that is `hidden` is not open). Call `keys.stop()` when the page leaves. On
+  the sheet alone), while the shell's band of pages is open at a phone's width (Escape
+  closes the band alone) and while a popover is open (Escape sends the popover's
+  `moxi-popover-close` alone; one that is `hidden` is not open). Wider than a phone the
+  shown band takes none of them. Call `keys.stop()` when the page leaves. On
   the phone and in the window form no key is taken.
 - `popOut(module, route)` opens the route in its own window in the shell's window form,
   at `/w/<module>/<route>`: the page alone, under one line naming the page and the item
@@ -226,15 +247,18 @@ closes.
 
 - **A tab.** Its children are its label, as text or elements. `key` is opaque and comes
   back in the events. `label`, when set, is its accessible name in place of its text.
-  `selected` (a flag) draws it in the text colour at weight 600 over the accent's
-  underline. `closable` (a flag) adds a close button named `Close <name>`; a closable tab
+  Each tab is edged on its top, left and right in 1 px `--moxi-border`.
+  `selected` (a flag) draws it in the text colour at weight 600 with the accent bar and
+  fills it with `--moxi-bg` over the strip's bottom line, so it stands open onto its view.
+  `closable` (a flag) adds a close button named `Close <name>`; a closable tab
   is at most `--moxi-tab-max` (220px) wide, its label cut with an ellipsis, and shrinks to
   `--moxi-tab-min` (96px) before the strip scrolls. A gap is drawn before the first
   closable tab that follows one that isn't. A tab with `hidden` is not drawn, and a child
   that is no tab and has no slot is not drawn either.
 - **The strip.** `label` is the tab list's accessible name. The `action` slot sits just
   after the tabs and the `end` slot at the right end; neither scrolls. The strip is
-  `--moxi-tabs-height` (40px) tall, over a line in `--moxi-border`.
+  `--moxi-tabs-height` (40px) tall; its bottom line in `--moxi-border` runs under every
+  tab but the selected one.
 - **Events.** A click on a tab, or Enter or Space on it, sends `moxi-tab-select`; a click
   on its close button, or Delete on a closable tab, sends `moxi-tab-close`. Each bubbles
   and crosses shadow roots, with `{key}` (null for a tab with none). A key held down or

@@ -95,9 +95,41 @@
 
 A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a
 `settings.toml` the mark goes on the key's `[table]` line. The codes are ruff's (`N`,
-`A`, `FBT`) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
+`A`, `FBT`, and `F821` for an undefined name, marked only where the name is defined in a
+way ruff can't see) and the naming check's own: `MX1` units, `MX2` environment constants, `MX3`
 one word per concept, `MX4` verbs and switch keys; the pronoun step's `MX5`; and the
 machine-text step's `MX6`. A Markdown or TypeScript line writes `MX5` or `MX6` in its own
 comment syntax. The check refuses a bare `# noqa`,
 and a mark for one of these codes without its `-- <why>`. A console script's name is
 held by contract check 7, which takes no mark.
+
+### Lists that changes add to
+
+Some lists that changes add to are marked: they keep one entry per line, in sorted order,
+between two comment lines, `keep-sorted start` and `keep-sorted end` (`#` in Python,
+`//` in TypeScript). Only a list whose order carries no meaning is marked (an `__all__`,
+a set of names, a package's imports from itself); one whose order is output, run or
+named in a comment never is. Inside a block:
+
+1. An entry starts on a line at the block's indentation that does not start with `)`,
+   `]` or `}`. A more-indented line, or one at the block's indentation that starts with
+   a closing bracket, continues the entry above it.
+2. A comment line at the block's indentation goes with the entry after it. A blank line,
+   or a line less indented than the block, is refused.
+3. An entry's key is its lines with comments left out, each line stripped of its
+   indentation, joined. Keys go in strictly increasing order by code point, so no key
+   appears twice.
+4. An entry holds one item: no comma outside brackets and quotes but one at its end.
+   Where any entry ends with a comma, every entry does, the last one included.
+5. A Python import block holds one imported name per statement (`from . import catalog`
+   sorts before `from .catalog import Refused`). In TypeScript, the block is an import's
+   brace list, and the import statements keep their order.
+
+To add to a marked list, write your entry as new lines at its sorted place and change no
+line already there. Two changes to a marked list then meet only when their entries sort
+into the same gap. Add to an unmarked list as it is written.
+
+A package with marked lists carries `tests/test_keep_sorted.py`, which asserts
+`moxi_dev.keep_sorted.check` of the package finds nothing. The check also refuses a
+heading in that package's README that starts with a number, outside code blocks, and
+names any package that has a marked list and no such test.

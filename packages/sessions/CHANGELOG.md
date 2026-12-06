@@ -2,6 +2,28 @@
 
 ## 0.2.11 (unreleased)
 
+- With turns installed, an OpenCode session's page draws the refusals turns' OpenCode
+  plugin kept for the session as Hooks items, each after its call or by its time, read
+  from turns' `/api/hooks` at the open, on a turn's start or end, every 30 s and on
+  `Earlier turns`. Without turns, or where its read fails, none is drawn.
+- `claude.account_dirs` names every Claude Code account folder on the machine. Reads,
+  listings, memory's corpus walk and the transcript-read guard use the reading process's
+  own account first, then the other accounts in configured order, before archive folders.
+  An earlier account wins when two hold the same session; empty keeps the prior one-account
+  behaviour.
+- Ordered harness roots (`roots()`, `HarnessRoot`) with root kinds (`held_in`: `live`,
+  `cowork`, `cloud`, `uploaded`, `archive`), shadowing across every root, `held_in` on
+  listings, list/opened/facts/connector rows and `read --json` headers, no resume command
+  off `live`, local-only folder lists for non-live roots, `session_of(harness, root,
+  path)`, and `find`/`sources` reading a handed-in root by its kind (interface 8).
+- Claude Desktop local Cowork session pickup (`cowork.enabled`, default false, asked at
+  install; `cowork.desktop_dirs` override; per-system Desktop folder discovery checked on
+  Linux): reads each `local_*` session from its Claude Code transcript where present, else
+  from its `audit.jsonl` stream-json log (including inline subagents by
+  `parent_tool_use_id`), without opening metadata, `outputs` or `uploads`. Adds the
+  `cowork` doctor row, Cowork root counts in `moxi sessions root`, Cowork marks and
+  no-Resume handling on the sessions page, and text-only Cowork coverage in the
+  transcript-read guard with per-harness refusal flags.
 - A new `skill_load` record names the skill mechanisms Claude Code, Codex and OpenCode
   record, with each harness's stable id, folder, outcome, turn and agent. Reads return it
   only when `kinds` names it. Interface 8 adds `SkillLoad` and
@@ -21,6 +43,8 @@
   the session (on Codex, only while turns' whole agent list names it); a running Codex
   shell shows turns' live tail where it is newer, read every 2 seconds while its pane is
   open.
+  size, and the retention note names it. OpenCode answers with no entries. A Cowork
+  session read from its `audit.jsonl` gives its shells and its inline subagents' shells.
 - A Codex subagent thread's and an OpenCode child session's page names its parent session
   in the head as a link to the parent's page, and its `Parent session` header fact is a
   link there too.
