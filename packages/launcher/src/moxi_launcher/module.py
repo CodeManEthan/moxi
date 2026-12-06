@@ -2,8 +2,8 @@
 
 Standard library only, and imports nothing of the launcher. The launcher is a library
 with a command: `moxi launcher <verb>` runs `cli.main` in its own process, with no
-service and no socket of its own. Its page is served by loopback's page server, which the
-browser UI shell starts and loopback stops when idle. Every other Moxi module it works with
+service and no socket of its own. Its components and their routes are served by
+loopback's page server, which the browser UI shell starts and loopback stops when idle. Every other Moxi module it works with
 is an optional link, asked through `moxi.modules.load` where the feature needs it.
 """
 
@@ -46,9 +46,9 @@ OPTIONAL = {
                 "instead of a path, a launch records the key of the project its directory "
                 "is in, and presets --project lists a project's agents beside their seats. "
                 "Without it a launch's place is a path or scratch.",
-    "ui": "The launcher's page in the browser UI shell: launch from presets over the "
-          "catalog, resume past sessions and watch each launched session's state. Without "
-          "it the launcher is its command only.",
+    "ui": "Home in the browser UI shell: launch from presets over the catalog, follow "
+          "the launch log and resume past sessions there, and watch each launched "
+          "session's state. Without it the launcher is its command only.",
     "notes": "Handoffs in notes: a launch's handoff folder is the one notes keeps for its "
              "directory (or its notes_dir), where the handoff pointer looks and a "
              "relaunch's handoff must be; a launch with no notes directory has no "
@@ -130,19 +130,17 @@ QUESTIONS = {
 }
 SETUP = None
 SEGMENT = None
-#: The launcher's page, served by loopback's page server once the UI shell asks for it.
-#: Only that server and loopback's export import it.
+#: The launcher's page server: the routes its components read and the scripts they load,
+#: served by loopback once the UI shell asks for them. Only that server and loopback's
+#: export import it.
 PAGE = "moxi_launcher.page:PAGE"
-#: What the launcher offers the browser UI shell: its panel, the piece for Home's main spot
-#: that starts a session, Home's Sessions row with the launches running now, Home's
-#: Launches row, last of Home's rows, with the launch log, a block for
-#: the modules view with each launched session's state, one session's state that any host
-#: may place, and its facts for the Projects page.
-#: Each script is a file the page's web build writes beside the page's assets.
+#: What the launcher offers the browser UI shell, with no panel of its own: the piece for
+#: Home's main spot that starts a session, Home's Sessions row with the launches running
+#: now, Home's Launches row, last of Home's rows, with the launch log, the run queue, a
+#: block for the modules view with each launched session's state, one session's state that
+#: any host may place, and its facts for the Projects page. Each script is a file the web
+#: build writes into the page server's assets.
 COMPONENTS = {
-    "page": {"script": "page.js", "title": "Launcher", "contract": 1, "place": "page",
-             "group": "daily", "order": 10,
-             "doc": "Launch, resume and watch sessions"},
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
                "doc": "Start a session: what it should do, where and with which model"},
@@ -163,7 +161,7 @@ COMPONENTS = {
                      "details and hold, release, remove and tick acts",
               "attributes": {"open": {"type": "bool",
                                       "doc": "place usage's limits block beside the queue "
-                                             "when shown on the launcher panel"}}},
+                                             "on a host other than the modules view"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
