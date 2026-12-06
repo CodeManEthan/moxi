@@ -2577,6 +2577,8 @@ moxi	packages/moxi/src/moxi/cli.py	_DONE = {"set": "set", "unset": "unset", "add
 moxi	packages/moxi/src/moxi/cli.py	_paths_of	name	directories	store_dirs
 moxi	packages/moxi/src/moxi/cli.py	_switch_entries	kwonly	with_named	with_named
 moxi	packages/moxi/src/moxi/cli.py	if argv and argv[0] in ("set", "unset"):	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	changed = config._change(args.module, args.key, "set", value, by=args.by,	keep	set	set
+moxi	packages/moxi/src/moxi/cli.py	refused = _timer_fence(args.module, args.key, "set", value)	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	if op == "set":	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	if op in ("set", "unset"):	keep	set	set
 moxi	packages/moxi/src/moxi/cli.py	shortcut_text	name	windows	is_windows
@@ -2880,7 +2882,7 @@ moxi	packages/moxi/tests/conftest.py	-	name	link_folder	link_dir
 moxi	packages/moxi/tests/fake_backend.py	env = [f"env = {name}={value}" for name, value in spec.environment]	use	spec.environment	spec.env
 moxi	packages/moxi/tests/settle_procs.py	parent.run_settle	name	skills	install_skills
 moxi	packages/moxi/tests/test_aio.py	var.set("set in main")	keep	set	set
-moxi	packages/moxi/tests/test_announcement.py	@pytest.mark.parametrize("name", ["moxi", "set", "unset", "runtime", "installs", "test",	keep	set	set
+moxi	packages/moxi/tests/test_announcement.py	@pytest.mark.parametrize("name", ["moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
 moxi	packages/moxi/tests/test_announcement.py	assert ext.module == "repo" and ext.load().NAME == "hooks"	keep	NAME	NAME
 moxi	packages/moxi/tests/test_announcement.py	assert found.stores["record"]["kind"] == "sqlite"	keep	record	record
 moxi	packages/moxi/tests/test_announcement.py	runtime=True)	use	runtime=	is_runtime=
@@ -3086,7 +3088,7 @@ moxi	packages/moxi/tests/test_ipc_wire.py	reply = inbound.receive(hello_line(0, 
 moxi	packages/moxi/tests/test_ipc_wire.py	req	name	id	request_id
 moxi	packages/moxi/tests/test_log.py	run_roller	name	out	fh
 moxi	packages/moxi/tests/test_names.py	-	name	test_a_skill_folder_is_any_but_dot_named_and_pycache	test_a_skill_dir_is_any_but_dot_named_and_pycache
-moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "runtime", "installs", "test",	keep	set	set
+moxi	packages/moxi/tests/test_names.py	assert names.RESERVED == {"moxi", "set", "unset", "answer", "runtime", "installs",	keep	set	set
 moxi	packages/moxi/tests/test_names.py	for name in ("doctor", "installs", "set", "moxi", "test"):	keep	set	set
 moxi	packages/moxi/tests/test_paths.py	-	name	shell_folders	shell_dirs_fixture
 moxi	packages/moxi/tests/test_paths.py	-	name	test_a_created_runtime_directory_grants_only_this_user	test_a_created_runtime_dir_grants_only_this_user
@@ -4384,6 +4386,7 @@ rounds	packages/rounds/src/moxi_rounds/ruling.py	return f"Answered by {ref.strip
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	_check_folders_apart	_check_rounds_dirs_apart
 rounds	packages/rounds/src/moxi_rounds/settings.py	-	name	has_notes_folder	has_notes_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	_check_folders_apart(settings)	use	_check_folders_apart	_check_rounds_dirs_apart
+rounds	packages/rounds/src/moxi_rounds/settings.py	PICK_DIR_KEY = "folder"	keep	folder	folder
 rounds	packages/rounds/src/moxi_rounds/settings.py	except NoFolder as none:	use	none	exc
 rounds	packages/rounds/src/moxi_rounds/settings.py	folder = os.path.expanduser(table["dir"])	use	folder	rounds_dir
 rounds	packages/rounds/src/moxi_rounds/settings.py	folder = os.path.join(folders.notes_dir(name), folder)	use	folder	rounds_dir
@@ -5355,6 +5358,7 @@ rounds	packages/rounds/tests/test_project_settings.py	-	name	test_an_absolute_di
 rounds	packages/rounds/tests/test_project_settings.py	-	name	test_two_relative_dirs_in_one_notes_folder_are_refused	test_two_relative_dirs_in_one_notes_dir_are_refused
 rounds	packages/rounds/tests/test_project_settings.py	-	name	test_two_tables_whose_dirs_reach_one_folder_are_refused	test_two_tables_whose_dirs_reach_one_dir_are_refused
 rounds	packages/rounds/tests/test_project_settings.py	-	name	test_two_tables_with_a_folder_each_pass_the_check	test_two_tables_with_a_dir_each_pass_the_check
+rounds	packages/rounds/tests/test_project_settings.py	assert error.fix == "remove it; pick takes `command`, `folder` and `timeout_s`"	keep	folder	folder
 rounds	packages/rounds/tests/test_questions.py	test_a_question_parked_until_a_round_reads_open_once_that_round_is_closed	name	closed	on_closed
 rounds	packages/rounds/tests/test_queue_batch.py	return {"event": queue_file.JOIN, "round": name, "stage": "B1", "tip": "a" * 40,	keep	round	round
 rounds	packages/rounds/tests/test_queue_batch.py	queue_file.append("proj-a", {"event": queue_file.LEFT, "round": OTHER, "stage": "B1",	keep	round	round
@@ -7304,6 +7308,7 @@ ui	packages/ui/tests/test_browser_home.py	fixture_kit.fail_check(shell, on=False
 ui	packages/ui/tests/test_browser_push.py	_hide	kwonly	hidden	hidden
 ui	packages/ui/tests/test_browser_push.py	_in_thread.run	name	err	exc
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "limit", "value": "12"}],	keep	set	set
+ui	packages/ui/tests/test_browser_settings.py	assert shell.moxi("config", "set", "fixture", "loud", "true").returncode == 0	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "add": "backup"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "remove": "backup"}],	keep	set	set
 ui	packages/ui/tests/test_browser_settings.py	["set", {"module": "fixture", "key": "rows", "value": "{backup = true}"}],	keep	set	set
