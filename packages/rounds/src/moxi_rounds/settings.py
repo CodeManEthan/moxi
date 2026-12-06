@@ -130,6 +130,8 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
+                         settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
@@ -158,7 +160,7 @@ def check(settings):
 
 #: The keys read for a round, from its home project.
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
-              "slice_minutes", "sitting_at",
+              "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
               "stage_packages")
 #: The round keys that cap one stage of a design: the files it declares, and its
@@ -458,6 +460,8 @@ def _check_project(file, name, table) -> None:
             _PROJECT_CHECKS[other](file, where, value)
         elif other != "dir":
             _check_as_default(file, where, other, value)
+        if other == "stall_notice_minutes":
+            _check_stall_minutes(file, where, value)
     if "ci" in table and "check" not in table:
         raise ConfigError(
             file, f"{key}.ci", "is set in a project that declares no check, and the full "
@@ -575,6 +579,14 @@ def _check_batches_at_once(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many merge-queue batches may run at once: 1 or more")
+
+
+def _check_stall_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 10 <= value <= 1440:
+        raise ConfigError(file, where,
+                          f"is {value!r}, not a whole number from 10 through 1440",
+                          "give how many unchanged minutes make a round step stalled, "
+                          "from 10 through 1440")
 
 
 def _check_need(file, where, value) -> None:
