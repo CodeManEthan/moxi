@@ -5,10 +5,12 @@ and its project's log as they stood under the commission's lock. It holds only w
 builder needs: the round, stage and flow; the repo, branch, base and target; the two
 folders, the scratch folder said to be for logs and probes only; each private file
 copied into the worktree, with what an edit of it does and how to let it go; the
-commands the builder runs, `claim` first so the build records who works on it, and
+commands the builder runs, `claim` first so the build records who works on it,
 `moxi rounds merge-target` among them in a repo with `generated_files`, with a line
-saying when; the one way a question reaches the operator (through the lead); who
-finishes and what must be true first; what the build step reads; the rulings
+saying when, and `moxi rounds precheck` among them where the pre-check's gate applies
+to the build (`_gated`), with a line saying it runs before the check; the one way a
+question reaches the operator (through the lead); who finishes and what must be true
+first; what the build step reads; the rulings
 the build follows, each with the operator's words kept with it and the question or
 decision it answers; the stage's slices; the operator's skips that reach it; the round's
 checklist marks and the skills they name, with the items of a repo the round could not
@@ -50,6 +52,9 @@ CHECK = "check"
 VERIFY_BUILD = "verify-build"
 FINISH = "finish"
 
+#: The verb that runs and records a part of a build's pre-check.
+PRECHECK = "moxi rounds precheck"
+
 #: Who runs a builder's commands, as a flow's step entries name the role.
 BUILDER = "builder"
 
@@ -84,11 +89,14 @@ def _reads(entry: Mapping) -> list[str]:
     return [str(line) for line in ([reads] if isinstance(reads, str) else reads)]
 
 
-def _commands(state: states.State, settings, repo: str) -> list[str]:
+def _commands(state: states.State, settings, repo: str, *, gated: bool) -> list[str]:
     """The commands a builder runs, from the worktree: `claim` first and `next` always,
-    `check` where the repo declares one, `merge-target` where it names
-    `generated_files`, and `finish` where the flow's finish is the builder's."""
+    `precheck` where the pre-check's gate applies to the build (`gated`), `check` where
+    the repo declares one, `merge-target` where it names `generated_files`, and
+    `finish` where the flow's finish is the builder's."""
     said = ["moxi rounds claim (first)", "moxi rounds next"]
+    if gated:
+        said.append(PRECHECK)
     if own.build_setting(settings, repo, "check") is not None:
         said.append("moxi rounds check")
     if own.generated_files(settings, repo) is not None:
@@ -96,6 +104,28 @@ def _commands(state: states.State, settings, repo: str) -> list[str]:
     if _entry(state, FINISH).get("by") == BUILDER:
         said.append("moxi rounds finish")
     return said
+
+
+def _gated(settings, repo: str, base: str) -> bool:
+    """Whether the pre-check's gate applies to a build of `repo` cut from `base`: the
+    repo's check table names `precheck`, and the base holds the commit its
+    `precheck_from` names, where it names one. A repo or a commit git can't read counts
+    as gated: the check then says why it refuses."""
+    from . import folders, prechecking
+    from .errors import RoundsError
+    from .gitreads import Git
+
+    table = own.build_setting(settings, repo, "check")
+    if not isinstance(table, Mapping) or not isinstance(table.get("precheck"), str):
+        return False
+    since = table.get("precheck_from")
+    if since is None:
+        return True
+    try:
+        _key, root = folders.root(repo)
+        return prechecking.applies(Git(root), since, base)
+    except RoundsError:
+        return True
 
 
 def _finish_line(state: states.State, settings, *, repo: str, stage: str,
@@ -192,7 +222,7 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
     planned = stages.find(state, stage)
     gives = tracing.given(state, register, stage)
     project = name.partition("/")[0]
-    commands = _commands(state, settings, repo)
+    commands = _commands(state, settings, repo, gated=_gated(settings, repo, base))
     lines = [
         f"round {name}   stage {stage}   flow {state.flow}",
         f"repo {repo}   branch {branch}   base {base[:7]}   target {target}",
@@ -205,6 +235,8 @@ def block(state: states.State, register: states.State, *, name: str, stage: str,
         *([f"{rebuilding.MERGE_TARGET}: to bring {target} into the branch; it rebuilds "
            "the generated files a merge leaves conflicted"]
           if rebuilding.MERGE_TARGET in commands else []),
+        *([f"before moxi rounds check, run {PRECHECK} {name} {stage} until it says "
+           "nothing is owed"] if PRECHECK in commands else []),
         "a question for the operator: tell your lead",
         *_finish_line(state, settings, repo=repo, stage=stage, target=target),
         f"reads: {'; '.join(_reads(_entry(state, BUILD))) or 'nothing named'}",
@@ -320,5 +352,5 @@ def changed(state: states.State, register: states.State | None,
     return tuple(said)
 
 
-__all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "BUILDER", "Block",
+__all__ = ["BUILD", "CHECK", "VERIFY_BUILD", "FINISH", "PRECHECK", "BUILDER", "Block",
            "block", "Change", "changed", "lines"]
