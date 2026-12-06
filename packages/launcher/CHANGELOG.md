@@ -6,6 +6,11 @@
   list, a session's state, holds, the run queue (its page and the fork base's budget
   notice included), `log --machine` and `log --all-machines`, and a launch's name are in
   the shown zone and clock, and `--before` reads back what the formatter prints, in either clock.
+- A headless Claude launch with an identity is taken where comms' `HEADLESS` names
+  Claude: it runs `moxi comms claude --headless` in turns' Claude host, with no `-p`, and
+  a continued or forked one passes `--resume <id>` or `--resume <id> --fork-session` to
+  it. With a comms that doesn't name Claude it is refused as before. No code changed:
+  the launcher follows comms' list.
 - The three startup-screen settings, `startup.trust_dialog`, `startup.dev_channels_dialog`
   and `startup.bypass_warning`, are now the launcher's install questions (`QUESTIONS`),
   asked by `moxi install` under the core's rules, suggesting no, in place of the

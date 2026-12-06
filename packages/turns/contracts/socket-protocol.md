@@ -24,11 +24,15 @@ Each session turns can reach has one endpoint: one turns process, keyed by its l
   `MOXI_TURNS_RUNTIME_DIR`, `MOXI_TURNS_HOME` or `MOXI_HOME` move).
 - The endpoint keeps a directory, 0700, under version 2's own root:
   `RUNTIME/turns/v2/<harness>-<nonce>/`. It holds `hello.json` and the files of the
-  endpoint's internal legs, which no caller uses.
+  endpoint's internal legs, which no caller uses. On Linux and macOS the endpoint holds
+  the lock `RUNTIME/turns/v2/<harness>-<nonce>.lock` (`moxi.files.lock`) from before it
+  makes the directory until it has removed it, and then removes the lock file.
 - `hello.json` holds `address` (the caller address), `protocol: 2`, and every field of the
   `session` method's answer. It is written after the endpoint listens, and rewritten,
   atomically, when the session id changes.
-- A directory with no readable `hello.json` is an endpoint starting, and is left alone.
+- A directory with no readable `hello.json` is an endpoint starting, and is left alone
+  while its lock is held or has no file. When its lock is free, its endpoint ended before
+  it opened, and a caller removes the directory's files, the directory and the lock file.
 
 **By session id.** Read every `RUNTIME/turns/v2/*/hello.json`. An endpoint matches when
 its current `session_id` is the id, or else when `earlier` holds it. A match counts only if
@@ -40,8 +44,8 @@ an endpoint's `pid` matches. Never match on `endpoint_pid` (see `session`).
 
 **Sweeping.** A caller removes a version 2 directory only on `moxi.ipc.sweep(address)`'s
 word, never because a connect failed. When a connect to a directory's `address` fails, the
-caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files
-and then the directory; on `live` it leaves it. On Windows `sweep` only reports, `live` or
+caller calls `sweep(address)`: on `removed` or `absent` it removes the directory's files,
+then the directory, then the directory's lock file; on `live` it leaves it. On Windows `sweep` only reports, `live` or
 `absent`, since a pipe goes with its server; a caller acts on those two the same way.
 
 **Version 1 directories.** A directory directly under `RUNTIME/turns/` with a readable

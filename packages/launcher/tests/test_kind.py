@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import modules
@@ -259,7 +260,11 @@ def harness(tmp_path, monkeypatch) -> Harness:
     ('', {}, "one-off"),
 ])
 def test_a_launch_made_through_the_api_answers_its_kind(harness, tmp_path, preset, typed,
-                                                        kind):
+                                                        kind, monkeypatch):
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        HEADLESS=frozenset({"codex"}),
+        identity_state=lambda name, scope=None: SimpleNamespace(
+            state="free", qualified=name, holder=None)))
     work = tmp_path / "work"
     work.mkdir()
     file = presets.path()
