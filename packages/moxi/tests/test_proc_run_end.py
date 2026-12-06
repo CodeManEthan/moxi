@@ -295,7 +295,7 @@ def test_a_second_interrupt_during_the_grace_kills_at_once(tmp_path):
         kill(pid)
 
 
-def test_procs_public_names_are_these():
+def test_proc_public_names_are_these():
     assert proc.__all__ == ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S",
                             "ProcId", "run", "spawn", "tie", "Handle", "exec_env", "lifeline",
                             "lifeline_kind", "identity", "alive", "end_tree", "process_env",
