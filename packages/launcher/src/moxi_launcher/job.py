@@ -5,7 +5,7 @@
     moxi-launcher-job expiry SESSION      # an expiry ask, started by cache's timer
     moxi-launcher-job keep-warm SESSION   # a keep-warm ask, started by cache's timer
     moxi-launcher-job compact RUN         # retired: ends a compact-at-limit run, acts on nothing
-    moxi-launcher-job launch REQUEST      # a launch the page asked for, by its request id
+    moxi-launcher-job launch REQUEST      # a launch asked of the page server, by its request id
 
 Internal, never typed. A relaunch and a repair are spawned as slots jobs
 (`relaunch-<run>`, `repair-<run>`) by `moxi launcher relaunch`. A slots job is a child of
@@ -120,8 +120,8 @@ session's transcript when it wrote none.
 Each run ends with its outcome and tells whom `notices` says. As it starts, each job
 deletes ended runs older than `records.keep_days`.
 
-**The page's launch** is no run: its record is its launch row. The launcher's page
-server writes what the page asked for as a request file,
+**A launch through the page server** is no run: its record is its launch row. The
+launcher's page server writes what it was asked for as a request file,
 `STATE/runs/<request id>.request.json` (0600, made only if it is not there, so a ticket
 starts one job), and spawns `moxi-launcher-job launch <request id>` detached. The file
 names its act, `launch` or `resume`. For `launch` the job runs `api.launch` with the
@@ -1434,7 +1434,7 @@ def quiet_lines_on() -> bool:
         return False
 
 
-# -- the page's launch ---------------------------------------------------------------------
+# -- a launch through the page server ------------------------------------------------------
 
 
 class NoPlace(catalog.Refused):
@@ -1694,8 +1694,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     on. Its log carries warnings and errors only, since each is a fault worth reading."""
     parser = argparse.ArgumentParser(
         prog="moxi-launcher-job",
-        description="Internal: run one of the launcher's detached runs, or a launch the "
-                    "page asked for, to its end.")
+        description="Internal: run one of the launcher's detached runs, or a launch asked "
+                    "of the page server, to its end.")
     parser.add_argument("kind", choices=KINDS, help="the run's kind")
     parser.add_argument("arg", metavar="ARG",
                         help="the run's id; for expiry and keep-warm, the session's id; "

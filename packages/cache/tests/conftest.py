@@ -58,14 +58,14 @@ def installed_modules() -> None:
 def no_module_subscriptions(request, monkeypatch) -> None:
     """No module installed beside cache declares a timer subscription here, so what the
     watcher, `timers` and `doctor` find is the test's own config. A test that reads
-    modules' subscriptions hands `from_modules` its entry points, or asks for
+    modules' subscriptions hands `from_modules` its entries, or asks for
     `installed_modules` to read the real scan."""
     if "installed_modules" in request.fixturenames:
         return
     real = timer.from_modules
 
-    def from_modules(entry_points=None, find=None):
-        return real([] if entry_points is None else entry_points, find)
+    def from_modules(entries=None, find=None, *, scripts=None):
+        return real([] if entries is None else entries, find, scripts=scripts)
 
     monkeypatch.setattr(timer, "from_modules", from_modules)
 

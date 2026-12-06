@@ -180,6 +180,7 @@ def test_the_design_step_names_who_writes_it_the_file_and_the_command(round_dir,
 
     assert printed == [
         f"round {ROUND}   flow full   step design   by lead, tier second",
+        f"claim: moxi rounds claim {ROUND} --step design --role lead, first",
         "reads: nothing named",
         f"write: design.md in {round_dir}",
         f"then:  moxi rounds fold {ROUND}",
@@ -197,6 +198,7 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
     assert printed == [
         f"round {ROUND}   flow full   step verify-design   by checker, tier second",
         "pass:  full of v1: no full pass over the design is recorded",
+        f"claim: moxi rounds claim {ROUND} --step verify-design --role checker, first",
         f"reads: {first}",
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
@@ -232,10 +234,11 @@ def test_each_command_printed_completes_its_step_through_a_round_s_design(
 
     second = round_dir / "versions" / "design-v2.md"
     printed = lines(capsys)
-    assert printed[:6] == [
+    assert printed[:7] == [
         f"round {ROUND}   flow full   step verify-design   by checker, tier third",
         "pass:  re-check of v2: the design changed since v1, the last version a pass "
         "read",
+        f"claim: moxi rounds claim {ROUND} --step verify-design --role checker, first",
         f"reads: the diff from {first} to {second}, and the sections that depend on it",
         f"write: a report in {round_dir} with the block from: moxi rounds next --schema "
         "design",
@@ -503,6 +506,7 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "write": f"a report in {round_dir} with the block from: moxi rounds next "
                       "--schema design",
              "then": [f"moxi rounds verdict {ROUND} <your report>"],
+             "claim": f"moxi rounds claim {ROUND} --step verify-design --role checker",
              "questions": [], "waits": [], "pass": "re-check",
              "why": "the design changed since v1, the last version a pass read",
              "version": 2, "since": 1, "instead": [], "files": [first, second]},

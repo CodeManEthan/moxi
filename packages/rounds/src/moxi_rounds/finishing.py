@@ -363,7 +363,7 @@ def finish(name: str, stage: str, *, by: str, settings=None,
     left = _record_kept(where, build, tip, cleaned, by=by, wait_s=wait_s, at=at, env=env)
     refs = ci_refs.remove(written.view.state, build, settings)
     return Finished(name=name, stage=stage, tip=tip, actions=tuple(done),
-                    cleared=None if taken.cleared is None else taken.cleared.line,
+                    cleared=None if taken.cleared is None else taken.cleared.shown,
                     event=written.events[-1] if written.events else None,
                     released=released, failed=written.failed + left.failed,
                     removed=cleaned.removed, kept=cleaned.kept, branch=cleaned.branch,

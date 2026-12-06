@@ -21,6 +21,7 @@ DEFAULTS = {
     "startup.dev_channels_dialog": False,
     "startup.bypass_warning": False,
     "runs.keep_days": 30,
+    "compaction.enabled": False,
     "relaunch.wait_s": 900,
     "relaunch.person_s": 120,
     "relaunch.dialog_s": 60,
@@ -38,6 +39,7 @@ DEFAULTS = {
     "name.templates": {},
     "page.launch_wait_s": 600,
     "park.wait_s": 300,
+    "child.end_grace_s": 15,
     "records.keep_days": 90,
     "declare.rules": [],
     "declare.new_name": "note",
@@ -51,6 +53,11 @@ DEFAULTS = {
     "queue.wall_clock_cutoffs": 3,
     "queue.context_handoffs": 3,
     "queue.notify_default": "",
+    "watch.enabled": False,
+    "watch.queue_stop_minutes": 10,
+    "watch.queue_failed_runs": 3,
+    "watch.cold_notice_minutes": 10,
+    "watch.queue_stop_to": [],
 }
 #: The list settings whose defaults are texts: checked for their count only.
 TEXTS = {"keep_warm.subagent_texts": 3, "keep_warm.director_texts": 2,
@@ -102,7 +109,8 @@ COMMON = ["startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass
 #: The sub-heads behind More, in the order they first appear, and the keys under each.
 GROUPS = {
     "Waits": ["ready.wait_s", "first.wait_s", "startup.wait_s",
-              "page.launch_wait_s", "park.wait_s"],
+              "page.launch_wait_s", "park.wait_s", "child.end_grace_s"],
+    "Context": ["compaction.enabled"],
     "Relaunch": ["relaunch.wait_s", "relaunch.person_s", "relaunch.dialog_s",
                  "relaunch.name_wait_s", "relaunch.follow_s", "relaunch.director_pass_env",
                  "relaunch.notice_retry_s", "wake_guard.enabled"],
@@ -113,7 +121,9 @@ GROUPS = {
     "Queue": ["queue.enabled", "queue.on_switch_off", "queue.stall_notice_minutes",
               "queue.keep_days", "queue.commands_max", "queue.command_wall_clock_s",
               "queue.wall_clock_cutoffs", "queue.context_handoffs",
-              "queue.notify_default"],
+              "queue.notify_default", "watch.enabled", "watch.queue_stop_minutes",
+              "watch.queue_failed_runs", "watch.cold_notice_minutes",
+              "watch.queue_stop_to"],
 }
 #: The keys edited on another page, which carry no label here.
 TEMPLATES = {"name.template", "name.templates"}

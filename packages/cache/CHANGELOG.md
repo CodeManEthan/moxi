@@ -29,6 +29,12 @@
   lock, and `claude agents --json` runs through `moxi.proc.run`.
 - The watcher finds Claude at Claude Code's install place under the home when it is not on
   PATH on every system, `claude.exe` under the profile on Windows.
+- A package whose metadata can't be read no longer fails the timer's tick, `moxi cache
+  timers` or `doctor`. The timer keeps your config's subscriptions and those of the modules
+  read before that package; the modules read after it go unread until it is fixed.
+- The watcher's timer reads the modules' timer entries again when a package is
+  installed, upgraded or removed, and at least every five minutes, rather than at every
+  tick.
 
 - Every time cache shows now follows the core time zone and clock settings: the timers
   and watcher lines, a Codex lifetime's lowered date, and the page's times and day words.

@@ -1,4 +1,4 @@
-"""usage's interfaces 1 to 8, the module other Moxi modules import (`moxi_usage.api`).
+"""usage's interfaces 1 to 10, the module other Moxi modules import (`moxi_usage.api`).
 
 Interface 2 is interface 1 plus four things, each marked below: `report`'s `work_dir`
 filter, the `projects` kind by folder, `saving` on a `terms` total, and `opened` on a
@@ -19,6 +19,11 @@ loads usage with `interface=7`.
 Interface 8 adds `session_roots` to the three session transcript reads: a mapping from
 harness name to the root that launch recorded. A caller that reads a session under a
 recorded root loads usage with `interface=8`.
+Interface 9 adds the queue stop's stamps and way-out value, `session_readers`, and
+`fired_purposes`, an independent typed read of a session's notice and queue-stop firing.
+Interface 10 is interface 9 plus the `skills` report kind and `skills_answer`, marked
+below: how often each skill was loaded in the last 30 days, and whether every transcript
+in the window was read. A caller that reads skill loads loads usage with `interface=10`.
 
 Model facts (`moxi_usage.models`):
 
@@ -136,9 +141,15 @@ The warn-at mark (`moxi_usage.marks`; the listener is `moxi_usage.mark`):
   with a `Crossing`), each mark's live threshold for the session, its current
   context and each purpose's state, `armed`, `fired` with when, or `off`, as a
   `MarkState`; its agents' fired notices in `agents`.
+* Under interface 9, `fired_purposes(session_id, *, harness=None, env=None)`: the notice
+  and queue-stop purpose as typed `PurposeFiring` values, each with its independent
+  `fired_at`. A self-relaunch stop is not queue-stop evidence.
+* Under interface 9, `session_readers()`: the harnesses whose context, restart point and
+  fired purposes usage can read.
 * `WARN_AT_ENV` and `CROSSING_AT_ENV`: the names of the launcher's stamps for the notice
   and the crossing. Under interface 3, `STOP_AT_ENV` and `STOP_HANDOFFS_ENV`: the stop's
-  mark and the handoff folder a stopped session may still write in (`moxi_usage.stop`).
+  mark and the self-relaunch handoff folder. Interface 9 adds `STOP_HANDOFF_ENV` and
+  `STOP_WAY_OUT_ENV` for a queue stop's exact hand-off file and purpose.
 
 Reports (`moxi_usage.reports`):
 
@@ -166,9 +177,22 @@ Reports (`moxi_usage.reports`):
   its tokens by class, cost and its split, its context against the model's window, its
   turn, and the agent's compactions placed between the rows. A keyword a kind does not
   read is refused, so an unfiltered answer is never read as a filtered one.
-  The last kind, `status`, is the index itself: one row per lane with its state, files,
+  The kind `status` is the index itself: one row per lane with its state, files,
   excluded, held and duplicate counts, and the last pass and schema version in `total`;
   it takes only `harness`.
+* Under interface 10, the kind `skills` (`moxi_usage.skills`): the skill loads of the
+  last 30 days, today included, in `tz`, counted once per harness, main session, agent,
+  turn and skill name. It takes only `tz` and `fresh`. Its rows are one per harness,
+  skill name, folder and mechanism (`via`): `harness`, `name`, `dir` (the folder the
+  harness loaded from, `\\` as `/`, no trailing `/`, lower-cased after a drive letter;
+  None where the record gave none), `via`, `counts` (one per day), `loads`, `last_at` and
+  `in` (indexes into the main sessions). Its `total` holds `days`, `sessions` (each
+  `{harness, session}`), `loads`, `complete`, `missing` (what was not read, by code:
+  `index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`, `archived`, and
+  `unsure`, the records it left out because it could not tell them, which alone leaves
+  `complete` true) and `last_pass`. `skills_answer(report)` gives it as one object,
+  `{tz, days, rows, sessions, complete, missing, last_pass}`, what `moxi usage skills
+  --json` prints.
 * Under interface 5, `session_resume(session, *, harness=None, env=None)`: what a cold
   resume of a session would pay to write its context to the cache again, as `Resume`:
   the context's tokens (the whole prompt of the newest request of the session's main
@@ -204,16 +228,32 @@ _HOMES: dict[str, str] = {
                      "room", "Room", "WindowRoom", "check_rule", "rule", "Rule",
                      "LimitMark", "RuleError"), "limits"),
     **dict.fromkeys(("windows",), "windows"),
-    **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume"),
-                    "reports"),
+    **dict.fromkeys(("report", "Report", "ReportError", "KINDS", "session_resume", "Resume",
+                     "skills_answer"), "reports"),
     **dict.fromkeys(("context", "Context"), "context"),
     **dict.fromkeys(("per_percent", "PerPercent", "periods", "Periods"), "spend"),
     **dict.fromkeys(("restart_point", "RestartPoint", "threshold", "Threshold", "stamp",
                      "MARKS"), "thresholds"),
-    **dict.fromkeys(("mark", "MarkState", "PurposeState", "session_restart_point",
-                     "SessionPoint"), "marks"),
-    **dict.fromkeys(("WARN_AT_ENV", "CROSSING_AT_ENV", "STOP_AT_ENV", "STOP_HANDOFFS_ENV"),
-                    "mark"),
+    **dict.fromkeys((
+        "FiredPurposes",
+        "MarkState",
+        "PurposeFiring",
+        "PurposeState",
+        "SessionPoint",
+        "fired_purposes",
+        "mark",
+        "session_readers",
+        "session_restart_point",
+    ), "marks"),
+    **dict.fromkeys((
+        "CROSSING_AT_ENV",
+        "QUEUE_STOP_WAY_OUT",
+        "STOP_AT_ENV",
+        "STOP_HANDOFF_ENV",
+        "STOP_HANDOFFS_ENV",
+        "STOP_WAY_OUT_ENV",
+        "WARN_AT_ENV",
+    ), "mark"),
     **dict.fromkeys(("cost_multiple",), "thresholds"),
     "Crossing": "mark",
 }

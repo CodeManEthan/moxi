@@ -2,6 +2,52 @@
 
 ## 0.1.6 (unreleased)
 
+- `moxi loadout push [--json]` commits the loadout folder and pushes its branch to the
+  remote `push.remote` (default `origin`), through repo's committer, on demand only.
+  Before anything is sent, secrets scans every commit the remote lacks, your own
+  commits included (the lines each adds, its author and committer lines at `@author`,
+  its message at `@message` and the paths of the files it adds at `@path`), and what
+  the pass stages, with the sets `push.sets`
+  (default `credentials` and `private-names`). A hit refuses the push and names its
+  commit (or `staged`), path, line and rule, never the matched text (a line with several
+  matches once, with their count), and says what to do: fix the file, rewrite a commit
+  that still holds it (keeping merges, with another identity for a name in an author or
+  committer line, and from `--root` for a commit with no parent), or keep a hit that is
+  no secret in the repo's
+  private allowlist. A push the remote rejects because it has commits this clone lacks
+  says to pull them first. It prints `pushed`, `clean`, `refused` or `failed`, exiting
+  0, 0, 3 or 1, and keeps the last result in `STATE/loadout/push.json`. It needs repo
+  and secrets: the new `secrets` extra beside `repo`, and without either the push
+  refuses with the `moxi install loadout --with ...` line that adds it. The `repo` extra
+  asks for moxi-repo 0.1.3 or later and the `secrets` extra for moxi-secrets 0.1.1 or
+  later, the first versions with the calls the push makes; neither is released yet.
+- loadout has an API, interface 1 (`moxi_loadout.api`): `push()`, `push_state()` (on, or
+  off with what is missing; never pushed; commits ahead of the remote and behind it; the
+  last result) and `reads(harness)` (the global text files a harness reads through
+  loadout). `moxi doctor loadout` gains a `push` row from `push_state()`: `off` without
+  repo or secrets, `warn` after a refused or failed push or while the remote's branch
+  has commits this clone lacks. After a refusal the row counts the hits by commit and
+  kind and its fix says what clears them.
+- `moxi loadout copy-back <kind>:<name>@<harness> [--user | --project P]` copies a hand
+  edit in a harness's copy of an item (where the item is copied, not linked), or a file
+  saved over loadout's link, into the item's source in the loadout folder. It acts only
+  on a row that reads `blocked` because loadout's own placement was edited, runs under
+  install's locks, keeps each of the folder's files it writes over or takes out under the
+  core's `displaced/` folder first (`<stamp>/folder/<file name>`, named in `kept`), and
+  refuses, writing nothing, when the row reads otherwise, the item's source isn't in the
+  folder, the copy can't be read, or the copy holds a link the folder doesn't hold alike.
+- A placement of loadout's edited where it stands that holds what its source holds now,
+  as one does after `copy-back`, reads `stale`, not `blocked`: install moves it aside
+  under `displaced/` and places the item again, with no `--replace`.
+- On Windows each way back a run names (`kept`, each `back`) is one PowerShell line that
+  ends `# PowerShell`: `Copy-Item`, `Move-Item`, `New-Item -ItemType Directory` for a
+  folder to make first, and `; if ($?) { ... }` after a disable, in place of cmd's
+  `copy /y`, `move /y` and `&&`, which PowerShell, the shell Windows Terminal opens,
+  can't run.
+- The page's `changed` problem for an edited copy offers `Copy your edit into the
+  folder` beside Replace, through `/api/copy-back` (`{id, user, project, job}`), and
+  names where each of the folder's files it wrote over is kept.
+
 - Three doctor rows that are `off` because a module is not installed now say which in
   a field of its own, `needs`, which `moxi doctor --json` writes: `projects` (needing
   projects), `git hook` while repo is absent (needing repo), and `module <name>` for an

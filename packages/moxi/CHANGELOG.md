@@ -1,7 +1,79 @@
 # Changelog
 
+## 0.1.14 (unreleased)
+
+- New public module `moxi.archives`: archive folders a module reads after its live
+  folders, each tested before anything touches it. `archive_answers(paths, fresh=False,
+  wait_s=5.0)` tests every folder it holds no kept answer for at once, one child process
+  each, and waits once; a folder that is absent, isn't a directory, fails or doesn't
+  answer in time is offline with its reason, and an answer is kept 60 seconds per
+  process. `first_holding(live_dirs, archive_dirs, probe, ...)` asks the live folders in
+  order, then tests the archive folders together and asks each that answered, stopping at
+  the first that holds the item; its `Holding` names every folder reached, the offline
+  ones, and whether the item may be in one of them (`unknown`). `absolute(path)` is the
+  one text rule for an absolute path, the same on Python 3.12 and 3.13: `/...` on Linux
+  and macOS; on Windows a drive path (`E:\old`) or a UNC path (`\\nas\old`), never a
+  rooted path with no drive, a drive-relative path or a device path. `archive_below` and
+  `archive_related` compare a path with an archive by text alone, folding case on Windows
+  and macOS; on Linux and macOS a leading `//` reads as `/`. `held_tests()` holds the test
+  for a test's block. sessions' archive folders use it.
+
 ## 0.1.13 (unreleased)
 
+- The catalogue lists directories (`moxi-directories`), named directory kinds such as
+  media, marked `unreleased`. Its version is 10.
+- The `moxi` command prints a character its stdout can't encode as a backslash escape
+  instead of raising. A Windows stdout that is piped or redirected is cp1252, and a line
+  naming a folder such as 写真 raised there and lost every line after it, in every
+  command (`moxi doctor` included). A stdout that writes surrogates back as bytes (a
+  Windows pipe, a C locale) still does, a handler set through `PYTHONIOENCODING` is kept,
+  and a caller passing `argv` in process keeps its streams.
+- The catalogue lists remote, which runs commands on recorded machines in work
+  directories that clean up even when the sender stops. The module is marked
+  `unreleased`, and the catalogue's version is 10.
+- `moxi.proc.run` and `spawn` take `cap=`, a memory cap: a `Cap` (MemoryMax,
+  MemorySwapMax, a MemoryHigh for a run only, its group, its kind, run or job, and its
+  unit's name, the kind's own when not given) or a `CapPlan`. `cap_plan` picks the backend: a `systemd-run --user
+  --scope` in `moxi-<group>.slice` where a user manager delegates memory, a job object
+  with a memory limit on Windows, and elsewhere the watch, `moxi.capwatch`, which ends a
+  run's tree past its figure. The command keeps its own pid, and with `cap=None` nothing
+  changes. A cap that can't be made raises `CapError` and starts nothing.
+- A scope or watch is bound to the process that started it: a binder in the scope
+  (`moxi._bind`) ends the scope through `cgroup.kill` when that process ends, by any
+  death, and on Windows the capped job is kill-on-close. Where the user manager is older
+  than 253 and takes no `OOMPolicy=kill`, the binder sets a run scope's
+  `memory.oom.group`, so a run past its MemoryMax still ends whole; where it can't, the
+  run is refused with `CapError` and nothing starts. `reap()` ends any Moxi scope
+  whose starter is gone, before each capped start and from `moxi doctor --fix`.
+- `capped_here()` says which cap can end this process: a cgroup's `memory.max`, a job's
+  memory limit or a live watch. `capped_argv()` is a capped command line for a caller
+  that execs into it.
+- `moxi._win.Job` takes `memory_mib`: past it the whole job ends with `MEMORY_EXIT`,
+  even a process that caught the failed allocation. A cap's job is named
+  `Local\moxi-cap-<kind>-<pid>` (`cap_job_name`), so `cap_job_limit()` finds it from a
+  descendant even past a launcher's own job. The root's environment carries
+  `MOXI_CAP_JOB`, the name of a cell holding the root's pid (`Job.name_root`), so a
+  process whose parent has ended finds the cap's job too.
+- The core's settings gain `memory_cap.required`, `memory_cap.tests`,
+  `memory_cap.static_max_mib`, `memory_cap.dev_scopes`, `memory_cap.checks` and
+  `memory_cap.tests_max_mib`, read by `cap_policy()`, all false or 0 as shipped, so no cap
+  is on until your config turns it on. The core makes no cap of its own: a starter
+  passes one where its setting is on.
+- `moxi doctor moxi` shows the memory cap backend this machine gets and what it
+  measures, `required` and the caps that are on; on the scope backend the `tests`
+  group's figure and use, and any Moxi scope whose starter is gone. `moxi doctor --fix`
+  ends those.
+- `moxi.units` starts a one-off job in the user's desktop session on launchd
+  (`start_in_session`) and says whether that session exists (`has_session`), through its
+  fence: a process started from ssh on macOS that needs the login keychain runs there.
+
+- `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
+  descendant on every system, TERM first, then KILL after a grace, and signals nothing
+  when the pid no longer names that process. `spawn`'s own end of a watched child that
+  could not be watched uses it.
+- `paths.windows_dirs(env)` is public: the user's roaming and local application data
+  folders on Windows, as the core's own roots place them, for a module that looks for
+  another program's folders there.
 - The write guard lets a run write into its own checkout and that checkout's environment
   wherever the checkout sits: a run started from a checkout under a module's cache, state
   or data folder writes its bytecode, caches and build files there, as it would anywhere
@@ -43,6 +115,23 @@
 
 ## 0.1.12 (unreleased)
 
+- An install question whose setting `needs` a module that isn't present is left alone
+  until that module is: install doesn't ask, record or write it, and the line an install
+  with no one at the keyboard prints doesn't count it. The Settings page leaves such a
+  key out already, so the two agree. `show --json` still marks it, unanswered.
+- `moxi config <module> show --json` marks each key that is one of the module's install
+  questions with `install`: `{question, answered, suggested}`, the question's text,
+  whether it counts as answered, and whether it suggests yes (`QUESTIONS_YES`); every
+  other key, and a table's row, has `install: null`. A switch table's entry that is an
+  install question carries its own. A key counts as answered by the test an install
+  uses to not ask it: `questions.json` records it or the config file sets it. The read
+  records nothing.
+- `moxi config answer <module> <key> on|off [--by WHO] [--json]` answers one install
+  question from outside an install: it sets the key as `moxi config set` does (the timer
+  fence included) and records it in `questions.json`, both in one held span, the key
+  first. A key that isn't one of the module's install questions is refused with exit 3.
+  `--json` prints `set --json`'s object. `answer` is now a reserved name, so no module
+  can take it.
 - The core refuses a write into a real place while a pytest run is active: an audit
   hook, installed only in a process that can be under pytest, raises
   `moxi.paths.UnfencedTest` (a `RuntimeError`; exit 1 in a CLI) before anything is

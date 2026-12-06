@@ -14,6 +14,11 @@ warns when the core placer still holds a target under a folder that harness read
 * `off`: the harness's command is not on PATH.
 * `ok`: every flag matches.
 
+`queue` says whether the run queue is on and whether anyone is told when it stops: `off`
+with `queue.enabled` off; `ok` with it on and the watch on (`watch.enabled`); `warn`, "on;
+nobody is told if it stops (watch.enabled is off)", with the queue on and the watch off;
+`warn` when the launcher's config can't be read, since then the queue's timer runs nothing.
+
 `queue.path` compares each harness in rotation on the terminal record's PATH with the
 PATH the queue's timer starts with. It is `off` when the timer is not written or there is
 no record, `warn` when that PATH cannot be told or would miss a harness or start another
@@ -59,7 +64,8 @@ MODULE = "launcher"
 SHOWN = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
-#: The queue timer's PATH row name.
+#: The queue's switch row name, and its timer's PATH row name.
+QUEUE = "queue"
 QUEUE_PATH = "queue.path"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
@@ -71,6 +77,7 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     harness in tests."""
     for harness in catalog.HARNESSES:
         yield from catalog_rows(catalog.diff(harness, read=read))
+    yield queue_row()
     yield queue_path_row()
     cache = joiner.cache_api()
     if cache is not None:
@@ -282,6 +289,26 @@ def _rotation_commands() -> list[str]:
             continue
         harnesses.append(item.harness)
     return [catalog.load(harness).command or harness for harness in harnesses]
+
+
+def queue_row() -> Row:
+    """Whether the run queue is on, and whether the watch tells anyone when it stops."""
+    from moxi.config import ConfigError
+
+    from . import settings, watch
+
+    try:
+        current = settings.current()
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, QUEUE, "warn", f"the launcher's config can't be read, so the "
+                   f"queue's timer runs nothing: {exc}")
+    if current["queue.enabled"] is not True:
+        return Row(MODULE, QUEUE, "off", "the run queue is off (queue.enabled)")
+    if not watch.settings_of(current).enabled:
+        return Row(MODULE, QUEUE, "warn",
+                   "on; nobody is told if it stops (watch.enabled is off)",
+                   "moxi config set launcher watch.enabled true")
+    return Row(MODULE, QUEUE, "ok", "on; the watch tells the queue owner if it stops")
 
 
 def queue_path_row() -> Row:

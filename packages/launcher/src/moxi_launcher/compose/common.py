@@ -110,6 +110,9 @@ CODEX_KEEP = frozenset({
 #: The two classes of the keep-lists' names and the provider names, for a replay.
 RECORDED, CREDENTIAL = "recorded", "credential"
 
+#: The turns interface that exports its fork-parent session stamp.
+_TURNS_FORK_INTERFACE = 3
+
 
 def _stamp(env: dict[str, str], module: str, interface: int, name: str, value: str) -> None:
     """Stamp `value` under the environment name an optional module exports as `name`.
@@ -258,8 +261,11 @@ class Context:
     the seat's instructions (inline or from their file). `handoff_dir` is the folder the
     identity block names, None without a handoff key; `role_found` is False when the
     `agent` role was asked for and did not resolve. `user_settings` are the settings the
-    launch's own `--settings` gives, read only for a launch that carries the bypass
-    warning's skip key (`skip_key_owed`). `codex_trust` is how a Codex launch settles its
+    launch's own `--settings` gives, read when the launcher needs to merge its own
+    per-run settings into that layer. `compaction_enabled` is the launcher's setting;
+    false makes a composer apply its harness's per-run control. `codex_context_window`
+    is the launch model's full window read from Codex's models cache, or None when it
+    could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
     gives. `runs_dir` holds the system prompt file and the
     settings run file. `moxi` is the command comms' wrappers run under; `host` turns' Codex host, None
@@ -296,6 +302,8 @@ class Context:
     role_found: bool | None = None
     additions: Additions | None = None
     user_settings: Mapping[str, object] | None = None
+    compaction_enabled: bool = True
+    codex_context_window: int | None = None
     codex_trust: Trust | None = None
     runs_dir: str = ""
     moxi: str = "moxi"
@@ -354,11 +362,12 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    settings file a bypass slot launch passes, each written before the start;
+    per-run settings file a Claude launch passes, each written before the start;
     `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
     in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
-    one line each.
+    one line each. `compaction_controlled` is true when the composer applied its
+    harness's per-run control for a launch with automatic compaction off.
     """
 
     harness: str
@@ -376,6 +385,7 @@ class Composition:
     not_applied: tuple[str, ...] = ()
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    compaction_controlled: bool = False
 
 
 # -- values -----------------------------------------------------------------------------
@@ -548,10 +558,11 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
 
 
 def settings_file(runs_dir: str, request_id: str,
-                  user_settings: Mapping[str, object] | None) -> SettingsFile:
-    """The settings run file of a launch that carries the skip key: the user's own
-    settings, when the launch passes some, with the key added."""
-    merged = {**dict(user_settings or {}), SKIP_BYPASS_WARNING: True}
+                  user_settings: Mapping[str, object] | None,
+                  managed: Mapping[str, object] | None = None) -> SettingsFile:
+    """A launch's settings run file: the user's own settings, when the launch passes
+    some, with the launcher's per-run settings laid over them."""
+    merged = {**dict(user_settings or {}), **dict(managed or {})}
     return SettingsFile(settings_path(runs_dir, request_id),
                         json.dumps(merged, indent=2, sort_keys=True) + "\n")
 
@@ -776,9 +787,7 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
     it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder under usage's variables. The subconscious row stamps its mode under memory's
-    variable, and with it the route row its route (`subagent` when the row is unset). A
-    subconscious at `off` stamps neither. The lead_fleet row, on, stamps 1 under fleet's
+    folder under usage's variables. The lead_fleet row, on, stamps 1 under fleet's
     variable, which makes the session the fleet lead."""
     env: dict[str, str] = {}
     if values.get("keep_warm") == "on":
@@ -796,10 +805,6 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
             handoffs.handoff_dir(str(values.get("cwd") or "."),
                                  notes_dir=str(values.get("notes_dir") or "") or None,
                                  create=False, create_own=False)))
-    if values.get("subconscious") in ("automatic", "on-demand"):
-        _stamp(env, "memory", 1, "SUBCONSCIOUS_ENV", str(values["subconscious"]))
-        _stamp(env, "memory", 1, "SUBCONSCIOUS_ROUTE_ENV",
-               str(values.get("subconscious_route") or "subagent"))
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     return env
@@ -843,6 +848,7 @@ def limit_mark(values: Mapping[str, object]) -> str:
 
 
 def stamps(request_id: str, *, turns: bool = False, additions: Additions | None = None,
+           fork_of: str | None = None,
            warn_at: str | None = None, notes_dir: str | None = None,
            granted: Sequence[str] = COMMANDS,
            options: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -855,6 +861,8 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
         _stamp(env, "turns", 2, "COMMANDS_ENV", ",".join(granted))
     if additions is not None:
         env.update(additions.env)
+    if fork_of:
+        _stamp(env, "turns", _TURNS_FORK_INTERFACE, "FORK_OF_ENV", fork_of)
     if warn_at:
         _stamp(env, "usage", 1, "WARN_AT_ENV", str(warn_at))
     if notes_dir:

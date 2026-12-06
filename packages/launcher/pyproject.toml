@@ -21,9 +21,9 @@ classifiers = [
 ]
 # The launcher requires the core, and psutil, which reads a session's background shells
 # before exit-session ends it. Every other module it works with (turns, comms, slots,
-# projects, notes, cache, usage, ui, sessions, memory, connector, secrets, fleet,
-# loadout) is an optional link it reaches through moxi.modules.load where a feature
-# needs it, and never imports.
+# projects, notes, cache, usage, ui, sessions, connector, secrets, fleet, loadout, rounds,
+# machines) is an optional link it reaches through moxi.modules.load where a feature needs
+# it, and never imports.
 dependencies = ["moxi>=0.1.13,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
@@ -35,7 +35,7 @@ comms = ["moxi-comms>=0.3,<0.4"]
 projects = ["moxi-projects>=0.1,<0.2"]
 # The tmux slot target, and the startup screens answered there.
 slots = ["moxi-slots>=0.1.2,<0.2"]
-# The browser UI shell: with it, the launcher's page shows there.
+# The browser UI shell: with it, the launcher's pieces show on Home.
 ui = ["moxi-ui>=0.2.9,<0.3"]
 # notes' handoff folder, which a launch's handoff pointer and a relaunch's handoff use;
 # the inbox row, a launch in a new inbox one-off, and the place menu's inbox and Topics.
@@ -46,8 +46,6 @@ cache = ["moxi-cache>=0.1.7,<0.2"]
 usage = ["moxi-usage>=0.2,<0.3"]
 # The latest thing said in each running session, on Home's Sessions row.
 sessions = ["moxi-sessions>=0.2.8,<0.3"]
-# memory's subconscious: the subconscious row stamps its mode.
-memory = ["moxi-memory>=0.1,<0.2"]
 # The `work` section of the connector's `startup` tool in the Claude apps: the host's
 # provider interface 2, and python-stdnum for the chat redaction. The redaction itself is
 # secrets', which this extra brings through the launcher's own `secrets` extra, so
@@ -62,6 +60,11 @@ fleet = ["moxi-fleet>=0.1,<0.2"]
 # loadout's project_folders setting, which the doctor reads to name the repair for a
 # stale project placement.
 loadout = ["moxi-loadout>=0.1.5,<0.2"]
+# rounds' open rounds and their leads, which the watch reads for the cold-lead alert.
+rounds = ["moxi-rounds>=0.1.6,<0.2"]
+# The machines record: a launch, show, log or signins on another recorded machine
+# (--machine NAME), and every machine's launches together (log --all-machines).
+machines = ["moxi-machines>=0.1,<0.2"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"
@@ -103,18 +106,27 @@ launcher = "moxi_launcher.connector:PROVIDER"
 launcher = "moxi_launcher.notices:hold_line"
 
 # The launcher's commands run as `moxi launcher <verb>` (only the core declares `moxi`),
-# the detached first-turn sender (`moxi launcher deliver`) among them. Two console
+# the detached first-turn sender (`moxi launcher deliver`) among them. Three console
 # scripts of its own: the detached runs (a relaunch, a repair, an expiry or keep-warm ask,
 # and the retired limit compact's stub), spawned and never typed, found through
-# `moxi.paths.script`; and the run queue's timer command, one tick.
+# `moxi.paths.script`; the run queue's timer command, one tick; and the watch's timer
+# command, one pass.
 [project.scripts]
 moxi-launcher-job = "moxi_launcher.job:main"
 moxi-launcher-queue = "moxi_launcher.tick:main"
+moxi-launcher-watch = "moxi_launcher.watch:main"
 
 [dependency-groups]
-# moxi-ui's pytest plugin runs the launcher's page in a real shell; its testing extra brings
+# moxi-ui's pytest plugin runs the launcher's components in a real shell; its testing extra brings
 # the browser. The browser tests import Playwright themselves, so it is named too.
-dev = ["pytest", "moxi-dev", "moxi-ui[testing]", "playwright>=1.56,<2"]
+# tests/test_browser_home_child_presets.py imports moxi-memory for its shipped child.
+dev = [
+    "moxi-dev",
+    "moxi-memory",
+    "moxi-ui[testing]",
+    "playwright>=1.56,<2",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling>=1.27"]

@@ -453,8 +453,8 @@ def test_run_time_entries_take_their_own_forms():
 
 # --- names the core keeps ----------------------------------------------------------------
 
-@pytest.mark.parametrize("name", ["moxi", "set", "unset", "runtime", "installs", "test",
-                                  "anchor"])
+@pytest.mark.parametrize("name", ["moxi", "set", "unset", "answer", "runtime", "installs",
+                                  "test", "anchor"])
 def test_a_name_the_core_keeps_is_broken(site, name):
     site.module(name)
     found = modules.load(name)
@@ -618,6 +618,8 @@ def test_an_extension_that_fails_to_load_raises_extension_error(site):
     with pytest.raises(modules.ExtensionError) as info:
         bad.load()
     assert info.value.name == "comms" and "RuntimeError: broken listener" in info.value.reason
+    assert isinstance(info.value.__cause__, RuntimeError)
+    assert str(info.value.__cause__) == "broken listener"
     with pytest.raises(modules.ExtensionError):
         gone.load()
 

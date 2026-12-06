@@ -21,7 +21,10 @@ pass on (`passthrough`) and the environment names taken out of the child's
    with a brief, a handoff or a relaunch's text is refused (`no-first-turn`). A headless
    launch with no first turn is refused (`NoBrief`).
 4. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
-   then the flags passed on, which `catalog.refuse_passthrough` checks first.
+   then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
+   row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
+   (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
+   is refused.
 5. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
    no turns). `Composition.unset_env` holds the file's `env_remove`, which
    `common.child_env` drops after the scrub.
@@ -46,6 +49,8 @@ from .common import Composition, Context, NoBrief, PromptFile
 
 #: The suffix of a plain launch's first-turn run file, after its request id.
 BRIEF_SUFFIX = ".brief.md"
+#: The row of config overrides, `key=value` each, whose keys are checked at compose.
+CONFIG = "config"
 #: The rows a plain launch can't carry, each with why, after "<harness> launches take".
 NOT_CARRIED = {
     "identity": "no comms name: comms reaches Claude and Codex sessions only",
@@ -75,6 +80,12 @@ class NoFirstTurn(catalog.Refused):
     """A first turn for a plain mode that takes none."""
 
     code = "no-first-turn"
+
+
+class FixedTargetValue(catalog.Refused):
+    """A row chosen against the value a plain mode fixes for this target."""
+
+    code = "not-taken"
 
 
 def mode_of(harness: str, target: str) -> catalog.Mode:
@@ -136,6 +147,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.mode is not None and ctx.mode != mode.name:
         raise ValueError(f"{harness} composes {target} launches in mode {mode.name}, "
                          f"not {ctx.mode}")
+    fixed = mode.target_values.get(target, {})
+    for name, value in fixed.items():
+        if name in ctx.chosen and values.get(name) != value:
+            raise FixedTargetValue(
+                name, f"{name} is fixed at {value!r} for {harness} {target} launches",
+                f"leave {name} out, or launch {harness} in another target")
+    values = {**values, **fixed}
     refuse_not_carried(harness, values)
     if ctx.resume:
         raise catalog.PlainHarness(harness, "resume")
@@ -157,6 +175,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
     catalog.refuse_passthrough(harness, extra, mode.name)
     fit = catalog.fit(harness, mode.name, {**values, "cwd": cwd}, ctx.chosen)
+    config = fit.applied.get(CONFIG) or ()
+    catalog.refuse_held_keys(harness, config)
+    catalog.refuse_posture_keys(harness, config, mode.name)
     flags: list[str] = []
     for row in cat:
         if row.name in fit.applied:
@@ -183,6 +204,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        unset_env=cat.env_remove)
 
 
-__all__ = ["BRIEF_SUFFIX", "NOT_CARRIED", "NoFirstTurn", "NoMode", "NotCarried",
+__all__ = ["BRIEF_SUFFIX", "CONFIG", "NOT_CARRIED", "FixedTargetValue", "NoFirstTurn",
+           "NoMode", "NotCarried",
            "brief_path", "compose", "launch_values", "mode_of", "not_carried",
            "refuse_not_carried"]

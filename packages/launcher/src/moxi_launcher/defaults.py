@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import files
+from moxi import harnesses as harness_table
 from moxi.config import ConfigError
 
 from . import catalog, presets
@@ -72,10 +73,19 @@ GROUPS = (NEEDS_FIX, START, *catalog.GROUPS)
 
 def read_by(harnesses: Sequence[object]) -> str:
     """What the line of a name several harnesses have starts with, naming each in catalog
-    order: "Claude and Codex launches both read it." for two."""
-    names = [str(h).capitalize() for h in harnesses]
+    order by the name a person knows it by (`_shown_names`): "Claude Code and Codex
+    launches both read it." for two."""
+    names = _shown_names(harnesses)
     listed = ", ".join(names[:-1]) + " and " + names[-1]
     return f"{listed} launches {'both' if len(names) == 2 else 'all'} read it."
+
+
+def _shown_names(harnesses: Sequence[object]) -> list[str]:
+    """Each of `harnesses` by the name a person knows it by
+    (`moxi.harnesses.display_name`), the harness table read once."""
+    rows = harness_table.known()
+    return [rows[str(h)].display_name if str(h) in rows else str(h) for h in harnesses]
+
 
 #: The table `[defaults]` is, in the file.
 _TABLE = "defaults"
@@ -235,8 +245,9 @@ def _doc(rows: tuple[catalog.Row, ...]) -> str:
     docs = {row.doc for row in rows}
     if len(docs) == 1:
         return f"{shared} {rows[0].doc}"
-    return " ".join([shared, *(f"{str(row.harness).capitalize()}: {_sentence(row.doc)}"
-                               for row in rows)])
+    names = _shown_names([row.harness for row in rows])
+    return " ".join([shared, *(f"{name}: {_sentence(row.doc)}"
+                               for name, row in zip(names, rows, strict=True))])
 
 
 def _held_elsewhere(name: str, held: Mapping[str, object]) -> list[str]:
