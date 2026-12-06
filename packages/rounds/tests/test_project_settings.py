@@ -44,6 +44,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
         "finish": [{"do": "merge", "id": "merge"}],
         "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
         "keep_branch": False,
+        "landed_to": [],
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
         "generated_files": None, "batches_at_once": 1,
         "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
@@ -172,6 +173,7 @@ def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
         "check_on", "disposable", "director", "brief", "batches_at_once",
+        "landed_to",
         "role_brief"} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
