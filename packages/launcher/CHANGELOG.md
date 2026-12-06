@@ -2,6 +2,13 @@
 
 ## 0.1.5 (unreleased)
 
+- The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
+  and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
+  outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
+  this machine, saying why and how to keep the work under its memory cap. It reads the
+  call's text, the scripts it hands a shell and the script files it runs, three levels
+  deep; what it can't read runs. It ships off: the new setting `scope_guard.enabled`
+  turns it on.
 - `moxi launcher queue add` refuses an agent job no rotation entry, in rotation or out of
   it, takes on one of its harnesses (`no-entry-accepts`), naming the entries that take its
   work on another harness; a job only entries out of rotation take is added with a
