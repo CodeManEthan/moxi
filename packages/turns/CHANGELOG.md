@@ -2,6 +2,14 @@
 
 ## 0.2.11 (unreleased)
 
+- A Claude Code fork (a start whose source is `fork`) runs no `start.order` entry: no
+  module, file or run entry adds to the context it inherited. Its `ready` listeners, the
+  floors and the report grant run as before. Its start context is one turns note: the
+  parent its launch stamped, the fork's own session id to use, `moxi` by its bare name,
+  the shell forms its tool list admits, and the report duty when one is owed. A
+  report the fork sends is answered `... End with one word.` in place of `Stop now.`.
+  A refused shell call now names a command entry by its bare words, without the
+  `command:` prefix. Codex sessions are unchanged.
 - `start.order`'s default gains `directories`, after `notes`: `["launcher", "comms",
   "notes", "directories", "memory", "machines", "fleet"]`. The directories module's line
   (such as the session's media folder) follows notes'. A user without directories
