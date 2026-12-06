@@ -228,6 +228,18 @@ def test_claude_with_no_own_script_stamps_nothing_and_keeps_the_listener_fallbac
 
 
 @pytest.mark.parametrize(("found", "path_class"), [
+    ("/other/moxi", context.DIFFERENT),
+    (None, context.UNAVAILABLE),
+])
+def test_the_claude_wrapper_classifies_a_different_or_unavailable_moxi(
+        found, path_class):
+    choice = session._claude_comms(
+        {"PATH": "/agent/bin"}, find_script=lambda _name: "/this/moxi",
+        which=lambda _name, path=None: found)
+    assert choice == context.CommsCommand("/this/moxi comms", path_class)
+
+
+@pytest.mark.parametrize(("found", "path_class"), [
     ("/this/moxi", context.SAME),
     ("/other/moxi", context.DIFFERENT),
     (None, context.UNAVAILABLE),

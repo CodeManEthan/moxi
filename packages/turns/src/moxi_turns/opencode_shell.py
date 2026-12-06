@@ -122,8 +122,9 @@ def command_lookup(binary: str, version: str, env: Mapping[str, str] | None = No
                    isfile=os.path.isfile) -> codex_shell.CommandLookup:
     """Resolve bare ``moxi`` in the shell an OpenCode agent command will use."""
     effective = dict(os.environ if env is None else env)
+    version_parts = version.split(maxsplit=1)
     config = _config(binary, effective, run=config_run) \
-        if version.split(maxsplit=1)[0] == PINNED_VERSION else None
+        if version_parts and version_parts[0] == PINNED_VERSION else None
     shell = pinned_shell(config, effective, system=system, which=which, isfile=isfile) \
         if config is not None else None
     if shell is None:

@@ -268,6 +268,28 @@ def test_opencode_pinned_selector_reads_configured_shell():
     assert found.path == "/x/moxi"
 
 
+def test_opencode_pinned_selector_uses_the_process_shell_before_os_fallbacks():
+    shell = opencode_shell.pinned_shell(
+        {}, {"PATH": "/x", "SHELL": "/x/zsh"}, system="linux",
+        which=lambda name, path=None: f"/fallback/{name}",
+        isfile=lambda path: path == "/x/zsh",
+    )
+    assert shell == codex_shell.HookShell(codex_shell.POSIX, "/x/zsh", ("-c",))
+
+
+@pytest.mark.parametrize(("system", "program", "kind"), [
+    ("windows", "/x/powershell", codex_shell.POWERSHELL),
+    ("macos", "/x/zsh", codex_shell.POSIX),
+    ("linux", "/x/bash", codex_shell.POSIX),
+])
+def test_opencode_pinned_selector_uses_each_os_fallback_order(system, program, kind):
+    shell = opencode_shell.pinned_shell(
+        {}, {}, system=system,
+        which=lambda name, path=None: f"/x/{name}", isfile=lambda path: False,
+    )
+    assert shell == codex_shell.HookShell(kind, program, opencode_shell.ARGS[kind])
+
+
 @pytest.mark.parametrize(("system", "kind"), [
     ("linux", codex_shell.POSIX),
     ("windows", codex_shell.POWERSHELL),
@@ -279,6 +301,16 @@ def test_opencode_unpinned_version_uses_the_os_default(version, system, kind):
         "opencode", version, {}, lookup_run=lambda *args, **kwargs: ran,
         system=system, which=lambda name, path=None: None)
     assert found.shell.kind == kind and found.path is None
+
+
+@pytest.mark.parametrize("version", ["", "   "])
+def test_opencode_empty_version_is_unpinned(version):
+    ran = codex_shell.Ran(1, "", "", None)
+    found = opencode_shell.command_lookup(
+        "opencode", version, {}, lookup_run=lambda *args, **kwargs: ran,
+        system="linux", which=lambda name, path=None: None)
+    assert found.shell == codex_shell.HookShell(codex_shell.POSIX, "/bin/sh", ("-c",))
+    assert found.path is None
 
 
 def test_opencode_unreadable_config_uses_the_os_default():

@@ -219,6 +219,18 @@ def test_dry_run_prints_the_plan_and_only_reads_the_shell_config(oc_rig):
     assert json.dumps(out)
 
 
+def test_a_launch_with_no_own_moxi_is_refused_before_opencode_starts(
+        oc_rig, capsys, monkeypatch):
+    w = oc_rig
+    monkeypatch.setattr(oc, "own_script", lambda _find=None: None)
+    code = oc.main([IDENTITY, "--opencode", str(w.stub), "--dry-run"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert ("this environment has no `moxi` script, so the agent could not be told "
+            "which comms to run") in captured.err
+    assert w.events() == [], "OpenCode was not asked for config or started"
+
+
 def test_the_comms_verb_runs_the_wrapper_under_its_own_name(oc_rig):
     """An older comms put its OpenCode wrapper on PATH as a console script, beside the
     Claude and Codex ones. comms' verb `moxi comms opencode` is that command: the same wrapper,
