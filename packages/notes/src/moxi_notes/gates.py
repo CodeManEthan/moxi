@@ -26,8 +26,13 @@ commit:
 
 **The push gate** judges, for each ref the push updates, every commit the remote lacks,
 read through repo's shared reader: each new blob, and each author and committer as
-`git log` prints them, scanned for private names at the path `@author`. Any finding
-refuses the whole push. It is the backstop for whatever slips past either action.
+`git log` prints them, scanned for private names at the path `@author`. It also judges
+each commit's message, line by line at the path `@message`, and the name of each file the
+commit adds, by its number among the commit's new files at the path `@path`, with the
+credentials set only: a private name in a message or a file name is not judged. Neither
+text ever prints: a hit reads `message line <n> of <commit>` or `path <n> of <commit>`,
+and a file whose name holds a credential is named the same way in its own lines. Any
+finding refuses the whole push. It is the backstop for whatever slips past either action.
 
 Both gates read objects as stored, never through a replacement ref, and an identity
 carries no signature output, so what is judged is what git sends.
@@ -106,13 +111,16 @@ def _judge(ctx, entries, settings, allow):
         raise _Refusal(f"the files could not be judged: {exc}") from None
 
 
-def _lines(found) -> list[str]:
-    """One line per finding: `notes/plan.md:12 credentials/github-pat`."""
+def _lines(found, shown=None) -> list[str]:
+    """One line per finding: `notes/plan.md:12 credentials/github-pat`. `shown` names a
+    path by another locator, so a name that holds a credential never prints."""
+    shown = shown or {}
     out = []
     for path in sorted(found):
+        where = shown.get(path, path)
         for f in found[path]:
-            out.append(f"  {path}:{f.line} {f.rule}" if f.line is not None
-                       else f"  {path} {f.words()}")
+            out.append(f"  {where}:{f.line} {f.rule}" if f.line is not None
+                       else f"  {where} {f.words()}")
     return out
 
 
@@ -274,6 +282,32 @@ def _pushed(ctx, want):
                        updates=ctx.updates, want=want, to=blobs.log_encoding(ctx.git))
 
 
+def _texts(commits, allow) -> tuple[list[str], dict[str, str]]:
+    """(one line per credential in a pushed commit's message or new file's name, the
+    locator each such name prints as). A name new in several pushed commits takes the
+    locator of the first, in the reader's order, whose name holds the hit. Raises
+    `moxi_secrets.SetUnavailable`."""
+    import moxi_secrets
+
+    from . import judge
+
+    def scan(text: str, path: str):
+        return [judge.of_hit(h) for h in
+                moxi_secrets.scan(text, ("credentials",), path=path, allow=allow)]
+
+    lines: list[str] = []
+    shown: dict[str, str] = {}
+    for batch in commits:
+        sha = batch.commit[:12]
+        for f in scan(batch.message.rstrip("\n"), "@message"):
+            lines.append(f"  message line {f.line} of {sha}: {f.rule}")
+        for number, path in batch.paths:
+            for f in scan(path, "@path"):
+                lines.append(f"  path {number} of {sha}: {f.rule}")
+                shown.setdefault(path, f"path {number} of {sha}")
+    return lines, shown
+
+
 def pre_push(ctx):
     """The push gate (see the module's text). Returns a `moxi_repo` `Outcome`."""
     from moxi_repo.api import Outcome, identity
@@ -284,7 +318,7 @@ def pre_push(ctx):
     try:
         settings, allow, problem = _setup(ctx)
         try:
-            commits = _pushed(ctx, ("files", "headers"))
+            commits = _pushed(ctx, ("files", "headers", "message", "paths"))
         except blobs.GitError as exc:
             raise _Refusal(f"the commits to push could not be read: {exc}") from None
         if not commits:
@@ -297,17 +331,22 @@ def pre_push(ctx):
                 for who in ("author", "committer"):
                     for f in judge.scan_names(identity(batch, who), allow):
                         names.append(f"  {who} of {batch.commit[:12]}: {f.rule}")
+            texts, shown = _texts(commits, allow)
         except SetUnavailable as exc:
             raise _Refusal(f"a set notes judges with can't run: {exc}") from None
-        if not found and not names:
+        if not found and not names and not texts:
             return Outcome.ok()
-        n = len(found) + len(names)
+        n = len(found) + len(names) + len(texts)
+        paths = "the path @author"
+        if texts:
+            paths = ("the path @author, a message's @message and a new file name's "
+                     "@path")
         return Outcome.refuse(
             f"the push would carry a secret ({n} finding{'s' if n != 1 else ''}); nothing "
-            "was pushed", *_lines(found), *names,
+            "was pushed", *_lines(found, shown), *names, *texts,
             *([f"notes judged with no allowances: {problem}"] if problem else []),
             f"fix: rewrite the commits that carry it, or {ALLOWANCE} (an author or "
-            "committer's allowance takes the path @author), then push again")
+            f"committer's allowance takes {paths}), then push again")
     except _Refusal as exc:
         return Outcome.refuse(*exc.lines)
 

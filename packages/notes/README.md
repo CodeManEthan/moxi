@@ -186,7 +186,8 @@ have judged, each read where secrets accepts it:
 - `.secrets-allow` at the top of the notes folder: credentials lines only, and it may be
   committed;
 - `secrets-allow-private` in the notes repo's common git dir, where git never tracks it:
-  lines of any set, `@author` lines and `text:` matches for private names.
+  lines of any set, `@author`, `@message` and `@path` lines and `text:` matches for
+  private names.
 
 A `.secrets-allow-private` at the top of the folder is never read (and a snapshot would
 commit it); the doctor warns about one.
@@ -222,6 +223,14 @@ refuses it at push. Conclude such a step with `git commit` to have it judged the
 
 The push gate is the backstop: it judges every commit the remote lacks, each new file and
 each author and committer line, and refuses the push on any hit not kept by an allowlist.
+It also judges each pushed commit's message and the name of each file a commit adds, for
+credentials only: a private name there is not judged, since notes is your private repo.
+Neither text prints. A hit reads `message line <n> of <commit>` or `path <n> of <commit>`,
+the file's place among that commit's new files, and a file whose name holds a credential
+is named that way in its own lines too. An allowance for one takes the path `@message` or
+`@path` in either allowlist, matched by `sha256:` or `*` as for a file. A snapshot never
+judges a file's name, so a credential in one is caught here, and the commit that added it
+has to be rewritten before the push goes.
 It reads what a push carries through repo's shared reader (`moxi_repo.api.read_added`),
 the same one loadout's and publishing's gates use, and judges the objects git sends:
 a replacement ref (`git replace`) never stands in for a commit or a blob, and an author
