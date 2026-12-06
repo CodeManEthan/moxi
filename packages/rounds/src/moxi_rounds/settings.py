@@ -134,6 +134,8 @@ def check(settings):
     _check_at_once(settings.file, "check_lock.at_once", settings["check_lock.at_once"])
     _check_batches_at_once(settings.file, "defaults.batches_at_once",
                            settings["defaults.batches_at_once"])
+    _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
+                                settings["defaults.ci_server_error_minutes"])
     _check_stall_minutes(settings.file, "defaults.stall_notice_minutes",
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
@@ -176,7 +178,8 @@ STAGE_CAPS = (
 #: The keys read for a build, from the build's repo.
 BUILD_KEYS = ("into", "land", "check", "ci", "finish", "check_on", "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
-              "director", "private_files", "generated_files", "batches_at_once", "role_brief")
+              "director", "private_files", "generated_files", "batches_at_once",
+              "ci_server_error_minutes", "role_brief")
 #: The keys only a project's own table holds, with no `defaults` form: what the project's
 #: code is checked against belongs to that project.
 PROJECT_KEYS = ("checklist", "watched_paths", "verifier_brief")
@@ -499,6 +502,9 @@ def _check_project(file, name, table) -> None:
     if "batches_at_once" in table:
         _check_batches_at_once(file, f"{key}.batches_at_once",
                                table["batches_at_once"])
+    if "ci_server_error_minutes" in table:
+        _check_server_error_minutes(file, f"{key}.ci_server_error_minutes",
+                                    table["ci_server_error_minutes"])
     if "role_brief" in table:
         _check_role_brief(file, f"{key}.role_brief", table["role_brief"])
     if "dir" in table:
@@ -585,6 +591,13 @@ def _check_batches_at_once(file, where, value) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
                           "give how many merge-queue batches may run at once: 1 or more")
+
+
+def _check_server_error_minutes(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many minutes a lander reads a candidate's CI again "
+                          "through server errors before it pauses: 0 or more")
 
 
 def _check_stall_minutes(file, where, value) -> None:
