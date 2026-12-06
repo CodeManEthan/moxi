@@ -48,6 +48,7 @@ def test_the_defaults_with_no_file():
     assert cfg.policy.cache_callers == ("operator",)
     assert cfg.policy.labels == {}
     assert cfg.policy.queue_owner == ""
+    assert cfg.policy.heads_up_to == ""
     assert cfg.policy.directors == ("fleet-lead",)
     assert cfg.provision.operator == "operator"
     assert cfg.block is False
@@ -81,6 +82,7 @@ roles = ["calendar", "pager"]
 cache_callers = ["operator", "herald"]
 labels = { "console@acme" = "the build console's send-only identity" }
 queue_owner = "boss@global"
+heads_up_to = "watcher@acme"
 directors = ["boss@global", "lead@acme", "boss"]
 
 [provision]
@@ -117,6 +119,7 @@ def test_the_file_sets_every_table(monkeypatch):
     assert cfg.policy.cache_callers == ("operator", "herald")
     assert cfg.policy.labels == {"console@acme": "the build console's send-only identity"}
     assert cfg.policy.queue_owner == "boss"
+    assert cfg.policy.heads_up_to == "watcher@acme"
     assert cfg.policy.directors == ("boss", "lead@acme")
     assert cfg.provision.operator == "alice"
     assert (cfg.delivery.expiry, cfg.delivery.expiry_seconds) == ("6h", 21600)
@@ -171,6 +174,8 @@ BAD_FILES = [
     ('[policy]\nlabels = { "x" = 1 }\n', "policy.labels"),
     ('[policy]\nqueue_owner = "bad name"\n', "policy.queue_owner"),
     ('[policy]\nqueue_owner = "lead@"\n', "policy.queue_owner"),
+    ('[policy]\nheads_up_to = "bad name"\n', "policy.heads_up_to"),
+    ('[policy]\nheads_up_to = "lead@"\n', "policy.heads_up_to"),
     ('[policy]\ndirectors = ["bad name"]\n', "policy.directors"),
     ('[policy]\ndirectors = ["lead@"]\n', "policy.directors"),
     ('[policy]\ndirectors = [3]\n', "policy.directors"),

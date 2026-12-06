@@ -8,8 +8,8 @@ Run from the repository's root as
 `uv run --locked moxi-dev check --only STEP [PATH...]` for one step alone, or as
 `uv run --locked moxi-dev check --pick [--with-dependents] [--base REV]` to print what
 step 3 picks (see the end).
-It first reads the worker count and the memory figures, and runs the check in a memory
-scope of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
+It first reads the worker count and the memory figures, and runs the check under a memory
+cap of its own (`moxi_dev.scope`): the `moxi-dev` the caller started stays outside
 the scope and watches it, and the steps below run in the scope, as `python -m moxi_dev
 check` with the same arguments. A bad worker count or figure stops it there. Where no
 scope is made (`MOXI_TEST_MEMORY_MAX_MIB=none`, not Linux, CI, no systemd user manager
@@ -17,7 +17,13 @@ with the memory controller) the steps run in place, and the summary's memory fie
 why. Once the scope's unit is gone, however the check in it ended, the `moxi-dev` the
 caller started sweeps what test runs left (`moxi_dev.temp.sweep`): quietly when the
 check printed its own summary, else with its line before the outer's summary or its
-signal. `--only`, `--static` and `--pick` run no tests and make no scope.
+signal. Which cap the outer starts follows `moxi_dev.scope.choose`: the skip rules hold
+unless `memory_cap.required` is true, and where they find a host, `memory_cap.dev_scopes`
+true takes the cap from the core, bound to that outer and in `checks` only under an
+admitted check, else in `tests`. `--static` and
+`--only` run under a bound core run cap at `memory_cap.static_max_mib` outside an
+admitted check when the figure is above 0. Inside a run cap they run in place. `--pick`
+runs no test and makes no scope.
 
 The check then reads the workspace and the changed paths; a bad workspace, base or
 package name stops it there, before any step runs. Then, in order:
@@ -286,12 +292,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
-from moxi import proc
+from moxi import config, proc
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
 from . import (durations, lint, machine_text, naming, pronouns, refs, release, rename,
                ruff_check, scope, stamp, tags, temp)
-from .scope import SCOPE_ENV, WORKERS_ENV
+from .scope import CORE_SCOPE_ENV, SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                       LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
                       STACKS_ENV, TIERS_ENV, TIMED_ENV, durations_journal,
@@ -763,6 +769,7 @@ SUITE_DROPPED_ENV = tuple(dict.fromkeys((
     "PYTEST_XDIST_AUTO_NUM_WORKERS",
     "PYTEST_ADDOPTS",
     *SELECTION_ENV,
+    CORE_SCOPE_ENV,
     DURATIONS_ENV,
     SCOPE_ENV,
 )))
@@ -1810,6 +1817,14 @@ def main(argv: list[str]) -> int:
                         "--static")
     if args.package and (args.static or args.only or args.pick):
         _parser().error("--package cannot be combined with --static, --only or --pick")
+    if args.static or args.only:
+        try:
+            capped = _static_outer(argv)
+        except (config.ConfigError, proc.CapError, scope.ScopeError) as exc:
+            print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+            return 2
+        if capped is not None:
+            return capped
     try:
         root = Path(_git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
     except CheckError as exc:
@@ -1829,13 +1844,39 @@ def main(argv: list[str]) -> int:
         result = check(root, static=True)
         print(result.line(), flush=True)
         return result.code
-    unit = scope.inner_unit(os.environ)
+    held = proc.capped_here()
+    core_inner = scope.core_inner(os.environ)
+    unit = (held.unit or core_inner) if core_inner and held is not None \
+        and held.kind == "run" else scope.inner_unit(os.environ)
     if unit is None:
         # A marker that names no scope this process is in counts for nothing: the outer
         # and all it starts run without it.
         env = {key: value for key, value in os.environ.items() if key != SCOPE_ENV}
         return _outer(root, args, argv, env)
     return _inner(root, args, unit)
+
+
+def _static_outer(argv: Sequence[str]) -> int | None:
+    """Start a static or `--only` run in its configured run cap; None means in place."""
+    policy = scope.read_policy(say=lambda text: print(f"moxi-dev check: {text}",
+                                                      file=sys.stderr, flush=True))
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        return None
+    if policy.static_max_mib <= 0:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   "(memory_cap.required); set "
+                                   "memory_cap.static_max_mib above 0")
+        return None
+    cap = proc.Cap(policy.static_max_mib, group=scope.run_group(held), kind="run",
+                   name="static")
+    child = proc.spawn([sys.executable, "-m", "moxi_dev", "check", *argv],
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(), cap=cap)
+    if isinstance(child, int):
+        raise RuntimeError("a non-detached capped start returned no child")
+    code = child.wait()
+    return 128 - code if code < 0 else code
 
 
 def _say(text: str) -> None:
@@ -1856,13 +1897,18 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     started = time.monotonic()
     try:
         found = scope.figures(env, int(worker_args(env)[1]))
-    except (CheckError, scope.ScopeError) as exc:
+        policy = scope.read_policy(env, say=lambda text: _say(f"moxi-dev check: {text}"))
+        if found is None and policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
+                                   "is not allowed")
+    except (CheckError, config.ConfigError, scope.ScopeError) as exc:
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         result = Result(commit=_commit_or_unknown(root), code=2)
         print(result.line(), flush=True)
         return result.code
     system = scope.System(env=env)
-    host = scope.find_host(system) if found is not None else None
+    plan, host = scope.choose(found, system, policy, name="check")
     why = scope.skip_reason(found, host)
     if why is not None:
         picked = args.package if args.with_dependents else []
@@ -1880,8 +1926,14 @@ def _outer(root: Path, args: argparse.Namespace, argv: list[str],
     outer = scope.Outer(kind="check",
                         command=[sys.executable, "-m", "moxi_dev", "check", *argv],
                         found=found, host=host, system=system,
-                        description=f"moxi-dev check in {root}", say=_say)
-    outcome = outer.run(env)
+                        description=f"moxi-dev check in {root}", plan=plan, say=_say)
+    try:
+        outcome = outer.run(env)
+    except proc.CapError as exc:
+        print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
+        result = Result(commit=_commit_or_unknown(root), code=2)
+        print(result.line(), flush=True)
+        return result.code
     # The inner's summary, when it printed one, stays the last line: that sweep is quiet.
     swept = _sweep_after(outcome)
     if swept and (outcome.signum is not None or outcome.memory is not None):

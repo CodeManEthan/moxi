@@ -206,6 +206,14 @@ def test_no_user_manager_skips(tmp_path):
     assert scope.find_host(host_system(tmp_path, manager=None)) == "no systemd user manager"
 
 
+def test_the_skip_reasons_do_not_hang_on_the_planners_sentence(tmp_path, monkeypatch):
+    def reworded(cap, env=None, *, system=None):
+        return scope.proc.CapPlan(cap, "watch", "a reworded plan sentence")
+
+    monkeypatch.setattr(scope.proc, "cap_plan", reworded)
+    assert scope.find_host(host_system(tmp_path, manager=None)) == "no systemd user manager"
+
+
 @pytest.mark.parametrize("manager, client", [("unknown\n", "systemd 258 (x)\n"),
                                              ("258.11\n", "systemd version x\n"),
                                              ("258.11\n", "")])

@@ -113,6 +113,19 @@ def test_an_attached_settings_flag_is_replaced_too():
     assert settings_args(got.argv) == [got.settings_file.path]
 
 
+def test_the_settings_row_is_merged_into_the_run_file(tmp_path):
+    own = tmp_path / "role.json"
+    own.write_text('{"env": {"ROLE": "builder"}}\n', encoding="utf-8")
+    launch_values = values(**BYPASS, cwd=str(tmp_path), settings=str(own))
+    context = compose.context(launch_values, request_id="r1", session_id=SID,
+                              modules=frozenset(), env={})
+    got = claude.compose(launch_values, context)
+    assert settings_args(got.argv) == [got.settings_file.path]
+    assert str(own) not in got.argv
+    assert json.loads(got.settings_file.text) == {
+        **COMPACTION_OFF, "env": {"ROLE": "builder"}, KEY: True}
+
+
 @pytest.mark.parametrize("more", [
     {"target": "terminal", **BYPASS},
     {"target": "headless", **BYPASS},
@@ -139,6 +152,46 @@ def test_the_users_settings_are_read_only_when_the_launcher_needs_to_merge_them(
         compose.context(values(**BYPASS, extra_flags=["--settings", missing],
                                cwd=str(tmp_path)),
                         request_id="r1", session_id=SID, modules=frozenset())
+
+
+def test_a_settings_row_file_under_home_is_passed_with_home_expanded(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    got = claude.compose(values(target="terminal", settings="~/agents/planner-settings.json"),
+                         ctx(brief="fix the build"))
+    assert settings_args(got.argv) == [str(tmp_path / "agents" / "planner-settings.json")]
+    assert got.values["settings"] == "~/agents/planner-settings.json"
+
+
+def test_a_settings_row_json_object_is_passed_as_written():
+    own = '{"env": {"HOME_DIR": "~/x"}}'
+    got = claude.compose(values(target="terminal", settings=own), ctx(brief="b"))
+    assert settings_args(got.argv) == [own]
+
+
+SETTINGS_PAIRS = [["--settings", "/u/s.json"], ["--settings=/u/s.json"]]
+
+
+@pytest.mark.parametrize("passed", SETTINGS_PAIRS, ids=["spaced", "attached"])
+@pytest.mark.parametrize("more", [
+    {"target": "terminal"},
+    {"target": "headless"},
+    {"target": "slot", "permission_mode": "acceptEdits"},
+    {"target": "slot", **BYPASS},
+], ids=["terminal", "headless", "slot-accept-edits", "slot-bypass"])
+def test_a_settings_row_and_a_passed_on_settings_are_refused(more, passed):
+    with pytest.raises(catalog.Refused, match="/s/role.json.*/u/s.json") as caught:
+        claude.compose(values(**more, settings="/s/role.json", extra_flags=passed),
+                       ctx(brief="b", user_settings={}))
+    assert caught.value.row == "settings"
+
+
+def test_a_bypass_slot_launch_is_refused_both_settings_before_either_is_read(tmp_path):
+    launch_values = values(**BYPASS, cwd=str(tmp_path), settings=str(tmp_path / "a.json"),
+                           extra_flags=["--settings", str(tmp_path / "b.json")])
+    with pytest.raises(catalog.Refused, match="a.json.*b.json"):
+        compose.context(launch_values, request_id="r1", session_id=SID,
+                        modules=frozenset(), env={})
 
 
 @pytest.mark.parametrize("given", ["[1, 2]", "{not json"])
@@ -191,6 +244,33 @@ def test_a_users_settings_string_is_merged(work, harness, rig):
     assert settings_args(start["argv"]) == [str(run_file())]
     assert json.loads(run_file().read_text()) == {
         **COMPACTION_OFF, "model": "opus", KEY: True}
+
+
+@pytest.mark.slot_target
+def test_a_settings_row_is_merged_and_the_users_file_is_unchanged(
+        work, harness, rig, tmp_path):
+    own = tmp_path / "role.json"
+    own.write_text('{"model": "opus"}\n', encoding="utf-8")
+    before = own.read_bytes()
+    launch(work, settings=str(own), **BYPASS)
+    [start] = rig.calls("start")
+    assert settings_args(start["argv"]) == [str(run_file())]
+    assert json.loads(run_file().read_text()) == {**COMPACTION_OFF, "model": "opus", KEY: True}
+    assert own.read_bytes() == before
+
+
+@pytest.mark.slot_target
+@pytest.mark.parametrize("mode", [BYPASS, {"permission_mode": "acceptEdits"}],
+                         ids=["bypass", "accept-edits"])
+def test_a_slot_launch_with_a_settings_row_and_a_passed_on_settings_is_refused(
+        work, harness, rig, tmp_path, mode):
+    row, passed = tmp_path / "role.json", tmp_path / "own.json"
+    row.write_text('{"env": {"ROLE": "builder"}}\n', encoding="utf-8")
+    passed.write_text('{"model": "opus"}\n', encoding="utf-8")
+    with pytest.raises(catalog.Refused, match="role.json.*own.json"):
+        launch(work, settings=str(row), extra=["--settings", str(passed)], **mode)
+    assert rig.calls("start") == []
+    assert not run_file().exists()
 
 
 @pytest.mark.slot_target

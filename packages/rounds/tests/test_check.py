@@ -383,6 +383,38 @@ def test_a_run_waits_for_the_check_lock_and_says_who_holds_it(build, declare, ho
     assert not check_line.holder_file(checking.lock_file()).exists()
 
 
+def test_a_check_waiting_past_the_threshold_tells_its_rounds_lead(build, declare, holder,
+                                                                   monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from moxi_rounds import check_wait, leads
+
+    declare(PASS)
+    leads.mark(ROUND, "x-lead", by="planner")
+    told: list = []
+
+    def tell(*args, **options):
+        told.append((args, options))
+        return SimpleNamespace(state="sent", why="", key=args[2], reached=tuple(args[3]))
+
+    monkeypatch.setattr(check_wait, "comms_api",
+                        lambda: (SimpleNamespace(tell=tell), 6))
+    monkeypatch.setattr(check_wait, "minutes", lambda _settings: 0)
+    held = holder(checking.lock_file())
+    said: list[str] = []
+    threading.Timer(2.0, held.stdin.close).start()
+
+    done = checking.check(ROUND, "B1", by="coder", say=said.append)
+
+    assert done.passed
+    [(args, options)] = told
+    assert args[:2] == ("rounds", "rounds") and args[3] == ["x-lead"]
+    assert args[4].startswith(f"{ROUND} B1: its check has waited ")
+    assert options == {"heads_up": f"check of {ROUND} B1 waiting"}
+    assert "told x-lead" in said
+
+
 # -- the check lock's line ---------------------------------------------------------------
 
 _WAITER = textwrap.dedent("""

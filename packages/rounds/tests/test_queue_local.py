@@ -70,6 +70,27 @@ def test_the_local_run_goes_ahead_of_tickets_that_came_first_and_waits_for_a_pla
     assert not check_line.holder_file(lock).exists()
 
 
+def test_a_waiting_local_run_calls_a_new_alert_at_each_poll(fenced, holder, tmp_path):
+    lock = checking.lock_file()
+    held = holder(lock)
+    made: list[list] = []
+
+    def new_alert():
+        polls: list = []
+        made.append(polls)
+        return polls.append
+
+    found = local_ci(tmp_path, "pass")
+    found.new_alert = new_alert
+    threading.Timer(1.0, held.stdin.close).start()
+
+    done = found.local(tmp_path, VALUES)
+
+    assert done.exit_code == 0
+    [polls] = made
+    assert polls and all(one.parent == check_line.line_dir(lock) for one in polls)
+
+
 def test_the_local_run_is_admitted_beside_a_check_by_its_own_memory_mib(
         fenced, holder, tmp_path, monkeypatch):
     hold(holder, 1, memory_mib=100)

@@ -43,7 +43,9 @@
         what it measures, `memory_cap.required` and which caps are on, failing on a
         setting that can't be used; on the scope backend the `tests` group's figure and
         use, and each Moxi scope whose waiter is gone, ended with `fix=True`
-        (`moxi._cap.doctor_rows`);
+        (`moxi._cap.doctor_rows`); then the memory gate's figures and last reading, and
+        each present module's daemon that declares a `slice`, with it, or that this
+        system's supervisor ignores it (`moxi.memgate.doctor_rows`);
     15. each `moxi.doctor` extension entry's rows;
     16. each module's `DOCTOR` rows;
     17. with `costs=True`, each module's active daemons against its `BUDGETS`. On
@@ -1493,9 +1495,12 @@ def time_row() -> Row:
 
 
 def _check_memory_cap(ctx: _Context) -> list[Row]:
-    from .. import _cap, names
+    from .. import _cap, memgate, names
 
-    return _cap.doctor_rows(fix=ctx.fix) if ctx.wanted(names.HARNESS) else []
+    if not ctx.wanted(names.HARNESS):
+        return []
+    present = [found for found in ctx.scan if ctx.is_present(found.name)]
+    return [*_cap.doctor_rows(fix=ctx.fix), *memgate.doctor_rows(present)]
 
 
 def _check_terminal(ctx: _Context) -> list[Row]:

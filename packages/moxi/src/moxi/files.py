@@ -23,6 +23,8 @@ imports nothing heavy at module level, so a hook can import `moxi.files` cheaply
   class of records into one summary row a minute or an hour (`Collapse`).
 - `private_dir` makes a directory only its owner can enter.
 - `writable` says whether this account can write a file or folder, on Windows by trying.
+- `is_private` reads back whether a path is owned by this user and grants access to
+  no one else.
 """
 
 from __future__ import annotations
@@ -1050,6 +1052,30 @@ def _make_dirs(target_dir: str | os.PathLike, *, private: bool = True) -> None:
                 raise
 
 
+def is_private(path: str | os.PathLike) -> bool:
+    """Whether `path` is private: owned by this user and granting access to no one else.
+
+    POSIX: the owner is this process's user and no group or other permission bit is
+    set. Windows: the owner is this user's SID or this token's default owner, and
+    every entry of the effective access list that grants anything names this user;
+    inherited entries count, inherit-only and deny entries grant nothing and are
+    skipped, and no list or an entry of another type is not private. A path that
+    cannot be read answers False.
+    """
+    if _WINDOWS:
+        from . import _win
+
+        try:
+            return _win.is_private(path)
+        except OSError:
+            return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
 def _owner(uid: int) -> str:
     try:
         import pwd
@@ -1061,4 +1087,4 @@ def _owner(uid: int) -> str:
 
 __all__ = ["LockTimeout", "atomic_write", "replace", "lock", "adopt_core_claim", "update",
            "edit_toml", "toml_item", "append_record", "Collapse", "read_records", "writable",
-           "private_dir", "read_checked"]
+           "private_dir", "is_private", "read_checked"]

@@ -36,11 +36,28 @@
   process of this machine has its pid, or when the process that has it started after the
   lock was taken (`moxi.proc.identity`). On Windows it never cleared one, and on POSIX a
   pid given to another process since kept the lock.
+- A run that waits in the machine's check line past the new
+  `check_lock.stall_notice_minutes` (120 by default, 10 to 1440) tells its round's lead
+  once, through comms' teller under `rounds`: how long it has waited, how many are ahead,
+  what runs (a holder quiet for 30 minutes reads `may be hung`) and each lane its wait
+  could not reach. A lander's `ci.local` wait tells the project's director. Against comms
+  interface 6 the alert passes a heads-up subject, so a cold lead's alert gets the
+  heads-up name told. Without comms the lines go to the run's output only.
+
 - A queue project's scoped check can declare `check.pick`, a short package-list
   command run in the worktree before the check takes a ticket. It reuses `ci.reach`'s
   runner and failure words, records a successful pick in the ticket, holder and
   `check.ran`, and never fails the check when the pick cannot be read. Full checks,
   command steps and `ci.local` runs do not run it; no project declares one by default.
+- `moxi rounds throughput` prints a queue project's build throughput per UTC day and
+  over 7 days, from its queue's records, its rounds' logs and its CI runs' job times
+  (kept in the new `ci_times` cache store): stages landed, check-to-land time, the batch
+  red rate and each red's cause, runner wait and run length. The lander compares the
+  last 24 hours with the 7 days before at most once an hour and tells the project's
+  director when a figure worsened, naming the standing rulings and landings of the 48
+  hours before. A design's `[[expect]]` rows name the figure it expects to move; seven
+  days after the round lands, `--round` and one message to the director say whether it
+  did, and `--since S<n>` checks a ruling the same way.
 - A `ci.workflows` entry's `stands_for` key may be a matrix pattern
   (`"scoped (*)" = "linux"`): a failed job is compared with the job its own name maps
   to, else with that of the first pattern it matches (`ci.stood_for`). A matrix of

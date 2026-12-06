@@ -1694,6 +1694,7 @@ launcher	packages/launcher/tests/test_browser_home_where.py	-	name	test_without_
 launcher	packages/launcher/tests/test_browser_phone_running.py	"folder": "page"}	keep	folder	folder
 launcher	packages/launcher/tests/test_browser_phone_running.py	_seen	kwonly	visible	visible
 launcher	packages/launcher/tests/test_browser_project_facts.py	return str(Path(shell.env["HOME"]) / found.root)	keep	HOME	HOME
+launcher	packages/launcher/tests/test_bypass_key.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_a_typed_relative_path_is_read_against_this_directory	test_a_typed_relative_path_is_read_against_this_dir
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_launcher_rows_are_left_to_the_caller_but_codex_cwd_takes_the_launch_directory	test_launcher_rows_are_left_to_the_caller_but_codex_cwd_takes_the_launch_dir
 launcher	packages/launcher/tests/test_catalog.py	-	name	test_the_trust_override_names_the_launch_directory_as_a_toml_key	test_the_trust_override_names_the_launch_dir_as_a_toml_key
@@ -3471,6 +3472,7 @@ moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_add_to_members	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_add_to_sources	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/new.py	_array_tokens	name	at	position
 moxi-dev	packages/moxi-dev/src/moxi_dev/rename.py	_relative	kwonly	package	package
+moxi-dev	packages/moxi-dev/src/moxi_dev/scope.py	self._done.set()	keep	set	set
 moxi-dev	packages/moxi-dev/src/moxi_dev/stamp.py	_git	name	input	stdin_data
 moxi-dev	packages/moxi-dev/src/moxi_dev/testing.py	"""uv's cache and installed-Python directories, as uv finds them from `environ`;	keep	environ	environ
 moxi-dev	packages/moxi-dev/src/moxi_dev/testing.py	"HOME": ".",	keep	HOME	HOME

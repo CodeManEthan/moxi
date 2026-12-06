@@ -19,12 +19,15 @@ Allowed:
 * `Bash` running one of git's wrap-up forms (status, diff, add, commit and a few reads,
   `GIT_FORMS`), as `git [-C <dir>] <form>` or `cd <dir> && git <form>`;
 * `Bash` running a command whose words are, whole, one of `commands`, the word lists
-  the user adds (`ceiling.allow_commands`), bare or after `cd <dir> &&`. A listed word
+  the user adds (`ceiling.allow_commands`, `stop.allow_commands`), bare or after
+  `cd <dir> &&`. A listed word
   `<handoff>` stands for a path that passes the hand-off file rule below (a `.md` file
   under one of `handoff_roots`, a relative one read from the directory the command runs
-  in); any other listed word written `<...>`, such as `<key>`, stands for one name word
-  there (`NAME_WORD`); every other word must match as written, and a command with a word
-  more or a word fewer is refused.
+  in); `<work-paths>` stands for one or more paths, each passing the path rule under
+  the directory the command runs in and none starting with `-` (at most one such word a
+  command; a listed command with two matches nothing); any other listed word written
+  `<...>`, such as `<key>`, stands for one name word there (`NAME_WORD`); every other
+  word must match as written, and a command with a word more or a word fewer is refused.
 
 Claude's `Bash` and Codex's shell tool, which Codex's hooks also name `Bash`, both carry
 the shell text in `command`. The directory a command runs in is `<dir>` when named, else
@@ -85,6 +88,9 @@ READ_LIMIT_MAX = 200
 NAME_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 #: The word of an allowed command that stands for a hand-off file's path.
 HANDOFF_WORD = "<handoff>"
+#: The word of an allowed command that stands for one or more paths under the directory
+#: the command runs in.
+WORK_PATHS_WORD = "<work-paths>"
 
 #: git's wrap-up forms, as the words after `git` (and after `-C <dir>`). `add -- <path>...`
 #: and `commit -m <text> [-m <text>]...` take arguments and are matched apart.
@@ -189,11 +195,14 @@ def _drive_form(path: str) -> str:
     return f"{found.group(1).upper()}:{found.group(2) or '/'}"
 
 
-def _under(path: str, root: str) -> bool:
-    """True when `path` is `root` or lies under it, both normalized, by this system's
-    rules: on Windows `\\` divides and case doesn't count, as its file system reads them."""
-    path, root = os.path.normcase(path), os.path.normcase(root)
-    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+def _under(path: str, root: str, *, flavour=os.path) -> bool:
+    """True when `path` is `root` or lies under it, compared as `flavour` (the running
+    OS's path module) compares paths: by its own separator, and on Windows without case."""
+    path, root = flavour.normcase(path), flavour.normcase(root)
+    if path == root:
+        return True
+    seps = flavour.sep + (flavour.altsep or "")
+    return path.startswith(root.rstrip(seps) + flavour.sep)
 
 
 def _abs_roots(roots: object) -> list[str]:
@@ -480,12 +489,28 @@ def _commands(commands: object) -> list[tuple[str, ...]]:
 
 
 def _is_command(words: Sequence[str], listed: Sequence[str], *,
-                is_handoff: Callable[[str], bool] = lambda word: False) -> bool:
+                is_handoff: Callable[[str], bool] = lambda word: False,
+                is_work_path: Callable[[str], bool] = lambda word: False) -> bool:
     """`words` are the allowed command `listed`, word for word: `<handoff>` matching a
-    word `is_handoff` accepts, any other `<...>` word any one name word."""
+    word `is_handoff` accepts, `<work-paths>` one or more words `is_work_path` accepts,
+    any other `<...>` word any one name word."""
+    spans = [k for k, want in enumerate(listed) if want == WORK_PATHS_WORD]
+    if len(spans) > 1:
+        return False
+    if spans:
+        k = spans[0]
+        tail = len(listed) - k - 1
+        if len(words) < len(listed):
+            return False
+        middle = words[k:len(words) - tail]
+        if not all(is_work_path(word) for word in middle):
+            return False
+        words = [*words[:k], WORK_PATHS_WORD, *words[len(words) - tail:]]
     if len(words) != len(listed):
         return False
     for word, want in zip(words, listed):
+        if want == WORK_PATHS_WORD:
+            continue
         if want == HANDOFF_WORD:
             if not is_handoff(word):
                 return False
@@ -535,8 +560,12 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
             return False
         return True
 
+    def is_work_path(word: str) -> bool:
+        return (bool(word) and not word.startswith("-")
+                and _inside(word, runs_in, [runs_in]) is not None)
+
     for listed in _commands(commands):
-        if _is_command(rest, listed, is_handoff=is_handoff):
+        if _is_command(rest, listed, is_handoff=is_handoff, is_work_path=is_work_path):
             return
     if rest[0] != "git":
         raise Refused(f"{rest[0]} is not a wrap-up command")
@@ -556,4 +585,5 @@ def _bash(command: object, cwd: object, work_roots: object, commands: object,
 
 
 __all__ = ["allowed", "lex", "patch_files", "Refused", "AND", "GIT_FORMS",
-           "HANDOFF_SUFFIX", "HANDOFF_WORD", "NAME_WORD", "READ_LIMIT_MAX"]
+           "HANDOFF_SUFFIX", "HANDOFF_WORD", "NAME_WORD", "READ_LIMIT_MAX",
+           "WORK_PATHS_WORD"]

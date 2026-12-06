@@ -47,6 +47,13 @@
   holder serves one by its lock, takes one stamped in `MOXI_COMMS_CLAIM_SOCKET` when it
   is named for this comms' runtime folder, refuses any other pipe stamped there by its
   name without opening it, and removes its lock file from that folder.
+- A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
+  interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
+  for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,
+  naming the recipient, the module and the subject and never the alert's text. It goes
+  once per alert and recipient, under the alert's key plus `heads-up`, is tried again
+  as any teller key, and is not sent to the recipient itself or to a name the alert
+  reached. `retry_told` sends the heads-up of a send it posts.
 - `store.schema`'s `__all__` is kept one per line in sorted order, between
   `keep-sorted` marks; `tests/test_keep_sorted.py` checks it. Nothing it does changes.
 - `send` and `reply` take `--see PTR`, repeatable (`see` on the agent tools, `api.send`

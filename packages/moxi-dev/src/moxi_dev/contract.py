@@ -123,10 +123,10 @@ GROUP = "moxi.modules"
 #: The core modules another module may import (the core's table of what it holds). The
 #: core's other modules (install, uninstall, run, strays, home and the underscored ones)
 #: are its own.
-CORE_MODULES = frozenset({"names", "paths", "config", "modules", "cli", "files", "store",
-                          "proc", "log", "exit", "aio", "ipc", "units", "doctor", "place",
-                          "terminal", "render", "harnessfile", "harnesses", "catalogue",
-                          "times", "writes", "archives"})
+CORE_MODULES = frozenset({"names", "paths", "config", "memgate", "modules", "cli", "files",
+                          "store", "proc", "log", "exit", "aio", "ipc", "units", "doctor",
+                          "place", "terminal", "render", "harnessfile", "harnesses",
+                          "catalogue", "times", "writes", "archives"})
 #: Where the core keeps its vendored copies of released libraries, which no check reads.
 VENDORED = "src/moxi/_vendor/"
 #: The core's one console script.

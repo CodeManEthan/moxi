@@ -531,6 +531,29 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
+def given_settings(values: Mapping[str, object]) -> str | None:
+    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
+    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
+    Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = settings_value(values.get(catalog.EXTRA) or ())
+    if row is not None and passed is not None:
+        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
+                              f"--settings {passed} both give this launch's settings, "
+                              "and Claude reads only one",
+                              "give the settings once: in the settings row, or as a "
+                              "passed-on --settings")
+    return row if row is not None else passed
+
+
+def settings_arg(value: str) -> str:
+    """A `--settings` value as Claude is given it: a JSON object (a value starting with
+    `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
+    if value.lstrip().startswith("{"):
+        return value
+    return str(Path(value).expanduser())
+
+
 def read_settings(value: str, cwd: str) -> dict[str, object]:
     """The settings a `--settings` value gives: the JSON object it spells (a value starting
     with `{`), or the one in the file it names (relative to `cwd`), which is read and never
@@ -542,7 +565,7 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
             raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
                              "pass a JSON object or a settings file") from exc
         return given
-    path = Path(value).expanduser()
+    path = Path(settings_arg(value))
     if not path.is_absolute():
         path = Path(cwd) / path
     try:
@@ -1052,11 +1075,15 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
-           "env_class", "child_env", "first_turn", "headless_words", "identity_block",
+           "env_class", "child_env", "first_turn",
+           "given_settings",
+           "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
-           "scratch_root_problem", "scrub", "seat_text", "settings_file", "settings_path",
+           "scratch_root_problem", "scrub", "seat_text",
+           "settings_arg",
+           "settings_file", "settings_path",
            "settings_value", "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]
