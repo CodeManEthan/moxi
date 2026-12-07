@@ -264,7 +264,7 @@ class FakeEndpoint:
                                         "session_id": self.session_id,
                                         "delivery": {"id": delivery, "ref": d["ref"]}})
 
-    def end_turn(self, outcome: str = "answer") -> str:
+    def end_turn(self, outcome: str = "answer", *, error: str | None = None) -> str:
         with self._lock:
             turn, self.turn = self.turn, None
             assert turn is not None, "no turn is open"
@@ -283,7 +283,8 @@ class FakeEndpoint:
             self._emit("turn.ended", {"turn_id": turn["id"], "session_id": self.session_id,
                                       "turn_number": self.turn_number,
                                       "outcome": outcome, "deliveries": named,
-                                      "command": None})
+                                      "command": None,
+                                      **({"error": error} if error else {})})
             if self.waiting and self.auto:
                 self.start_turn(self.waiting.pop(0))
             return turn["id"]

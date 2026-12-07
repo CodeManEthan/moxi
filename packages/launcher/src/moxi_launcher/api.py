@@ -211,17 +211,38 @@ from moxi import modules as moxi_modules
 from moxi import store as core_store
 from moxi import terminal
 
-from . import (caller, catalog, compose, fence, first, handoffs, identity, live, names, parks,
-               presets, recycle, slots, store, targets, waiter)
+# keep-sorted start
+from . import caller
+from . import catalog
+from . import compose
+from . import fence
+from . import first
+from . import handoffs
+from . import identity
+from . import live
+from . import names
+from . import parks
+from . import presets
+from . import recycle
 from . import signin as signin_mod
-from .compose import Composition, common
-from .compose.common import KEEP_WARM_ENV, RECYCLE_ON_EXPIRY_ENV
+from . import slots
+from . import store
+from . import targets
+from . import waiter
+from .compose import Composition
+from .compose import common
+from .compose.common import KEEP_WARM_ENV
+from .compose.common import RECYCLE_ON_EXPIRY_ENV
 from .first import TURNS_ENV
-from .listeners import RELAUNCH_ENV, REQUEST_ENV
+from .listeners import RELAUNCH_ENV
+from .listeners import REQUEST_ENV
 from .slots import SLOTS_ENV
+# keep-sorted end
 
 if TYPE_CHECKING:
+    # keep-sorted start
     from . import keepwarm
+    # keep-sorted end
 
 log = logging.getLogger("moxi.launcher.api")
 
@@ -1236,7 +1257,7 @@ def _fork_name(request: ReplayRequest) -> tuple[str | None, str | None]:
     local, at, domain = str(row.identity).partition("@")
     tag = "".join(c for c in str(request.request_id or "").lower()
                   if c.isascii() and c.isalnum())[:8] or uuid.uuid4().hex[:8]
-    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None
+    return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
 def _forked(request: ReplayRequest) -> Replayed:

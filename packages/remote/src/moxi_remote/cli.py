@@ -1,8 +1,10 @@
-"""`moxi remote`: run one command on a recorded machine in a disposable tree.
+"""`moxi remote`: run one command on a recorded machine in a disposable tree, and sweep
+stale marked work directories.
 
     moxi remote run NAME [--job JOB] [--from DIR | --no-tree]
                          [--env KEY=VALUE]... [--system-temp] [--timeout-s N]
                          (-- WORD... | --line TEXT)
+    moxi remote sweep [NAME]... [--dry-run]
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from collections.abc import Sequence
 
 from moxi import exit as codes
 
-from . import run
+from . import run, sweep
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -59,7 +61,50 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                    help="end the far command after this many seconds (default: 3600)")
     p.add_argument("--line", help="one command line in the far machine's shell; otherwise "
                                   "give command words after --")
+    sw = verbs.add_parser("sweep", help="remove stale marked work directories")
+    sw.add_argument("names", nargs="*", metavar="name".upper(),
+                    help="recorded machines to sweep; with none, every machine reached by "
+                         "ssh that holds a role of sweep.roles")
+    sw.add_argument("--dry-run", action="store_true",
+                    help="name what would go; remove, rename and record nothing")
     return parser
+
+
+def _no_role(prog: str, roles: tuple[str, ...]) -> tuple[str, str]:
+    """The note and fix for a bare sweep that reaches no machine, naming sweep.roles."""
+    if not roles:
+        return (f"{prog} sweep: no machine reached by ssh holds a role of sweep.roles, "
+                "which is empty",
+                "name the machines, or give sweep.roles a role: "
+                "moxi config set remote sweep.roles --add test")
+    which = roles[0] if len(roles) == 1 else "one of " + ", ".join(roles)
+    return (f"{prog} sweep: no machine reached by ssh holds a role of sweep.roles "
+            f"({', '.join(roles)})",
+            f"name the machines, or add {which} to one's roles: --role replaces the list, "
+            "so read them with moxi machines show NAME, then moxi machines set NAME "
+            f"--role ROLE for each one it holds and --role {roles[0]}")
+
+
+def _sweep(prog: str, names: list[str], *, dry_run: bool) -> int:
+    try:
+        machines = sweep.targets(names)
+        roles = sweep.roles() if not machines else ()
+    except run.RemoteError as exc:
+        print(f"{prog} sweep: {exc.reason}", file=sys.stderr)
+        if exc.fix:
+            print(f"  fix: {exc.fix}", file=sys.stderr)
+        return codes.ERROR
+    if not machines:
+        note, fix = _no_role(prog, roles)
+        print(note, file=sys.stderr)
+        print(f"  fix: {fix}", file=sys.stderr)
+        return codes.OK
+    results = []
+    for machine in machines:
+        result = sweep.sweep_machine(machine, dry_run=dry_run)
+        print(sweep.line(result, dry_run=dry_run), flush=True)
+        results.append(result)
+    return codes.OK if all(result.swept for result in results) else codes.ERROR
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi remote") -> int:
@@ -73,6 +118,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi remote") -> int
         args = _parser(prog).parse_args(words)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else codes.USAGE
+    if args.verb == "sweep":
+        if command:
+            print(f"{prog} sweep: takes no command after --", file=sys.stderr)
+            return codes.USAGE
+        return _sweep(prog, args.names, dry_run=args.dry_run)
     if args.verb != "run":
         return codes.USAGE
     if args.line is not None and command:

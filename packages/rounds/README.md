@@ -1606,7 +1606,7 @@ are handed to the first configured owner once, with their full source details. T
 is not acknowledged automatically. `--drop-undelivered` is that explicit resolution: it
 appends a dropped row for every listed source without deleting history.
 
-The shipped 15-minute rounds notice timer also watches the read-only result of `moxi
+The 15-minute rounds notice timer also watches the read-only result of `moxi
 rounds next`. Each round or stage obligation has its own semantic clock. After
 `defaults.stall_notice_minutes` (60 by default, project-overridable from 10 through
 1440), the owner and current round lead receive one notice for that unchanged revision.
@@ -1615,8 +1615,9 @@ Where comms offers the heads-up (its interface 6), the tell names the stall's su
 heads-up name when the lead's copy is held because the lead's session is cold or no
 session holds the name.
 Durable operator work is exempt. Open stalls appear in `moxi rounds list`, `moxi rounds
-next --json` and the Rounds page even when comms is unavailable. Set `notices.timer =
-false` to disable the scheduled pass.
+next --json` and the Rounds page even when comms is unavailable. The timer is off until
+`notices.timer = true` is set in rounds' config. While it is off, a failed notice waits
+for a later lander to retry it, and no stall is found, listed or told.
 
 ### Throughput
 
@@ -2663,6 +2664,17 @@ A run on a lane holds no place of this machine's check lock and counts toward ne
 `check_lock.at_once` nor the memory a run here needs. The cost of the choice: a slower
 lane can give its result later than a short wait here would have.
 
+**How the lane admits it.** Each machine admits by its own figures. The request names
+what the run is and no figure of this machine's: the packages the check's pick named
+(the pick runs here, in the worktree, and the lane's run is at the same tip and base, so
+it is the same pick), the pick's `folder`, and the test workers the lane's table, else
+the check's, declares. The lane puts them on its ticket and holder record as a run typed
+there puts its own, so its own `[check_lock]` settings read them: its estimate by the
+pick with `by_package`, its workers within `workers_max`. Its samples teach that
+machine's own `check.package-peaks.json`, since a package's peak differs by machine. A
+lane running an older Moxi ignores what it doesn't read and admits the run by the repo's
+figure; a request from an older Moxi names none, and the lane does the same.
+
 **What is sent.** No bundle, private file or output file is made while an automatic
 lane is merely busy. Once a place is accepted, the build's commit is sent as a git
 bundle of what the lane doesn't hold yet, with the target's head: the first send of a
@@ -2877,7 +2889,7 @@ rounds reads no environment variable but the ones that place its directories,
 
 ## The page
 
-With the `ui` extra (`moxi-ui` 0.2.4 or later, Moxi's browser UI shell), rounds has a
+With the `ui` extra (`moxi-ui` 0.2.9 or later, Moxi's browser UI shell), rounds has a
 page in the shell, at `/m/rounds/`, listed as Rounds among the daily pages. It shows
 every open round as one line of its steps, the steps in columns lined up across rounds,
 with a line under it for each build in flight. Reading it writes nothing; at a desk the
@@ -2893,14 +2905,16 @@ operator answers from it (see Acting from the page). Top to bottom:
 - **Last acted on.** The ten builds with the newest recorded step, across projects and
   closed rounds, each with a small rail of its stage and the step its build is on, with
   that step's state: `check owed`, `verify waits`, `finish not due`, or `landed` or
-  `dropped` once the build has ended. When a step of its stage failed, the card says so
+  `dropped` once the build has ended. An owed step shows how long it has been due in
+  place of `owed`, such as `check 14m`. When a step of its stage failed, the card says so
   in its place, `check failed`, `CI red` or `sent back`, and its rail keeps the red
   mark. A card opens its build's current step, with the stage's five steps as tabs, and
   `Show its line on the board`.
 - **Open rounds**, with chips for `Your turn`, `Stuck`, `Moving` and `Wrapping up`, a
   project picker and `Key`. The rounds are grouped in that order. A round's line holds
-  its slug, its stage and branch, its markers, where it is as short codes, and the age of
-  its last act. Each round's lines and folds sit in one box. Landed stages and stages not
+  its slug, its stage and branch, its markers, where it is as short codes, and an age:
+  on the round's line how long since its last act, on a build's line how long since its
+  commission. Each round's lines and folds sit in one box. Landed stages and stages not
   started are folded under their counts, and the closed rounds under one line at the
   foot.
 
@@ -2971,6 +2985,16 @@ committed, read from git while its branch is there; `check.ran` and `finish.done
 record that time as `first_commit_at`, so it stays known after the branch is gone. After
 a check run at an older tip, the check is due again from the first commit after that
 run. A step of your own carries neither.
+
+The page shows these times. The marker a line is at, when its step is owed, shows how
+long the line has been on it (`14m`) in place of the word `owed`. Every marker's name and
+hover title carries its times: `check of B1, ledger: done 2h ago, took 14m`, or `owed by
+builder for 14m`. A step's record gives `Times` after its facts: due from, done at, and
+how long it took. Every length the page shows, these and a check run's, is worded by the
+shell's shared `duration` form (`<1m`, `14m`, `3h 05m`, `13h`, `2d 4h`, `12d`). Every
+moment the page shows, those in `Times` and the rest, such as an event's, a check run's
+or a verdict's, is worded by the shell's shared `times`, which follows its time zone
+and clock settings.
 
 The page server reads and records rounds in process and never runs the `moxi rounds`
 command. Its routes, none open to the phone gateway:

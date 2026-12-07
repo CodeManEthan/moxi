@@ -416,7 +416,7 @@ def save_mismatch(screen: Screen, why: str, frame: Frame, ansi: str) -> Path:
     """Save the region of a mismatched screen, plain and with escape sequences, as one
     file in the `mismatches` store; keep the last `KEEP`. Returns the file's path."""
     mismatches_dir = files.private_dir(places.mismatches_dir())
-    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    record = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),  # noqa: MX7 -- a stored record's stamp
               "screen": screen.name, "why": why, "width": frame.width,
               "plain": _region_rows(frame.text, frame.width),
               "ansi": _region_rows(ansi, frame.width)}

@@ -8,8 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import time_settings
 
-from moxi import _cap, config, memgate
+from moxi import _cap, config, memgate, times
 
 MIB = 1 << 20
 MANAGER = "user.slice/user-1000.slice/user@1000.service"
@@ -372,6 +373,7 @@ def test_the_doctor_says_the_gate_is_off_as_shipped(host):
 
 
 def test_the_doctor_shows_the_figures_and_the_last_reading(host):
+    time_settings("Asia/Kolkata", "12-hour")
     gate_on(4096, psi=10.0, job_need_mib=4608)
     [row] = memgate.doctor_rows(machine=host.machine)
     assert row.detail == ("reserve 4096 MiB, pressure at most 10, a job's need 4608 MiB; "
@@ -379,8 +381,9 @@ def test_the_doctor_shows_the_figures_and_the_last_reading(host):
     host.set_available(5000)
     memgate.admit(4608, machine=host.machine)
     [row] = memgate.doctor_rows(machine=host.machine)
-    assert row.detail.endswith("held, memory: 5000 - 0 - 4608 < 4096")
-    assert "; last reading " in row.detail
+    shown = times.moment(host.clock.at, show_seconds=True)
+    assert row.detail.endswith(
+        f"; last reading {shown}: held, memory: 5000 - 0 - 4608 < 4096")
     assert memgate.last_reading()["reason"] == "memory"
 
 

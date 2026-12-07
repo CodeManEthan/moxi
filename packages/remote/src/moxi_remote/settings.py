@@ -1,4 +1,5 @@
-"""remote's config: guarded work directories and the stale-run age."""
+"""remote's config: guarded work directories, the stale-run age and the roles a bare
+sweep reaches."""
 
 from __future__ import annotations
 
@@ -14,9 +15,12 @@ MACHINES = "machines"
 AGE_HOURS = "sweep.age_hours"
 AGE_MIN_HOURS = 1
 AGE_MAX_HOURS = 8760
+ROLES = "sweep.roles"
 DEFAULT_WORK_DIR = "~/moxi-work"
 _SEPARATORS = re.compile(r"[\\/]+")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+# machines' role word: lower-case letters, digits and -.
+_ROLE = re.compile(r"[a-z0-9-]+")
 _schema: config.Schema | None = None
 
 
@@ -94,11 +98,26 @@ def _age(value: object, file) -> int:
     return value
 
 
+def _roles(value: object, file) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(
+            isinstance(role, str) and _ROLE.fullmatch(role) for role in value):
+        raise _refuse(file, ROLES, f"is {value!r}, not a list of role words",
+                      'name roles from moxi machines list, such as roles = ["test"]')
+    return tuple(dict.fromkeys(value))
+
+
 def check_text(text: str) -> None:
     """Check a complete remote config file. Raises `ConfigError` on a refusal."""
     settings = config.check_text(MODULE, schema(), text)
     _tables(settings[MACHINES], settings.file)
     _age(settings[AGE_HOURS], settings.file)
+    _roles(settings[ROLES], settings.file)
+
+
+def sweep_roles(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The roles whose machines a sweep with no machine name reaches."""
+    settings = config.load(MODULE, schema(), env=env)
+    return _roles(settings[ROLES], settings.file)
 
 
 def read(machine, env: Mapping[str, str] | None = None) -> MachineSettings:
@@ -112,4 +131,5 @@ def read(machine, env: Mapping[str, str] | None = None) -> MachineSettings:
 
 
 __all__ = ["AGE_HOURS", "AGE_MAX_HOURS", "AGE_MIN_HOURS", "DEFAULT_WORK_DIR",
-           "MACHINES", "MODULE", "MachineSettings", "check_text", "read", "schema"]
+           "MACHINES", "MODULE", "MachineSettings", "ROLES", "check_text", "read", "schema",
+           "sweep_roles"]
