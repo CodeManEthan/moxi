@@ -25,7 +25,8 @@ Repo interface 3 also gives other modules one policy-free read of what commits o
 index add. `moxi_repo.api.read_added(git, ...)` accepts the caller's git function, so a git
 hook keeps its working directory, index and environment. It returns ordered `Added`
 batches with only the parts the caller asks for: commit headers, the whole message, added
-lines, new paths, or changed file blob ids. A source can be revision arguments, exact
+lines, new paths, or changed file blob ids (a gitlink, a submodule's commit, is no file and
+is left out). A source can be revision arguments, exact
 commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
 path filters are supported.
 

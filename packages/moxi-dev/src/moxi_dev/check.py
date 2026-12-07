@@ -88,6 +88,17 @@ it there, before any step runs. Then, in order:
    `moxi-dev` is left out of that, since every package lists it in its dev group.
    `--with-dependents` goes with `--base`, `--finding` and `--pick`; with `--full`,
    `--static` or `--only` it is a usage error. `--full` picks every package.
+   With rounds' list of line passes in `MOXI_ROUNDS_PASSED` (`PASSED_ENV`; it has no
+   flag), and outside `--full`, `--finding`, `--package`, `--static`, `--only` and
+   `--pick`, which run what they name, the check then runs the listing finder
+   (`moxi_dev.listing`) over the pick and asks `moxi_dev.passes.standings` which picked
+   packages stand on a pass, printing one line for each with the commit and how it
+   stands. A package standing on a pass at the tip itself is skipped whole; one standing
+   on a pass at an earlier commit gets no lint and runs only its test files that list
+   installed modules, as its suite would run them (named on pytest's command line), or
+   nothing when it has none. On a worktree with changes nothing is skipped, and the
+   check says so. The lock, the static steps, the stamps, the sync and the finder run
+   whatever stands. A list that can't be read stops the check (exit 2).
 4. Check the build stamps of every package that has a web page (`moxi-dev stamp`, on the
    working tree), whatever the pick: built files that lag their sources fail here, with
    no Node. Thus a hand-edited stamp still fails when the touched pick picks no package.
@@ -170,10 +181,10 @@ it there, before any step runs. Then, in order:
    end, and prints a line for each sweep that removed something.
 8. Read each suite's durations (the kit writes them), keep the commit's record and find
    the newest record on `main` to compare with (`moxi_dev.durations`).
-9. Print one summary line, the last line of the output: the commit, the packages, the
-   lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text, stamp, web,
-   sync and lint
-   results, each package's tests and seconds (and `without its browser tests` where
+9. Print one summary line, the last line of the output: the commit, the packages (with a
+   list, then `skipped <package>@<commit>` for each package that stood, or `skipped
+   none`), the lock, tag, reference, name, Ruff, renames, release, pronoun, machine-text,
+   stamp, web, sync and lint results, each package's tests and seconds (and `without its browser tests` where
    Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
    held back (`timed none` when they held none, `timed not run` when the suites never
    ran), the tests' own seconds with the slowest 5 %'s share of them and the delta
@@ -272,8 +283,8 @@ from typing import Callable, Iterator, Mapping, Protocol, Sequence
 from moxi import config, proc
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, lint, machine_text, naming, pronouns, refs, release, rename,
-               ruff_check, scope, stamp, tags, temp)
+from . import (durations, lint, machine_text, naming, passes, pronouns, refs, release,
+               rename, ruff_check, scope, stamp, tags, temp)
 from .scope import CORE_SCOPE_ENV, SCOPE_ENV, WORKERS_ENV
 from .testing import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                       LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
@@ -296,6 +307,9 @@ SYNC_ARGS = (
 #: Seconds one package's test run may take before the check ends it, in place of
 #: `SUITE_BOUND_S`.
 SUITE_BOUND_ENV = "MOXI_TEST_SUITE_BOUND_S"
+#: The list of line passes rounds hands a check it runs (`moxi_dev.passes.parse_list`);
+#: the check reads it and never sets it, and no suite inherits it.
+PASSED_ENV = "MOXI_ROUNDS_PASSED"  # noqa: MX2 -- command contract owned by rounds
 #: How long one package's test run may take, wall clock, before the check ends it: well
 #: under an hour, and a few times the slowest package's run on a 16-CPU machine.
 SUITE_BOUND_S = 900.0
@@ -661,6 +675,7 @@ SUITE_DROPPED_ENV = tuple(dict.fromkeys((
     *SELECTION_ENV,
     CORE_SCOPE_ENV,
     DURATIONS_ENV,
+    PASSED_ENV,
     SCOPE_ENV,
 )))
 
@@ -789,6 +804,11 @@ class Result:
     no_browser: list[str] = field(default_factory=list)
     #: The packages whose test run the check ended at its bound.
     cut: list[str] = field(default_factory=list)
+    #: `<package>@<commit>` for each package that stood on a line pass; None when the
+    #: check read no list.
+    skipped: list[str] | None = None
+    #: The packages that ran only their test files that list installed modules.
+    listing_only: list[str] = field(default_factory=list)
     #: How many timed tests the suites held back; None when the suites never ran.
     timed: int | None = None
     durations: durations.Summary | None = None
@@ -849,6 +869,7 @@ class Result:
         names = "unknown" if self.packages is None else ", ".join(self.packages) or "none"
         word = {True: "pass", False: "fail", None: "none"}
         suites = ", ".join(f"{name} {word[ok]} {secs:.1f}s"
+                           + (" listing files only" if name in self.listing_only else "")
                            + (" without its browser tests" if name in self.no_browser else "")
                            + (" ended at its bound" if name in self.cut else "")
                            for name, ok, secs in self.suites) or "no suites run"
@@ -856,7 +877,9 @@ class Result:
             timed = "not run"
         else:
             timed = f"held {self.timed}" if self.timed else "none"
-        return (f"moxi-dev check: commit {self.commit} | packages: {names} | "
+        skipped = ("" if self.skipped is None else
+                   f"skipped {', '.join(self.skipped) or 'none'} | ")
+        return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | renames {self.renames} | "
                 f"release {self.release} | pronouns {self.pronouns} | "
@@ -982,10 +1005,15 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
             if packages:
                 chosen = only_named(chosen, packages)
             result.packages = [package.dir for package in chosen]
+            standing: Mapping[str, passes.Standing] = {}
+            listed: Mapping[str, tuple[str, ...]] = {}
+            if changed is not None and not findings and not packages and PASSED_ENV in env:
+                standing, listed = _standing(root, env[PASSED_ENV], base or "main",
+                                             chosen, members, result)
             steps = _Steps(root, members, workers, env, run, plan, result,
                            changed=changed, findings=findings, base=base or "main",
                            with_dependents=with_dependents, probe=probe, suite_bound_s=bound_s,
-                           sweep=lambda: _swept(sweep))
+                           sweep=lambda: _swept(sweep), standing=standing, listing=listed)
             result.code = 0 if steps.all(chosen, whole_tree=not packages) else 1
         except CheckError as exc:
             print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
@@ -995,6 +1023,39 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                 _swept(sweep)
         result.seconds = time.monotonic() - started
         return result
+
+
+def _standing(root: Path, text: str, base: str, chosen: Sequence[Package],
+              members: Sequence[Package], result: Result
+              ) -> tuple[dict[str, passes.Standing], dict[str, tuple[str, ...]]]:
+    """The picked packages that stand on rounds' list `text`, and the listing test files
+    each that stands on a pass at an earlier commit still runs (`passes.judge`), each
+    said in a line and recorded in the result's `skipped`."""
+    try:
+        given = passes.parse_list(text)
+    except passes.ListError as exc:
+        raise CheckError(f"{PASSED_ENV}: {exc}") from exc
+    result.skipped = []
+    if not given or not chosen:
+        return {}, {}
+    if passes.dirty(root):
+        print("moxi-dev check: the worktree has changes, so nothing is skipped", flush=True)
+        return {}, {}
+    tip = _git(root, "rev-parse", "HEAD").strip()
+    stands, listed = passes.judge(root, tip, fork_point(root, base), given, chosen, members)
+    for name, found in stands.items():
+        files = len(listed.get(name, ()))
+        if found.how == "tip":
+            tail = "skipped whole"
+        elif files:
+            tail = (f"its suite is skipped but for {files} test "
+                    f"{'file that lists' if files == 1 else 'files that list'} installed "
+                    f"modules")
+        else:
+            tail = "its suite is skipped"
+        print(f"moxi-dev check: {found.reason(tip)}; {tail}", flush=True)
+        result.skipped.append(f"{name}@{found.commit[:12]}")
+    return stands, listed
 
 
 def only_named(chosen: Sequence[Package], names: Sequence[str]) -> list[Package]:
@@ -1034,6 +1095,12 @@ class _Steps:
     probe: Probe = chromium_probe
     suite_bound_s: float = SUITE_BOUND_S
     sweep: Callable[[], None] = lambda: None
+    #: The picked packages that stand on a line pass (`passes.standings`): none of them
+    #: is linted, and only those in `listing` run a suite.
+    standing: Mapping[str, passes.Standing] = field(default_factory=dict)
+    #: The test files that list installed modules of each package standing on a pass at
+    #: an earlier commit: its suite runs those files alone.
+    listing: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def all(self, chosen: Sequence[Package], *, whole_tree: bool = True) -> bool:
         """The lock, the tags, the stamps, the sync, the lint and the suites, recorded in
@@ -1071,12 +1138,15 @@ class _Steps:
         venv, suite_env = synced
         result.lint = []
         for package in chosen:
-            ok = self.lint(package, venv, suite_env) and ok
+            if package.dir not in self.standing:
+                ok = self.lint(package, venv, suite_env) and ok
         if not ok and not full:
             print("moxi-dev check: a package's import rules failed, so the check runs no "
                   "tests", flush=True)
             return False
-        return self.suites(chosen, venv, suite_env) and ok
+        running = [package for package in chosen
+                   if package.dir not in self.standing or package.dir in self.listing]
+        return self.suites(running, venv, suite_env) and ok
 
     def sync(self) -> tuple[Path, dict[str, str]] | None:
         """Sync the check's own environment, `ENV_DIR` under the root, with every package,
@@ -1159,9 +1229,12 @@ class _Steps:
                 selection_env=env,
                 stacks_env=self.stacks_env(stacks_dir),
             )
+            files = self.listing.get(package.dir) if package.dir in self.standing else None
+            if files:
+                result.listing_only.append(package.dir)
             code: int | None
             try:
-                code = run(command.argv, command.cwd, command.env,
+                code = run((*command.argv, *(files or ())), command.cwd, command.env,
                            timeout_s=self.suite_bound_s)
             except subprocess.TimeoutExpired:
                 code = None
@@ -1180,12 +1253,14 @@ class _Steps:
                 print(f"moxi-dev check: {package.dir}: its tests don't load "
                       f"moxi_dev.testing, so --finding can't choose them", flush=True)
                 passed = False
-            elif code == NO_TESTS and (self.findings or held):
+            elif code == NO_TESTS and (self.findings or held or files):
                 passed = None
             result.suites.append((package.dir, passed, time.monotonic() - began))
             ok = ok and passed is not False
             ran = ran or passed is True
-            runs[package.dir] = (passed, tests)
+            if not files:
+                # A run of some files is no record of the package's suite.
+                runs[package.dir] = (passed, tests)
             result.timed += len(held)
         if self.findings and not ran and ok:
             names = ", ".join(self.findings)

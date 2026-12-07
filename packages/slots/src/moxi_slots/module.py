@@ -4,6 +4,8 @@ Standard library only, and imports nothing of slots: it loads on every system, n
 Windows included, where slots does not run.
 """
 
+#: Schema 4: the server's daemon names its slice.
+ANNOUNCES = 4
 INTERFACES = frozenset({1})
 #: The module other code calls.
 API = "moxi_slots.api"
@@ -22,10 +24,13 @@ TEARDOWN = "moxi_slots.setup:teardown"
 SEGMENT = None
 #: The tmux server, in the foreground under the supervisor. Stopping it ends every
 #: session in every slot, so an install or upgrade rewrites its unit but never restarts
-#: a running one. Not on Windows, where slots does not run.
+#: a running one. Not on Windows, where slots does not run. It runs in Moxi's sessions
+#: slice, where tmux puts each pane it makes, so a pane with a command of its own is
+#: counted as Moxi's.
 DAEMONS = {"server": {"command": "moxi-slots-server", "args": [], "stop": "group",
                       "doc": "the tmux server that holds the slots",
-                      "platforms": ["linux", "darwin"], "upgrade": "keep"}}
+                      "platforms": ["linux", "darwin"], "upgrade": "keep",
+                      "slice": "moxi-sessions.slice"}}
 HEALTH = {"server": "moxi_slots.health:check"}
 DOCTOR = "moxi_slots.doctor:rows"
 #: The registry holds only what tmux can't know; the launch files hold a launch's
