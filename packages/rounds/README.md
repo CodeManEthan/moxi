@@ -1363,17 +1363,27 @@ ends a run of failed reads. A repo with no `ci` setting pauses its queue. When t
 green and `ci.local` passed, the lander takes the repo's finish lock and reads again:
 the target still at the candidate's base, the checkout that has it clean, and each
 member still in the batch at its tip with every finish gate but the check, drift and
-target. A target that moved, when the project declares `reach`, is carried: the batch
-is merged onto the new head and fast-forwarded there with no new CI run, when main's
-change and the batch's share no path, main's change holds no shared path, and the two
-reaches name no package in common. Shared paths are the drift globs (`drift_ignore`
-does not apply) and the path of every workflow `ci` names. The batch's reach runs once
-at the candidate and is reused; main's reach runs at the new head over the whole of
-main's change. The merges are git's own, on `<batch branch>-carry`, and any conflict
-or a hook that refuses a merge ends the carry, as does a `ci.local` that fails at the
-merge where one is declared. Anything short of that, a project with no `reach`, and a
-red batch, rebuild the batch on the new head with a new run. A red batch is never
-carried. A member that fails the re-read leaves with
+target. A target that moved is carried: the batch is merged onto the new head and
+fast-forwarded there with no new CI run, when main's change holds no shared path, the
+batch and main change no path in common, git merges it and the check of the merge
+passes. Each side's bookkeeping files (the project's `bookkeeping` table, see Config)
+and each lockfile its `checked_lockfiles` names leave both tests first; the check of
+the merge reads them. Shared paths are the drift globs (`drift_ignore` does not apply)
+and the path of every workflow `ci` names. No reach runs: two changes to different
+files of one package are carried, and the check tests that package. The merges are
+git's own, on `<batch branch>-carry`; in a repo with `generated_files`, a merge whose
+every conflict is a generated file is rebuilt as the candidate's build rebuilds it, and
+any other conflict, a failed rebuild or a hook that refuses a merge ends the carry.
+The check of the merge runs in the lander's worktree at the merge, first in the check
+line and waiting at most 15 minutes for a place: it is the repo's `scoped` check with
+`{base}` the batch's base, for at most the check's `timeout_s`. When the merge's tree is
+the tree of a commit the queue log records as read green by CI and nothing was rebuilt,
+`ci.local` runs instead, under the same wait, and nothing runs where `ci.local` is not
+declared. A run the machine ended (no place within the wait, memory, the time limit, a
+signal, a run that could not start, or exit 75) is recorded as a `carry wait` and the
+next pass carries the batch again; the third such end refuses the carry. Any other
+failure, and a target rewritten under the batch, rebuild the batch on the new head with
+a new run. A red batch is never carried. A member that fails the re-read leaves with
 the gate, and the rest are rebuilt; a checkout not clean is waited on. Then it
 fast-forwards that checkout to the candidate, or to the merge when the batch was
 carried (`git merge --ff-only`), writes each
@@ -1389,7 +1399,8 @@ no red, cancelled or absent reading. The stacked batch's branch and id name that
 candidate as their base, and its queue event names the lower batch as `on`. It cannot
 land while an older batch runs. If the lower batch lands by fast-forward, the stacked
 candidate lands by fast-forward with no new run. If the lower batch lands carried, the
-stacked batch is carried or rebuilt by the same reach rule. If a lower batch ends
+stacked batch is carried or rebuilt by the same rule, with the lower batch's carry
+read as main's change. If a lower batch ends
 without landing, every batch above it ends too and its members return to their places.
 The next lander pass completes a cascade interrupted by a killed lander.
 
@@ -1413,9 +1424,10 @@ is skipped when there are none; `scoped-tree` runs the lock check and `moxi-dev 
 --with-dependents --base` that head `--package` its package; `web` runs as on any `ci/`
 branch. No job of it is named `linux`, so a
 candidate's run never meets the check `main` waits for. `reach`, when set, is that
-same scope: the command whose packages are what a candidate's run checks. For moxi it
+same scope: the command whose packages are what a candidate's run checks, which the
+lander reads to rank a red batch's members. For moxi it
 is the pick command `queue.yml` already runs, `moxi-dev check --pick
---with-dependents --base {base}`. A project with no `reach` never carries. The project reads it with a
+--with-dependents --base {base}`. The carry does not read it. The project reads it with a
 second entry, whose `stands_for` says that the scoped jobs' failures are compared with
 the full run's `linux` job, the package jobs by a matrix pattern:
 
@@ -1501,8 +1513,9 @@ pushes nothing, and nothing in rounds gives a full run after every landing: the 
 never pushes the target, so a project that wants one pushes its target after each landing
 itself. A landing that was carried is a landing like any other. While main is red its
 head is pushed for one run, and that run's `covers` names the landing carried. The
-notice that starts a red spell names each carried landing first, with the batch's
-reach and main's reach, so a red main can be traced to a carry. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
+notice that starts a red spell names each carried landing first, with the head it was
+carried onto and the check that passed at the merge, so a red main can be traced to a
+carry. A head is pushed, forced, to the target's own `ci` ref (`ci/main` for moxi), but
 not while a run pushed there earlier is still going (or red and awaiting its rerun),
 since a newer push cancels it; when several landings come while one runs, only the newest
 head is pushed after it. A push that shows no run after ten minutes is made once more
@@ -2082,17 +2095,17 @@ its own name). A key may be a matrix pattern, `*` standing for any text
 it matches, in the table's order. A build's check and the target's full run are read by the
 workflows not so marked, and at least one must not be. `local` is required: the command, or `"none"` written out where CI does all of it.
 Its words take the build placeholders above. When the lander runs `ci.local`, it also
-fills `{base}` with the candidate's base, or with the new head for a carried candidate.
+fills `{base}` with the candidate's base, the target's head its batch was built on, also
+when it runs at a carried candidate's merge.
 A build's own `ci.local` run leaves `{base}` as written.
 `reach`, left out by default, is the command that names the packages a change reaches,
-so a green batch can land on a target that moved without a new CI run (see The merge
-queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
+which the lander reads to rank the members of a red batch (see The merge queue). It is `{ command, timeout_s }`, shaped as `local` is: `command` is one string,
 split with no shell, and `{base}` in it is filled with an ancestor of the commit the
 command runs at; `timeout_s` bounds the run and defaults to 300 seconds. The command
 prints one JSON object whose `packages` is a list of strings. That list holds every
 unit whose own checks the change could alter, dependents included, and a change to a
 file every unit's checks read names every unit. A path no unit's checks read may name
-no unit. With no `reach`, a moved target ends the batch and it is built again.
+no unit. The carry onto a moved target does not read it.
 `retest`, also left out by default, is the focused red-batch command described under
 The merge queue. Its `command` is one string split with no shell. One word must be
 exactly `{tests}`, which expands to one argument per pytest id, and the command must use
@@ -2239,6 +2252,30 @@ not a non-empty list of command lines:
 ```toml
 [projects.web-app]
 generated_files = { paths = ["packages/*/dist/*", "build-stamp.txt"], commands = ["npm ci --prefer-offline", "npm run build"], timeout_s = 300 }
+```
+
+A project's `bookkeeping` table names its bookkeeping files: files nearly every build
+touches, such as a package's CHANGELOG or README, a renames list, a build stamp or an
+allow file, which the lander's carry leaves out when it counts the paths a batch and
+main's change share. It has no `defaults` entry; every key is a list and defaults to
+empty, so with no table, or an empty one, the carry counts every path as it would
+without it. `paths` holds globs of such files, held to `drift_ignore`'s rules and
+matched as its globs are. `version_only` holds repo-relative paths, each bookkeeping on
+one side of a change only when that side's diff of it adds or removes nothing but
+`version = "..."` lines: the form of a TOML lockfile (uv, Cargo, poetry) when a release
+bumps member versions. It never matches `package-lock.json`'s JSON, so naming that file
+does nothing. `checked_lockfiles` names the lockfiles the project's check enforces, each
+one of the lockfiles drift knows (`uv.lock`, `poetry.lock`, `package-lock.json`,
+`pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `Gemfile.lock`); such a lockfile leaves the carry's count whatever its diff,
+since the check of the merge enforces it. The config check refuses a value that is not a
+table, any other key, an empty or match-everything entry, and a `checked_lockfiles` name
+drift does not know:
+
+```toml
+[projects.my-app.bookkeeping]
+paths = ["packages/*/CHANGELOG.md", "packages/*/README.md"]
+version_only = ["uv.lock"]
+checked_lockfiles = ["uv.lock"]
 ```
 
 A project's `private_files` lists files its repo neither tracks nor shows, such as an
