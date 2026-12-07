@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
 - `moxi memory export` writes one project's past sessions to a folder you keep as a clone
   of a private repo (config `export.dirs`): the sessions whose working folder was inside
