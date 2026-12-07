@@ -128,6 +128,7 @@ def test_registry_v3_writes_v3_only_while_a_backend_record_or_job_is_present():
         worker_token="jtok-1",
         worker_proc=ProcRef(300, 1700000200.0),
         child_proc=ProcRef(301, 1700000201.0),
+        placed_at=1700000199.5,
     )
     reg.rows[1].backend = backend_row
     reg.jobs["build"] = job_rec
@@ -137,6 +138,12 @@ def test_registry_v3_writes_v3_only_while_a_backend_record_or_job_is_present():
     back = registry.read()
     assert back.rows[1].backend == backend_row
     assert back.jobs == {"build": job_rec}
+    assert data["jobs"]["build"]["placed_at"] == 1700000199.5
+
+    # A job record written before `placed_at` existed reads with None.
+    del data["jobs"]["build"]["placed_at"]
+    places.registry().write_text(json.dumps(data))
+    assert registry.read().jobs["build"].placed_at is None
 
     # Dropping the slot backend record keeps v3 while a job record remains.
     back.rows[1].backend = None

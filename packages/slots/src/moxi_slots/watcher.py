@@ -314,8 +314,12 @@ class WatcherState:
                 self._schedule_end(watch.slot, token, write_untrusted=False)
 
     async def wait_pending(self) -> None:
-        while self._pending_tasks:
-            await asyncio.gather(*list(self._pending_tasks), return_exceptions=True)
+        """Wait for every end settle and end write, including those a settle starts."""
+        while True:
+            pending = [task for task in self._pending_tasks if not task.done()]
+            if not pending:
+                return
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def handle(self, conn: ipc.Connection, method: str, params: object) -> object:
         del conn

@@ -83,7 +83,8 @@ class BackendRow:
 
 @dataclass
 class JobRecord:
-    """Backend record for one detached job, keyed by job name."""
+    """Backend record for one detached job, keyed by job name. `placed_at` is when its
+    worker tab was made (None in a record written by an older slots)."""
 
     kind: str
     server: str
@@ -94,6 +95,7 @@ class JobRecord:
     worker_token: str | None = None
     worker_proc: ProcRef | None = None
     child_proc: ProcRef | None = None
+    placed_at: float | None = None
 
 
 @dataclass
@@ -257,6 +259,10 @@ def _job(name: str, value: object) -> JobRecord:
     for field_name in ("window_id", "tab_id", "pane_id", "worker_endpoint", "worker_token"):
         if not _str_or_none(value.get(field_name)):
             raise ValueError(f"job {name!r}'s {field_name} is not a string")
+    placed_at = value.get("placed_at")
+    if placed_at is not None and (isinstance(placed_at, bool)
+                                  or not isinstance(placed_at, (int, float))):
+        raise ValueError(f"job {name!r}'s placed_at is not a time")
     return JobRecord(
         kind=kind,
         server=server,
@@ -267,6 +273,7 @@ def _job(name: str, value: object) -> JobRecord:
         worker_token=value.get("worker_token"),
         worker_proc=_proc_ref(f"job {name!r}'s worker_proc", value.get("worker_proc")),
         child_proc=_proc_ref(f"job {name!r}'s child_proc", value.get("child_proc")),
+        placed_at=None if placed_at is None else float(placed_at),
     )
 
 
@@ -378,6 +385,7 @@ def _job_json(record: JobRecord) -> dict:
         "worker_token": record.worker_token,
         "worker_proc": _proc_ref_json(record.worker_proc),
         "child_proc": _proc_ref_json(record.child_proc),
+        "placed_at": record.placed_at,
     }
 
 
