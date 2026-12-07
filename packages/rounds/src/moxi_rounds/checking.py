@@ -196,7 +196,8 @@ from pathlib import Path
 from moxi import proc
 
 from . import (builds, check_line, check_wait, findings, flows, folders, gitreads, log,
-               open_builds, paths, places, proof_gate, report_block, skips, write)
+               open_builds, paths, places, proof_gate, render_step, report_block, skips,
+               write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -481,6 +482,15 @@ def report_steps(state: states.State) -> tuple[str, ...]:
                  if flows.is_user_step(entry) and entry.get("does") == flows.REPORT)
 
 
+def verdict_steps(state: states.State) -> tuple[str, ...]:
+    """The steps of the round's recorded flow whose reports of a build take a verdict
+    beside the build's own: the report steps of the user's own (`report_steps`), then
+    `render` where the flow has it."""
+    render = ((render_step.RENDER,) if flows.has(state.steps, render_step.RENDER)
+              else ())
+    return report_steps(state) + render
+
+
 def first_commit_at(git: Git, base: str | None, head: str | None) -> str | None:
     """When the first commit of a build cut at `base` was committed, as the log writes
     a time: the committer date of the oldest commit on the first-parent line from
@@ -617,6 +627,9 @@ def seen_of(state: states.State, name: str, *, settings,
             first_at = first_commit_at(Git(root), build.base, head)
             head_at = committed_stamp(Git(root), head)
             check_at = check_from_at(state, build, Git(root), head)
+            render = (render_step.owed(state, build, Git(root), head=head,
+                                       settings=settings)
+                      if flows.has(state.steps, render_step.RENDER) else None)
         except RoundsError as exc:
             found[build.stage] = steps.Seen(problem=Unmet(
                 f"{build.stage} can't be read from git: {exc.reason}",
@@ -642,7 +655,8 @@ def seen_of(state: states.State, name: str, *, settings,
             has_generated_files=own.generated_files(settings, build.repo) is not None,
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
-            first_commit_at=first_at, head_at=head_at, check_from_at=check_at)
+            first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
+            render=render)
     return found
 
 
@@ -2546,7 +2560,8 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "fill_base",
            "argv_now", "run_lane", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
-           "step_entry", "report_steps", "first_commit_at", "committed_stamp",
+           "step_entry", "report_steps", "verdict_steps", "first_commit_at",
+           "committed_stamp",
            "check_from_at",
            "commission_of", "run_held",
            "Tip", "read_tip", "seen_of", "Ran", "CiChecked", "PUSH_TIMEOUT_S", "check"]

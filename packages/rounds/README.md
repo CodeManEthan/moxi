@@ -291,8 +291,8 @@ A flow is the named list of steps a round follows. Three are built in:
 
 A flow with a `verify-design` step also has the questions step, `docket`, after it: the
 step is ready while a question of the round is open. A flow with a `build` step also has
-`commission`, `check` and `ratify`. A round that builds nothing follows a flow of your
-own with no `build` step:
+`commission`, `check`, `render` and `ratify`. A round that builds nothing follows a flow
+of your own with no `build` step:
 
 ```toml
 [flows.design]
@@ -310,6 +310,17 @@ done at a build's tip once the newest run recorded under its name passed there w
 `argv` the round's flow recorded. A run of one step never counts for another, nor for
 the repo's check.
 
+`render` comes after `check` and before `verify-build`: an agent, the judge, looks at
+the pages a build draws. Its default entry is `{ step = "render", by = "judge", model =
+"second", recheck_model = "third" }`; a flow that lists `render` gives its own `by` and
+tiers, and needs a `build` step. A step of your own may not be called `render`. A build
+owes the step at its tip when it has an open render finding, or when a commit since its
+last render verdict (since its base when there is none), read by the paths it changes
+against its first parent, changes a path `render.paths` matches, or when its stage names
+pages, which makes every commit owe it. Nothing else owes it: not the target moving, nor
+commits that touch no render path. A build whose commission recorded no render settings,
+`render.enabled` false or no `render.command` never owes it, and its row reads `done`.
+
 `open` records the flow's steps in the round, and the round follows what was recorded,
 whatever the config says since. `mark ROUND --flow NAME` moves a round up: to a flow
 later in `tiers` that has every step the round follows, or to its own flow's steps as
@@ -318,7 +329,8 @@ the config has them now when those keep every step. Any other move is the operat
 
 The operator skips a step with `rule ROUND skip:STEP --record PTR`, or
 `skip:STEP:B<n>` for a step of one stage. `verify-design`, `ratify` and `retro` are
-skipped for the round; `check`, `verify-build` and a step of your own for one stage.
+skipped for the round; `check`, `render`, `verify-build` and a step of your own for one
+stage.
 `design`, `commission`, `build` and `finish` are never skipped. `skip:docket:B<n>`
 lets one stage past the questions that hold it at that moment; a question asked or
 widened onto the stage later holds it again.

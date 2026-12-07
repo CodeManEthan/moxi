@@ -7,7 +7,7 @@ due again. `is_skipped(state, step, stage)` is the one answer to "is this step
 skipped", and `live(state)` lists the skips that stand.
 
 **What may be skipped.** `verify-design`, `ratify` and `retro`, each for the round;
-`check`, `verify-build` and a step of the user's own, each for one stage; and the
+`check`, `render`, `verify-build` and a step of the user's own, each for one stage; and the
 questions step, `docket`, for one stage. `design`, `commission`, `build` and `finish`
 are never skipped. A step the round's flow does not have is not skipped either, with
 one exception: the questions step is skipped for a stage in any flow, since a question
@@ -64,8 +64,8 @@ QUESTIONS = "docket"
 #: The steps that are never skipped.
 NEVER = ("design", "commission", "build", "finish")
 
-_MAY = ("verify-design, the questions step (docket) for one stage, check, verify-build, "
-        "a step of your own, ratify and retro")
+_MAY = ("verify-design, the questions step (docket) for one stage, check, render, "
+        "verify-build, a step of your own, ratify and retro")
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A flow with `build` has a new step, `render`, after `check`: the judge looks at the
+  pages a build draws. Its row reads `done` unless the build's commission recorded render
+  settings with a `render.command`; then it is owed by an open render finding, or by a
+  commit since the last render verdict that changes a path `render.paths` matches (every
+  commit, on a stage that names pages). The board gains its column, `skip:render:B<n>`
+  skips it for one stage, and a flow may list it with its own `by` and tiers. A config
+  flow's own step named `render` is now refused.
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
