@@ -12,9 +12,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import presets, queue, queue_store, store, targets, tick, waiter, wrapup
+from moxi_launcher import (
+    presets,
+    queue,
+    queue_store,
+    settings,
+    store,
+    targets,
+    tick,
+    waiter,
+    wrapup,
+)
 
 HARNESS = "claude"
+#: The tick's own settings read, which maps a failed read to the shipped defaults.
+TICK_SETTINGS = tick._settings
 WRAP_RULE = ('\n[rotation.a1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
              'wrap_marks = [{ window = "5h", percent = 80 }]\n')
 
@@ -290,6 +302,57 @@ def test_the_switch_off_does_not_ask_a_fork_base_job_to_wrap_up(tmp_path, monkey
         assert watch.switch_due is None
     finally:
         conn.close()
+
+
+def launcher_config(text: str) -> None:
+    from moxi.paths import Layout
+
+    path = Layout(settings.MODULE).config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+@pytest.mark.parametrize("unreadable, names", [
+    ("[queue]\nenabled = true\nfrom_a_newer_release = 1\n", "from_a_newer_release"),
+    ("[queue\nenabled = false\n", "ConfigError"),
+], ids=["key-the-code-doesnt-know", "bad-toml"])
+def test_a_settings_read_that_fails_never_switches_the_queue_off(tmp_path, monkeypatch,
+                                                                 unreadable, names):
+    import io
+
+    from moxi.config import ConfigError
+
+    turns = Turns()
+    monkeypatch.setattr(wrapup, "_turns", lambda: turns)
+    job = running(tmp_path, rule="")
+    monkeypatch.setattr(tick, "_settings", TICK_SETTINGS)
+    launcher_config(unreadable)
+    with pytest.raises(ConfigError):
+        settings.current()
+    clock, out = Clock(), io.StringIO()
+    conn = store.connect()
+    watch = wrapup.Watch(conn, job.request_id, lock=tick.lock_path(), slot=False,
+                         keep_open=False, turns=turns, clock=clock, out=out)
+
+    def polls(n: int) -> None:
+        for _ in range(n):
+            watch(store.get(conn, job.request_id))
+            clock.now += wrapup.SWITCH_POLL_S
+
+    try:
+        polls(4)
+        assert turns.steers == [] and "wrap" not in find("j").runs[-1]
+        assert len(watch.lines) == 1 and names in watch.lines[0]
+        assert out.getvalue().count("switch unread") == 1
+        launcher_config("[queue]\nenabled = true\n")
+        polls(2)
+        assert turns.steers == [] and watch.switch_due is not None
+        launcher_config("[queue]\nenabled = false\n")
+        polls(2)
+    finally:
+        conn.close()
+    assert len(turns.steers) == 1 and wrapup.SWITCH_OFF in turns.steers[0][0]
+    assert find("j").runs[-1]["wrap"]["why"] == wrapup.SWITCH_OFF
 
 
 def first_sent(job) -> None:
