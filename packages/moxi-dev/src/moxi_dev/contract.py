@@ -534,7 +534,7 @@ def _string_constants(tree: ast.Module) -> dict[str, str]:
 
 
 def _imported_constants(source: _Source, by_module: Mapping[str, _Source]) -> dict[str, str]:
-    """The names `source` imports at its top from another module of the repo that binds
+    """The names `source` imports at its top from another module of the package that binds
     them to a module-level string constant there, with their values."""
     found: dict[str, str] = {}
     for node in source.tree.body:
