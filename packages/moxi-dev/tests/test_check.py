@@ -3075,7 +3075,7 @@ def test_on_a_changed_tree_nothing_is_skipped(listed, capsys):
 
 
 @pytest.mark.parametrize("kw", [{"full": True}, {"finding": ["L1"]},
-                                {"packages": ["sessions"]}])
+                                {"packages": ["sessions"]}, {"named": ["sessions"]}])
 def test_the_list_is_ignored_where_the_check_runs_what_it_names(listed, kw):
     result, runs, _ = skip_check(listed, line_pass(listed), **kw)
     assert result.skipped is None and "skipped" not in result.line()
