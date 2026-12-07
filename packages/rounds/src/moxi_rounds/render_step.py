@@ -174,7 +174,7 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
         said.append(f"{build.stage} has no tip to read")
         return answer(owed_=True)
     if since != head and not _readable(git, since, head):
-        said.append(f"{since[:12]} is not on {build.stage}'s line to {head[:12]}, so the "
+        said.append(f"{since[:12]} is not on {build.stage}'s line to {head[:12]}, so the "  # noqa: MX7 -- since is a commit
                     "commits since the last render verdict can't be read")
         return answer(owed_=True)
     commits = () if since == head else tuple(git.between(since, head, first_parent=True))
@@ -184,10 +184,10 @@ def owed(state: states.State, build: builds.Build, git: Git, *, head: str | None
     if owing:
         what = (f"{build.stage} names pages ({', '.join(pages)})" if pages
                 else "each changes a path render.paths matches")
-        said.append(f"{_plural(len(owing), 'commit')} since {since[:12]}: {what}")
+        said.append(f"{_plural(len(owing), 'commit')} since {since[:12]}: {what}")  # noqa: MX7 -- since is a commit
     elif not said:
         said.append(f"the last render verdict read {head[:12]}" if since == head
-                    else f"no commit since {since[:12]} changes a path render.paths "
+                    else f"no commit since {since[:12]} changes a path render.paths "  # noqa: MX7 -- since is a commit
                     "matches")
     return answer(owed_=bool(owing or opened), commits=owing)
 
