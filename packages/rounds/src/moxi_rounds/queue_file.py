@@ -52,6 +52,16 @@ Several batches run at once while candidates stack, or while a red batch is spli
 (`running_batches`); a group an ended batch named and no batch has been built from yet
 is `regrouped`.
 
+**Trees** (`Queue.trees`). A batch's parent is the batch its `source` names, or, for a
+stacked batch, the batch its `on` names; its root is the first batch up that chain with
+neither. A root's tree is the root and every batch whose root it is. A batch belongs to
+a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
+with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
+lander built while a hunt ran, and a tree whose root is one is a beside tree. The
+landing order puts every batch of a tree whose root is not a beside batch first, in
+batch-number order, then each beside tree by its root's number; with no beside batch it
+is batch-number order.
+
 **A member** is a build's newest `join` and what came after it. It is waiting until it
 leaves, lands or is ejected; while a batch that names it has been built and not ended,
 it is in that batch, and a batch that ends without landing or ejecting it puts it back
@@ -118,6 +128,8 @@ KINDS = (
 #: A batch's states: built and not yet ended, or ended.
 BUILT = "built"
 ENDED = "ended"
+#: Why a red batch ended split in two halves: its tree is a hunt while a batch of it runs.
+HALVED = "halved"
 
 #: A member's states.
 QUEUED = "queued"
@@ -186,7 +198,8 @@ class Batch:
     event about it (a read, a reach, a carry, or what was done to its CI) and every
     one (`runs`), the group of an ended batch it was built
     from (`source`), the batch below it when stacked (`on`), the groups its end named
-    (`regroups`), and the branch it lands on (`target`)."""
+    (`regroups`), the branch it lands on (`target`), and whether it was built beside a
+    hunt (`beside`, false for every batch whose `built` event does not say so)."""
 
     id: str
     n: int
@@ -207,6 +220,58 @@ class Batch:
     role: str | None = None
     group_id: str | None = None
     comparison: str | None = None
+    beside: bool = False
+
+
+@dataclass(frozen=True)
+class Trees:
+    """The batches as trees, as `Queue.trees` reads them: each batch's root by id
+    (`roots`), the ids of the roots whose tree holds a batch ended `halved` (`halved`),
+    and the batches built and not ended (`running`), oldest first."""
+
+    roots: dict[str, Batch]
+    halved: frozenset[str]
+    running: tuple[Batch, ...]
+
+    def root(self, batch: Batch) -> Batch:
+        """The root of `batch`'s tree: itself when it has no parent in the file."""
+        return self.roots.get(batch.id, batch)
+
+    def hunting(self, batch: Batch) -> bool:
+        """Whether `batch` belongs to a hunt: a batch of its root's tree ended
+        `halved`. Read by root, never by its own `source` chain alone."""
+        return self.root(batch).id in self.halved
+
+    def order(self, batch: Batch) -> tuple[bool, int, int]:
+        """`batch`'s place in the landing order: every batch of a tree whose root is
+        not a beside batch first, by number, then each beside tree by its root's
+        number, its batches by number."""
+        root = self.root(batch)
+        return (root.beside, root.n if root.beside else 0, batch.n)
+
+    def landing_order(self) -> list[Batch]:
+        """The running batches in the landing order."""
+        return sorted(self.running, key=self.order)
+
+    def hunts(self) -> list[Batch]:
+        """The roots of the running hunts, each once, by number: trees that hold a
+        halving and a running batch."""
+        found = {self.root(one).id: self.root(one) for one in self.running
+                 if self.hunting(one)}
+        return sorted(found.values(), key=lambda one: one.n)
+
+    def beside_holder(self) -> Batch | None:
+        """The root of the first running tree, in the landing order, that holds no
+        halving: while one runs, no beside batch starts. None when every running batch
+        belongs to a hunt."""
+        return next((self.root(one) for one in self.landing_order()
+                     if not self.hunting(one)), None)
+
+    def beside_open(self) -> bool:
+        """Whether the running batches leave room for a beside batch: exactly one hunt
+        runs and every running batch belongs to it (so at least one runs, none belongs
+        to a tree without a halving, and fewer than two hunts run)."""
+        return self.beside_holder() is None and len(self.hunts()) == 1
 
 
 @dataclass
@@ -305,6 +370,37 @@ class Queue:
     def batch(self, batch_id: str) -> Batch | None:
         return next((one for one in self.batches if one.id == batch_id), None)
 
+    def trees(self) -> Trees:
+        """The batches as trees: each one's root (parents through `source`, then `on`),
+        the roots whose tree holds a halving, and the running batches."""
+        by_id = {one.id: one for one in self.batches}
+        roots: dict[str, Batch] = {}
+
+        def root_of(batch: Batch) -> Batch:
+            chain: list[Batch] = []
+            seen: set[str] = set()
+            found = batch
+            while found.id not in roots:
+                chain.append(found)
+                seen.add(found.id)
+                parent_id = found.source[0] if found.source else found.on
+                parent = by_id.get(str(parent_id)) if parent_id is not None else None
+                if parent is None or parent.id in seen:
+                    roots[found.id] = found
+                    break
+                found = parent
+            top = roots[found.id]
+            for one in chain:
+                roots[one.id] = top
+            return top
+
+        for one in self.batches:
+            root_of(one)
+        halved = frozenset(roots[one.id].id for one in self.batches
+                           if one.ended and one.why == HALVED)
+        return Trees(roots=roots, halved=halved,
+                     running=tuple(one for one in self.batches if not one.ended))
+
 
 def read(repo: str, env=None) -> Queue:
     """The repo's queue as its file reads now; empty when there is no file."""
@@ -355,7 +451,8 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       source=(tuple(event["source"]) if event.get("source") else None),
                       on=event.get("on"),
                       target=event.get("target"), role=event.get("role"),
-                      group_id=event.get("group_id"), comparison=event.get("comparison"))
+                      group_id=event.get("group_id"), comparison=event.get("comparison"),
+                      beside=bool(event.get("beside")))
         queue.batches.append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
@@ -467,6 +564,7 @@ __all__ = [
     "ENDED",
     "FLAKY",
     "GREEN",
+    "HALVED",
     "HELD",
     "HOLD",
     "IN_BATCH",
@@ -487,6 +585,7 @@ __all__ = [
     "RESUMED",
     "RUN",
     "TOLD",
+    "Trees",
     "URGENT",
     "WAITING",
     "append",

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The lander builds one batch beside a hunt (a red batch being halved), so members
+  that join while it runs keep landing: only while exactly one hunt runs and nothing
+  else does, never while two run. Its `built` event records `beside`. Batches now land
+  in an order that puts every beside tree after the others, so a hunt never waits for a
+  beside batch; with no beside batch it is batch-number order. `moxi rounds queue` says
+  `beside:` when members wait at that cap.
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`
