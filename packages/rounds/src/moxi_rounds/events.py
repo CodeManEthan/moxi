@@ -230,7 +230,9 @@ TYPES = _types(
     # queue member's read, which the lander writes, also names the candidate commit, the
     # batch, the run ids and the failures excused as the target's own. A carried landing
     # also names `carried`: the head it was carried onto (`onto`), the merge (`commit`)
-    # and, where `ci.local` ran at that merge, its exit code (`local`). A check by CI
+    # and the check of that merge that decided it, its kind and exit code (`check`). A
+    # carried landing recorded before that check names, where `ci.local` ran at the
+    # merge, its exit code (`local`). A check by CI
     # names how the pre-check's gate let it run (`precheck`), as `check.ran` does.
     EventType("ci.read",
               ("stage", "commit", "merge_base", "status_argv", "ids_argv", "jobs_argvs",
