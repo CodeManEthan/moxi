@@ -2,6 +2,42 @@
 
 ## 0.1.6 (unreleased)
 
+- A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
+  test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
+  placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
+  is read whatever the `check_lock` settings say and admits nothing: no project declares
+  it until you set it.
+- A queue project's optional `ci.retest` table lets the lander judge a red batch by
+  running its named pytest failures twice at main's head and once at the candidate when
+  they pass there. Main failures excuse the batch; candidate-only failures continue
+  through confirmation or halving; an incomplete or unreproduced result falls back to
+  the existing full-run path. Excused fail-once tests are recorded as flaky at main,
+  listed after two excuses in seven days, printed by `moxi rounds queue`, and removed
+  after seven quiet days. Projects without the table are unchanged.
+- With the core setting `memory_cap.checks` on, each admitted local check, lander's
+  `ci.local` run and focused `ci.retest` run starts in a run scope whose MemoryMax is its
+  `memory_mib`, in the checks group and bound to the process holding its check-line
+  place. Cap planning failures and a required check with no `memory_mib` refuse before
+  taking a place; a refused retest runs nothing and the lander takes the full-run path.
+  `check.ran` records `cap_mib` and an end by memory.
+- Urgency belongs to a build, not to one join of the merge queue. `finish --urgent`
+  marks the build urgent in its round's log, with who marked it; every later finish of
+  it joins urgent, with `--urgent` or without, through an ejection, a moved branch and
+  every re-check, until it lands or is dropped. `finish --urgent` on a member already
+  waiting at its tip, not urgent, now makes it urgent where it stands (it moves ahead of
+  every member that is not) where it used to say `already queued` and change nothing.
+  `show` gives a build's queue line and who marked it urgent, `next` and `queue` say an
+  urgent build out of the queue stays urgent (`queue` lists it under `urgent, out of the
+  queue`), and the lander's ejection and red-batch notices for an urgent build say it
+  stays urgent and that its fix job is queued with `moxi launcher queue add --urgent`.
+- A lander no longer pauses its queue on a short CI host outage. A read of a candidate's
+  CI that fails with a server error (`HTTP 502` and the like) is read again after a
+  growing wait, up to four minutes, and does not count toward the five failed reads that
+  pause the queue, until `ci_server_error_minutes` (default 15, per project or in
+  `[defaults]`) have passed; then the queue pauses, saying the CI host kept answering
+  with a server error. A read that goes, at any word but red, now ends a run of failed
+  reads, so failures on either side of it are no longer counted as one run.
 - Every merge-queue notice now goes to comms' configured queue owner while retaining
   de-duplicated lead, live-builder and director copies. Per-recipient results remain in
   the queue log, sender errors retry under their original shared teller key, and an

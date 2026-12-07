@@ -94,7 +94,8 @@ from pathlib import Path
 
 from ..client import DaemonError, DaemonClient, DaemonOffline, backoff_delays
 from ..config import ConfigError
-from ..context import BARE_COMMS, MOXI_COMMS_PATH_LINE, layer_one_form, own_comms  # noqa: F401
+from ..context import (BARE_COMMS, MOXI_COMMS_PATH_LINE, comms_command, layer_one_form,
+                       own_script)  # noqa: F401
 from . import opencode_roster
 from .harness import (REQUEUE, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_STARTUP, TURN_COMPLETED,
                       HarnessAdapter, TurnLedger, launch_stamp, plan_comms, plan_head)
@@ -471,7 +472,7 @@ def written_entry(url: str, token: str) -> dict:
 
 
 def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
-                   form: str | None = None) -> str:
+                   form: str | None = None, path_class: str | None = None) -> str:
     """Layer one for an OpenCode session: the context block, the line naming the
     `comms` to use, then the labeled roster snapshot (or the offline line), the same
     text a Codex thread gets; in a tools `form`, the tools block first and the CLI
@@ -481,7 +482,8 @@ def layer_one_text(roster_info, comms: str = BARE_COMMS, *, directors=(),
     from .shim_roster import LABEL, OFFLINE, usable
 
     roster = f"{LABEL}\n{render_agents(roster_info)}" if usable(roster_info) else OFFLINE
-    return layer_one(roster, directors=directors, comms=comms, form=form)
+    return layer_one(roster, directors=directors, comms=comms, form=form,
+                     path_class=path_class)
 
 
 def fetch_roster(socket_path=None, timeout: float = 2.0):
@@ -571,7 +573,8 @@ class OpenCodeAdapter(HarnessAdapter):
                  password: str | None = None, autoreconnect: bool = True, backoff=None,
                  status_sink=None, clock=time.time, log_path=None,
                  comms_path: str | None = None, layer_one: bool = True,
-                 silence: float | None = None, base_env=None):
+                 silence: float | None = None, base_env=None,
+                 comms_path_class: str | None = None):
         super().__init__(agent, socket_path=socket_path, autoreconnect=autoreconnect,
                          backoff=backoff, status_sink=status_sink or self._status,
                          clock=clock)
@@ -580,6 +583,7 @@ class OpenCodeAdapter(HarnessAdapter):
         self.password = password if password is not None else secrets.token_urlsafe(24)
         self.log_path = log_path
         self.comms_path = comms_path or BARE_COMMS
+        self.comms_path_class = comms_path_class
         self.layer_one = layer_one
         self.silence = silence
         self.base_env = base_env
@@ -848,7 +852,8 @@ class OpenCodeAdapter(HarnessAdapter):
                                    getattr(self.agent, "policy_directors", ()))
         text = layer_one_text(fetch_roster(self.socket_path), self.comms_path,
                               directors=declared,
-                              form=layer_one_form(getattr(self, "added_env", {})))
+                              form=layer_one_form(getattr(self, "added_env", {})),
+                              path_class=getattr(self, "comms_path_class", None))
         path.write_text(text)
 
     def _new_server(self, model: str | None) -> Server:
@@ -1622,6 +1627,19 @@ def server_log_file(qualified: str) -> Path:
     return opencode_sessions_dir() / f"{qualified}.server.log"
 
 
+def _opencode_comms(binary: str, version: str, env, *, find_script=None, lookup=None):
+    """This install's command classified by turns' OpenCode shell mirror."""
+    path = own_script(find_script)
+    if path is None:
+        return None
+    if lookup is None:
+        import moxi_turns
+
+        lookup = moxi_turns.opencode_command_lookup
+    result = lookup(binary, version, env)
+    return comms_command(path, result.shell.kind, result.path)
+
+
 def print_plan(agent, roster, *, binary, version, comms_path, tools_url=None,
                out=None) -> None:
     from ..mcp.additions import TOKEN_ENV
@@ -1663,8 +1681,9 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
     binary = opencode_roster.resolve_binary(args.opencode or agent.binary)
-    comms_path = own_comms()
     version = binary_version(binary, env=agent.env()) if binary else "not found"
+    choice = _opencode_comms(binary, version, agent.env()) if binary else None
+    comms_path = None if choice is None else choice.command
     # comms' tools: the daemon is asked here; the token is minted only at the launch
     # (`prepare_launch`), never on a dry run.
     tools_url, tools_why = tools_endpoint()
@@ -1697,6 +1716,7 @@ def main(argv=None, prog: str = PROG) -> int:  # pragma: no cover - the window t
     print(f"{prog}: logging to {log_path}", file=sys.stderr, flush=True)
 
     adapter = OpenCodeAdapter(agent, binary=binary, comms_path=comms_path,
+                              comms_path_class=choice.path_class,
                               log_path=server_log_file(agent.qualified))
     adapter.prepare_launch(tools_url, tools_why)
     for note in adapter.additions_notes:

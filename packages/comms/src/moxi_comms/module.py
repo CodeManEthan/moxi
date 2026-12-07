@@ -45,6 +45,8 @@ OPTIONAL = {
 GATED = {"moxi-comms-codex": "codex"}
 #: Each variable of comms' prefix it reads outside moxi.paths and moxi.config, and why.
 INTERNAL_ENV = {
+    "MOXI_COMMS_COMMAND": "wrapper stamp: the shell-formed command for this install's "
+                           "comms",
     "MOXI_COMMS_NAME": "wrapper stamp: the session's chosen identity name",
     "MOXI_COMMS_SCOPE": "wrapper stamp: the session's identity scope",
     "MOXI_COMMS_GLOBAL": "wrapper stamp: the identity is the global one",
@@ -62,6 +64,8 @@ INTERNAL_ENV = {
     "MOXI_COMMS_SHELL_REACH": "wrapper stamp: off when this session's shell can't reach "
                               "comms",
     "MOXI_COMMS_OPERATOR": "wiring: the operator lane's user id for one send",
+    "MOXI_COMMS_PATH_CLASS": "wrapper stamp: whether bare moxi is this install, another "
+                              "install, or unavailable in the agent shell",
     "MOXI_COMMS_SECRET_": "the secrets chain's env step: one credential per variable",
     "MOXI_COMMS_MOCK_BACKEND": "test seam: the mock record's JSON store",
 }

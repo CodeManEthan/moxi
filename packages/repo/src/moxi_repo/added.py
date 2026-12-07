@@ -77,7 +77,8 @@ class Added:
     because Git can't convert the whole commit from its declared encoding; Git converts
     nothing in a commit with no ``encoding`` header.  ``identities`` pairs ``author`` and
     ``committer`` with Git's own ``name <email>`` output for them.  ``paths`` pairs a new
-    path's place in the first diff with its name; a merge can therefore leave gaps.
+    path's place among the first diff's new paths with its name; a merge can therefore
+    leave gaps.
     ``files`` pairs a changed path with its new blob id, once for each parent against
     which it changed.
     """
@@ -275,7 +276,8 @@ def _intersect_patch(
     git, oid: str, parents: list[str], files: list[FileChange]
 ) -> tuple[tuple[tuple[str, int, str], ...], tuple[tuple[int, str], ...]]:
     lines = [(file.path, number, text) for file in files for number, text in file.lines]
-    paths = [(number, file.path) for number, file in enumerate(files, 1) if file.new]
+    # A new path's number is its place among the patch's new files alone.
+    paths = list(enumerate((file.path for file in files if file.new), 1))
     keep_paths = {path for _, path in paths}
     for parent in parents[1:]:
         other = parse_patch(_checked(git, "diff", *DIFF_FLAGS, parent, oid, "--"))
@@ -317,19 +319,16 @@ def _raw_changes(data: bytes) -> tuple[tuple[str, str, str], ...]:
 def _raw_new_paths(
     groups: list[tuple[tuple[str, str, str], ...]],
 ) -> tuple[tuple[int, str], ...]:
-    """New paths common to each parent diff, numbered in the first diff."""
+    """New paths common to each parent diff, numbered among the first diff's new paths.
+
+    With renames disabled, a typechange is one deletion and one addition, so its path is
+    new as an addition is.
+    """
     if not groups:
         return ()
-    first: list[tuple[int, str]] = []
-    position = 1
-    for status, path, _ in groups[0]:
-        if status == "A":
-            first.append((position, path))
-        elif status == "T":
-            # With renames disabled, a typechange is one deletion and one addition.
-            first.append((position + 1, path))
-            position += 1
-        position += 1
+    first = list(
+        enumerate((path for status, path, _ in groups[0] if status in ("A", "T")), 1)
+    )
     keep = {path for _, path in first}
     for group in groups[1:]:
         keep &= {path for status, path, _ in group if status in ("A", "T")}

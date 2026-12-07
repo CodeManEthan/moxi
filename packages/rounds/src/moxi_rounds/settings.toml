@@ -59,6 +59,67 @@ read = "use"
 label = "Build decisions that wait for the operator"
 choices = { majors = "the major ones", "majors+minors" = "major and minor", off = "none" }
 
+[defaults.render.enabled]
+type = "bool"
+default = true
+doc = "Whether builds commissioned from now on record the render settings with the judge on. A build keeps the settings its commission recorded."
+read = "use"
+label = "Render judge for new builds"
+line = "A build keeps what its commission recorded."
+
+[defaults.render.paths]
+type = "list"
+items = "str"
+default = ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"]
+doc = "Globs of the paths that make a build's pages, relative to the repo's root, with /. Recorded at commission."
+read = "use"
+label = "Paths that make pages"
+line = "Globs relative to the repo's root, with /. Recorded at commission."
+
+[defaults.render.widths]
+type = "list"
+items = "int"
+default = [390, 1280, 1440, 1920]
+doc = "The viewport widths each page is shot at, in CSS pixels, each a whole number from 1 up, each once. Recorded at commission."
+read = "use"
+label = "Widths each page is shot at"
+line = "In CSS pixels. Recorded at commission."
+
+[defaults.render.dark_widths]
+type = "list"
+items = "int"
+default = [1280]
+doc = "The widths each page is also shot at in dark, in CSS pixels, each a whole number from 1 up, each once; [] shoots none in dark. Recorded at commission."
+read = "use"
+label = "Widths also shot in dark"
+line = "In CSS pixels; [] for none. Recorded at commission."
+
+[defaults.render.pages]
+type = "list"
+items = "str"
+default = []
+doc = "Pages shot in every set, each <module> or <module>:<route>. Recorded at commission."
+read = "use"
+label = "Pages shot in every set"
+line = "Each <module> or <module>:<route>. Recorded at commission."
+
+[defaults.render.max_pages]
+type = "int"
+default = 6
+doc = "The most pages one run shoots of the sample taken when shared page code changes. At least 0. Recorded at commission."
+read = "use"
+label = "Most sampled pages in one run"
+line = "At least 0. Recorded at commission."
+unit = "pages"
+
+[defaults.render.timeout_s]
+type = "int"
+default = 900
+doc = "The time limit of one run of the shot command, in seconds. At least 1."
+read = "use"
+label = "Time limit of one shot run"
+unit = "seconds"
+
 [defaults.trace]
 type = "bool"
 default = false
@@ -162,6 +223,14 @@ doc = "How many batches a project's merge queue may run at once by stacking each
 read = "use"
 label = "Merge-queue batches that may run at once"
 line = "At least 1. At 1, batches run one at a time."
+
+[defaults.ci_server_error_minutes]
+type = "int"
+default = 15
+doc = "How long, in minutes, a merge queue's lander keeps reading a candidate's CI again while each read fails with a server error (an HTTP status of 500 to 599, or its name, in the read command's output) before it counts the failure and pauses the queue. Such reads are tried again with a growing wait between them and do not count toward the failed reads that pause the queue until this time has passed since the first of them. A whole number, at least 0. At 0, a server error counts at once, as any other failed read does."
+read = "use"
+label = "Minutes a lander waits out a CI server error"
+line = "At least 0. At 0, a server error counts as any other failed read."
 
 [defaults.brief]
 type = "list"
@@ -310,7 +379,7 @@ hurts = { when = "off", says = "turns this guard off", confirm = "From the next 
 [projects]
 type = "table"
 default = {}
-doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s and memory_mib, the most memory one run holds, in MiB; pick: command and timeout_s for a scoped check's package-list command, plus folder, a relative template holding {name}; timeout_s defaults to 300 and folder to {name}; and the pre-check's precheck, the gate's command line, {base} filled in with the merge-base, which moxi rounds check runs before it takes any place, lane or push, handing it the parts recorded at the tip, and which must print a JSON object saying the tip passed, precheck_run, the command line moxi rounds precheck runs for one part of a build's pre-check, {base} and {part} filled in with the merge-base and the part, settings, the command line whose last line, a JSON object, makes with this machine's name the settings fingerprint a part's result is recorded under, which three come together, precheck_from, the commit, written as its 40 hex digits, a build's merge-base must hold for the pre-check and its gate to apply to it, precheck_timeout_s, the limit on the gate's and the settings command, in seconds, default 120, and skip_passed, true to record the settings fingerprint with each check run here and hand the gate's command, the part's command and a check run here, in MOXI_ROUNDS_PASSED, the build's passing checks run here under the same fingerprint, each commit:merge-base:clean or hand, which the check may skip; it needs the three, and is false when left out), ci (and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included; timeout_s is a number of seconds above 0 and defaults to 300; with no reach a moved target ends a batch as before), finish, shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (globs of paths the drift gate leaves out, relative to the repo's root, with /; a carry does not read this list), drift_merge (in a queue project, when a re-check owed for drift merges the target: \"always\", the default, or \"on_conflict\", only when a trial merge of the tip and the target conflicts on a path generated_files.paths does not match; a clean trial, or one whose conflicts are all generated, leaves the merge to the lander; needs land = \"queue\"), keep_branch, lock_ref, brief, role_brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as drift_ignore's are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per machine of the machines record (moxi machines) the project sends checks to, by the machine's name, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the most memory one run there holds, in MiB, which fills {memory_mib} in the lane's words) and preflight (command lines run there before each run; each must exit 0)."
+doc = "Per-project tables, [projects.<key>]: any key of defaults, including batches_at_once (how many merge-queue batches may run at once by stacking, at least 1), and the project's own dir, into, land, check (command, scoped, timeout_s, memory_mib, 1.2 times the most memory one run holds rounded up to the next 256 MiB, which is the MemoryMax its cap enforces, and workers, how many test workers one run uses, a whole number of at least 1, which fills {workers} in command and scoped and is recorded with each run whatever check_lock says, no check_lock figure admitting a run on it; pick: command and timeout_s for a scoped check's package-list command, plus folder, a relative template holding {name}; timeout_s defaults to 300 and folder to {name}; and the pre-check's precheck, the gate's command line, {base} filled in with the merge-base, which moxi rounds check runs before it takes any place, lane or push, handing it the parts recorded at the tip, and which must print a JSON object saying the tip passed, precheck_run, the command line moxi rounds precheck runs for one part of a build's pre-check, {base} and {part} filled in with the merge-base and the part, settings, the command line whose last line, a JSON object, makes with this machine's name the settings fingerprint a part's result is recorded under, which three come together, precheck_from, the commit, written as its 40 hex digits, a build's merge-base must hold for the pre-check and its gate to apply to it, precheck_timeout_s, the limit on the gate's and the settings command, in seconds, default 120, and skip_passed, true to record the settings fingerprint with each check run here and hand the gate's command, the part's command and a check run here, in MOXI_ROUNDS_PASSED, the build's passing checks run here under the same fingerprint, each commit:merge-base:clean or hand, which the check may skip; it needs the three, and is false when left out), ci (its local table takes command, timeout_s, memory_mib and workers, as check does; and, inside it, reach: command and timeout_s, the command that names every unit a change could alter, dependents included; timeout_s is a number of seconds above 0 and defaults to 300; with no reach a moved target ends a batch as before; and retest: command with a standalone {tests} word and {report}, timeout_s required in seconds, memory_mib optional in MiB, and jobs optional, the focused command that judges a red batch's named tests at main and the candidate; with no retest the full-run red path is unchanged), finish, render (any key of defaults.render, and brief, the lines added to the judge's brief), shared_paths (globs the drift gate reads, which a carry reads too; the path of every workflow ci names also counts as shared for a carry, without being listed), drift_ignore (globs of paths the drift gate leaves out, relative to the repo's root, with /; a carry does not read this list), drift_merge (in a queue project, when a re-check owed for drift merges the target: \"always\", the default, or \"on_conflict\", only when a trial merge of the tip and the target conflicts on a path generated_files.paths does not match; a clean trial, or one whose conflicts are all generated, leaves the merge to the lander; needs land = \"queue\"), keep_branch, lock_ref, brief, role_brief, private_files, generated_files (the files a merge rebuilds instead of conflicting on them: paths, globs of the paths its commands write, matched as drift_ignore's are, which the drift gate leaves out too; commands, command lines run in order with no shell, each of which must exit 0; timeout_s, how long all of them together may run, in seconds, default 300), checklist, watched_paths and verifier_brief; and lanes, [projects.<key>.lanes.<name>], one table per machine of the machines record (moxi machines) the project sends checks to, by the machine's name, in the order they are asked: command and scoped (the words that run there in place of the check's own, with the same placeholders), timeout_s (the time limit there, in seconds), memory_mib (the same 1.2-times figure, which fills {memory_mib} in the lane's words), workers (how many test workers one run there uses, which fills {workers} in the lane's words; else the check's own) and preflight (command lines run there before each run; each must exit 0)."
 read = "use"
 label = "Each project's own settings"
 line = "[projects.<key>] tables: any key of defaults, and the project's own dir, into, land, check, finish, checklist, watched_paths, verifier_brief and more."

@@ -80,6 +80,8 @@ out of the harness. This package is turns' whole public API, the announcement's
                                          # process of its own: wait_ready(harness_pid=its pid)
     turns.codex_host_available()         # True when the Codex host can start (the
                                          # `codex` extra is installed); imports nothing
+    lookup = turns.codex_command_lookup(env)   # the model-command shell and its one
+                                         # absolute bare-moxi application path, or None
     turns.claude_host_refusal(argv, *, env=None)   # why moxi-turns-claude-host would
                                          # refuse these flags (exit 2), or None
     lim = turns.codex_rate_limits(timeout=3.0)   # CodexLimits(payload, received_at, via)
@@ -97,6 +99,8 @@ out of the harness. This package is turns' whole public API, the announcement's
                                             # wait_ready(harness_pid=its pid)
     turns.opencode_host_available()      # True when the OpenCode host can start (an
                                          # opencode binary, and Unix sockets here)
+    lookup = turns.opencode_command_lookup(binary, version, env)   # OpenCode's agent
+                                         # shell and its bare-moxi application path
     turns.Guard(name, calls, *, who="any", match=None, match_flags="", judge=None,
                 deny="", wants=(), on_error="allow", deadline_ms=500, switch=None,
                 sessions=None, doc="", step="call")
@@ -166,12 +170,14 @@ _WHERE = {
     **dict.fromkeys(("launch_additions", "LaunchAdditions", "Contribution",
                      "AdditionsRequest", "McpServer"), "additions"),
     "codex_host_available": "codex_host",
+    "codex_command_lookup": "codex_shell",
     "claude_host_refusal": "claude_host",
     **dict.fromkeys(("codex_rate_limits", "CodexLimits"), "codex_appserver"),
     "FORK_OF_ENV": "fork_context",
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry"), "listeners"),
     "opencode": "opencode",     # a host's namespace (`turns.opencode.launch`): the module
     "opencode_host_available": "opencode_host",
+    "opencode_command_lookup": "opencode_shell",
     **dict.fromkeys(("Facts", "Agents", "Agent", "OpenTurn", "Started", "Refused", "Lost",
                      "Ended", "Ran", "Shells", "LeftShell", "Failed", "Ready",
                      "TurnStarted", "TurnSteered", "TurnEnded", "DeliveryRef", "Gone",
@@ -196,7 +202,11 @@ _WHERE = {
 
 __all__ = [
     "find", "sessions", "wait_ready", "wait_ref", "ack", "kept_report", "codex",
-    "codex_host_available", "claude_host_refusal", "opencode", "opencode_host_available",
+    "codex_host_available", "claude_host_refusal",
+    "codex_command_lookup",
+    "opencode",
+    "opencode_host_available",
+    "opencode_command_lookup",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "launch_additions", "LaunchAdditions", "Contribution", "AdditionsRequest",
     "McpServer", "Session", "Delivery", "Watch", "StopHandler", "TurnsError", "VersionError",
