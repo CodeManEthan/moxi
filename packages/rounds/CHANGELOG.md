@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A check sent to a lane sends what the run is with its request: its pick, the pick's
+  folder and its test workers. The lane puts them on its ticket and holder record, so
+  its own `check_lock` settings admit the run by its estimate and its workers, and its
+  samples teach that machine's own package peaks. A lane or a sender of older Moxi works
+  as before, the run admitted by the repo's figure.
 - A stage may wait for builds of other rounds: `needs` in its `[[stage]]`, or `mark ROUND
   B<n> --needs <project>/<slug>:B<m>`. `commission` waits and refuses
   (`needs-unfinished`) until each is finished; `unafter:B<n>=<project>/<slug>:B<m>`

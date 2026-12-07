@@ -2626,6 +2626,17 @@ A run on a lane holds no place of this machine's check lock and counts toward ne
 `check_lock.at_once` nor the memory a run here needs. The cost of the choice: a slower
 lane can give its result later than a short wait here would have.
 
+**How the lane admits it.** Each machine admits by its own figures. The request names
+what the run is and no figure of this machine's: the packages the check's pick named
+(the pick runs here, in the worktree, and the lane's run is at the same tip and base, so
+it is the same pick), the pick's `folder`, and the test workers the lane's table, else
+the check's, declares. The lane puts them on its ticket and holder record as a run typed
+there puts its own, so its own `[check_lock]` settings read them: its estimate by the
+pick with `by_package`, its workers within `workers_max`. Its samples teach that
+machine's own `check.package-peaks.json`, since a package's peak differs by machine. A
+lane running an older Moxi ignores what it doesn't read and admits the run by the repo's
+figure; a request from an older Moxi names none, and the lane does the same.
+
 **What is sent.** No bundle, private file or output file is made while an automatic
 lane is merely busy. Once a place is accepted, the build's commit is sent as a git
 bundle of what the lane doesn't hold yet, with the target's head: the first send of a
