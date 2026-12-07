@@ -27,9 +27,9 @@ var wt=globalThis,yt=wt.ShadowRoot&&(wt.ShadyCSS===void 0||wt.ShadyCSS.nativeSha
         @click=${()=>t.flip(a)}>${u?"▾":"▸"} ${l.text}</button>
       ${xt(l.cells,l.text)}${l.more?d`<span class="dim">+${l.more}</span>`:p}</span></div>
       ${u?n.filter(c=>c.fold===l.fold).map(r):p}`})}</div>`}var ys=j`
-  /* The board's rail cells are 2 px narrower than a rail's own, so the full flow's board fits a
-     desk-width page; its widest column label, commission, still clears its neighbours. */
-  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 54px; }
+  /* The board's rail cells are 5 px narrower than a rail's own, so the full flow's twelve columns fit
+     a desk-width page; its widest column label, commission, still clears its neighbours. */
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 51px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
                                   minmax(min-content, max-content) minmax(max-content, 1fr); }

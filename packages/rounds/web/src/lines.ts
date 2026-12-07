@@ -177,9 +177,9 @@ export function roundLines(round: Round, columns: readonly Column[], host: LineH
  * part, its longest entries then wrapping inside their lines. The board scrolls sideways
  * only when even that is wider than it. */
 export const LINE_STYLES = css`
-  /* The board's rail cells are 2 px narrower than a rail's own, so the full flow's board fits a
-     desk-width page; its widest column label, commission, still clears its neighbours. */
-  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 54px; }
+  /* The board's rail cells are 5 px narrower than a rail's own, so the full flow's twelve columns fit
+     a desk-width page; its widest column label, commission, still clears its neighbours. */
+  .board { overflow-x: auto; --board-line: 38px; --moxi-rail-cell: 51px; }
   .inner { min-width: min-content; display: grid;
            grid-template-columns: minmax(min-content, max-content) minmax(min-content, max-content) max-content
                                   minmax(min-content, max-content) minmax(max-content, 1fr); }

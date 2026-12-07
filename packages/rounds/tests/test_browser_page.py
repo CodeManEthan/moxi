@@ -515,7 +515,7 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
     page = times_page(own, viewport={"width": 1280, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
-    expect(panel.locator(".labels .col")).to_have_count(11)
+    expect(panel.locator(".labels .col")).to_have_count(12)
     board = panel.locator(".board")
     # The whole board shows with no scroll: every line's codes and age inside it.
     assert board.evaluate("(one) => one.scrollWidth <= one.clientWidth"), board.evaluate(
