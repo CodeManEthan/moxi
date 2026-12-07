@@ -15,8 +15,8 @@ from moxi_launcher import names, settings, startup
 from moxi_launcher.compose import common
 
 #: Why a test marked `slot_target` is skipped on native Windows.
-SLOT_TARGET_SKIP = ("the slot target needs slots, which runs on Linux, macOS and WSL2, "
-                    "not native Windows")
+SLOT_TARGET_SKIP = ("the slot target tests drive slots as it runs on tmux; on native "
+                    "Windows slots runs on WezTerm, which they don't cover")
 
 
 def pytest_configure(config):

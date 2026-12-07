@@ -2804,7 +2804,8 @@ def own_tmux(monkeypatch):
     from moxi_dev.testing import wait_for
 
     if sys.platform == "win32":
-        pytest.skip("slots runs on Linux, macOS and WSL2, not native Windows")
+        pytest.skip("this runs slots on a tmux server; on native Windows slots runs on "
+                    "WezTerm")
     tmux = shutil.which("tmux")
     if tmux is None:
         pytest.skip("tmux is not on PATH")
