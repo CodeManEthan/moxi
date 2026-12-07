@@ -2099,11 +2099,11 @@ def test_a_hunt_half_built_after_a_beside_batch_lands_while_the_beside_batch_wai
     assert not queue().batch(beside.id).ended and state_of(fifth) == queue_file.IN_BATCH
     joining.leave(two.members[0][0], "B1", by="coder")
     lander_pass(now + STEP_S)
-    assert queue().batch(beside.id).why == batching.MOVED_WHY
-    assert not any(one.why == batching.MOVED_WHY for one in queue().batches
-                   if one.id != beside.id)
-    lander_pass(now + 2 * STEP_S)
-    assert state_of(fifth) == queue_file.IN_BATCH and batch_of(fifth).id != beside.id
+    landed = queue().batch(beside.id)
+    assert landed.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
+    (carry,) = [run for run in landed.runs if run.get("kind") == batching.CARRY]
+    assert carry["carried"] is True and carry["onto"] == one.candidate
+    assert not any(one.why == batching.MOVED_WHY for one in queue().batches)
 
 
 def test_a_beside_batch_lands_in_the_pass_the_hunts_last_batch_ends_and_the_hunt_builds_on_it(
@@ -2204,3 +2204,69 @@ def test_a_released_hold_counts_as_a_hunt_and_lands_without_waiting_for_beside_t
     assert all(queue().batch(one.id).why == batching.LANDED_WHY for one in released)
     assert all(state_of(name) == queue_file.LANDED for name in names[:holds])
     assert running_in(beside_id) and running_in(second_beside)
+
+
+def test_two_holds_at_two_heads_released_in_one_pass_count_as_one_hunt_and_land_first(
+        repo, ready, fake, lander_pass):
+    first_head = repo.rev("main")
+    setup = [{"job": "setup", "test": None}]
+    names = [join_round(ready, 1), join_round(ready, 2), join_round(ready, 3)]
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[first_head] = ci.RED
+    fake.failed_at[first_head] = setup
+    lander_pass(0.0)
+    root = queue().running()
+    fake.word = ci.PENDING
+    fake.words[str(root.candidate)] = ci.RED
+    now = run_until(lander_pass, 0.0, lambda: queue().batch(root.id).ended)
+    assert queue().batch(root.id).why == batching.HALVED_WHY
+    (alone,) = [one for one in running_in(root.id) if len(one.members) == 1]
+    (pair,) = [one for one in running_in(root.id) if len(one.members) == 2]
+    join_round(ready, 4)
+    lander_pass(now)
+    now += STEP_S
+    (beside,) = beside_ids()
+
+    fake.words[str(alone.candidate)] = ci.RED
+    now = run_until(lander_pass, now, lambda: queue().batch(alone.id).ended)
+    assert queue().batch(alone.id).why == batching.HELD_WHY
+    repo.commit("hand.txt", "a hand commit on main")
+    second_head = repo.rev("main")
+    fake.words[second_head] = ci.RED
+    fake.failed_at[second_head] = setup
+    fake.words[str(pair.candidate)] = ci.RED
+    now = run_until(lander_pass, now, lambda: queue().batch(pair.id).ended)
+    assert queue().batch(pair.id).why == batching.HALVED_WHY
+    held_half, landing_half = running_in(root.id)
+    assert {held_half.main, landing_half.main} == {second_head}
+    fake.words[str(held_half.candidate)] = ci.RED
+    fake.words[str(landing_half.candidate)] = ci.GREEN
+    now = run_until(lander_pass, now, lambda: not running_in(root.id))
+    assert queue().batch(held_half.id).why == batching.HELD_WHY
+    assert queue().batch(landing_half.id).why == batching.LANDED_WHY
+    holds = [one["comparison"] for one in queue().events
+             if one.get("event") == queue_file.HOLD]
+    assert sorted(holds) == sorted([first_head, second_head])
+    assert queue().trees().hunts() == [] and not queue().batch(beside).ended
+
+    for head in (first_head, second_head):
+        fake.failed_at[head] = [IN_LINUX]
+        fake.full_run_ids[head] = "999"
+    lander_pass(now)
+    now += STEP_S
+    released = [one for one in queue().running_batches() if one.role == "released"]
+    assert len(released) == 2
+    assert {queue().trees().root(one).id for one in released} == {root.id}
+    assert [one.id for one in queue().trees().hunts()] == [root.id]
+    assert len(queue().running_batches()) == 3
+
+    fake.words[str(queue().batch(beside).candidate)] = ci.GREEN
+    for one in released:
+        fake.words[str(one.candidate)] = ci.GREEN
+    lander_pass(now)
+    assert [queue().batch(one.id).why for one in released] == [batching.LANDED_WHY] * 2
+    assert {state_of(name) for name in names} == {queue_file.LANDED}
+    ended = [one["id"] for one in queue().events if one.get("event") == queue_file.BATCH
+             and one.get("state") == queue_file.ENDED and one.get("why") == batching.LANDED_WHY]
+    assert queue().batch(beside).n < min(one.n for one in released)
+    assert ended[-3:] == [*(one.id for one in released), beside]
