@@ -13,5 +13,5 @@ __all__ = ["stamp"]
 def stamp(when: float | None = None) -> str:
     """`when` (default now), in seconds since the epoch, as UTC ISO 8601 to the second:
     `2026-11-08T14:03:09Z`."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if when is None
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if when is None  # noqa: MX7 -- a stored UTC stamp
                                                            else when))

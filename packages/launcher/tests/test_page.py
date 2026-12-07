@@ -36,13 +36,40 @@ TOKEN = "T" * 43
 SERVER_ID = "0123456789abcdef0123456789abcdef"
 PORT = 4321
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
-ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api/launches",
-          "/api/sessions", "/api/state", "/api/runs", "/api/places", "/api/targets",
-          "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
-          "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-          "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
-          "/api/running", "/api/queue", "/api/queue-job", "/api/queue-hold",
-          "/api/queue-release", "/api/queue-remove", "/api/queue-tick", "/api/events"]
+ROUTES = [
+    # keep-sorted start
+    "/api/agent-names",
+    "/api/catalog",
+    "/api/child-attachment",
+    "/api/child-preset",
+    "/api/child-preset-remove",
+    "/api/events",
+    "/api/form",
+    "/api/last",
+    "/api/launch",
+    "/api/launches",
+    "/api/name",
+    "/api/places",
+    "/api/preset",
+    "/api/preset-remove",
+    "/api/presets",
+    "/api/preview",
+    "/api/queue",
+    "/api/queue-hold",
+    "/api/queue-job",
+    "/api/queue-release",
+    "/api/queue-remove",
+    "/api/queue-tick",
+    "/api/recent",
+    "/api/recents",
+    "/api/resume",
+    "/api/running",
+    "/api/runs",
+    "/api/sessions",
+    "/api/state",
+    "/api/targets",
+    # keep-sorted end
+]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
 #: recorded values, argv or brief, and a process's facts. The opened job's `brief` in
 #: `/api/queue-job` is the one deliberate exception: it is shown only after the user opens
@@ -172,15 +199,34 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     routes = {route["path"]: route for route in exported["routes"]}
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
-        "/api/queue-hold", "/api/queue-release", "/api/queue-remove", "/api/queue-tick"}
+        # keep-sorted start
+        "/api/child-attachment",
+        "/api/child-preset",
+        "/api/child-preset-remove",
+        "/api/launch",
+        "/api/preset",
+        "/api/preset-remove",
+        "/api/preview",
+        "/api/queue-hold",
+        "/api/queue-release",
+        "/api/queue-remove",
+        "/api/queue-tick",
+        "/api/resume",
+        # keep-sorted end
+    }
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
     assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
                                                        "queue"]
     assert routes["/api/launches"]["query"]["request"]["type"] == "string"
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
+
+
+def test_the_docstring_lists_the_table_paths_in_the_table_order():
+    listed = [line.split()[1] for line in page.__doc__.splitlines()
+              if line.lstrip().startswith(("GET ", "POST "))]
+    exported = loopback().export(page.PAGE)
+    assert listed == [route["path"] for route in exported["routes"]]
 
 
 def test_the_removed_keep_warm_route_is_not_found():

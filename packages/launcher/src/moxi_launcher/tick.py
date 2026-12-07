@@ -1126,7 +1126,7 @@ class _Tick:
                 + (f"out of rotation, {queue.entry_words(out)} would take it."
                    if out else "no entry out of rotation takes it either.")
                 + f" {_held_behind_words(self.conn, job)}")
-        _add_notices(self.conn, job, text, f"{NO_ENTRY}:{job.seq}:{since}:{slot}")
+        _add_notices(self.conn, job, text, f"{NO_ENTRY}:{job.seq}:{since}:{slot}")  # noqa: MX7 -- a notice key
 
     # -- launch --------------------------------------------------------------------------
 

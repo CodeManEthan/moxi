@@ -291,7 +291,7 @@ def offset_sql(zone: Zone, lo: float | None, hi: float | None) -> str:
     arms = []
     current = first
     for when, after in changes:
-        arms.append(f"WHEN r.ts < {when} THEN {current}")
+        arms.append(f"WHEN r.ts < {when} THEN {current}")  # noqa: MX7 -- a day key for the SQL group
         current = after
     return f"(CASE {' '.join(arms)} ELSE {current} END)"
 
@@ -506,7 +506,7 @@ def explain(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     line per step: the way to see which index its range read uses."""
     query = _query(since, until, None, None, None, tz)
     offset = offset_sql(query.zone, *_span(conn, query))
-    keys = {"day": f"strftime('%Y-%m-%d', r.ts + {offset}, 'unixepoch')"}
+    keys = {"day": f"strftime('%Y-%m-%d', r.ts + {offset}, 'unixepoch')"}  # noqa: MX7 -- a day key for the SQL group
     sql, args = _grouped_sql(query, keys, [200_000], [])
     return [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, args)]
 
@@ -1787,7 +1787,7 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
 
 def _status_args(since: Any, until: Any, harness: str | None, project: Keys,
                  model: str | None, work_dir: Keys = None) -> None:
-    given = [name for name, value in (("since", since), ("until", until),
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
                                       ("project", project), ("folder", work_dir),
                                       ("model", model))
              if value is not None]
@@ -1842,7 +1842,7 @@ def skills_report(conn: sqlite3.Connection, *, since: Any = None, until: Any = N
 
 def _skills_args(since: Any, until: Any, harness: str | None, project: Keys,
                  model: str | None, work_dir: Keys) -> None:
-    given = [name for name, value in (("since", since), ("until", until),
+    given = [name for name, value in (("since", since), ("until", until),  # noqa: MX7 -- option names
                                       ("harness", harness),
                                       ("project", project), ("folder", work_dir),
                                       ("model", model))

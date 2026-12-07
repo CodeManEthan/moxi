@@ -8,3 +8,10 @@
   when the command ends, times out, loses its sender or is interrupted here.
 - Sweep stale marked run directories at the start of each run. Guard the configured
   `work_dir` here and on the far machine, and never follow links or reparse points.
+- Add `moxi remote sweep [NAME]... [--dry-run]`: sweep the named machines, or every
+  machine holding a role of the new `sweep.roles` setting, and print one line per
+  machine naming what was removed, left live, left young or left as not marked.
+- Drop a first-seen line that is cut short when the sweep reads it, so a half-written
+  `moxi-sweep.seen` never ages a folder early.
+- Add a turns start row naming `moxi remote run` for a live check on a test machine,
+  with turns as an optional link.
