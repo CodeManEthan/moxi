@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Git hooks page draws an act's answer once it has read the repos again after it.
+  It drew the answer first, so the read landing a moment later could move the confirm
+  under a press of its new button: after `This changed since you looked:`, a press of
+  `Add <piece>` could miss and send nothing.
 - Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
   or the index add. It accepts revision arguments, exact commits, pre-push updates or the
   index; reads only the requested headers, message, added lines, new paths and changed
