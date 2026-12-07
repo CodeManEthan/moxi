@@ -189,7 +189,7 @@ def every_leaf() -> dict[str, str | None]:
 
 #: Within one row: the string leaves that are an id, a word of a fixed set or a model's
 #: name, and so carry no mark; the ones a person or a model wrote; and the paths.
-ROW_PLAIN = {"harness", "session", "model", "activity.who", "project"}
+ROW_PLAIN = {"harness", "session", "held_in", "model", "activity.who", "project"}
 ROW_REDACT = {"name", "activity.text", "prompt.text"}
 ROW_PATH = {"path", "folder"}
 #: Where a row sits in the four answers.
@@ -207,7 +207,8 @@ def test_every_string_leaf_is_plain_only_for_an_id_a_key_or_a_word():
         "/api/list today", "/api/session today", "/api/list roots[].harness",
         "/api/list harnesses[].harness",
         "/api/list harness_names.claude", "/api/list harness_names.codex",
-        "/api/list harness_names.opencode",
+        "/api/list harness_names.opencode", "/api/list harness_names.muse",
+        "/api/list harness_names.grok", "/api/list harness_names.antigravity",
         "/api/list groups[].key", "/api/list groups[].before",
         "/api/more group", "/api/more kind", "/api/more before",
         "/api/more groups[].key", "/api/more groups[].before",

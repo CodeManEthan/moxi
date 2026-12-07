@@ -1,0 +1,282 @@
+"""The automatic lane line: per-lane heads, stored ownership, away records and
+restoration. Every file is in the test's fenced rounds state folder."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+from moxi import files
+
+from moxi_rounds import check_line, checking, write
+from moxi_rounds.errors import Refused
+
+
+def lock() -> Path:
+    return checking.lock_file()
+
+
+def fields(name: str, lanes=None) -> dict:
+    return {**check_line.me(), write.ROUND: name, "stage": "B1", "step": "check",
+            "repo": name.split("/", 1)[0], **({} if lanes is None else {"lanes": lanes})}
+
+
+def ticket(path: Path) -> check_line.Ticket:
+    found = check_line.ticket_at(path)
+    assert found is not None
+    return found
+
+
+def away(path: Path, lane: str) -> Path:
+    assert lane in check_line.own_lanes(lock(), path)
+    found = check_line.place_away(lock(), path, lane)
+    assert found is not None
+    return found
+
+
+def old_take(record: dict) -> Path:
+    """The numbering rule of an older `take`: numeric JSON files alone."""
+    with check_line.changing(lock()):
+        n = max((one.n for one in check_line.tickets(lock())), default=0) + 1
+        path = check_line.line_dir(lock()) / f"{n:012d}.json"
+        files.atomic_write(path, json.dumps({**record, "since": "2026-12-01T00:00:00Z"}))
+        return path
+
+
+def old_prioritize(name: str, stage: str) -> Path:
+    """The active-ticket-only write made by an older `prioritize`."""
+    with check_line.changing(lock()):
+        found = next(one for one in check_line.tickets(lock())
+                     if one.fields.get(write.ROUND) == name
+                     and one.fields.get("stage") == stage)
+        fields = {**dict(found.fields), "priority": 1, "priority_by": "old"}
+        files.atomic_write(found.path, json.dumps(fields))
+        return found.path
+
+
+def test_disjoint_lanes_have_independent_heads_and_old_tickets_never_head(fenced):
+    old_take(fields("old/local"))
+    mac = check_line.take(lock(), fields("a/mac", ["mac"]))
+    spare = check_line.take(lock(), fields("b/spare", ["spare"]))
+
+    heads = check_line.lane_heads(lock())
+
+    assert heads["mac"].path == mac
+    assert heads["spare"].path == spare
+    assert set(check_line.own_lanes(lock(), mac)) == {"mac"}
+    assert set(check_line.own_lanes(lock(), spare)) == {"spare"}
+
+
+def test_coordinated_local_wait_words_count_the_tickets_ahead(fenced):
+    old_take(fields("p/ahead"))
+    mine = check_line.take(lock(), fields("p/mine", ["far"]))
+
+    with pytest.raises(check_line.NotFree, match="1 ahead of you"):
+        with check_line.coordinated_place(lock(), mine, fields("p/mine")):
+            raise AssertionError("a later ticket took the local place")
+
+
+def test_stored_owner_stays_head_until_prioritize_ends_ownership(fenced):
+    first = check_line.take(lock(), fields("p/first", ["far"]))
+    second = check_line.take(lock(), fields("p/second", ["far"]))
+    assert check_line.own_lanes(lock(), first) == ("far",)
+
+    changed = check_line.prioritize(lock(), "p/second", "B1", by="planner")
+
+    assert changed.path == second
+    assert check_line.lane_owners(lock()) == {}
+    assert check_line.own_lanes(lock(), second) == ("far",)
+
+
+def test_an_old_taker_may_reuse_the_away_number_without_harming_restore(fenced):
+    first = check_line.take(lock(), fields("p/first", ["far"]))
+    first_wait = ticket(first).fields["wait"]
+    first_away = away(first, "far")
+    reused = old_take(fields("p/old"))
+    later = check_line.take(lock(), fields("p/later", ["far"]))
+
+    restored = check_line.restore(lock(), first_away, "far")
+
+    assert restored is not None
+    records = check_line.records(lock())
+    assert len(records) == 3
+    assert len({one.fields.get("wait", one.path.name) for one in records}) == 3
+    assert ticket(restored).fields["wait"] == first_wait
+    assert [one.path for one in sorted(check_line.tickets(lock()), key=check_line.order)] \
+        == [reused, restored, later]
+
+
+def test_three_restores_do_not_displace_the_live_owner(fenced):
+    a = check_line.take(lock(), fields("p/a", ["far"]))
+    b = check_line.take(lock(), fields("p/b", ["far"]))
+    d = check_line.take(lock(), fields("p/d", ["far"]))
+    a_away = away(a, "far")
+    b_away = away(b, "far")
+    d_away = away(d, "far")
+    owner = check_line.take(lock(), fields("p/owner", ["far"]))
+    assert check_line.own_lanes(lock(), owner) == ("far",)
+
+    restored = [check_line.restore(lock(), path, "elsewhere")
+                for path in (a_away, b_away, d_away)]
+
+    assert all(restored)
+    assert check_line.lane_heads(lock())["far"].path == owner
+    check_line.release_lanes(lock(), ticket(owner))
+    check_line.leave(lock(), owner)
+    assert check_line.own_lanes(lock(), restored[0]) == ("far",)
+    assert check_line.lane_heads(lock())["far"].path == restored[0]
+
+
+def test_a_no_run_restore_keeps_a_successor_owned_on_another_lane(fenced):
+    first = check_line.take(lock(), fields("p/first", ["failed", "other"]))
+    assert set(check_line.own_lanes(lock(), first)) == {"failed", "other"}
+    gone = away(first, "failed")
+    successor = check_line.take(lock(), fields("p/successor", ["other"]))
+    assert check_line.own_lanes(lock(), successor) == ("other",)
+
+    restored = check_line.restore(lock(), gone, "failed")
+
+    assert restored is not None
+    assert check_line.own_lanes(lock(), restored) == ()
+    assert check_line.lane_heads(lock())["other"].path == successor
+
+
+def test_restore_rewrites_an_old_away_record_fresh(fenced):
+    path = check_line.take(lock(), fields("p/long", ["far", "other"]))
+    gone = away(path, "far")
+    old_s = time.time() - check_line.TICKET_STALE_S * 2
+    os.utime(gone, (old_s, old_s))
+
+    restored = check_line.restore(lock(), gone, "far")
+
+    assert restored is not None
+    found = ticket(restored)
+    assert not found.stale(time.time())
+    assert check_line.lane_heads(lock())["other"].path == restored
+
+
+def test_a_refused_placement_rename_keeps_the_ticket_active(
+        fenced, monkeypatch):
+    path = check_line.take(lock(), fields("p/refused", ["far"]))
+    assert check_line.own_lanes(lock(), path) == ("far",)
+    real_rename = Path.rename
+
+    def refuse(self, target):
+        if self == path:
+            raise PermissionError("open by doctor")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(check_line, "REMOVE_RETRY_S", 0.0)
+    monkeypatch.setattr(Path, "rename", refuse)
+
+    assert check_line.place_away(lock(), path, "far") is None
+    assert path.exists()
+    assert check_line.away_tickets(lock()) == []
+
+
+def test_a_refused_owner_write_claims_nothing(fenced, monkeypatch):
+    path = check_line.take(lock(), fields("p/refused", ["far"]))
+    real_write = files.atomic_write
+
+    def refuse(where, data, *args, **kwargs):
+        if Path(where).name == check_line.LANE_OWNERS_FILE:
+            raise PermissionError("open by doctor")
+        return real_write(where, data, *args, **kwargs)
+
+    monkeypatch.setattr(check_line, "REMOVE_RETRY_S", 0.0)
+    monkeypatch.setattr(files, "atomic_write", refuse)
+
+    assert check_line.own_lanes(lock(), path) == ()
+    assert check_line.lane_owners(lock()) == {}
+
+
+def test_a_refused_restore_rename_retries_the_same_turn(fenced, monkeypatch):
+    path = check_line.take(lock(), fields("p/refused", ["far", "other"]))
+    gone = away(path, "far")
+    real_rename = Path.rename
+    refused = True
+
+    def refuse_once(self, target):
+        nonlocal refused
+        if self == gone and refused:
+            refused = False
+            raise PermissionError("open by doctor")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(check_line, "REMOVE_RETRY_S", 0.0)
+    monkeypatch.setattr(Path, "rename", refuse_once)
+
+    assert check_line.restore(lock(), gone, "far") is None
+    restored = check_line.restore(lock(), gone, "far")
+
+    assert restored is not None
+    assert ticket(restored).fields["turn"] == 2
+    assert ticket(restored).fields["lanes"] == ["other"]
+
+
+def test_a_restore_refused_for_one_stale_interval_ends_and_removes_the_away_record(
+        fenced, monkeypatch):
+    path = check_line.take(lock(), fields("p/refused", ["far"]))
+    gone = away(path, "far")
+    clock = [10.0, 10.5, 11.0]
+    monkeypatch.setattr(checking, "_monotonic",
+                        lambda: clock.pop(0) if clock else 11.0)
+    monkeypatch.setattr(checking, "_sleep", lambda _wait_s: None)
+    monkeypatch.setattr(check_line, "TICKET_STALE_S", 1.0)
+    monkeypatch.setattr(check_line, "restore", lambda *_args: None)
+
+    with pytest.raises(Refused, match="could not be restored after 1 s"):
+        checking._restore_ticket(lock(), gone, "far", again="run again")
+
+    assert not gone.exists()
+
+
+def test_a_refused_removal_is_left_for_the_next_line_scan(fenced, monkeypatch):
+    path = check_line.take(lock(), fields("p/refused"))
+    real_unlink = Path.unlink
+
+    def refuse(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("open by doctor")
+        return real_unlink(self, *args, **kwargs)
+
+    clock = iter((20.0, 21.0))
+    monkeypatch.setattr(check_line, "_monotonic", lambda: next(clock))
+    monkeypatch.setattr(check_line, "_sleep", lambda _wait_s: None)
+    monkeypatch.setattr(check_line, "REMOVE_RETRY_S", 1.0)
+    monkeypatch.setattr(Path, "unlink", refuse)
+
+    assert not check_line.remove(path)
+    assert path.exists()
+
+
+def test_old_prioritize_leaves_lane_ownership_and_away_records_alone(fenced):
+    active = check_line.take(lock(), fields("p/active", ["far"]))
+    gone = check_line.take(lock(), fields("p/away", ["other"]))
+    assert check_line.own_lanes(lock(), active) == ("far",)
+    gone = away(gone, "other")
+    owners = check_line.lane_owners(lock())
+
+    assert old_prioritize("p/active", "B1") == active
+
+    assert check_line.lane_owners(lock()) == owners
+    assert gone.exists()
+    with pytest.raises(StopIteration):
+        old_prioritize("p/away", "B1")
+
+
+def test_dead_away_records_are_removed_but_live_ones_are_not(fenced):
+    live = check_line.take(lock(), fields("p/live", ["far"]))
+    live_away = away(live, "far")
+    dead = check_line.take(lock(), {**fields("p/dead", ["far"]), "pid": -1})
+    dead_record = ticket(dead)
+    dead_away = check_line.line_dir(lock()) / f"{dead_record.fields['wait']}.away"
+    dead.rename(dead_away)
+
+    check_line.remove_dead(lock())
+
+    assert live_away.exists()
+    assert not dead_away.exists()

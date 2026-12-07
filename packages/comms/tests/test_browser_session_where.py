@@ -45,6 +45,25 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 needs_sessions = pytest.mark.skipif(importlib.util.find_spec("moxi_sessions") is None,
                                     reason="the sessions module is not installed here")
 
+_ACTIVE_TIMES: Any = None
+_TIME_TARGETS: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _shown_times(ui_times, ui_contexts):
+    """Run every page drawing in both shown-time arrangements and reject raw times."""
+    global _ACTIVE_TIMES, _TIME_TARGETS
+    _ACTIVE_TIMES = ui_times
+    _TIME_TARGETS = []
+    yield
+    try:
+        for target in _TIME_TARGETS:
+            if target.count() > 0:
+                ui_times.check(target=target)
+    finally:
+        _ACTIVE_TIMES = None
+        _TIME_TARGETS = []
+
 #: The small install with sessions: every module but the core, ui, comms and sessions left out.
 SMALL_WITH_SESSIONS = [module for module in SMALL if module != "sessions"]
 #: A session's where as sessions gives it, started a minute ago in a folder `atlas-api`.
@@ -74,7 +93,8 @@ def open_page(shell: Any, ui_contexts: Any, launcher: list[dict] | None = None) 
     """A signed-in page on the shell once its modules came; with `launcher`, the stub serves
     those launches. The page, its root, and every URL under `/m/sessions/` it asked, with
     the status sessions answered, as `<status> <url>`."""
-    page = ui_contexts(shell).pages[0]
+    assert _ACTIVE_TIMES is not None
+    page = _ACTIVE_TIMES.context(shell).pages[0]
     asked: list[str] = []
     page.on("response", lambda answer: asked.append(f"{answer.status} {answer.url}")
             if "/m/sessions/" in answer.url else None)
@@ -83,7 +103,9 @@ def open_page(shell: Any, ui_contexts: Any, launcher: list[dict] | None = None) 
         LauncherStub(page, launcher)
     page.goto(PAGE)
     page.wait_for_function("() => window.pushed.includes('ui.modules')")
-    return page, page.locator("#moxi-panel > moxi-comms-page"), asked
+    root = page.locator("#moxi-panel > moxi-comms-page")
+    _TIME_TARGETS.append(root)
+    return page, root, asked
 
 
 def answered(asked: list[str], session_id: str) -> None:
@@ -117,8 +139,8 @@ def test_on_the_small_install_sessions_says_where_each_agent_works(
         re.compile(rf"atlas-api · {STARTED} · claude"))
     link = opened.locator('[data-line="session"] a[data-action="sessions"]')
     expect(link).to_have_attribute("href", f"/m/sessions/claude/{planner.session_id}")
-    # Let the opened row finish placing its send box before another row replaces it.
-    expect(opened.locator('[data-part="box"]')).to_have_count(1)
+    # The dry-run line fixes the opened row's height before the next row's button is clicked.
+    expect(opened.locator('[data-line="dry"]')).to_contain_text("If sent now")
 
     agent(root, R).locator('[data-action="message"]').click()
     opened = root.locator('[data-part="opened"][data-to="reviewer"]')
@@ -150,6 +172,9 @@ def test_a_name_typed_since_the_page_read_the_session_comes_when_its_row_is_open
     named = f"{SESSIONS_READ}?harness=claude&session={planner.session_id}"
     wait_for(lambda: page.evaluate(NAME_READ, named) == "parser fix", 10,
              what="sessions to give planner's session its name")
+    # The dry-run line fixes the opened row's height before the next row's button is clicked.
+    expect(root.locator('[data-part="opened"][data-to="planner"] [data-line="dry"]')).to_contain_text(
+        "If sent now")
     agent(root, R).locator('[data-action="message"]').click()
     expect(session_line("reviewer")).to_contain_text(re.compile(rf"kestrel-web · {STARTED} · claude"))
 

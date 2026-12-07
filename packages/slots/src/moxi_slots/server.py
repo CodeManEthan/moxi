@@ -23,9 +23,12 @@ the unit's state.
 
 The rule for the server's options: every tmux option the slot model relies on is set by
 the module after the user's config, at the scope that holds it. Here that is the server
-options `exit-empty` and `exit-unattached` and the global `destroy-unattached`, all off;
-`create` sets `destroy-unattached` on each session and each window gets `remain-on-exit`
-in the call that makes it. `OPTIONS` lists the ones set here, for the doctor.
+options `exit-empty` and `exit-unattached` and the global `destroy-unattached`, all off,
+and the global `default-command`, `moxi-slots-shell` (see `shell`), so every pane tmux
+makes with no command runs under the pane cap; the user's own `default-command` is kept
+first as `@moxi_user_command`, and `moxi-slots-shell` runs it. `create` sets
+`destroy-unattached` on each session and each window gets `remain-on-exit` in the call
+that makes it. `OPTIONS` lists the ones set here, for the doctor.
 """
 
 from __future__ import annotations
@@ -39,14 +42,16 @@ from pathlib import Path
 from moxi import exit as codes
 from moxi.log import LOG_FILE_ENV
 
-from . import backend, places, support, tmux
+from . import backend, places, shell, support, tmux
 from .errors import TmuxError, TryAgain
 
 #: The variables the server is started with, besides every `LC_*`.
 KEEP = ("HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "XDG_RUNTIME_DIR")
 #: The options `server.conf` sets after the user's config: (scope flag, name, value).
+#: `default-command`'s value is the command that execs `moxi-slots-shell`
+#: (`shell.command`), named here by the script.
 OPTIONS = (("-s", "exit-empty", "off"), ("-s", "exit-unattached", "off"),
-           ("-g", "destroy-unattached", "off"))
+           ("-g", "default-command", shell.SCRIPT), ("-g", "destroy-unattached", "off"))
 #: The system config tmux reads by default, then the user's: the first that exists.
 SYSTEM_CONF = "/etc/tmux.conf"
 #: Seconds `ensure` waits for a server it started to answer.
@@ -87,8 +92,10 @@ def quote(text: str) -> str:
     return f'"{escaped}"'
 
 
-def config_text(conf: str | None, env: Mapping[str, str]) -> str:
-    """`server.conf`: the user's config (or `conf`), then the options slots relies on."""
+def config_text(conf: str | None, env: Mapping[str, str], *, shell_script: str) -> str:
+    """`server.conf`: the user's config (or `conf`); the `default-command` it set, kept as
+    `@moxi_user_command`; then the options slots relies on, `default-command` execing
+    `shell_script` with the variables in `env` (the server's) that place the config."""
     lines = ["# Written by moxi-slots-server at each start; an edit here is lost.",
              "# Put your own settings in the file the slots setting tmux_conf names, or",
              "# in your usual tmux config when tmux_conf is empty."]
@@ -99,8 +106,24 @@ def config_text(conf: str | None, env: Mapping[str, str]) -> str:
         if found := user_conf(env):
             sources.append(found)
     lines += [f"source-file -q {quote(path)}" for path in sources]
-    lines += [f"set {scope} {name} {value}" for scope, name, value in OPTIONS]
+    lines.append(f"set -gF {shell.USER_COMMAND} {quote('#{default-command}')}")
+    lines += [f"set {scope} {name} "
+              f"{quote(shell.command(shell_script, env)) if name == 'default-command' else value}"
+              for scope, name, value in OPTIONS]
     return "\n".join(lines) + "\n"
+
+
+def holds(name: str, want: str, value: str) -> bool:
+    """Whether option `name` reads `value` as `OPTIONS` wants it (`want`): for
+    `default-command`, a command that execs this environment's `moxi-slots-shell`."""
+    if name != "default-command":
+        return value == want
+    from moxi import paths
+
+    try:
+        return shell.is_command(value, str(paths.script(want)))
+    except FileNotFoundError:
+        return False
 
 
 def sweep_launch_files(launch_dir: Path | None = None,
@@ -130,7 +153,7 @@ def sweep_launch_files(launch_dir: Path | None = None,
 
 def main_tmux(args: list[str]) -> int:
     """`moxi-slots-server` on the tmux backend: become the tmux server, in the foreground."""
-    from moxi import files, log
+    from moxi import files, log, paths
     from moxi.config import ConfigError
 
     from .settings import NotSetUp, tmux_conf, tmux_path
@@ -158,8 +181,13 @@ def main_tmux(args: list[str]) -> int:
         return codes.ERROR
     for gone in sweep_launch_files():
         logger.info("removed stale launch file %s", gone.name)
+    try:
+        shell_script = str(paths.script(shell.SCRIPT))
+    except FileNotFoundError as exc:
+        logger.error("%s; reinstall slots (`moxi install slots`)", exc)
+        return codes.ERROR
     conf_path = places.server_conf()
-    files.atomic_write(conf_path, config_text(conf, os.environ))
+    files.atomic_write(conf_path, config_text(conf, os.environ, shell_script=shell_script))
     files.atomic_write(places.server_pid(), f"{os.getpid()}\n")
     logger.info("starting %s (%s) on %s", path, found.text, socket)
     os.execve(path, [path, "-D", "-S", socket, "-f", str(conf_path)],
@@ -290,5 +318,6 @@ def unit_state():
 
 
 __all__ = ["KEEP", "OPTIONS", "SYSTEM_CONF", "START_WAIT", "DAEMON", "SCRIPT", "clean_env",
-           "user_conf", "quote", "config_text", "sweep_launch_files", "main_tmux", "main",
+           "user_conf", "quote", "config_text", "holds", "sweep_launch_files", "main_tmux",
+           "main",
            "recorded_pid", "supervised", "ensure", "editable", "unit_state"]

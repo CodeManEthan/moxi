@@ -124,10 +124,38 @@ def make_session(number: int) -> None:
               ";", "set-option", "-w", "-t", target, "remain-on-exit", "on")
 
 
+#: Seconds `create` waits at most for a new slot's home pane to be past its start: the
+#: pane runs `moxi-slots-shell` (and, under the pane cap, `systemd-run` and the binder)
+#: before the shell.
+SHELL_WAIT = 2.0
+
+
+def _starting(pane: panes.Pane) -> bool:
+    """Whether a live pane's foreground program is still one of its start's steps
+    (Python running `moxi-slots-shell` or the binder, or `systemd-run`), in any case:
+    on macOS a framework build's Python reads `Python`."""
+    name = pane.command.lstrip("-").lower()
+    return not pane.dead and (name == "systemd-run" or name.startswith("python"))
+
+
+def await_shells(numbers: Iterable[int], *, wait: float = SHELL_WAIT) -> None:
+    """Return once the home pane of each slot in `numbers` is past its start (it runs its
+    shell, another program, or has died), or after `wait` seconds."""
+    names = {session_name(n) for n in numbers}
+    deadline = time.monotonic() + wait
+    while names:
+        names &= {p.session for p in panes.read()
+                  if p.home and p.session in names and _starting(p)}
+        if not names or time.monotonic() >= deadline:
+            return
+        time.sleep(0.02)
+
+
 def create(numbers: Iterable[int] | None = None, *, count: int = 1,
            name: str | None = None) -> list[int]:
     """Make slots: the given `numbers` (a missing one is made again), or the `count`
-    lowest free numbers. `name` names the one slot made. Returns the numbers made.
+    lowest free numbers. `name` names the one slot made. Returns the numbers made, once
+    their home panes run their shells (`await_shells`, on tmux).
 
     Refuses `in-use` for a number whose session is live, `name-taken` for a name another
     slot has, and `no-free-slot` when no number from 1 to 999 is free or the new numbers
@@ -191,6 +219,8 @@ def create(numbers: Iterable[int] | None = None, *, count: int = 1,
         finally:
             if made:
                 registry.write(reg)
+    if active.name == "tmux":
+        await_shells(made)
     return made
 
 
@@ -467,6 +497,7 @@ def quoted(argv: list[str]) -> str:
     return backend.current().quote_argv(argv)
 
 
-__all__ = ["resolve", "list_slots", "show", "refuse_past_cap", "make_session", "create", "remove", "rename",
+__all__ = ["resolve", "list_slots", "show", "refuse_past_cap", "make_session", "SHELL_WAIT",
+           "await_shells", "create", "remove", "rename",
            "hold", "release", "until_words", "SETTLED_MAX", "settle", "inside_this_server",
            "attach_argv", "attach_env", "busy", "quoted"]

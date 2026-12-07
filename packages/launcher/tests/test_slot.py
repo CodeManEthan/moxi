@@ -4,7 +4,6 @@ launch returns, the screens loop's outcomes, and the install questions."""
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import subprocess
@@ -1223,81 +1222,84 @@ def test_the_screens_are_read_from_slots_api_module_only():
 # -- the install questions ------------------------------------------------------------------
 
 
-def test_the_announcement_names_the_setup_and_the_seam():
-    assert module.SETUP == "moxi_launcher.startup:setup"
-    assert slots.SLOTS_ENV in module.INTERNAL_ENV
+KEYS = ("startup.trust_dialog", "startup.dev_channels_dialog", "startup.bypass_warning")
 
 
-def test_without_slots_setup_asks_nothing(no_slots):
-    asked, out = [], io.StringIO()
-    assert startup.setup(ask=lambda q: asked.append(q) or True, out=out) == 0
-    assert asked == [] and out.getvalue() == ""
-    assert not Layout("launcher").config_file().exists()
+def shown(capsys) -> dict:
+    """`moxi config launcher show --json`, by key."""
+    from moxi import cli
+
+    capsys.readouterr()
+    assert cli.main(["config", "launcher", "show", "--json"]) == 0
+    return {item["name"]: item for item in json.loads(capsys.readouterr().out)}
 
 
-def test_with_slots_setup_asks_the_three_questions_once(rig):
-    asked, out = [], io.StringIO()
-    answers = iter([True, False, False])
-    assert startup.setup(ask=lambda q: asked.append(q) or next(answers), out=out) == 0
-    assert len(asked) == 3
-    assert "folder-trust" in asked[0] and "development-channels" in asked[1]
-    assert "bypass-permissions" in asked[2]
-    from moxi_launcher import settings
+def test_the_startup_switches_are_the_core_install_questions_suggested_off():
+    """Declared as `QUESTIONS`, so `moxi install` asks them under the core's rules (once,
+    only with slots, and nothing asked or recorded with no one at the keyboard, an
+    agent's terminal included; the core's own tests hold the asking), and the launcher
+    has no setup of its own that could ask them another way."""
+    from moxi.units import switch_problem
 
-    now = settings.current()
-    assert now["startup.trust_dialog"] is True
-    assert now["startup.dev_channels_dialog"] is False
-    assert now["startup.bypass_warning"] is False
-    assert now.source("startup.dev_channels_dialog") == config.FILE
-    assert now.source("startup.bypass_warning") == config.FILE
-    assert "moxi config set launcher startup.dev_channels_dialog true" in out.getvalue()
-    assert "moxi config set launcher startup.bypass_warning true" in out.getvalue()
-    # An install again asks nothing: both were answered, and nothing is reset.
-    again = []
-    assert startup.setup(ask=lambda q: again.append(q) or False, out=io.StringIO()) == 0
-    assert again == [] and settings.current()["startup.trust_dialog"] is True
+    found = modules.load("launcher")
+    assert found.state == modules.PRESENT, found.reason
+    assert tuple(found.questions) == KEYS and dict(found.questions) == module.QUESTIONS
+    assert found.questions_yes == () and found.setup is None
+    schema = config.schema_for(found)
+    for key in KEYS:
+        assert switch_problem(schema, key) is None
+        assert schema.keys[key].default is False and schema.keys[key].needs == "slots"
 
 
-def test_with_nobody_at_the_keyboard_all_stay_off_and_the_lines_are_printed(
-        rig, monkeypatch):
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    out = io.StringIO()
-    assert startup.setup(out=out) == 0
-    text = out.getvalue()
-    assert "moxi config set launcher startup.trust_dialog true" in text
-    assert "moxi config set launcher startup.dev_channels_dialog true" in text
-    assert "moxi config set launcher startup.bypass_warning true" in text
-    assert not Layout("launcher").config_file().exists()
-
-
-def test_the_install_questions_say_what_each_answer_writes():
-    questions = dict(startup.QUESTIONS)
-    trust = questions["startup.trust_dialog"]
+def test_the_install_questions_are_noun_phrases_that_say_what_each_answer_writes():
+    for key, text in module.QUESTIONS.items():
+        assert text == text.strip() and "\n" not in text
+        assert text[0].islower() and not text.endswith((".", "?", "!"))
+        assert f"launcher: {text}? [y/N] ".count("?") == 1
+    trust = module.QUESTIONS["startup.trust_dialog"]
     assert "git root" in trust and "~/.claude.json" in trust
-    assert "answers the screen if it still shows" in trust
-    bypass = questions["startup.bypass_warning"]
+    assert "answer the screen if it still shows" in trust
+    assert "development-channels" in module.QUESTIONS["startup.dev_channels_dialog"]
+    bypass = module.QUESTIONS["startup.bypass_warning"]
     assert "Yes, I accept" in bypass and "~/.claude/settings.json" in bypass
     assert "skipDangerousModePermissionPrompt" in bypass
 
 
-#: How the core's installer runs a `SETUP` target: import it, call it, exit with its code.
-RUN_SETUP = """\
-import importlib, sys
-module, _, attr = sys.argv[1].partition(":")
-result = getattr(importlib.import_module(module), attr)()
-sys.exit(result if isinstance(result, int) and not isinstance(result, bool) else 0)
-"""
+def test_show_json_marks_each_unanswered_and_suggested_off(capsys):
+    items = shown(capsys)
+    for key in KEYS:
+        assert items[key]["install"] == {"question": module.QUESTIONS[key],
+                                         "answered": False, "suggested": False}
+    assert items["startup.wait_s"]["install"] is None
 
 
-def test_the_core_runs_setup_in_a_process_of_its_own(rig, tmp_path):
-    """As `moxi install launcher` runs a module's `SETUP`: its target, in a fresh
-    process, with nobody at the keyboard."""
-    done = subprocess.run(
-        [sys.executable, "-c", RUN_SETUP, module.SETUP], stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, timeout=60,
-        env={**os.environ, "PYTHONPATH": str(TESTS)})
-    assert done.returncode == 0, done.stderr
-    assert "moxi config set launcher startup.trust_dialog true" in done.stdout
+def test_an_answer_an_earlier_install_wrote_carries_over(capsys):
+    """A machine whose earlier install wrote a startup key into the config file: the key
+    counts as answered, with its value, so install won't ask it and the page shows no
+    suggestion for it."""
+    config.set_value("launcher", "startup.trust_dialog", value=True, by="moxi install")
+    config.set_value("launcher", "startup.bypass_warning", value=False, by="moxi install")
+    items = shown(capsys)
+    assert items["startup.trust_dialog"]["install"]["answered"] is True
+    assert items["startup.trust_dialog"]["value"] is True
+    assert items["startup.bypass_warning"]["install"]["answered"] is True
+    assert items["startup.bypass_warning"]["value"] is False
+    assert items["startup.dev_channels_dialog"]["install"]["answered"] is False
+
+
+def test_config_answer_answers_a_startup_choice(capsys):
+    from moxi import cli
+
+    capsys.readouterr()
+    assert cli.main(["config", "answer", "launcher", "startup.bypass_warning", "on",
+                     "--by", "ui"]) == 0
+    assert config.history("launcher", "startup.bypass_warning")[-1]["by"] == "ui"
+    items = shown(capsys)
+    assert items["startup.bypass_warning"]["install"]["answered"] is True
+    assert items["startup.bypass_warning"]["value"] is True
+    assert items["startup.trust_dialog"]["install"]["answered"] is False
+    # startup.wait_s is no install question.
+    assert cli.main(["config", "answer", "launcher", "startup.wait_s", "on"]) == 3
 
 
 # -- the fake's listing ---------------------------------------------------------------------

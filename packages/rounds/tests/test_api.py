@@ -127,10 +127,11 @@ def spoil(rounds, slug="a-round"):
 
 # -- each call is its command's data -----------------------------------------------------
 
-def test_the_api_has_its_six_calls_and_no_other():
+def test_the_api_has_its_calls_and_no_other():
     assert api.__all__ == ["rounds", "round_data", "waiting", "questions", "builds",
-                           "operator_items"]
+                           "operator_items", "queue_work", "step_launch"]
     assert modules.load("rounds", interface=1).api is api
+    assert modules.load("rounds", interface=2).api is api
 
 
 @pytest.mark.parametrize("call", sorted(CALLS))
@@ -150,6 +151,7 @@ def test_the_calls_hold_what_the_rounds_hold(rounds):
         "status": "open", "flow": "fix", "lead": None,
         "step": {"step": "commission", "stage": "B1", "state": "waiting"},
         "counts": {"open": 1, "parked": 1}, "standing": None,
+        "stalls": [],
         "ended": None}
     [ended] = api.rounds(status="closed")["rounds"]
     assert (ended["name"], ended["status"]) == (D, "dropped")
@@ -395,7 +397,9 @@ def test_the_package_registers_its_module_its_listener_its_refusal_and_no_git_ho
     assert set(declared["project"]["entry-points"]) == expected
 
     groups = {point.group for point in metadata.distribution("moxi-rounds").entry_points}
-    assert groups == expected
+    assert groups == {*expected, "console_scripts"}
+    scripts = declared["project"]["scripts"]
+    assert scripts == {"moxi-rounds-notices": "moxi_rounds.notice_timer:main"}
     assert "moxi.repo.git_hooks" not in groups
 
 

@@ -136,13 +136,16 @@ def _module(name, rows):
 
 
 def test_the_default_order_is_the_schemas_and_an_uninstalled_module_is_skipped():
-    assert listeners.default_order() == ("launcher", "comms", "notes", "memory", "fleet")
+    assert listeners.default_order() == ("launcher", "comms", "notes", "directories",
+                                         "memory", "machines", "fleet")
     reg = listeners.load([Entry("comms", [("start", "listener_targets:comms")])], order=None,
                          limit=0)
     plan = listeners.plan(reg, present=lambda name: name == "comms")
     assert [e.entry for e in plan.entries] == ["comms"]
     assert dict(plan.skipped) == {"launcher": "not installed", "notes": "not installed",
-                                  "memory": "not installed", "fleet": "not installed"}
+                                  "directories": "not installed",
+                                  "memory": "not installed", "machines": "not installed",
+                                  "fleet": "not installed"}
     assert listeners.ask(reg, event("ready", source="startup"), 2.0) == "comms at start"
 
 
@@ -155,6 +158,35 @@ def test_an_off_list_start_row_adds_nothing_and_ready_rows_are_still_told():
     assert ("comms", "ready", "s-1", "startup") in listener_targets.CALLS
     assert not any(c[0] == "cache" for c in listener_targets.CALLS)
     assert listeners.plan(reg).off_list == ("other",)
+
+
+def test_a_claude_fork_start_tells_ready_rows_and_asks_no_start_entry(tmp_path):
+    ran = tmp_path / "ran"
+    prog = _program(tmp_path, "entry", f"open({str(ran)!r}, 'w').write('ran')\nprint('run')")
+    text = tmp_path / "start.md"
+    text.write_text("file at start")
+    reg = registry(Entry("comms", [("start", "listener_targets:comms")]),
+                   Entry("watcher", [("ready", "listener_targets:comms")]),
+                   order=("comms", str(text), f"run:{prog}"))
+    fork = dataclasses.replace(event("ready", source="fork", cwd=str(tmp_path)),
+                               harness="claude")
+    assert listeners.is_claude_fork(fork)
+    assert listeners.ask(reg, fork, 5.0) is None
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not listener_targets.CALLS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert listener_targets.CALLS == [("comms", "ready", "s-1", "fork")]
+    assert not ran.exists()
+
+
+def test_every_other_start_asks_the_start_list():
+    reg = registry(Entry("comms", [("start", "listener_targets:comms")]), order=("comms",))
+    for harness, source in (("claude", "startup"), ("claude", "resume"),
+                            ("claude", "clear"), ("claude", "compact"),
+                            ("codex", "fork"), ("fake", "fork")):
+        got = dataclasses.replace(event("ready", source=source), harness=harness)
+        assert not listeners.is_claude_fork(got)
+        assert listeners.ask(reg, got, 2.0) == "comms at start", (harness, source)
 
 
 def test_a_module_with_several_start_rows_gets_one_share_joined_in_declared_order():
@@ -227,13 +259,23 @@ def test_the_limit_is_clamped_to_the_harness_ceiling():
     assert len(listeners.ask(reg, event("start"), 2.0)) <= 100
 
 
-def test_the_after_tool_usage_and_codex_limits_events_load():
-    reg = registry(Entry("usage", [(("after-tool", "usage", "codex_limits"),
+def test_the_after_tool_stop_usage_and_codex_limits_events_load():
+    reg = registry(Entry("usage", [(("after-tool", "stop", "usage", "codex_limits"),
                                     "listener_targets:silent")]))
     assert reg.broken == () and reg.notices == ()
     assert [ls.module for ls in reg.naming("after-tool")] == ["usage"]
     assert [ls.module for ls in reg.naming("codex_limits")] == ["usage"]
+    assert [ls.module for ls in reg.naming("stop")] == ["usage"]
     assert listeners.RESERVED == ("tool",)
+
+
+def test_stop_text_is_returned_in_module_order():
+    reg = registry(
+        Entry("zeta", [("stop", "listener_targets:comms")]),
+        Entry("alpha", [("stop", "listener_targets:cache")]),
+    )
+    assert listeners.ask(reg, event("stop", turn_id="t-1"), 2.0) == \
+        "cache context\n\ncomms at stop"
 
 
 def test_a_row_naming_load_registers_beside_ready_and_gone():

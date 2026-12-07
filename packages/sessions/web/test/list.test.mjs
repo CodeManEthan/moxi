@@ -525,7 +525,7 @@ test("a machine with no session reads No sessions yet, with the link only where 
   assert.equal(draw(state, { launcher: true }).empty.start, "Start one from Home");
   assert.equal(NO_SESSIONS, "No sessions yet.");
   assert.equal(START_ONE, "Start one from Home");
-  assert.equal(NO_SESSIONS_SENTENCE, "Moxi lists every Claude Code, Codex and OpenCode session on this machine, "
+  assert.equal(NO_SESSIONS_SENTENCE, "Moxi lists every Claude Code, Codex, OpenCode and Grok Build session on this machine, "
     + "whether it was started here or in a terminal. It looked and found none.");
 });
 
@@ -1121,4 +1121,14 @@ test("a shown row is found by its key among a group's rows and a day's opened pr
   const added = addMore(opened.state, opened.read, { shape: 1, group: "2026-11-07", kind: "program", before: null,
                                                      rows: [row("p1", NOW - 90100, { by_program: true })] });
   assert.equal(shownRow(added.state, "claude/p1").session, "p1");
+});
+
+test("a cowork or uploaded row carries its root kind mark after its name", () => {
+  const cw = row("s1", NOW, { folder: "/sessions/vm/mnt/outputs", held_in: "cowork" });
+  assert.equal(rowName(cw, TODAY, UTC).where, "cowork");
+  assert.equal(rowView(cw, TODAY, TODAY, false, UTC).heldIn, "cowork");
+  const named = row("s2", NOW, { folder: "/sessions/vm/mnt/outputs", name: "Brief", held_in: "cowork" });
+  assert.deepEqual(rowName(named, TODAY, UTC), { name: "Brief", where: "outputs · cowork" });
+  const up = row("s3", NOW, { folder: "/other/app", held_in: "uploaded" });
+  assert.equal(rowName(up, TODAY, UTC).where, "uploaded");
 });

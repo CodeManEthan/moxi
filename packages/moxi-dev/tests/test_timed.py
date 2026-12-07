@@ -12,14 +12,17 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
+from moxi import _win, proc
 
-from moxi_dev import tick, timed, timed_record, timed_show
-from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
-                              TIMED_LOCK_FD_ENV, TIMED_SLACK_ENV)
+from moxi_dev import scope, tick, timed, timed_record, timed_show
+from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIMED_JOB_ENV,
+                              TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
 from test_check import LAYOUT, git, write_workspace
 
 SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \| "
@@ -121,6 +124,38 @@ def test_every_test_passing_or_skipping_exits_0_and_keeps_the_record(repo):
     assert data["tests"]["tests/test_b.py::test_b"]["1"]["package"] == "comms"
 
 
+def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
+    calls = []
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
+    monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
+
+    class Child:
+        def wait(self):
+            return 7
+
+    monkeypatch.setattr(timed.proc, "spawn",
+                        lambda command, **kwargs: calls.append((command, kwargs)) or Child())
+    assert timed._timed_outer(["--no-record"]) == 7
+    command, kwargs = calls[0]
+    assert command == [sys.executable, "-m", "moxi_dev", "timed", "--no-record"]
+    assert (kwargs["cap"].high_mib, kwargs["cap"].max_mib,
+            kwargs["cap"].group, kwargs["cap"].name) == (5312, 6848, "tests", "run")
+
+
+def test_an_unreadable_core_config_measures_in_place_with_the_caps_off(
+        monkeypatch, capsys):
+    from moxi.paths import _layout
+
+    path = _layout("moxi").config_file(os.environ)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[memory_cap]\nstatic_max_mib = -1\ntests = true\n")
+    monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
+    monkeypatch.setattr(timed.proc, "spawn", lambda *args, **kwargs: pytest.fail("no cap"))
+    assert timed._timed_outer(["--no-record"]) is None
+    assert "memory_cap settings can't be read, so every one counts as off" in \
+        capsys.readouterr().err
+
+
 def test_a_failure_exits_1_and_a_not_measured_test_exits_3(repo):
     failing = {"moxi": (1, {"t::a": entry("failed", failure="assert 3 < 2")})}
     assert go(repo, Stand(failing)).code == 1
@@ -202,6 +237,257 @@ def test_a_descriptor_handed_on_the_lock_file_runs_and_one_on_another_file_exits
     finally:
         os.close(fd)
         os.close(other)
+
+
+class Jobs:
+    """Stand-in Job Objects for Windows, made by `timed.session_job`'s stand-in: each keeps
+    its name, its starts and whether it was closed, and its `start` runs the step runner's
+    stand-in. The session at place `refuse` gets no job (its name is in use); the one at
+    `fail` gets a job whose `start` raises. A stand-in job has no `assign`, so a session
+    put in its job after it started would break the run."""
+
+    def __init__(self, stand, *, refuse=None, fail=None):
+        self.stand, self.refuse, self.fail = stand, refuse, fail
+        self.made = []
+
+    def __call__(self, name, memory_mib=None):
+        place = int(name.rsplit("-", 1)[1])
+        if place == self.refuse:
+            raise FileExistsError(17, "a job with this name exists", name)
+        job = StandJob(self, name, place, memory_mib)
+        self.made.append(job)
+        return job
+
+
+class StandJob:
+    def __init__(self, jobs, name, place, memory_mib):
+        self.jobs, self.name, self.place = jobs, name, place
+        self.memory_mib = memory_mib
+        self.starts, self.closed = [], False
+
+    def start(self, args, **popen_kwargs):
+        self.starts.append((list(args), popen_kwargs))
+        if self.place == self.jobs.fail:
+            raise OSError("resuming process 7: access denied")
+        code = self.jobs.stand(args, popen_kwargs["cwd"], popen_kwargs["env"])
+        return types.SimpleNamespace(wait=lambda: code)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    """The verb as on Windows, with stand-in jobs: `windows(stand, **jobs_kw)` gives the
+    `Jobs` that make them."""
+    monkeypatch.setattr(timed, "WINDOWS", True)
+
+    def use(stand, **kw):
+        jobs = Jobs(stand, **kw)
+        monkeypatch.setattr(timed, "session_job", jobs)
+        return jobs
+
+    return use
+
+
+def test_on_windows_each_session_starts_inside_its_own_named_job(repo, windows):
+    stand = Stand(PLAN)
+    jobs = windows(stand)
+    assert go(repo, stand).code == 0
+    places = range(1, len(LAYOUT) + 1)
+    assert [job.name for job in jobs.made] == [
+        f"Local\\moxi-dev-timed-{os.getpid()}-{place}" for place in places]
+    for job, package in zip(jobs.made, LAYOUT, strict=True):
+        (args, popen_kwargs), = job.starts
+        assert args[1:] == ["-m", "pytest", "-n", "0"]
+        assert Path(popen_kwargs["cwd"]).name == package
+        assert popen_kwargs["env"][TIMED_JOB_ENV] == job.name
+        assert job.closed
+    # Every session went through a job's start; uv alone through the step runner.
+    assert len(stand.sessions()) == len(LAYOUT)
+    assert kept(repo)["runs"][0]["exit"] == 0
+
+
+@pytest.mark.parametrize("kw", [{"refuse": 2}, {"fail": 2}])
+def test_on_windows_a_session_that_can_t_be_put_in_its_job_exits_2_and_starts_no_more(
+        repo, windows, capsys, kw):
+    stand = Stand(PLAN)
+    jobs = windows(stand, **kw)
+    assert go(repo, stand).code == 2
+    second = list(LAYOUT)[1]
+    err = capsys.readouterr().err
+    assert f"moxi-dev timed: the pytest session of {second} couldn't be put in its job: " in err
+    assert [name for name, _, _ in stand.sessions()] == [list(LAYOUT)[0]]
+    assert [job.place for job in jobs.made] == ([1] if "refuse" in kw else [1, 2])
+    assert all(job.closed for job in jobs.made)
+    assert not (record_dir(repo) / "box").exists()
+
+
+def test_on_windows_the_timed_cap_limits_each_session_job(repo, windows, monkeypatch):
+    stand = Stand(PLAN)
+    jobs = windows(stand)
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
+    assert go(repo, stand).code == 0
+    assert {job.memory_mib for job in jobs.made} == {scope.default_max_mib(1)}
+
+
+def test_a_session_job_is_named_and_ends_its_processes_when_closed(monkeypatch):
+    made = []
+    monkeypatch.setattr(_win, "Job", lambda **kw: made.append(kw) or "job")
+    assert timed.session_job("Local\\moxi-dev-timed-9-1") == "job"
+    assert made == [{"name": "Local\\moxi-dev-timed-9-1", "kill_on_close": True}]
+
+
+def test_a_session_job_with_a_cap_has_a_completion_port_limit(monkeypatch):
+    made = []
+    monkeypatch.setattr(_win, "Job", lambda **kw: made.append(kw) or "job")
+    assert timed.session_job("Local\\moxi-dev-timed-9-1", 6848) == "job"
+    assert made == [{"name": "Local\\moxi-dev-timed-9-1", "kill_on_close": True,
+                     "memory_mib": 6848}]
+
+
+def test_off_windows_the_sessions_get_no_job_name(repo):
+    stand = Stand(PLAN)
+    go(repo, stand, env={TIMED_JOB_ENV: "Local\\outer"})
+    assert stand.sessions()
+    assert all(TIMED_JOB_ENV not in env for _, _, env in stand.sessions())
+
+
+def test_the_record_names_the_systimes_gauge(repo):
+    gate = {"gauge": "systimes", "line": 2.0, "deadline": 0, "first_sample": 0.2,
+            "waited_s": 0.0}
+    assert go(repo, Stand(PLAN, gate=gate)).code == 0
+    assert kept(repo)["runs"][0]["gauge"] == "systimes"
+
+
+def test_the_records_write_goes_through_the_cores_replace(repo, monkeypatch):
+    replaced = []
+    real = timed_record.files.replace
+    monkeypatch.setattr(timed_record.files, "replace",
+                        lambda src, dst: (replaced.append(Path(dst)), real(src, dst))[1])
+    assert go(repo, Stand(PLAN)).code == 0
+    assert replaced == [record_dir(repo) / "box" / f"{head(repo)}.json"]
+
+
+TOKEN = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.fixture
+def tick_lock(repo):
+    """The run lock as a Windows tick holds it: locked, its holder line at offset 1.
+    `tick_lock(token)` takes it on a descriptor of its own (flock here, as `_try_lock`
+    reads it on this system) and returns the descriptor; `tick_lock(None)` writes the line
+    and leaves the lock free."""
+    opened = []
+
+    def hold(token, line=TOKEN):
+        lock = record_dir(repo) / ".run-lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT)
+        opened.append(fd)
+        os.pwrite(fd, b"\0" + f"{line}\n".encode(), 0)
+        if token is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    yield hold
+    for fd in opened:
+        os.close(fd)
+
+
+def lock_is_free(repo):
+    fd = os.open(record_dir(repo) / ".run-lock", os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def test_a_token_naming_the_held_lock_s_holder_runs_without_a_lock_of_its_own(repo,
+                                                                              tick_lock):
+    tick_lock(TOKEN)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 0
+    assert not lock_is_free(repo)                       # still the tick's
+    # The hand-off reaches the verb alone: no session sees the token or a descriptor.
+    assert stand.sessions()
+    assert all(TIMED_LOCK_TOKEN_ENV not in env and TIMED_LOCK_FD_ENV not in env
+               for _, _, env in stand.sessions())
+
+
+def test_a_token_naming_a_holder_line_with_a_carriage_return_runs(repo, tick_lock):
+    tick_lock(TOKEN, line=f"{TOKEN}\r")
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 0
+
+
+def test_a_token_with_the_lock_free_exits_2_and_leaves_it_free(repo, tick_lock, capsys):
+    tick_lock(None)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 2
+    assert stand.calls == []
+    assert (f"moxi-dev timed: {TIMED_LOCK_TOKEN_ENV} is set, but no tick holds the run lock"
+            in capsys.readouterr().err)
+    assert lock_is_free(repo)
+
+
+def test_a_token_that_isn_t_the_holder_s_exits_2(repo, tick_lock, capsys):
+    tick_lock(TOKEN, line="f" * 32)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_TOKEN_ENV: TOKEN}).code == 2
+    assert stand.calls == []
+    assert ("the run lock is held, but not by the tick that started this run"
+            in capsys.readouterr().err)
+
+
+def test_a_descriptor_handed_on_windows_exits_2_naming_the_token(repo, tick_lock,
+                                                                monkeypatch, capsys):
+    fd = tick_lock(TOKEN)
+    monkeypatch.setattr(timed, "WINDOWS", True)
+    stand = Stand(PLAN)
+    assert go(repo, stand, env={TIMED_LOCK_FD_ENV: str(fd)}).code == 2
+    assert stand.calls == []
+    err = capsys.readouterr().err
+    assert TIMED_LOCK_FD_ENV in err and TIMED_LOCK_TOKEN_ENV in err
+
+
+class Msvcrt:
+    """`msvcrt`'s byte-range lock, standing in: byte 0 of the lock file is held by
+    another process while `held`; every call is kept."""
+
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, *, held):
+        self.held, self.calls = held, []
+
+    def locking(self, fd, mode, nbytes):
+        self.calls.append((mode, nbytes, os.lseek(fd, 0, os.SEEK_CUR)))
+        if mode == self.LK_NBLCK and self.held:
+            raise PermissionError(13, "Permission denied")
+
+
+@pytest.mark.parametrize(("held", "line", "code"), [(True, TOKEN, 0), (False, TOKEN, 2),
+                                                    (True, "f" * 32, 2)])
+def test_on_windows_the_token_is_checked_with_msvcrt_s_lock(repo, tick_lock, monkeypatch,
+                                                           held, line, code):
+    tick_lock(None, line=line)
+    fake = Msvcrt(held=held)
+    monkeypatch.setattr(timed, "fcntl", None)
+    monkeypatch.setattr(timed, "msvcrt", fake)
+    monkeypatch.setattr(timed, "WINDOWS", True)
+    lock, env = record_dir(repo) / ".run-lock", {TIMED_LOCK_TOKEN_ENV: TOKEN}
+    if code == 0:
+        assert timed.lock_run(lock, env) is None
+    else:
+        with pytest.raises(timed.TimedError):
+            timed.lock_run(lock, env)
+    # Byte 0 only; a free lock is let go at once.
+    assert fake.calls[0] == (Msvcrt.LK_NBLCK, 1, 0)
+    if not held:
+        assert fake.calls[1] == (Msvcrt.LK_UNLCK, 1, 0)
 
 
 @pytest.fixture

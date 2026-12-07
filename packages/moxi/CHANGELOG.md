@@ -1,7 +1,126 @@
 # Changelog
 
-## 0.1.13 (unreleased)
+## Unreleased
 
+- New public module `moxi.archives`: archive folders a module reads after its live
+  folders, each tested before anything touches it. `archive_answers(paths, fresh=False,
+  wait_s=5.0)` tests every folder it holds no kept answer for at once, one child process
+  each, and waits once; a folder that is absent, isn't a directory, fails or doesn't
+  answer in time is offline with its reason, and an answer is kept 60 seconds per
+  process. `first_holding(live_dirs, archive_dirs, probe, ...)` asks the live folders in
+  order, then tests the archive folders together and asks each that answered, stopping at
+  the first that holds the item; its `Holding` names every folder reached, the offline
+  ones, and whether the item may be in one of them (`unknown`). `absolute(path)` is the
+  one text rule for an absolute path, the same on Python 3.12 and 3.13: `/...` on Linux
+  and macOS; on Windows a drive path (`E:\old`) or a UNC path (`\\nas\old`), never a
+  rooted path with no drive, a drive-relative path or a device path. `archive_below` and
+  `archive_related` compare a path with an archive by text alone, folding case on Windows
+  and macOS; on Linux and macOS a leading `//` reads as `/`. `held_tests()` holds the test
+  for a test's block. sessions' archive folders use it.
+- New public module `moxi.memgate`, the memory gate a queue launch asks before it starts.
+  `admit(need_mib)` admits a launch only when the available memory, less the room every
+  running Moxi scope may still take (its expected peak, else its MemoryMax, less its use,
+  page cache left out), less its need, leaves `memory_gate.reserve_mib`, and on Linux the
+  memory pressure (`some avg60`) is at or under `memory_gate.psi_some_avg60_max`. An
+  admission holds the gate's lock, in the core's state directory, until its scope shows,
+  its launch fails (`release`) or 30 seconds pass; a launch that finds it held waits. Off
+  Linux the gate reads the available physical memory only. New settings
+  `memory_gate.reserve_mib`, `memory_gate.psi_some_avg60_max` and
+  `memory_gate.job_need_mib`, all 0: the gate ships off and admits every launch.
+  `cap_policy` reads them with the `memory_cap.*` keys. `moxi doctor` shows the gate's
+  figures and last reading.
+- A daemon may declare `slice = "moxi-<group>.slice"`, and its systemd unit is written
+  with `Slice=`; launchd and Task Scheduler ignore it, and `moxi doctor` names each such
+  daemon and whether its supervisor reads the slice. The key comes with announcement
+  schema 4; a module announcing less that gives it is broken with the reason.
+
+
+- New `moxi.files.is_private(path)`: whether a path is owned by this user and grants
+  access to no one else. On POSIX the owner must be this process's user and no group
+  or other permission bit may be set; on Windows the owner must be this user's SID
+  or this token's default owner and every granting entry of the effective access
+  list must name this user, inherited entries counted.
+- New `moxi.proc.tie(args, **options)`: start a child with whatever `Popen` options
+  the caller needs, tied to the caller's life. It returns the `Popen`, whose
+  `lifeline` has `close()`, as `spawn`'s child does: closing it or the caller ending
+  ends the child and, on POSIX, the descendants the watchdog has seen (SIGTERM, then
+  SIGKILL two seconds later), without changing the child's group or session. On
+  Windows the child starts suspended and runs only once it is in a kill-on-close Job
+  Object, so what it starts, a launcher's real program included, is in the job too.
+- New `moxi.proc.Handle`: a handle on one process that a reused pid cannot stand in
+  for. `Handle.open(pid, started)` takes the system handle first (a pidfd on Linux,
+  a kqueue watching for the exit on macOS, a process handle on Windows), then checks
+  the start time it reads against `started` and refuses a process that started at
+  another time. `wait(timeout_s)`, `ended()`, `end(grace_s)`, `fileno()` where the
+  system has one, `close()` and a context manager. On a Linux Python or kernel without
+  pidfds the handle polls the pid and its start time and has no `fileno()`.
+- The catalogue lists directories (`moxi-directories`), named directory kinds such as
+  media, marked `unreleased`. Its version is 10.
+- The `moxi` command prints a character its stdout can't encode as a backslash escape
+  instead of raising. A Windows stdout that is piped or redirected is cp1252, and a line
+  naming a folder such as 写真 raised there and lost every line after it, in every
+  command (`moxi doctor` included). A stdout that writes surrogates back as bytes (a
+  Windows pipe, a C locale) still does, a handler set through `PYTHONIOENCODING` is kept,
+  and a caller passing `argv` in process keeps its streams.
+- The catalogue lists remote, which runs commands on recorded machines in work
+  directories that clean up even when the sender stops. The module is marked
+  `unreleased`, and the catalogue's version is 10.
+- `moxi.proc.run` and `spawn` take `cap=`, a memory cap: a `Cap` (MemoryMax,
+  MemorySwapMax, a MemoryHigh for a run only, its group, its kind, run or job, and its
+  unit's name, the kind's own when not given) or a `CapPlan`. `cap_plan` picks the backend: a `systemd-run --user
+  --scope` in `moxi-<group>.slice` where a user manager delegates memory, a job object
+  with a memory limit on Windows, and elsewhere the watch, `moxi.capwatch`, which ends a
+  run's tree past its figure. The command keeps its own pid, and with `cap=None` nothing
+  changes. A cap that can't be made raises `CapError` and starts nothing.
+- A scope or watch is bound to the process that started it: a binder in the scope
+  (`moxi._bind`) ends the scope through `cgroup.kill` when that process ends, by any
+  death, and on Windows the capped job is kill-on-close. Where the user manager is older
+  than 253 and takes no `OOMPolicy=kill`, the binder sets a run scope's
+  `memory.oom.group`, so a run past its MemoryMax still ends whole; where it can't, the
+  run is refused with `CapError` and nothing starts. `reap()` ends any Moxi scope
+  whose starter is gone, before each capped start and from `moxi doctor --fix`.
+- `capped_here()` says which cap can end this process: a cgroup's `memory.max`, a job's
+  memory limit or a live watch. `capped_argv()` is a capped command line for a caller
+  that execs into it.
+- `moxi._win.Job` takes `memory_mib`: past it the whole job ends with `MEMORY_EXIT`,
+  even a process that caught the failed allocation. A cap's job is named
+  `Local\moxi-cap-<kind>-<pid>` (`cap_job_name`), so `cap_job_limit()` finds it from a
+  descendant even past a launcher's own job. The root's environment carries
+  `MOXI_CAP_JOB`, the name of a cell holding the root's pid (`Job.name_root`), so a
+  process whose parent has ended finds the cap's job too.
+- The core's settings gain `memory_cap.required`, `memory_cap.tests`,
+  `memory_cap.static_max_mib`, `memory_cap.dev_scopes`, `memory_cap.checks` and
+  `memory_cap.tests_max_mib`, read by `cap_policy()`, all false or 0 as shipped, so no cap
+  is on until your config turns it on. The core makes no cap of its own: a starter
+  passes one where its setting is on.
+- `moxi doctor moxi` shows the memory cap backend this machine gets and what it
+  measures, `required` and the caps that are on; on the scope backend the `tests`
+  group's figure and use, and any Moxi scope whose starter is gone. `moxi doctor --fix`
+  ends those.
+- `moxi.units` starts a one-off job in the user's desktop session on launchd
+  (`start_in_session`) and says whether that session exists (`has_session`), through its
+  fence: a process started from ssh on macOS that needs the login keychain runs there.
+
+- `moxi.proc.end_tree(identity)` ends the process a `ProcId` names and every
+  descendant on every system, TERM first, then KILL after a grace, and signals nothing
+  when the pid no longer names that process. `spawn`'s own end of a watched child that
+  could not be watched uses it.
+- `paths.windows_dirs(env)` is public: the user's roaming and local application data
+  folders on Windows, as the core's own roots place them, for a module that looks for
+  another program's folders there.
+- The write guard lets a run write into its own checkout and that checkout's environment
+  wherever the checkout sits: a run started from a checkout under a module's cache, state
+  or data folder writes its bytecode, caches and build files there, as it would anywhere
+  else. The checkout is the nearest folder with a `.git` entry at or above the folder the
+  process started in (`moxi._mark.start_dir`); the environment is `sys.prefix` when it is
+  inside it. The rest of that real place is still guarded. A real place inside the
+  checkout or at its path is still guarded too, except inside the environment when the
+  environment sits in it: with a home kept in git, a venv under a real place in that home
+  is not guarded. `MOXI_REAL_PLACES` hands these places down in the group `own`.
+- A write relative to a directory descriptor is not seen. `open` and `os.open` given
+  `dir_fd` report the relative path and not the folder the descriptor stands for, so the
+  guard judges that path against the working directory. A write by an absolute path, or
+  one relative to the working directory, into a real place is still refused.
 - One harness table (`moxi.harnesses`): each harness's name, display name, programs, home
   variable (`own_dir_env`), own folder (`own_dir`) and tool marks. The core ships rows for
   Claude Code, Codex, OpenCode, Grok Build, Muse Code and Antigravity (the agy CLI) in
@@ -28,8 +147,54 @@
   with no program and no tool mark, and a program or mark of yours this process's tree or
   start environment holds; one `ok` row lists the harnesses it knows.
 
-## 0.1.12 (unreleased)
 
+- An install question whose setting `needs` a module that isn't present is left alone
+  until that module is: install doesn't ask, record or write it, and the line an install
+  with no one at the keyboard prints doesn't count it. The Settings page leaves such a
+  key out already, so the two agree. `show --json` still marks it, unanswered.
+- `moxi config <module> show --json` marks each key that is one of the module's install
+  questions with `install`: `{question, answered, suggested}`, the question's text,
+  whether it counts as answered, and whether it suggests yes (`QUESTIONS_YES`); every
+  other key, and a table's row, has `install: null`. A switch table's entry that is an
+  install question carries its own. A key counts as answered by the test an install
+  uses to not ask it: `questions.json` records it or the config file sets it. The read
+  records nothing.
+- `moxi config answer <module> <key> on|off [--by WHO] [--json]` answers one install
+  question from outside an install: it sets the key as `moxi config set` does (the timer
+  fence included) and records it in `questions.json`, both in one held span, the key
+  first. A key that isn't one of the module's install questions is refused with exit 3.
+  `--json` prints `set --json`'s object. `answer` is now a reserved name, so no module
+  can take it.
+- The core refuses a write into a real place while a pytest run is active: an audit
+  hook, installed only in a process that can be under pytest, raises
+  `moxi.paths.UnfencedTest` (a `RuntimeError`; exit 1 in a CLI) before anything is
+  written to the operator's own Moxi folders, or, from Moxi code, to a harness home or a
+  supervisor unit folder. Reads, folder creation, resolution and writes anywhere a test
+  placed go through, and `MOXI_TEST_REAL_SUPERVISOR=1` lifts it for the unit folders. The
+  places are what Moxi's resolvers give from the account's own inputs (its home in the
+  user database, logind's runtime folder, the shell's folders on Windows) and, in a
+  process no test could have chosen, from its environment, which it hands to every
+  process it starts in `MOXI_REAL_PLACES` (`moxi.paths.REAL_PLACES_ENV`). The
+  `moxi.paths` docstring says what it refuses and what it can't see.
+- `moxi.paths.running_under_pytest()` says why a pytest run is active, or None: a pytest
+  variable, `MOXI_TEST_RUN_PID` naming a live pytest run, or pytest's own frame on a
+  stack. An imported pytest alone is no run. `moxi.paths.register_fence(is_active)` has
+  the guard stand aside while a test kit's fence is active in the process.
+- The units fence refuses a real supervisor call where the core sees a pytest run, or
+  where pytest is imported: a child a test names in `MOXI_TEST_RUN_PID` is refused too.
+- New public module `moxi.writes`: which audit events can write a path (`EVENTS`), and
+  what one would write (`from_event(event, args)`, a `Write` with the call's name and
+  each path it writes, resolved as the call follows it, or None for an event that writes
+  nothing, such as an `open` for reading or a `mode=ro` SQLite connect). `plain(path)`
+  reads a Windows long-form path as the plain path it names. moxi-dev's test fence reads
+  its write events through it.
+- `moxi.names` holds the portable-name rule, the one a project's key and a machine's name
+  follow: letters, digits, `.`, `_` and `-` only, starting with a letter or a digit, not
+  ending with `.`, and not a Windows device name with or without an extension.
+  `portable_fault(word)` says which part a word breaks, or None; `DEVICE_NAMES` and
+  `PORTABLE_RULE` give the device names and the rule in words.
+- The catalogue lists machines, the record of your machines, marked `unreleased`. Its
+  version is 9.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - On Windows, a named pipe's name now includes its home's runtime directory, so two
   homes of one user no longer share a pipe. After upgrading on Windows, restart sessions
@@ -177,7 +342,33 @@
   zone database can't load is ignored. No other process reads `TZ` for shown times.
 - The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
-## 0.1.11 (unreleased)
+
+- `moxi.units.register_task(key, command, at=, mark=, cwd=, limit_minutes=)` and
+  `remove_task(key, mark=)` register and remove one command's timer task on Windows, for
+  a timer no module declares: the task `\<key>-<SID>` in the library's root, one per
+  account, running as this account (`InteractiveToken`, `LeastPrivilege`) at `Priority`
+  4, the normal priority class, with daily calendar triggers at local times, `IgnoreNew`,
+  no catch-up and no wake, and the given time limit. `register_task` reads the earlier
+  task, registers from a temporary UTF-16 file, reads the task back and checks its mark,
+  times, priority and limit; on a failure it puts the earlier task back (or deletes the
+  new one) and raises `OSError` with `schtasks`' text, and it returns `Registered(task,
+  earlier_mark)`. `remove_task` ends and deletes the task only when its mark is the one
+  given. Both raise `NotImplementedError` off Task Scheduler. Pipe bytes that are not
+  UTF-8 are read in the machine's OEM code page, which is what `schtasks` writes through
+  a pipe, so a mark or path with non-ASCII characters reads back as written. Its XML is
+  written by the same code as a declared unit's, whose XML is unchanged, and the fence
+  gains one read,
+  `schtasks /query /tn <task> /xml`.
+- `moxi._win.Job` takes `name=`, made under that name so another process can open it,
+  and raises `FileExistsError` for a name a job already has. `Job.start(args,
+  **popen_kwargs)` starts a process suspended, puts it in the job and only then resumes
+  it, so nothing it starts runs outside the job; a start it can't place is ended before
+  it ran and raises `OSError`. `Job.cpu_s()` is the user plus kernel time of every
+  process the job has held. `job_cpu_s(name)` reads that from a process inside a named
+  job, and `is_below_normal()` says whether this process runs below the normal priority
+  class.
+- `moxi.files.replace(src, dst)`, the replace `atomic_write` uses, is public: on Windows
+  it tries a refused replace again for up to a second; elsewhere it is `os.replace`.
 
 - `moxi.place.move_aside(path, harness=...)` moves a path no placement holds under the
   core's `displaced/<stamp>/<harness>/`, the way a replace moves an occupant aside (one
@@ -308,7 +499,6 @@
   `moxi config unset` removes its line from the file. A module that marks a key `left_out` needs `moxi>=0.1.11`: an older core refuses its
   schema for the unknown field.
 
-## 0.1.10 (unreleased)
 
 - `moxi.doctor.Row` gains `needs`, given by keyword: on an `off` row given because a
   module or an extra is not installed, it names that part, a module (`projects`) or
@@ -323,7 +513,6 @@
 - The catalogue gains `memory` (`moxi-memory`), marked unreleased, so `moxi install memory`
   and `moxi modules --available` know it by name. Its version is 6.
 
-## 0.1.9 (unreleased)
 
 - A settings key may carry page fields, which say how a settings page shows it: `label`,
   `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal` and
@@ -347,7 +536,6 @@
   named only the schema's file. The exit code is still 3.
 - The core's own keys carry their page fields.
 
-## 0.1.8 (unreleased)
 
 - `moxi.proc.run` takes `output`, a file path: the child's stdout and stderr both go
   straight to that file, created 0600 or appended to, so a long run's output is not held

@@ -63,6 +63,8 @@ import copy
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 
+from . import pointers
+
 #: The status of a round that was opened and has not ended.
 OPEN = "open"
 #: The status of a round that was withdrawn before its work was done.
@@ -192,6 +194,8 @@ class Change:
     verdict: bool = False
     #: The answer it prepared for the question, or None.
     prepared: Prepared | None = None
+    #: The references it added, each one the question did not have, in order.
+    see: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -289,6 +293,9 @@ class Question:
     replied: Mark | None = None
     #: The pointers to the messages that put it to the user by ref, oldest first.
     put: tuple[str, ...] = ()
+    #: Its references: pointers to what bears on it, in the order they were given.
+    #: They change what is shown and nothing else.
+    see: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -311,6 +318,11 @@ class Stage:
     #: Who declared it and when.
     actor: str
     at: str
+    #: The pages its build's shots always take in, each `<module>[:<route>]`.
+    render_pages: tuple[str, ...] = ()
+    #: The builds of other rounds that must be finished before it starts, each
+    #: `<project>/<slug>:B<n>`.
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -781,6 +793,11 @@ def _carried_pointers(value) -> tuple[str, ...]:
     return tuple(one for one in value if isinstance(one, str))
 
 
+def _references(value, had: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The references an event's `see` gives a question that has `had`."""
+    return pointers.added(value, had) if isinstance(value, list) else ()
+
+
 def _question_asked(state: State, event: dict) -> None:
     # An answered mark ends a replied one, as a mark written here does.
     answered = _carried_mark(event.get("answered"), by=event["actor"], at=event["at"])
@@ -800,7 +817,8 @@ def _question_asked(state: State, event: dict) -> None:
         answered=answered,
         replied=None if answered is not None else _carried_mark(
             event.get("replied"), by=event["actor"], at=event["at"]),
-        put=_carried_pointers(event.get("put"))))
+        put=_carried_pointers(event.get("put")),
+        see=_references(event.get("see"))))
 
 
 def _question_changed(state: State, event: dict) -> None:
@@ -858,7 +876,8 @@ def _change(state: State, event: dict, *, question_id: str | None,
                         key for key in event.get("retired") or ()
                         if any(key == had for had, _text in question.options))),
                     prepared=_prepared(event.get("prepared"), by=event["actor"],
-                                       at=event["at"]))
+                                       at=event["at"]),
+                    see=_references(event.get("see"), question.see))
     state.questions[place] = replace(
         question,
         state=question.state if change.state is None else change.state,
@@ -876,7 +895,8 @@ def _change(state: State, event: dict, *, question_id: str | None,
                       if one[0] not in change.retired),
         retired=(*question.retired, *change.retired),
         prepared=question.prepared if change.prepared is None else (
-            *question.prepared, change.prepared))
+            *question.prepared, change.prepared),
+        see=(*question.see, *change.see))
     if change.blocks is not None:
         _let_go(state, state.questions[place])
 
@@ -898,23 +918,31 @@ def _stage_declared(state: State, event: dict, *, version: int | None = None) ->
         round=event.get("round"), after=_ids(event.get("after")),
         slices=tuple(copy.deepcopy(slices)) if isinstance(slices, list) else (),
         why=event.get("why") or None, version=version,
-        actor=event["actor"], at=event["at"]))
+        actor=event["actor"], at=event["at"],
+        render_pages=_ids(event.get("render_pages")), needs=_ids(event.get("needs"))))
 
 
 def _waits(state: State, stage_id, *, more: tuple[str, ...] = (),
-           gone: tuple[str, ...] = ()) -> None:
-    """The stage waits for `more` beside what it waits for, and no longer for `gone`.
-    An id the log never declared changes nothing."""
+           gone: tuple[str, ...] = (), needs: tuple[str, ...] = ()) -> None:
+    """The stage waits for `more` stages and `needs` builds of other rounds beside what
+    it waits for, and no longer for any in `gone`. An id the log never declared
+    changes nothing."""
     for place, stage in enumerate(state.stages):
         if stage.id == stage_id:
-            state.stages[place] = replace(stage, after=tuple(
-                one for one in dict.fromkeys((*stage.after, *more)) if one not in gone))
+            state.stages[place] = replace(
+                stage,
+                after=tuple(one for one in dict.fromkeys((*stage.after, *more))
+                            if one not in gone),
+                needs=tuple(one for one in dict.fromkeys((*stage.needs, *needs))
+                            if one not in gone))
 
 
 def _stage_changed(state: State, event: dict) -> None:
-    """A stage waits for more stages. Nothing else of a stage is read from this
-    event: a stage waits for fewer, or leaves the plan, by a ruling or a verdict."""
-    _waits(state, event.get("id"), more=_ids(event.get("after")))
+    """A stage waits for more stages, or needs more builds of other rounds. Nothing
+    else of a stage is read from this event: a stage waits for fewer, or leaves the
+    plan, by a ruling or a verdict."""
+    _waits(state, event.get("id"), more=_ids(event.get("after")),
+           needs=_ids(event.get("needs")))
 
 
 def _design_frozen(state: State, event: dict) -> None:
@@ -953,6 +981,8 @@ def _design_frozen(state: State, event: dict) -> None:
             "options": one.get("options"), **who})
     for stage_id, more in (added.get("after") or {}).items():
         _waits(state, stage_id, more=_ids(more))
+    for stage_id, more in (added.get("needs") or {}).items():
+        _waits(state, stage_id, needs=_ids(more))
     for question_id, blocks in (added.get("blocks") or {}).items():
         _change(state, {"blocks": blocks, **who}, question_id=question_id, ruling=None)
     for question_id, change in (added.get("options") or {}).items():
@@ -1105,13 +1135,18 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "question.put": _question_put,
     "stage.declared": _stage_declared,
     "stage.changed": _stage_changed,
+    "stage.start_set": _kept,
     "ruling.recorded": _ruling_recorded,
     "ruling.shown": _kept,
     "build.commissioned": _kept,
     "build.claimed": _kept,
+    "step.claimed": _kept,
+    "step.worker": _kept,
     "act.agent": _kept,
     "check.ran": _kept,
     "ci.read": _kept,
+    "precheck.ran": _kept,
+    "precheck.started": _kept,
     "finding.marked": _kept,
     "wait.marked": _kept,
     "wait.misfiled": _kept,
@@ -1128,11 +1163,14 @@ _HANDLERS: dict[str, Callable[[State, dict], None]] = {
     "repair": _repair,
     "round.closed": _round_closed,
     "queue.join": _kept,
+    "queue.urgent": _kept,
     "queue.left": _kept,
     "queue.batch": _kept,
     "queue.landed": _kept,
     "queue.ejected": _kept,
     "queue.requeued": _kept,
+    "queue.held": _kept,
+    "queue.released": _kept,
 }
 
 __all__ = ["OPEN", "DROPPED", "CLOSED", "FROZEN_FILE", "QUESTION", "STAGE", "AFTER", "BLOCKS",

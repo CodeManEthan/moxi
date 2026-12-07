@@ -21,6 +21,31 @@ that command, and see the repo's rules, before each commit. Its companions,
 rewrites or makes a commit. The two main pieces are in no repo until you add them; adding
 commit-proof adds both companions.
 
+Repo interface 3 also gives other modules one policy-free read of what commits or the
+index add. `moxi_repo.api.read_added(git, ...)` accepts the caller's git function, so a git
+hook keeps its working directory, index and environment. It returns ordered `Added`
+batches with only the parts the caller asks for: commit headers, the whole message, added
+lines, new paths, or changed file blob ids (a gitlink, a submodule's commit, is no file and
+is left out). A source can be revision arguments, exact
+commits, pre-push ref updates, or the index against HEAD and further bases. Literal index
+path filters are supported.
+
+The reader applies no secrets sets, allowances or refusal policy. It reads the objects a
+push sends, with replacement refs, renames, text conversions and external diff drivers
+off; a rename is therefore a deletion and an addition. Merge lines and new paths remain
+only when they are added against every parent. A new path is numbered by its place among
+the new files of the first diff (the first parent's, or the index's against HEAD), so a
+path a merge drops leaves a gap. Headers and messages keep their stored bytes
+as UTF-8 with surrogate escapes. Each batch says whether Git converts the whole commit
+from its declared encoding, which the reader asks Git itself. With headers, the reader
+also asks Git for the author and committer as `git log --format=%an <%ae>` and
+`%cn <%ce>` print them in the caller's output encoding (`to`, UTF-8 by default);
+`identity(batch, "author")` returns that text. Git's own encoding names, conversions and
+fallbacks therefore hold: an encoding Git doesn't know, or a byte that cannot be
+converted, leaves the commit stored as-is instead of breaking a scan, and text that
+cannot reach `to` stays UTF-8. `FileChange`, `parse_patch`,
+`ReadError` and its compatibility name `ScanError` are part of the same interface.
+
 ```sh
 moxi repo git-hooks available                    # the pieces installed modules declare
 moxi repo git-hooks add ~/src/app notes/secret-gate
@@ -610,7 +635,9 @@ event with its pieces in the order they run, today's records, the auto-commit's 
 pass, commit and pushes, the repo's rules, git's version and mode, and its commands.
 `Pieces` lists every piece the installed modules offer, where each is in use, and what
 happens when one breaks. The page reads the same facts as `moxi repo git-hooks list
---json` and `moxi repo specs --json`.
+--json` and `moxi repo specs --json`. Its times, and "today", follow the core time zone
+and clock settings (`moxi config moxi`), as do the times `moxi repo specs`, the doctor's
+rows and the committer's records show; `--json` keeps epoch seconds.
 
 The page can do three things itself: add pieces to a repo (or add the repo alone to the
 list), turn a registered piece on, and refresh a repo, each only where it would change

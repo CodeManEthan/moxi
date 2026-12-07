@@ -18,6 +18,10 @@ file it did not mark unless told to move it aside (`replace=True`).
     declarations(module)           the module's merged declarations (`Declarations`)
     plan(module, only=None)        what writing them would change (`UnitChange` per unit)
     apply(changes, replace=False, restart=False)   carry a plan out (`Applied` per change)
+    register_task(key, command, at=, mark=, cwd=, limit_minutes=)
+                                   one command's timer task on Windows, `\\<key>-<SID>`,
+                                   for a timer no module declares (`Registered`)
+    remove_task(key, mark=)        end and delete that task when its mark is `mark`
     remove(module)                 remove every unit the module's mark is on (uninstall)
     start|stop|restart|enable|disable(module, names, foreign=False, kinds=None)
                                    act on named units now (`Acted` per name)
@@ -33,6 +37,9 @@ file it did not mark unless told to move it aside (`replace=True`).
     wrap(ref, module=, key=, name=) and unwrap(ref, module=)
                                    a foreign systemd timer's runs behind a switch
     wraps(module)                  the module's wraps, read back
+    has_session()                  whether the user's desktop session runs here (launchd)
+    start_in_session(name, argv, env=, cwd=, output=)
+                                   one job run once in that session (`SessionJob`)
 
 `plan`, `status`, `last_runs` and `wraps` only read and take no lock. `apply`, `remove`,
 the acts, `resume`, `wrap` and `unwrap` take the core lock with `nested=True`, so a module
@@ -81,9 +88,12 @@ from ._path import NOT_INSTALLED, NO_SUPERVISOR, recorded_path
 from ._fence import TASK_REFS_ENV
 from ._plan import plan
 from ._status import last_runs, status
+from ._task import Registered, register_task, remove_task
 from ._types import (
     TASK_STATUS_CODES, Acted, Applied, DeclarationError, Declarations, Stopped, UnitChange,
     PathSource, SearchPath, TakenPath, UnitState, Wrapped)
+from ._session import (SessionJob, SessionStartFailed, SessionUnavailable, has_session,
+                       start_in_session)
 from ._wrap import unwrap, wrap, wraps
 
 
@@ -270,12 +280,11 @@ def apply_switch(module: str, key: str, *, runner=None,
 
 
 __all__ = [
-    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "PathSource",
-    "SearchPath", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
+    "Acted", "Applied", "Backend", "DeclarationError", "Declarations", "PathSource", "Registered",
+    "SearchPath", "SessionJob", "SessionStartFailed", "SessionUnavailable", "Stopped", "TakenPath", "NOT_INSTALLED", "NO_SUPERVISOR",
     "TASK_REFS_ENV", "TASK_STATUS_CODES", "TIMER_ON_REFUSED", "UNITS_FROM_SECONDS", "UnitChange", "UnitState", "Wrapped",
     "apply", "apply_switch", "backend", "core_lock", "declarations", "digest", "disable",
-    "enable", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
-    "search_path",
-    "remove", "restart",
-    "resume", "start", "starts", "status", "stop", "switch_problem", "switched_daemons",
+    "enable", "has_session", "unit_env", "home_tag", "ids", "last_runs", "path_source", "plan", "recorded_path",
+    "register_task", "remove", "remove_task", "restart", "search_path",
+    "resume", "start", "start_in_session", "starts", "status", "stop", "switch_problem", "switched_daemons",
     "switched_timers", "timer_turned_on", "unwrap", "wrap", "wraps"]

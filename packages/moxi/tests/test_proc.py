@@ -532,6 +532,333 @@ def test_the_watchdog_leaves_when_the_child_ends_by_itself(tmp_path):
     child.lifeline.close()
 
 
+# -- tie -----------------------------------------------------------------------------------
+
+TIE_MIDDLE = """
+    import subprocess, sys, time
+    from moxi import proc
+    child = proc.tie([sys.executable, sys.argv[1]], stdout=subprocess.PIPE)
+    word, grandchild = child.stdout.readline().split()
+    print(child.pid, int(grandchild), flush=True)
+    time.sleep(60)
+"""
+
+
+def test_tie_close_ends_a_child_and_its_grandchild(tmp_path):
+    # On Windows the test's interpreter is usually a launcher that starts the real one
+    # at once, so the grandchild here is two or three processes down.
+    child = proc.tie([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE)
+    word, pid = child.stdout.readline().split()
+    grandchild = proc.identity(int(pid))
+    child.lifeline.close()
+    code = child.wait(timeout=30)
+    if sys.platform != "win32":
+        assert code == -15
+    assert gone(grandchild)
+    child.stdout.close()
+
+
+@POSIX
+def test_tie_leaves_a_child_in_its_own_session_and_group(tmp_path):
+    child = proc.tie([PY, script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE,
+                     start_new_session=True)
+    assert os.getsid(child.pid) == child.pid
+    assert os.getpgid(child.pid) == child.pid
+    word, pid = child.stdout.readline().split()
+    grandchild = proc.identity(int(pid))
+    child.lifeline.close()
+    child.wait(timeout=30)
+    assert gone(grandchild)
+    child.stdout.close()
+
+
+def test_tie_returns_its_started_child_with_the_options_given(tmp_path):
+    code = ("import os, sys; print(os.environ['ONLY'], os.getcwd(), flush=True); "
+            "sys.stdin.read()")
+    child = proc.tie([PY, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     env=child_env(ONLY="given"), cwd=tmp_path, text=True)
+    assert isinstance(child, subprocess.Popen)
+    only, cwd = child.stdout.readline().split()
+    assert (only, Path(cwd).resolve()) == ("given", tmp_path.resolve())
+    child.stdin.close()
+    child.wait(timeout=30)
+    child.stdout.close()
+    child.lifeline.close()
+
+
+class _FakeWindowsChild:
+    def __init__(self, events, args, **options):
+        self.pid = 4242
+        self.args = args
+        self.options = options
+        self.events = events
+        events.append(("start", args, options.get("creationflags")))
+
+    def kill(self):
+        self.events.append(("kill", self.pid))
+
+    def wait(self, timeout=None):
+        self.events.append(("wait", self.pid))
+        return 1
+
+
+def _fake_windows(monkeypatch, *, resume_fails=False):
+    """Windows' `Job` and Win32 calls faked, keeping `Job.start` as it is."""
+    from moxi import _win
+
+    events = []
+    job_start = _win.Job.start
+
+    class FakeJob:
+        def __init__(self, *, kill_on_close=False, breakaway=False):
+            events.append(("job", kill_on_close))
+
+        def start(self, args, **options):
+            events.append(("job start", args))
+            return job_start(self, args, **options)
+
+        def assign(self, pid):
+            events.append(("assign", pid))
+
+        def close(self):
+            events.append(("close job",))
+
+    def resume(pid):
+        events.append(("resume", pid))
+        if resume_fails:
+            raise PermissionError("resuming refused")
+
+    monkeypatch.setattr(proc, "_WINDOWS", True)
+    monkeypatch.setattr(_win, "Job", FakeJob)
+    monkeypatch.setattr(_win, "_resume", resume)
+    monkeypatch.setattr(subprocess, "Popen",
+                        lambda args, **options: _FakeWindowsChild(events, args, **options))
+    return events, FakeJob
+
+
+def test_tie_on_windows_starts_the_child_through_its_job_and_lets_it_run_once_in_it(
+        monkeypatch):
+    from moxi import _win
+
+    events, fake_job = _fake_windows(monkeypatch)
+    group = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0x200
+    child = proc.tie(["server", "--port", "0"], creationflags=group, cwd="somewhere")
+    assert events == [
+        ("job", True),
+        ("job start", ["server", "--port", "0"]),
+        ("start", ["server", "--port", "0"], group | _win._CREATE_SUSPENDED),
+        ("assign", 4242),
+        ("resume", 4242),
+    ]
+    assert child.options["cwd"] == "somewhere"
+    assert isinstance(child.lifeline, fake_job)
+
+
+def test_tie_on_windows_ends_a_child_it_could_not_let_run(monkeypatch):
+    events, _ = _fake_windows(monkeypatch, resume_fails=True)
+    with pytest.raises(PermissionError):
+        proc.tie(["server"])
+    assert events[-3:] == [("kill", 4242), ("wait", 4242), ("close job",)]
+
+
+def test_tie_ends_its_child_when_the_caller_is_killed(tmp_path):
+    middle = subprocess.Popen(
+        [PY, script(tmp_path, "tie_middle.py", TIE_MIDDLE),
+         script(tmp_path, "tree.py", TREE)], stdout=subprocess.PIPE)
+    try:
+        pid, grandchild_pid = map(int, middle.stdout.readline().split())
+        child = wait_for(lambda: proc.identity(pid))
+        grandchild = wait_for(lambda: proc.identity(grandchild_pid))
+        assert child is not None and grandchild is not None
+        middle.kill()
+        middle.wait(timeout=30)
+        assert gone(child)
+        assert gone(grandchild)
+    finally:
+        middle.stdout.close()
+        if middle.poll() is None:
+            middle.kill()
+            middle.wait()
+
+
+# -- Handle ----------------------------------------------------------------------------------
+
+def test_handle_waits_and_reports_the_end_of_a_real_child(tmp_path):
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
+            if sys.platform == "darwin" or _has_pidfds():
+                assert handle.fileno() >= 0
+            assert not handle.ended()
+            assert not handle.wait(0.2)
+            child.terminate()
+            assert handle.wait(30)
+            assert handle.ended()
+        child.wait(timeout=30)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@POSIX
+def test_handle_end_kills_a_child_that_ignores_sigterm_after_the_grace(tmp_path):
+    stubborn = """
+        import signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("ready", flush=True)
+        time.sleep(60)
+    """
+    child = subprocess.Popen([PY, script(tmp_path, "stubborn.py", stubborn)],
+                             stdout=subprocess.PIPE)
+    assert child.stdout.readline() == b"ready\n"
+    handle = proc.Handle.open(child.pid, proc.identity(child.pid).started)
+    start = time.monotonic()
+    handle.end(grace_s=0.5)
+    assert child.wait(timeout=30) == -9
+    assert time.monotonic() - start >= 0.4
+    assert handle.ended()
+    handle.close()
+    child.stdout.close()
+
+
+def test_handle_refuses_a_wrong_start_time_and_a_missing_pid():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    try:
+        ident = proc.identity(child.pid)
+        with pytest.raises(ProcessLookupError):
+            proc.Handle.open(child.pid, ident.started - 10)
+        with pytest.raises(ProcessLookupError):
+            proc.Handle.open(2 ** 22 + 12345, 0.0)
+    finally:
+        child.kill()
+        child.wait()
+
+
+def _has_pidfds() -> bool:
+    import signal
+
+    return (sys.platform.startswith("linux") and hasattr(os, "pidfd_open")
+            and hasattr(signal, "pidfd_send_signal"))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux only")
+@pytest.mark.parametrize("missing", ["python", "kernel"])
+def test_handle_without_pidfds_polls_its_process_and_ends_it_by_pid(
+        tmp_path, monkeypatch, missing):
+    import errno
+
+    if missing == "python":
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    else:
+        def no_syscall(pid, flags=0):
+            raise OSError(errno.ENOSYS, "Function not implemented")
+
+        monkeypatch.setattr(os, "pidfd_open", no_syscall, raising=False)
+    stubborn = """
+        import signal, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("ready", flush=True)
+        time.sleep(60)
+    """
+    child = subprocess.Popen([PY, script(tmp_path, "stubborn.py", stubborn)],
+                             stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline() == b"ready\n"
+        ident = proc.identity(child.pid)
+        with pytest.raises(ProcessLookupError):
+            proc.Handle.open(child.pid, ident.started - 10)
+        # A handle whose start time no longer matches the pid's reads as ended and
+        # sends the pid nothing.
+        stale = proc.Handle(child.pid, ident.started - 10)
+        assert stale.ended()
+        stale.end(grace_s=0.1)
+        assert child.poll() is None
+        stale.close()
+
+        with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
+            with pytest.raises(OSError):
+                handle.fileno()
+            assert not handle.ended()
+            assert not handle.wait(0.2)
+            start = time.monotonic()
+            handle.end(grace_s=0.5)
+            assert time.monotonic() - start >= 0.4
+            assert handle.ended()
+            assert handle.wait(0)
+        assert child.wait(timeout=30) == -9
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        child.stdout.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_handle_on_windows_waits_ends_and_has_no_fileno():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    handle = proc.Handle.open(child.pid, proc.identity(child.pid).started)
+    assert not handle.ended()
+    with pytest.raises(OSError):
+        handle.fileno()
+    handle.end(grace_s=0.1)
+    child.wait(timeout=30)
+    assert handle.ended()
+    handle.close()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS kqueue is not inherited across fork")
+def test_handle_taken_after_fork_on_macos_waits_on_the_process():
+    child = subprocess.Popen([PY, "-c", "import time; time.sleep(60)"])
+    ident = proc.identity(child.pid)
+    read_end, write_end = os.pipe()
+    forked = os.fork()
+    if forked == 0:  # the waiting process: the handle is taken here, after the fork
+        try:
+            os.close(read_end)
+            with proc.Handle.open(child.pid, ident.started) as handle:  # noqa: MX3 -- a process handle, not an open file
+                os.write(write_end, b"ready")
+                os.close(write_end)
+                os._exit(0 if handle.wait(30) and handle.ended() else 1)
+        except BaseException:
+            os._exit(2)
+    os.close(write_end)
+    try:
+        assert os.read(read_end, 5) == b"ready"
+        child.terminate()
+        _, status = os.waitpid(forked, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        child.wait(timeout=30)
+    finally:
+        os.close(read_end)
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+@pytest.mark.parametrize("ended_meanwhile", [True, False])
+def test_handle_end_on_windows_answers_a_refused_terminate_by_whether_it_ended(
+        monkeypatch, ended_meanwhile):
+    from moxi import _win
+
+    def refuse(handle):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(_win, "terminate_process", refuse)
+    monkeypatch.setattr(_win, "close_handle", lambda handle: None)
+    handle = proc.Handle(1, 0.0, win_handle=7)
+    monkeypatch.setattr(handle, "ended", lambda: False)
+    monkeypatch.setattr(_win, "wait_process", lambda handle, timeout_ms: ended_meanwhile)
+    if ended_meanwhile:
+        handle.end()
+        assert handle._ended
+    else:
+        with pytest.raises(PermissionError):
+            handle.end()
+    handle.close()
+
+
 @POSIX
 def test_the_watchdog_refuses_bad_arguments(capsys):
     assert _watch.main([]) == 2
@@ -1080,6 +1407,48 @@ def test_an_ended_process_has_no_identity():
 def test_identity_of_no_pid_is_none():
     assert proc.identity(0) is None
     assert proc.identity(-5) is None
+
+
+def _tree(tmp_path: Path) -> tuple[subprocess.Popen, int]:
+    """A child in a session of its own that starts a grandchild and writes its pid."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = textwrap.dedent(f"""
+        import subprocess, sys, time
+        g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        open({str(pid_file)!r}, "w").write(str(g.pid))
+        time.sleep(60)
+    """)
+    options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+               if sys.platform == "win32" else {"start_new_session": True})
+    child = subprocess.Popen([PY, "-c", script], **options)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while not (pid_file.exists() and pid_file.read_text()):
+        assert time.monotonic() < deadline, "the grandchild never started"
+        time.sleep(0.05)
+    return child, int(pid_file.read_text())
+
+
+def test_end_tree_ends_a_process_and_its_grandchild(tmp_path):
+    child, grandchild = _tree(tmp_path)
+    below = proc.identity(grandchild)
+    proc.end_tree(proc.identity(child.pid), grace_s=1.0, reap=False)
+    child.wait(timeout=PROC_WAIT_S)
+    deadline = time.monotonic() + PROC_WAIT_S
+    while below is not None and proc.alive(below):
+        assert time.monotonic() < deadline, "the grandchild still runs"
+        time.sleep(0.05)
+
+
+def test_end_tree_leaves_a_pid_whose_start_time_no_longer_matches(tmp_path):
+    child, grandchild = _tree(tmp_path)
+    try:
+        ident = proc.identity(child.pid)
+        proc.end_tree(proc.ProcId(ident.pid, ident.started - 1000))
+        time.sleep(0.2)
+        assert child.poll() is None and proc.identity(grandchild) is not None
+    finally:
+        proc.end_tree(proc.identity(child.pid), reap=False)
+        child.wait(timeout=PROC_WAIT_S)
 
 
 def test_procid_is_frozen():

@@ -10,22 +10,35 @@ from types import SimpleNamespace
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    FULL, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready, repo)
+    FULL, IN_LINUX, IN_SCOPED, OTHER, ROUND, SCOPED, FakeCi, configure, fake, queue, ready,
+    repo)
 
-from moxi_rounds import batching, lander, leads, module, queue_file, queue_view, telling
+from moxi_rounds import (batching, ci, joining, lander, leads, module, queue_file, queue_view,
+                         telling)
 from moxi_rounds.cli import main
 
 
 class FakeComms:
-    """comms' API as the lander uses it: each `send_as` is kept, and answers by the
-    recipient's `outcome` ("sent", "offline", "never-bound" or "raises") and
-    `delivery`."""
+    """The shared teller API as the lander uses it, with recipient outcomes faked."""
 
     def __init__(self):
         self.sent: list[tuple[str, str, tuple[str, ...], str]] = []
         self.outcome: dict[str, str] = {}
         self.delivery: dict[str, str] = {}
         self.states: dict[str, str] = {}
+        self.queue_owner_name = ""
+        self.told: dict[tuple[str, ...], SimpleNamespace] = {}
+        self.fail_before_record = False
+        self.owners: dict[str, str | None] = {}
+
+    def queue_owner(self):
+        return self.queue_owner_name
+
+    def owner(self, session_id):
+        found = self.owners.get(session_id)
+        if found == "raises":
+            raise RuntimeError("daemon unreachable")
+        return SimpleNamespace(session_id=session_id, identity=found)
 
     def identity_state(self, name):
         state = self.states.get(name, "held")
@@ -52,6 +65,77 @@ class FakeComms:
         return SimpleNamespace(outcome="offline", message_id=None, recipients=(),
                                refusal=SimpleNamespace(code="offline",
                                                        text="the daemon is down"))
+
+    def tell(self, module_name, name, key, to, text, *, to_queue_owner=False,
+             fields=None, why_nobody="", **_options):
+        if self.fail_before_record:
+            raise OSError("the teller record is unavailable")
+        key = tuple(key)
+        if key in self.told:
+            return self.told[key]
+        names = list(dict.fromkeys([*(to or []), *(
+            [self.queue_owner_name] if to_queue_owner and self.queue_owner_name else [])]))
+        sends = tuple(self._send(module_name, name, who, text) for who in names)
+        state = "trying" if any(one.state == "trying" for one in sends) else "told"
+        told = SimpleNamespace(key=key, text=text, fields=fields or {}, sends=sends,
+                               state=state, why=why_nobody if not sends else "")
+        self.told[key] = told
+        return told
+
+    def retry_told(self, module_name, *, prefix, recheck=None):
+        touched = []
+        for key, told in list(self.told.items()):
+            if key[:len(prefix)] != tuple(prefix) or told.state != "trying":
+                continue
+            gone = None if recheck is None else recheck(told, told.fields)
+            if gone is None:
+                sends = tuple(self._send(module_name, "rounds", one.to[0], told.text)
+                              if one.state == "trying" else one for one in told.sends)
+            else:
+                sends = tuple(SimpleNamespace(
+                    to=one.to, state="unsent", tries=one.tries, deliveries={},
+                    message_id=one.message_id, why=gone)
+                    if one.state == "trying" else one for one in told.sends)
+            told.sends = sends
+            told.state = "trying" if any(one.state == "trying" for one in sends) else "told"
+            touched.append(told)
+        return tuple(touched)
+
+    def told_records(self, module_name, *, key=None, prefix=None):
+        assert module_name == telling.MODULE
+        if key is not None:
+            found = self.told.get(tuple(key))
+            return () if found is None else (found,)
+        lead = tuple(prefix or ())
+        return tuple(one for found_key, one in self.told.items()
+                     if found_key[:len(lead)] == lead)
+
+    def _send(self, module_name, name, who, text):
+        if self.outcome.get(who) == "unsent":
+            tried = SimpleNamespace(outcome="offline", why="the retry window ended",
+                                    message_id=None)
+            return SimpleNamespace(to=(who,), state="unsent", tries=(tried,),
+                                   deliveries={}, message_id=None,
+                                   why="the retry window ended")
+        try:
+            result = self.send_as(module_name, name, [who], text)
+        except RuntimeError as exc:
+            tried = SimpleNamespace(outcome="error", why=str(exc), message_id=None)
+            return SimpleNamespace(to=(who,), state="trying", tries=(tried,),
+                                   deliveries={}, message_id=None, why=str(exc))
+        if result.outcome == "sent":
+            recipient = result.recipients[0]
+            tried = SimpleNamespace(outcome="sent", why="", message_id=result.message_id)
+            return SimpleNamespace(to=(who,), state="sent", tries=(tried,),
+                                   deliveries={who: recipient.delivery},
+                                   message_id=result.message_id, why="")
+        refusal = result.refusal
+        tried = SimpleNamespace(outcome=result.outcome, why=refusal.text, message_id=None)
+        state = "refused" if result.outcome == "refused" else "trying"
+        why = (f"{refusal.code}: {refusal.text}" if state == "refused"
+               else refusal.text)
+        return SimpleNamespace(to=(who,), state=state, tries=(tried,), deliveries={},
+                               message_id=None, why=why)
 
     def to(self, name: str) -> list[str]:
         return [text for _module, _name, to, text in self.sent if to == (name,)]
@@ -114,6 +198,20 @@ def test_a_held_builder_is_told_beside_the_lead(repo, ready, lander_pass, comms)
     assert len(comms.sent) == 2
 
 
+def test_the_queue_owner_is_always_told_and_is_deduplicated_from_named_copies(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "owner-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert len(comms.to("owner-a")) == 1
+    record = [one for one in told("landed") if one["to"] == "owner-a"]
+    assert len(record) == 1 and record[0]["owner"] is True
+
+
 def test_the_projects_lead_is_told_when_the_round_names_none(repo, ready, lander_pass,
                                                              comms):
     from moxi import cli
@@ -123,6 +221,165 @@ def test_the_projects_lead_is_told_when_the_round_names_none(repo, ready, lander
     lander_pass()
     lander_pass()
     assert comms.to("proj-lead") and comms.to("coder")
+
+
+def test_a_confirmation_notice_is_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "tests/test_a.py::test_one"}]
+    fake.words[main_head] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    notices = [text for text in comms.to("lead-a") if "being confirmed alone" in text]
+    assert len(notices) == 1
+    assert sorted(one["to"] for one in told("confirmation")) == ["coder", "lead-a"]
+
+    lander_pass(2 * batching.ABSENT_S)
+    assert len([text for text in comms.to("lead-a")
+                if "being confirmed alone" in text]) == 1
+    assert len(told("confirmation")) == 2
+
+
+def test_a_flaky_landing_names_the_test_and_tells_the_director_once(
+        repo, ready, fake, lander_pass, comms, write_config):
+    from test_queue_retest import RETEST_SETTING, drive_red, install_retest
+    from moxi_rounds import log, retesting
+
+    ordinary = 'ci = { workflows = ["ci.yml"], local = "none" }'
+    text = config_text(table='director = "dir-a"')
+    assert ordinary in text
+    write_config(text.replace(ordinary, RETEST_SETTING))
+    main = repo.commit("tests/test_a.py", "def test_one(): pass")
+    ready()
+    key = "tests/test_a.py::test_one"
+    queue_file.append("proj-a", {
+        "event": queue_file.FLAKY, "at": log.stamp(0), "key": key,
+        "test": IN_SCOPED["test"], "path": "tests/test_a.py", "jobs": ["scoped"],
+        "batch": "older", "head": main, "candidate": "c" * 40, "count": 1})
+    fake.word, fake.failed, fake.full_word = ci.RED, [IN_SCOPED], ci.ABSENT
+    install_retest(fake, [
+        {IN_SCOPED["test"]: retesting.FAILED},
+        {IN_SCOPED["test"]: retesting.PASSED},
+    ])
+
+    drive_red(lander_pass, now=24 * 60 * 60)
+    lander_pass(24 * 60 * 60 + batching.ABSENT_S)
+
+    landed = [text for text in comms.to("coder") if "landed in proj-a's queue" in text]
+    assert len(landed) == 1
+    assert "excused here as flaky at main, 2 times in the last seven days" in landed[0]
+    assert "It is on the flake list for the next flake-fix round" in landed[0]
+    director = [text for text in comms.to("dir-a")
+                if "on the flake list for the next flake-fix round" in text]
+    assert len(director) == 1 and key in director[0]
+    assert len(told("flake")) == 1
+
+
+def notices(comms, name: str, words: str) -> int:
+    return len([text for text in comms.to(name) if words in text])
+
+
+def test_a_hold_and_its_release_notice_are_each_written_once(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[main_head] = ci.RED
+    fake.failed_at[main_head] = [{"job": "setup", "test": None}]
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    lander_pass(batching.ABSENT_S + 1)
+    assert notices(comms, "lead-a", "is held aside") == 1
+    assert sorted(one["to"] for one in told("held")) == ["coder", "lead-a"]
+
+    fake.failed_at[main_head] = [IN_LINUX]
+    fake.full_run_ids[main_head] = "999"
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(2 * batching.ABSENT_S + 1)
+    assert queue().running().role == "released"
+    assert notices(comms, "lead-a", "was released from its hold") == 1
+    assert sorted(one["to"] for one in told("released")) == ["coder", "lead-a"]
+    assert notices(comms, "lead-a", "is held aside") == 1
+
+
+def test_a_unique_rank_tells_the_suspect_and_the_rest_once_each(
+        repo, ready, fake, lander_pass, comms):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "work.txt::test_one"}]
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    lander_pass(batching.ABSENT_S + 1)
+
+    assert notices(comms, "lead-a", "being tested alone as the likely cause") == 1
+    assert notices(comms, "lead-b", "being tested in the rest group") == 1
+    assert notices(comms, "lead-a", "rest group") == 0
+    assert len(told("diagnosis")) == 4
+
+
+def test_each_member_of_a_halved_batch_is_told_once(repo, ready, fake, lander_pass, comms):
+    ready()
+    ready(OTHER, branch="other", file="other.txt")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    parent = queue().running()
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    fake.word = ci.PENDING
+    lander_pass(batching.ABSENT_S + 1)
+
+    for lead, half in (("lead-a", 1), ("lead-b", 2)):
+        assert notices(comms, lead, f"is being tested in half {half} of red batch "
+                       f"{parent.id} (1 of 2 builds) because no recorded failure names "
+                       "one build; a half that passes lands, and a half that fails is "
+                       "narrowed again.") == 1
+    assert len(told("halved")) == 4
+    assert told("each-alone") == []
+
+
+def test_a_halving_of_a_half_tells_nobody(repo, ready, fake, lander_pass, comms):
+    names = [f"proj-a/r{index}-round" for index in range(1, 5)]
+    for index, name in enumerate(names, start=1):
+        ready(name, branch=f"b{index}", file=f"m{index}.txt")
+        leads.mark(name, f"lead-{index}", by="planner")
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    first, second = queue().running_batches()
+    assert first.role == batching.HALF
+    assert len(told("halved")) == 8
+    sent = len(comms.sent)
+    fake.word = ci.PENDING
+    fake.words[str(first.candidate)] = ci.RED
+    lander_pass(2 * batching.ABSENT_S)
+    lander_pass(3 * batching.ABSENT_S)
+    lander_pass(4 * batching.ABSENT_S)
+
+    assert queue().batch(first.id).why == batching.HALVED_WHY
+    assert len(told("halved")) == 8 and len(comms.sent) == sent
+    assert notices(comms, "lead-1", "is being tested in half") == 1
 
 
 def test_a_builder_not_held_is_not_told_and_nothing_is_recorded_for_it(
@@ -187,10 +444,10 @@ def test_a_notice_no_name_received_goes_to_the_director_once(
     assert "It reached nobody: lead-a: refused (never-bound: " in notice[0]
     assert "coder: not sent (comms reads no running session for it: free)" in notice[0]
     assert [one["key"] for one in told("director")] == [
-        f"landed:{ROUND} B1:{queue().member(ROUND, 'B1').line}:director"]
+        f"landed:{ROUND} B1:{queue().member(ROUND, 'B1').line}:director:dir-a"]
 
 
-def test_a_notice_whose_send_ends_unsent_goes_to_the_director_once(
+def test_a_notice_the_shared_teller_is_still_retrying_does_not_fall_back(
         repo, ready, lander_pass, comms, write_config):
     write_config(config_text(table='director = "dir-a"'))
     ready()
@@ -202,15 +459,27 @@ def test_a_notice_whose_send_ends_unsent_goes_to_the_director_once(
     lander_pass(60.0)
     assert comms.to("dir-a") == []
     lander_pass(telling.UNSENT_S + 1)
-    notice = comms.to("dir-a")
-    assert len(notice) == 1
-    assert ("It reached nobody: lead-a: unsent (comms could not take it for "
-            f"{int(telling.UNSENT_S)} s: the daemon is down); coder: not sent (comms "
-            "reads no running session for it: free).") in notice[0]
-    lander_pass(telling.UNSENT_S + 60)
-    assert len(comms.to("dir-a")) == 1
-    assert [one["key"] for one in told("director")] == [
-        f"landed:{ROUND} B1:{queue().member(ROUND, 'B1').line}:director"]
+    assert comms.to("dir-a") == []
+    assert [one["delivery"] for one in told("landed") if one["to"] == "lead-a"][-1] == (
+        telling.OFFLINE)
+
+
+def test_a_member_notice_that_the_shared_teller_ends_goes_to_the_director(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    lander_pass(60.0)
+
+    assert told("landed")[-1]["delivery"] == telling.UNSENT
+    [director] = comms.to("dir-a")
+    assert "It reached nobody: lead-a: unsent (the retry window ended)" in director
 
 
 def test_a_notice_one_send_of_which_reached_its_name_is_not_sent_to_the_director(
@@ -225,7 +494,7 @@ def test_a_notice_one_send_of_which_reached_its_name_is_not_sent_to_the_director
     lander_pass(60.0)
     lander_pass(telling.UNSENT_S + 1)
     assert [one["delivery"] for one in told("landed") if one["to"] == "lead-a"][-1] == (
-        telling.UNSENT)
+        telling.OFFLINE)
     assert comms.to("dir-a") == [] and told("director") == []
 
 
@@ -235,7 +504,8 @@ def test_without_comms_the_member_lands_and_nothing_is_sent(repo, ready, lander_
     lander_pass(comms=None)
     lander_pass(comms=None)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
-    assert told() == []
+    assert [(one["delivery"], one["owner"]) for one in told()] == [
+        (telling.NOT_SENT, True)]
 
 
 def test_a_member_ejected_for_a_conflict_is_told_when_its_blocker_lands(
@@ -254,6 +524,251 @@ def test_a_member_ejected_for_a_conflict_is_told_when_its_blocker_lands(
     lander_pass()
     assert len(told("blocker")) == len(blocked)
 
+
+# -- a landing under a queue owner, and the Landed line ---------------------------------
+
+def landed_lines(comms, name: str) -> list[str]:
+    return [text for text in comms.to(name) if text.startswith("Landed: ")]
+
+
+def test_with_a_queue_owner_a_landing_tells_the_owner_and_not_the_lead(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert comms.to("lead-a") == []
+    assert len(comms.to("owner-a")) == 1
+    assert "landed in proj-a's queue" in comms.to("owner-a")[0]
+    assert [one["to"] for one in told("landed")] == ["owner-a"]
+
+
+def test_with_a_queue_owner_the_live_builder_is_still_told_of_its_landing(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    lander_pass()
+
+    assert comms.to("lead-a") == []
+    assert len(comms.to("coder")) == 1 and len(comms.to("owner-a")) == 1
+
+
+def test_with_a_queue_owner_an_ejection_still_tells_the_lead(
+        repo, ready, lander_pass, comms):
+    ready(file="same.txt", text="the first\n")
+    ready(OTHER, branch="other", file="same.txt", text="the second\n")
+    leads.mark(ROUND, "lead-a", by="planner")
+    leads.mark(OTHER, "lead-b", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+
+    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    assert any("ejected from proj-a's queue" in text for text in comms.to("lead-b"))
+    lander_pass()
+    assert comms.to("lead-a") == []
+
+
+def test_with_no_queue_owner_a_landing_tells_the_lead_as_before(
+        repo, ready, lander_pass, comms):
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert len(comms.to("lead-a")) == 1
+    assert "landed in proj-a's queue" in comms.to("lead-a")[0]
+
+
+def test_a_landing_sends_the_landed_line_with_its_batch_to_names_not_told_of_it(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(
+        defaults='landed_to = ["owner-a", "claude-app", "lead-a", "coder"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    lander_pass()
+
+    member = queue().member(ROUND, "B1")
+    batch = queue().batches[-1].id
+    landing = next(one for one in queue().events
+                   if one.get("event") == queue_file.LANDED)["landing"]
+    line = f"Landed: {ROUND} B1 is on main ({landing[:12]}, batch {batch})."
+    assert landed_lines(comms, "claude-app") == [line]
+    assert landed_lines(comms, "lead-a") == [line]
+    # The owner and the live builder were told of the landing by the lander already.
+    assert landed_lines(comms, "owner-a") == [] and landed_lines(comms, "coder") == []
+    assert ("landed", ROUND, "B1", member.tip) in comms.told
+    lander_pass()
+    assert landed_lines(comms, "claude-app") == [line]
+
+
+def test_with_no_queue_owner_the_lead_told_of_a_landing_gets_no_landed_line(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(defaults='landed_to = ["claude-app", "lead-a"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    lander_pass()
+    lander_pass()
+
+    assert len(landed_lines(comms, "claude-app")) == 1
+    assert landed_lines(comms, "lead-a") == []
+    assert len(comms.to("lead-a")) == 1
+
+
+def test_with_landed_to_empty_a_landing_sends_no_landed_line(
+        repo, ready, lander_pass, comms):
+    ready()
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not any(text.startswith("Landed: ")
+                   for _module, _name, _to, text in comms.sent)
+    assert not any(key[0] == "landed" for key in comms.told)
+
+
+def test_a_project_s_landed_to_wins_over_the_defaults(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(defaults='landed_to = ["all-a"]',
+                             table='landed_to = ["proj-only"]'))
+    ready()
+    lander_pass()
+    lander_pass()
+
+    assert len(landed_lines(comms, "proj-only")) == 1
+    assert landed_lines(comms, "all-a") == []
+
+
+class _Died(BaseException):
+    """The lander process ending between a member's recorded end and its Landed line."""
+
+
+def test_a_lander_that_died_before_the_landed_line_sends_it_when_the_landing_resumes(
+        repo, ready, lander_pass, comms, write_config, monkeypatch):
+    write_config(config_text(defaults='landed_to = ["owner-a", "claude-app", "lead-a"]'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.queue_owner_name = "owner-a"
+    lander_pass()
+    sends = batching._Pass.tell_landed
+
+    def dies(*_args, **_kwargs):
+        raise _Died
+
+    monkeypatch.setattr(batching._Pass, "tell_landed", dies)
+    with pytest.raises(_Died):
+        lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert not queue().batches[-1].ended
+    assert landed_lines(comms, "claude-app") == []
+
+    monkeypatch.setattr(batching._Pass, "tell_landed", sends)
+    lander_pass()
+
+    batch = queue().batches[-1]
+    landing = next(one for one in queue().events
+                   if one.get("event") == queue_file.LANDED)["landing"]
+    line = f"Landed: {ROUND} B1 is on main ({landing[:12]}, batch {batch.id})."
+    assert batch.ended
+    assert landed_lines(comms, "claude-app") == [line]
+    assert landed_lines(comms, "lead-a") == [line]
+    # The owner was sent the notice of the landing before the lander died.
+    assert landed_lines(comms, "owner-a") == []
+    assert len(comms.to("owner-a")) == 1
+    lander_pass()
+    assert landed_lines(comms, "claude-app") == [line]
+
+
+#: What a notice about an urgent member adds.
+STAYS = ("It stays urgent: its next finish joins the queue urgent, with or without "
+         "--urgent, until it lands or is dropped; queue its fix job with moxi launcher "
+         "queue add --urgent.")
+
+
+def urgent(ready, *names: str, **made) -> None:
+    """Each of `names` made ready (with `made`, for the first) and joined urgent."""
+    for at, name in enumerate(names):
+        ready(name, **({"joins": False} | (made if at == 0 else
+                                           {"branch": "other", "file": "other.txt"})))
+        joining.join(name, "B1", by="fixer", urgent=True)
+
+
+def says_it_stays_urgent(about: str) -> None:
+    notices = told(about)
+    assert notices and all(one["text"].endswith(STAYS) for one in notices)
+
+
+def test_an_urgent_members_held_notice_says_it_stays_urgent(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    urgent(ready, ROUND)
+    fake.word, fake.failed = ci.RED, [IN_SCOPED]
+    fake.words[main_head] = ci.RED
+    fake.failed_at[main_head] = [{"job": "setup", "test": None}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+    says_it_stays_urgent("held")
+
+
+def test_an_urgent_members_confirmation_notice_says_it_stays_urgent(
+        repo, ready, fake, lander_pass, comms):
+    main_head = repo.rev("main")
+    urgent(ready, ROUND)
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "tests/test_a.py::test_one"}]
+    fake.words[main_head] = ci.GREEN
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    says_it_stays_urgent("confirmation")
+
+
+def test_urgent_members_diagnosis_notices_say_they_stay_urgent(
+        repo, ready, fake, lander_pass, comms):
+    urgent(ready, ROUND, OTHER)
+    fake.word = ci.RED
+    fake.failed = [{"job": "scoped", "test": "work.txt::test_one"}]
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert {(one["member"][0], one["key"].split(":")[2]) for one in told("diagnosis")} == {
+        (ROUND, "suspect"), (OTHER, "rest")}
+    says_it_stays_urgent("diagnosis")
+
+
+def test_urgent_members_of_a_halved_batch_are_told_they_stay_urgent(
+        repo, ready, fake, lander_pass, comms):
+    urgent(ready, ROUND, OTHER)
+    fake.word, fake.failed = ci.RED, [{"job": "scoped", "test": None}]
+    fake.words[repo.rev("main")] = ci.GREEN
+    lander_pass(0.0)
+    lander_pass(0.0)
+    lander_pass(batching.ABSENT_S)
+    assert {one["member"][0] for one in told("halved")} == {ROUND, OTHER}
+    says_it_stays_urgent("halved")
+
+
+def test_an_urgent_member_told_its_blocker_landed_is_told_it_stays_urgent(
+        repo, ready, lander_pass, comms):
+    for name, text in ((ROUND, "the first\n"), (OTHER, "the second\n")):
+        ready(name, branch="work" if name == ROUND else "other", file="same.txt",
+              text=text, joins=False)
+        joining.join(name, "B1", by="fixer", urgent=True)
+    lander_pass()
+    assert queue().member(OTHER, "B1").blocker == f"{ROUND} B1"
+    lander_pass()
+    says_it_stays_urgent("blocker")
 
 # -- the queue's news --------------------------------------------------------------------
 
@@ -310,21 +825,216 @@ def test_a_message_comms_cannot_take_is_tried_each_pass_and_keeps_the_lander(
     assert lander.settled("proj-a", queue())
 
 
-def test_a_message_tried_past_the_bound_is_recorded_unsent_and_frees_the_lander(
+def test_a_sender_error_is_retried_under_the_same_key_by_a_fresh_pass(
         repo, ready, lander_pass, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
-    comms.outcome.update({"coder": "offline", "lead-a": "offline"})
+    comms.outcome.update({"coder": "never-bound", "lead-a": "raises"})
     lander_pass()
     lander_pass()
-    lander_pass(now=telling.UNSENT_S + 1)
-    newest = [one for one in told("landed") if one["to"] == "coder"][-1]
-    assert newest["delivery"] == telling.UNSENT
-    assert lander.settled("proj-a", queue())
-    assert "unsent" in "\n".join(queue_view.told_lines(queue()))
+    failed = [one for one in told("landed") if one["to"] == "lead-a"][-1]
+    assert failed["delivery"] == telling.ERROR and failed["retryable"] is True
+    del comms.outcome["lead-a"]
+    lander_pass(now=60)
+    results = [one for one in told("landed") if one["to"] == "lead-a"]
+    assert [one["delivery"] for one in results] == [telling.ERROR, "live"]
+    assert len({tuple(one["teller_key"]) for one in results}) == 1
 
 
-def test_a_refusal_or_an_error_is_recorded_as_no_delivery_and_not_tried_again(
+def test_a_fresh_pass_submits_a_local_source_written_before_the_teller_record(repo,
+                                                                               comms):
+    comms.queue_owner_name = "owner-a"
+    comms.fail_before_record = True
+    first = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    [failed] = first.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
+    assert failed["delivery"] == telling.ERROR
+    assert comms.told == {}
+
+    comms.fail_before_record = False
+    written = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert {one["to"]: one["delivery"] for one in written if one.get("to")} == {
+        "lead-a": "live", "owner-a": "live"}
+    assert len(comms.told) == 1
+
+
+def test_a_fresh_pass_reconciles_a_completed_teller_record_after_a_local_crash(repo,
+                                                                                comms):
+    comms.queue_owner_name = "owner-a"
+    source = "landed:one"
+    teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    told_result = comms.tell(
+        telling.MODULE, telling.SENDER, teller.key(source), ["lead-a"], "B1 landed.",
+        to_queue_owner=True, split=True,
+        fields={"repo": "proj-a", "source_key": source, "about": "landed"})
+    assert told_result.state == "told"
+    queue_file.append("proj-a", {**told_event(f"{source}:owner", None, telling.ERROR),
+                                  "owner": True, "source_key": source,
+                                  "recipients": ["lead-a"],
+                                  "teller_key": list(teller.key(source))})
+
+    written = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert {one["to"]: one["delivery"] for one in written if one.get("to")} == {
+        "lead-a": "live", "owner-a": "live"}
+    assert telling.unresolved(queue_file.read("proj-a")) == []
+
+
+def test_a_fresh_pass_recovers_named_copies_written_without_comms(repo, comms):
+    comms.queue_owner_name = "owner-a"
+    first = telling.Teller("proj-a", comms=None, say=lambda _line: None)
+    [failed] = first.tell_many(["lead-copy"], "landed", "landed:one", "B1 landed.")
+    assert failed["delivery"] == telling.NOT_SENT
+    assert failed["source_key"] == "landed:one"
+    assert failed["recipients"] == ["lead-copy"]
+    assert comms.told == {}
+
+    written = telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+
+    assert {one["to"]: one["delivery"] for one in written if one.get("to")} == {
+        "lead-copy": "live", "owner-a": "live"}
+    assert len(comms.told) == 1
+
+
+def test_a_timer_retry_that_ends_a_member_notice_goes_to_the_director(
+        repo, ready, lander_pass, comms, write_config):
+    from moxi_rounds import notice_timer
+
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    notice_timer._lander_retries(comms=comms)
+
+    assert told("landed")[-1]["delivery"] == telling.UNSENT
+    [director] = comms.to("dir-a")
+    assert "It reached nobody: lead-a: unsent (the retry window ended)" in director
+    lander_pass(60.0)
+    assert len(comms.to("dir-a")) == 1
+
+
+def test_expired_teller_records_do_not_resend_owner_copies(repo, comms):
+    comms.queue_owner_name = "owner-a"
+    comms.outcome["lead-a"] = "unsent"
+    teller = telling.Teller("proj-a", comms=comms, say=lambda _line: None)
+    teller.tell_many(["lead-a"], "landed", "landed:one", "B1 landed.")
+    assert len(comms.to("owner-a")) == 1
+    assert [(one["to"], one["delivery"])
+            for one in telling.unresolved(queue_file.read("proj-a"))] == [
+                ("lead-a", telling.UNSENT)]
+
+    comms.told.clear()
+    assert teller.retry() == []
+    assert len(comms.to("owner-a")) == 1
+    assert comms.told == {}
+
+    comms.told.clear()
+    assert teller.retry() == []
+    assert len(comms.to("owner-a")) == 1
+
+    comms.queue_owner_name = ""
+    teller.tell_many([], "paused", "paused:one", "Queue paused.",
+                     why_nobody="no director set")
+    before = len(queue_file.read("proj-a").told)
+    comms.told.clear()
+    assert teller.retry() == []
+    assert len(queue_file.read("proj-a").told) == before
+    assert comms.told == {}
+
+
+def test_expired_teller_records_do_not_resend_director_copies_and_scan_stays_bounded(
+        repo, ready, lander_pass, comms, write_config, monkeypatch):
+    from moxi_rounds import notice_timer
+
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    notice_timer._lander_retries(comms=comms)
+    assert len(comms.to("dir-a")) == 1
+    assert len(comms.to("lead-a")) == 1
+
+    comms.told.clear()
+    lander_pass(120.0)
+    lander_pass(180.0)
+    comms.told.clear()
+    lander_pass(240.0)
+    assert len(comms.to("dir-a")) == 1
+    assert len(comms.to("lead-a")) == 1
+    assert [(one.get("about"), one.get("to"), one.get("delivery"))
+            for one in queue().told] == [
+                ("landed", "lead-a", telling.OFFLINE),
+                ("landed", "lead-a", telling.UNSENT),
+                ("director", "dir-a", "live"),
+            ]
+
+    read = queue_file.read
+    reads = 0
+
+    def counted(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(queue_file, "read", counted)
+    lander_pass(300.0)
+    baseline = reads
+
+    for index in range(5):
+        source = f"landed:proj-a/old-{index} B1:{index + 10}"
+        queue_file.append("proj-a", {
+            **told_event(f"{source}:lead-a", "lead-a", telling.UNSENT),
+            "source_key": source,
+            "teller_key": list(telling.Teller("proj-a", comms=None).key(source)),
+            "teller_try": 1,
+        })
+        queue_file.append("proj-a", {
+            "event": queue_file.TOLD, "key": f"{source}:director:dir-a",
+            "to": "dir-a", "about": "director", "text": "For the director.",
+            "delivery": "live", "source_key": f"{source}:director",
+            "teller_key": list(telling.Teller("proj-a", comms=None).key(
+                f"{source}:director")),
+            "teller_try": 1,
+        })
+
+    reads = 0
+    lander_pass(360.0)
+    assert reads == baseline
+    assert len(comms.to("dir-a")) == 1
+
+
+def test_a_lander_pass_escalates_a_preexisting_unsent_member_notice_once(
+        repo, ready, lander_pass, comms, write_config):
+    write_config(config_text(table='director = "dir-a"'))
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    comms.states["coder"] = "free"
+    comms.outcome["lead-a"] = "offline"
+    lander_pass()
+    lander_pass()
+
+    comms.outcome["lead-a"] = "unsent"
+    telling.Teller("proj-a", comms=comms, say=lambda _line: None).retry()
+    assert comms.to("dir-a") == []
+
+    lander_pass(60.0)
+    assert len(comms.to("dir-a")) == 1
+    comms.told.clear()
+    lander_pass(120.0)
+    assert len(comms.to("dir-a")) == 1
+
+
+def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
         repo, ready, lander_pass, comms):
     ready()
     leads.mark(ROUND, "lead-a", by="planner")
@@ -336,24 +1046,25 @@ def test_a_refusal_or_an_error_is_recorded_as_no_delivery_and_not_tried_again(
     assert found["coder"]["why"].startswith("never-bound: ")
     assert (found["lead-a"]["delivery"], found["lead-a"]["why"]) == (
         telling.ERROR, "the socket broke")
-    assert lander.settled("proj-a", queue())
+    assert not lander.settled("proj-a", queue())
     lander_pass(now=60.0)
-    assert len(comms.sent) == 2
+    assert len(comms.to("coder")) == 1 and len(comms.to("lead-a")) == 2
     said = queue_view.told_lines(queue())
-    assert "messages not delivered: 1" in said
+    assert "unresolved notices: 1" in said
     assert any(line.startswith("  landed: lead-a: error (the socket broke); coder: "
                                "refused (never-bound: ") for line in said)
-    assert said[0] == ("director: no director set; 1 notice(s) about the queue went to "
-                       "nobody")
+    assert not any(line.startswith("director:") for line in said)
 
 
 # -- what the queue says of undelivered messages -----------------------------------------
 
 def told_event(key: str, to: str | None, delivery: str, *, text: str = "B1 landed.",
-               why: str | None = None, member=(ROUND, "B1")) -> dict:
+               why: str | None = None, member=(ROUND, "B1"),
+               retryable: bool = False) -> dict:
     return {"event": queue_file.TOLD, "key": key, "to": to, "about": "landed",
             "text": text, "delivery": delivery,
             **({"why": why} if why else {}),
+            **({"retryable": True} if retryable else {}),
             **({"member": list(member)} if member else {})}
 
 
@@ -368,7 +1079,7 @@ def test_a_refusal_beside_a_delivery_of_the_same_text_is_not_undelivered():
     ]
     found = telling.undelivered(queue_file.fold("proj-a", events))
     assert [one["key"] for one in found] == ["landed:b:coder"]
-    assert "messages not delivered: 1" in queue_view.told_lines(
+    assert "unresolved notices: 2" in queue_view.told_lines(
         queue_file.fold("proj-a", events))
 
 
@@ -399,6 +1110,84 @@ def test_a_cold_held_notice_is_not_undelivered():
     events = [told_event("cold:lead", "old-lead", "held-cold")]
 
     assert telling.undelivered(queue_file.fold("proj-a", events)) == []
+    assert telling.unresolved(queue_file.fold("proj-a", events)) == events
+
+
+def test_owner_era_queued_delivery_is_not_an_unresolved_source():
+    current = told_event("new:owner", "owner-a", "unbound")
+    current["owner"] = True
+    current["teller_key"] = ["lander", "proj-a", "key"]
+    cold = {**current, "key": "new:cold", "delivery": "held-cold"}
+
+    assert telling.unresolved(queue_file.fold("proj-a", [current, cold])) == []
+
+
+def test_unresolved_rows_collect_every_repo_with_source_lines(repo):
+    queue_file.append("proj-b", told_event("b:lead", "lead-b", telling.ERROR,
+                                            why="socket broke"))
+    queue_file.append("proj-a", told_event("a:lead", "lead-a", telling.REFUSED))
+
+    assert [(one["repo"], one["line"], one["key"], one["delivery"])
+            for one in telling.unresolved_rows()] == [
+                ("proj-a", 1, "a:lead", telling.REFUSED),
+                ("proj-b", 1, "b:lead", telling.ERROR),
+            ]
+
+
+def test_legacy_failure_is_handed_to_the_first_owner_once_and_stays_unresolved(
+        repo, comms):
+    queue_file.append("proj-a", told_event(
+        "old:lead", "old-lead", telling.REFUSED, text="the full old notice",
+        why="never-bound: old-lead"))
+    # A successful copy and an unrelated later success do not hide the source.
+    queue_file.append("proj-a", told_event("old:builder", "builder", "live",
+                                           text="the full old notice"))
+    queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
+                                           member=(ROUND, "B2")))
+    comms.queue_owner_name = "owner-a"
+
+    assert telling.handover("proj-a", comms=comms) == 1
+    assert telling.handover("proj-a", comms=comms) == 1
+    assert len(comms.to("owner-a")) == 1
+    notice = comms.to("owner-a")[0]
+    assert all(words in notice for words in (
+        "queue line 1", "old-lead", "delivery refused", "the full old notice",
+        "moxi rounds queue --repo proj-a"))
+    assert [one["key"] for one in telling.unresolved(queue_file.read("proj-a"))] == [
+        "old:lead"]
+
+
+def test_drop_undelivered_resolves_the_full_source_set(repo, capsys):
+    queue_file.append("proj-a", told_event("cold:lead", "old-lead", "held-cold"))
+    queue_file.append("proj-a", told_event("error:lead", "lead-a", telling.ERROR,
+                                           why="socket broke"))
+
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered",
+                 "--as", "tester"]) == 0
+    assert telling.unresolved(queue_file.read("proj-a")) == []
+    assert "dropped 2 undelivered notice(s)" in capsys.readouterr().out
+
+
+def test_a_shared_teller_result_does_not_reopen_an_explicit_resolution(repo, comms):
+    key = "landed:one"
+    teller_key = telling.Teller("proj-a", comms=None).key(key)
+    queue_file.append("proj-a", {**told_event(f"{key}:lead-a", "lead-a", telling.ERROR),
+                                  "teller_key": list(teller_key),
+                                  "source_key": key})
+    assert main(["queue", "--repo", "proj-a", "--drop-undelivered",
+                 "--as", "tester"]) == 0
+    comms.tell(telling.MODULE, telling.SENDER, teller_key,
+               ["lead-a"], "B1 landed.", fields={"repo": "proj-a",
+                                                  "source_key": key,
+                                                  "about": "landed"})
+
+    telling.Teller("proj-a", comms=comms).retry()
+
+    assert telling.unresolved(queue_file.read("proj-a")) == []
+    records = [one for one in queue_file.read("proj-a").told
+               if one["key"] == f"{key}:lead-a"]
+    assert [one["delivery"] for one in records] == [telling.ERROR, telling.DROPPED,
+                                                     "live"]
 
 
 def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
@@ -420,7 +1209,8 @@ def test_queue_can_drop_stale_undelivered_records_without_erasing_them(
 
 def test_queue_does_not_drop_an_offline_send_that_is_still_being_tried(repo):
     queue_file.append("proj-a", told_event(
-        "old:lead", "old-lead", telling.OFFLINE, why="the daemon is down"))
+        "old:lead", "old-lead", telling.OFFLINE, why="the daemon is down",
+        retryable=True))
     queue_file.append("proj-a", told_event("new:lead", "new-lead", "live",
                                            member=(ROUND, "B2")))
 
@@ -447,7 +1237,7 @@ def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal()
     ]
     said = queue_view.told_lines(queue_file.fold("proj-a", events))
     assert said == [
-        "messages not delivered: 3",
+        "unresolved notices: 2",
         "  landed: guard-builder: refused (never-bound: comms has never seen "
         "guard-builder bound); old-lead: refused (never-bound: comms has never seen "
         "old-lead bound)",
@@ -456,5 +1246,85 @@ def test_the_queue_names_a_fix_for_a_never_bound_lead_and_a_credential_refusal()
         "  landed: stamp-builder: refused (credential: no token); old-lead: refused "
         "(credential: no token)",
         "    fix: the lander holds no comms token: moxi doctor comms",
-        "  landed: lead-a: tried again each pass (the daemon is down)",
     ]
+
+
+# -- queued build and updated builder telling --------------------------------------------
+
+def test_a_queued_build_is_told_through_the_comms_name_bound_to_its_claim_session(
+        repo, ready, lander_pass, comms, tmp_path, monkeypatch):
+    from moxi_rounds import acts, claiming, step_workers
+
+    monkeypatch.setattr(acts, "start_settler", lambda **_given: False)
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+    claiming.claim(ROUND, "B1", by="worker", role="builder",
+                   caller_=acts.Caller("claude", "sess-q1", sole=True))
+    comms.owners["sess-q1"] = "worker-q1"
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert {to for _module, _name, to, _text in comms.sent} == {
+        ("worker-q1",), ("lead-a",)}
+    assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}
+
+
+def test_a_queued_build_with_no_claim_tells_no_builder_and_says_so(
+        repo, ready, lander_pass, comms, tmp_path, write_config):
+    from moxi_rounds import step_workers
+
+    write_config(config_text(table='director = "dir-a"\n'))
+    ready()
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [to for _m, _n, to, _t in comms.sent] == [("dir-a",)]
+    assert "queued build: no builder claim yet" in comms.to("dir-a")[0]
+
+
+def test_a_queued_build_with_unbound_claim_session_tells_no_builder_and_says_so(
+        repo, ready, lander_pass, comms, tmp_path, write_config, monkeypatch):
+    from moxi_rounds import acts, claiming, step_workers
+
+    monkeypatch.setattr(acts, "start_settler", lambda **_given: False)
+    write_config(config_text(table='director = "dir-a"\n'))
+    ready()
+    brief = tmp_path / "b1.md"
+    brief.write_text('# Brief\n\n```toml rounds\nstage = "B1"\n```\n', encoding="utf-8")
+    step_workers.mark(ROUND, "build", stage="B1", queued=True, brief=brief, by="planner")
+    claiming.claim(ROUND, "B1", by="worker", role="builder",
+                   caller_=acts.Caller("claude", "sess-headless", sole=True))
+    comms.owners["sess-headless"] = None
+
+    lander_pass()
+    lander_pass()
+
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert [to for _m, _n, to, _t in comms.sent] == [("dir-a",)]
+    assert "queued build: no comms name bound to session sess-headless" in comms.to(
+        "dir-a")[0]
+
+
+def test_a_build_marked_with_a_new_worker_is_told_at_the_new_name(
+        repo, ready, lander_pass, comms):
+    from moxi_rounds import step_workers
+
+    ready()
+    leads.mark(ROUND, "lead-a", by="planner")
+    step_workers.mark(ROUND, "build", stage="B1", worker="alice", by="planner")
+
+    lander_pass()
+    lander_pass()
+
+    assert {to for _module, _name, to, _text in comms.sent} == {("alice",), ("lead-a",)}
+    assert "coder" not in {to[0] for _m, _n, to, _t in comms.sent}

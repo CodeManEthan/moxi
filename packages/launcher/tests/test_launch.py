@@ -23,7 +23,7 @@ import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
 from moxi_launcher import api, catalog, children, first, presets, slots, store, targets
 from moxi_launcher.api import LaunchRequest, ReplayRequest
-from moxi_launcher.compose import Context, codex, common
+from moxi_launcher.compose import Context, claude, codex, common
 
 TESTS = Path(__file__).resolve().parent
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -159,7 +159,8 @@ def test_a_terminal_launch_becomes_the_harness(tmp_path, work, harness, monkeypa
     assert (got.state, got.pid, got.target) == ("started", run["pid"], "terminal")
     assert got.pid_started is not None and got.session_id == SID
     assert got.argv == seen["preview"]
-    assert got.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1"}
+    assert got.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_LAUNCHER_REQUEST": "r1",
+                       claude.DISABLE_AUTO_COMPACT_ENV: "1"}
     prompt = common.prompt_path(targets.runs_dir(), "r1")
     assert Path(prompt).exists() and "--append-system-prompt-file" in run["argv"]
     assert stat.S_IMODE(Path(prompt).stat().st_mode) == 0o600
@@ -688,7 +689,7 @@ def test_a_replay_keeps_the_children_its_source_launch_recorded(
     assert row("r2").values["children"] == original.values["children"]
 
 
-def test_a_fork_drops_the_children_its_source_launch_recorded(
+def test_a_fork_made_by_hand_keeps_the_children_its_source_launch_recorded(
         work, harness, no_exec, child_presets):
     asked = LaunchRequest(typed={"brief": BRIEF}, cwd=str(work), request_id="r1",
                           session_id=SID, actor="ann", children=("probe",))
@@ -696,7 +697,7 @@ def test_a_fork_drops_the_children_its_source_launch_recorded(
     original = row()
     api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
                              actor="ann"))
-    assert "children" not in row("r2").values
+    assert row("r2").values["children"] == original.values["children"]
 
 
 @pytest.mark.parametrize("reason, code", [

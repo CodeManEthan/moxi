@@ -167,7 +167,7 @@ import sys
 import textwrap
 import time
 
-from moxi import exit as moxi_exit
+from moxi import exit as moxi_exit, times
 
 from . import (api, archive, attribution, cache, cards, checks, claimfile, claimhold, config,
                directory, glossary, machine_line, policy, sending)
@@ -223,7 +223,7 @@ def cmd_send(args, ctx: Context) -> int:
 _NOT_WITH_AS = (("reply_to", "--reply-to"), ("standing", "--standing"),
                 ("audience", "--audience"), ("held", "--held"), ("cap", "--cap"),
                 ("no_cap", "--no-cap"), ("new", "--new"), ("new_name", "--new-name"),
-                ("ask", "--ask"), ("asks", "--asks"), ("on", "--on"))
+                ("ask", "--ask"), ("asks", "--asks"), ("see", "--see"), ("on", "--on"))
 
 
 def cmd_send_under(args, ctx: Context, tags) -> int:
@@ -381,7 +381,7 @@ def cmd_history(args, ctx: Context) -> int:
         # the operator's audit surface, so both words are always spelled out -- the
         # frame line's silent defaults are for a reader mid-turn, not for a review of
         # the record, where "no mark" and "not rendered" must not be confusable.
-        ctx.say(f"{m.id}  {m.timestamp}  {direction:<4} {author.qualified} "
+        ctx.say(f"{m.id}  {times.near(m.timestamp, show_seconds=True)}  {direction:<4} {author.qualified} "
                 f"({author.tier}, {attribution.rendered(author.attribution)})"
                 f"  -> {', '.join(ml.recipients)}"
                 + (f" re:{ml.reply_to}" if ml.reply_to else "")
@@ -627,7 +627,7 @@ def _wrapper_status(qualified: str, env) -> list:
     if not lines:
         return []
     return ["", "moxi-comms-opencode status (newest last):"] + [
-        f"  {row.get('at', '?')}  {row.get('text', '')}" for row in lines
+        f"  {times.near(row.get('at'), show_seconds=True) if row.get('at') else '?'}  {row.get('text', '')}" for row in lines
         if isinstance(row, dict)]
 
 
@@ -928,7 +928,7 @@ def cmd_notices(args, ctx: Context) -> int:
         for notice in notices:
             owner = notice["owner"] or "no queue owner"
             detail = f"; {notice['reason']}" if notice["reason"] else ""
-            ctx.say(f"{notice['expired_at']}  {notice['state']:<9}  message "
+            ctx.say(f"{times.moment(notice['expired_at'])}  {notice['state']:<9}  message "
                     f"{notice['message_id']} to {notice['expired_recipient']}  "
                     f"owner {owner}{detail}")
     return moxi_exit.OK
@@ -1061,7 +1061,7 @@ def _render_cursor(cursor: dict) -> str:
     if cursor["cursor"] is None:
         lines += _field("cursor", "none yet")
     else:
-        written = cursor["updated_at"] or "no time kept"
+        written = times.moment(cursor["updated_at"]) if cursor["updated_at"] else "no time kept"
         lines += _field("cursor", f"{cursor['cursor']}, moved {written}")
     if cursor["reason"]:
         lines += _field("reason", cursor["reason"], *_wrap(cursor["sentence"]))
@@ -1237,19 +1237,25 @@ ASKS_HELP = ("questions already recorded that this message puts to the user: "
              "<round>:Q<n> or <project>:P<n>, comma-separated; each must still be open")
 ON_HELP = ("where this message's questions go: a round or a project. Default: the "
            "project of the folder you send from")
+SEE_HELP = ("a reference for the questions this message asks with --ask: a pointer to a "
+            "file, design section, message or session that bears on them, such as "
+            "file:design.md#<anchor>, comms:<id> or <session>@<UTC time>; give it once "
+            "for each. It is recorded with each new question. A question already "
+            "recorded gains one with moxi rounds ask <round> Q<n> --see PTR")
 
-#: The heading `--ask`, `--asks` and `--on` are listed under in `--help`.
+#: The heading `--ask`, `--asks`, `--see` and `--on` are listed under in `--help`.
 QUESTIONS_TITLE = "questions for the user"
 
 
 def _question_options(parser) -> None:
-    """`--ask`, `--asks` and `--on` on `parser`, under a heading of their own. The line
+    """`--ask`, `--asks`, `--see` and `--on` on `parser`, under a heading of their own. The line
     that teaches them (`asks.TAUGHT`) goes under the heading when the help is printed,
     and only while a module answers `moxi.comms.asks`, so building the parser reads
     no entry point."""
     group = parser.add_argument_group(QUESTIONS_TITLE)
     group.add_argument("--ask", action="append", metavar="SENTENCE", help=ASK_HELP)
     group.add_argument("--asks", action="append", metavar="REF,...", help=ASKS_HELP)
+    group.add_argument("--see", action="append", metavar="PTR", help=SEE_HELP)
     group.add_argument("--on", metavar="ROUND|PROJECT", help=ON_HELP)
     plain = parser.format_help
 

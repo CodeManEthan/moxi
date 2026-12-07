@@ -19,7 +19,8 @@ Codex or OpenCode host). This module is its harness-free core; an adapter
   (`kept.py`), and removes it only on the asker's `ack` of its `ref`;
 - hands every delivery and command to the harness on one ordered worker (below);
 - checks a session command's consent and its idle snapshot;
-- asks the session's stop handler at each Stop, bounded by its wait;
+- checks a reporting child's report, asks the `stop` listeners and then asks the
+  session's stop handler at each Stop, all bounded by the stop wait;
 - asks the registered listeners at `ready` and `prompt` and passes back what they
   answer, and tells them of `turn`, `gone` and `usage`;
 - asks the `after-tool` rows after a tool call (`after_tool`) and keeps each row's floor
@@ -77,6 +78,7 @@ import json
 import logging
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import deque
@@ -91,6 +93,8 @@ from . import invocations as turns_invocations
 from . import kept as turns_kept
 from . import report as turns_report
 from . import listeners as turns_listeners
+from . import tool_list as turns_tool_list
+from .fork_context import FORK_OF_ENV
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
@@ -167,6 +171,9 @@ class Handed:
     #: A held steer whose own turn ended before any request carried its text
     #: (`on_steer_held`): it has opened its one further turn.
     missed: bool = False
+    #: The invocation a reporting child's later brief carries (`deliver` with
+    #: `invocation`): the child's report duty moves to it when its turn starts.
+    invocation: str | None = None
 
     @property
     def agent(self) -> str | None:
@@ -400,6 +407,9 @@ class Endpoint:
         #: needs no turn of its own ends with (`on_steer_carried`).
         self._last_closed: Turn | None = None
         self._attached = False
+        #: The hold on `protocol.life_lock` this endpoint keeps from `prepare()` until its
+        #: directory is gone (not on Windows).
+        self._life: contextlib.ExitStack | None = None
         self._holder: _Holder | None = None
         self._asks = itertools.count(1)
         self._gone: str | None = None
@@ -439,6 +449,9 @@ class Endpoint:
         #: cannot read is logged and owes nothing, so a broken launch is told loudly
         #: and never stops the session.
         self.reporter: turns_report.Reporter | None = None
+        #: A duty line or fork note a late ready could not give, for the next prompt's
+        #: context.
+        self._note_at_prompt: str | None = None
         try:
             duty = turns_report.read_duty(self.env)
         except turns_report.DutyError as exc:
@@ -447,7 +460,8 @@ class Endpoint:
         if duty is not None:
             self.reporter = turns_report.Reporter(
                 duty, cwd=getattr(harness, "cwd", None) or os.getcwd(),
-                session=lambda: self.ledger.session_id, env=self.env)
+                session=lambda: self.ledger.session_id, env=self.env,
+                keep=self._keep_report)
         #: A test's hook: when set, `await answer_hook(method, handed)` runs after a
         #: `deliver` or `steer` is recorded and before its answer is written, so a test
         #: can hold the answer past a caller's read bound. Never set outside tests.
@@ -456,10 +470,12 @@ class Endpoint:
     # -- life --------------------------------------------------------------------------
 
     def prepare(self) -> "Endpoint":
-        """Attach the adapter and make the endpoint's directory (0700), without opening
-        the address. An adapter that needs the directory before callers may find the
-        endpoint (the Claude half's `mod.sock`) calls this first; `open()` calls it too.
-        Safe to repeat."""
+        """Attach the adapter, take `protocol.life_lock`, and make the endpoint's
+        directory (0700), without opening the address. An adapter that needs the
+        directory before callers may find the endpoint (the Claude half's `mod.sock`)
+        calls this first; `open()` calls it too. Safe to repeat."""
+        from moxi import files
+
         if not self._attached:
             self.harness.attach(self)
             self._attached = True
@@ -468,6 +484,12 @@ class Endpoint:
         root.mkdir(mode=0o700, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(root, 0o700)
+        if self._life is None and sys.platform != "win32":
+            # Held before the directory exists, so a directory with no hello.json whose
+            # lock is free is one an ended endpoint left (`protocol.sweep_unopened`).
+            life = contextlib.ExitStack()
+            life.enter_context(files.lock(protocol.life_lock(self.dir), timeout_s=0))
+            self._life = life
         self.dir.mkdir(mode=0o700, exist_ok=True)
         os.chmod(self.dir, 0o700)
         return self
@@ -617,6 +639,7 @@ class Endpoint:
             protocol.remove_lock(self.address)
         with contextlib.suppress(Exception):
             self.harness.close()
+        self._end_life()
         self._closed.set()
         log.info("endpoint %s ended: %s", self.nonce, reason)
 
@@ -678,6 +701,19 @@ class Endpoint:
         with contextlib.suppress(OSError):
             self.dir.rmdir()
 
+    def _end_life(self) -> None:
+        """Let `protocol.life_lock` go. Its file goes with it once the directory is
+        gone; a directory left in place keeps it, so a finder's `sweep_unopened` can
+        clear the directory."""
+        life, self._life = self._life, None
+        if life is None:
+            return
+        gone = not os.path.lexists(self.dir)
+        life.close()
+        if gone:
+            with contextlib.suppress(OSError):
+                protocol.life_lock(self.dir).unlink()
+
     # -- the adapter's side ------------------------------------------------------------
 
     def identify(self, session_id: str | None, *, ready: str | None = None) -> None:
@@ -703,10 +739,17 @@ class Endpoint:
             self._pump()
 
     def ready(self, source: str | None, session_id: str | None, *,
-              announce: bool = True) -> str | None:
+              announce: bool = True, late: bool = False) -> str | None:
         """A session started, resumed, was cleared or compacted. Returns the listeners'
         added context for the event. `announce=False` asks the listeners without raising
-        ``Ready``, for an event whose ``Ready`` the host already raised."""
+        ``Ready``, for an event whose ``Ready`` the host already raised. `late=True` says
+        the answer reaches no one (the harness's start passed before it was asked): a
+        reporting child's duty line, or a fork's note, then goes with the next prompt's
+        context.
+
+        A Claude Code fork's start (`listeners.is_claude_fork`) asks no start entry; its
+        context is one note (`fork_note`), which carries the duty line's text, and a
+        candidate report is then answered with a one-word close."""
         with self._lock:
             if self._gone is not None:
                 return None
@@ -726,12 +769,25 @@ class Endpoint:
         context = self._ask(event)
         if refresh is not None:
             refresh.join(self.after_tool_wait_s + 1.0)
-        if self.reporter is not None and self.reporter.owes:
+        owes = self.reporter is not None and self.reporter.owes
+        if owes:
             # The grant is claimed at the session's start, before its first turn.
             threading.Thread(target=self.reporter.claim, daemon=True,
                              name="turns-report-claim").start()
+        line = None
+        if turns_listeners.is_claude_fork(event):
+            line = fork_note(event.session_id, self.env,
+                             self.reporter.duty if owes else None)
+            if self.reporter is not None:
+                self.reporter.end_in_one_word()
+        elif owes:
             line = turns_report.duty_line(self.reporter.duty)
-            context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
+        if line is not None:
+            if late:
+                with self._lock:
+                    self._note_at_prompt = line
+            else:
+                context = line if not context else f"{line}{turns_listeners.JOIN}{context}"
         return context
 
     def prompt(self, text: str | None = None, origin: str | None = None, *,
@@ -757,6 +813,8 @@ class Endpoint:
         by, senders = (None, None) if d is None else (d.spec.by, d.spec.senders)
         if d is not None and d.spec.kind == "steer":
             text = d.spec.text
+        if d is not None:
+            self._move_duty(d)
         recent = self._recent_turns()
         event = self._event("prompt", text=text, origin=origin, own=self._own(origin),
                             delivery_by=by, delivery_senders=senders, opens=opens,
@@ -767,7 +825,8 @@ class Endpoint:
                                                     after=self.floors.after_call)
         with self._lock:
             late, self._late_reports = self._late_reports, []
-        parts = [t for t in (context, *late) if t]
+            duty, self._note_at_prompt = self._note_at_prompt, None
+        parts = [t for t in (duty, context, *late) if t]
         if not fired:
             return turns_listeners.JOIN.join(parts) or None
         lines = self._hold(fired, started)
@@ -882,20 +941,32 @@ class Endpoint:
         hold open: `while-running` hands it in as its own way; a late `with-prompt`
         report goes where its `late_report` says (`at-once` as `while-running`,
         `next-prompt` kept for the next prompt, `log` logged only). Ended or unknown:
-        logged, and goes nowhere. A hand-in the endpoint takes is settled at once."""
+        logged, and goes nowhere. A hand-in the endpoint takes is settled at once.
+
+        The invocation's end and the report's placement are one step under the
+        endpoint's lock, which a hold takes to end: a hold that runs out meanwhile sees
+        the report placed and the invocation `passed`, or neither. An end that came
+        first (the flight bound) leaves the report going nowhere."""
         with self._lock:
             if self._gone is not None:
                 return None
             state = self.invocations.state(invocation)["state"]
             hold = self._holds.get(invocation)
             meta = self._fired_meta.get(invocation)
-            into_hold = (state == turns_invocations.IN_FLIGHT and hold is not None
-                         and hold.open)
-            late = (state == turns_invocations.IN_FLIGHT and not into_hold
+            passed = False
+            if state == turns_invocations.IN_FLIGHT:
+                passed = self.invocations.ended(
+                    invocation, "passed", "placed with the prompt"
+                    if hold is not None and hold.open else "handed in", by="endpoint",
+                    tell=False)["taken"]
+                if not passed:
+                    state = self.invocations.state(invocation)["state"]
+            into_hold = (passed and hold is not None and hold.open)
+            late = (passed and not into_hold
                     and meta is not None and meta.delivery == "with-prompt"
                     and meta.late_report in ("next-prompt", "log"))
             d = None
-            if into_hold or state != turns_invocations.IN_FLIGHT or late:
+            if into_hold or not passed or late:
                 if into_hold:
                     hold.text = text
                 elif late and meta is not None and meta.late_report == "next-prompt":
@@ -908,9 +979,8 @@ class Endpoint:
                              meta.child if meta else "?", len(text))
                 d = self._new(kind, text, ref, by=by, senders=tuple(senders))
                 self._settle(d, started=Started(None), ended=Ended(None, "answer"))
-        if state == turns_invocations.IN_FLIGHT:
-            self.invocations.ended(invocation, "passed", "placed with the prompt"
-                                   if into_hold else "handed in", by="endpoint")
+        if passed:
+            self.invocations.tell_end(invocation)
         else:
             log.info("report.nowhere session=%s invocation=%s: it is %s; its text goes "
                      "nowhere (%d characters)", self.ledger.session_id, invocation, state,
@@ -1031,6 +1101,8 @@ class Endpoint:
                     self._queue.remove(d.id)
             self._emit(self._turn_started(turn))
             self._cond.notify_all()
+        if d is not None:
+            self._move_duty(d)
 
     def turn_ended(self, turn_id: str | None, outcome: str, *,
                    answer: str | None = None, error: str | None = None) -> None:
@@ -1092,6 +1164,8 @@ class Endpoint:
                             "start; the turn counts as the person's", turn_id, delivery_id)
                 d = None
             self._decide(turn, d)
+        if d is not None:
+            self._move_duty(d)
         self._pump()
         return d is not None
 
@@ -1304,15 +1378,28 @@ class Endpoint:
         return True
 
     def on_stop(self, facts: StopFacts) -> str | None:
-        """A Stop of the main loop: a reporting child's check first (`report`), then the
-        stop handler. A string holds the turn open with that text as the reason; None
-        (no handler, no answer in time) lets it end. The handler waits what is left of
-        `stop_handler.wait_ms` after the check, so both stay inside the harness's bound."""
+        """A Stop of the main loop: a reporting child's check first (`report`), the
+        `stop` listeners, then the stop handler. A string holds the turn open with that
+        text as the reason; None (no handler, no answer in time) lets it end. Each step
+        waits what is left of `stop_handler.wait_ms`, so all stay inside the harness's
+        bound. A second try (`stop_hook_active`) still tells the listeners but ignores
+        their answers, so a listener holds a Stop once; the report check and the handler
+        act on it as on any Stop."""
         started = time.monotonic()
         if self.reporter is not None and self._gone is None:
             refused = self.reporter.at_stop()
             if refused:
                 return refused
+        left_s = max(0.0, self.stop_wait_s - (time.monotonic() - started))
+        listener_wait_s = min(self.listen_wait_s, left_s)
+        listener_reason = turns_listeners.ask(
+            self.registry,
+            self._event("stop", turn_id=facts.turn_id),
+            listener_wait_s,
+            after=self.floors.after_call,
+        )
+        if listener_reason and facts.stop_hook_active is not True:
+            return listener_reason
         with self._lock:
             holder = self._holder
             if holder is None or self._gone is not None:
@@ -1409,6 +1496,12 @@ class Endpoint:
     def reading(self) -> Reading:
         with self._lock:
             return self.ledger.read()
+
+    def turn_started_at(self) -> float | None:
+        """The open turn's wall-clock start, or None while no turn is open."""
+        with self._lock:
+            turn = self.ledger.open
+            return turn.started_at if turn is not None else None
 
     async def live_async(self) -> Live | None:
         """`read_live` on the loop, never blocking it."""
@@ -1518,9 +1611,15 @@ class Endpoint:
     def deliver(self, text: str, *, ref: str | None = None, only_if_idle: bool = False,
                 if_turn_number: int | None = None, refuse_draft: bool = False,
                 refuse_agents: bool = False, by: str | None = None,
-                senders: tuple[str, ...] = (), keep: bool = False) -> Handed:
+                senders: tuple[str, ...] = (), keep: bool = False,
+                invocation: str | None = None) -> Handed:
         """A new turn now if the session is idle, else when the running turn ends; held at
         a load gate until a load is accepted.
+
+        `invocation`: a later brief of a reporting child that lives with its parent,
+        carrying its firing's invocation id. The duty line goes ahead of `text`, and the
+        child's report duty moves to the invocation when the turn the delivery opens
+        starts (`_move_duty`). Raises `ValueError` when this session owes no report.
 
         `only_if_idle`: a new turn only if none is open, and only if the caller's other
         preconditions hold. The answer takes the checks the ledger alone decides:
@@ -1535,10 +1634,17 @@ class Endpoint:
 
         Never waits on the harness: the delivery is recorded and its hand-off put on the
         worker under one hold of the lock (`early` holds a refusal decided here)."""
+        if invocation is not None:
+            turns_invocations.check_id(invocation)
+            if self.reporter is None:
+                raise ValueError("invocation is a reporting child's later brief, and this "
+                                 "session owes no report")
+            text = f"{turns_report.duty_line(self.reporter.duty)}\n\n{text}"
         with self._lock:
             d = self._new("deliver", text, ref, keep=keep, only_if_idle=only_if_idle,
                           refuse_draft=refuse_draft, refuse_agents=refuse_agents, by=by,
                           senders=tuple(senders))
+            d.invocation = invocation
             if not only_if_idle:
                 self._admit(d)
                 return d
@@ -2288,6 +2394,19 @@ class Endpoint:
             log.exception("the kept end of %s (ref %r) was not written", d.id, d.ref)
         return True
 
+    def _keep_report(self, end: str, reason: str | None, text: str | None) -> None:
+        """A caller's invocation ended at this child's endpoint, which keeps it: write
+        its kept end, under the invocation's id. Raises `OSError`."""
+        duty = self.reporter.duty
+        record = turns_kept.report_entry(
+            endpoint=self.name, session_ids=self.session_ids(), invocation=duty.invocation,
+            end=end, reason=reason, text=text, child=duty.child)
+        with self._lock:
+            turns_kept.write(record, self.env)
+        log.info("invocation.ended session=%s invocation=%s child=%s end=%s by=child "
+                 "kept=caller reason=%s", self.ledger.session_id, duty.invocation,
+                 duty.child, end, reason)
+
     def ack(self, ref: str) -> bool:
         """The asker is done with the kept end of `ref`: remove it, from this
         endpoint's record and from the kept ends of this session, earlier endpoints'
@@ -2344,6 +2463,17 @@ class Endpoint:
         if c.request.name != "clear":
             return None
         return c.new_session_id or self.ledger.session_id
+
+    def _move_duty(self, d: Handed) -> None:
+        """Outside the lock: the turn `d` opens starts, so a later brief's invocation
+        becomes the one this child owes its report for (`Reporter.move`). The prompt the
+        delivery raises and the turn's start both ask; the second changes nothing."""
+        if d.invocation is None or self.reporter is None:
+            return
+        try:
+            self.reporter.move(d.invocation)
+        except Exception:  # noqa: BLE001 - logged; the duty stays where it was
+            log.exception("moving the report duty to invocation %s failed", d.invocation)
 
     def _held_turn(self, turn_id: str | None) -> Turn | None:
         for turn in self._held:
@@ -2474,6 +2604,31 @@ class Endpoint:
             log.warning("rewriting %s failed: %s", self.hello_path, exc)
 
 
+def fork_note(fork: str | None, env: Mapping[str, str],
+              duty: turns_report.Duty | None) -> str:
+    """A Claude Code fork's start note: the parent its launch stamped (`FORK_OF_ENV`,
+    left out when unstamped), the fork's own session id `fork` to use, `moxi` by its bare
+    name, the shell forms its tool list admits (`tool_list.admitted_forms`), and, when
+    `duty` is owed, the report duty's text (`report.duty_text`), in one pair of
+    brackets."""
+    parent = (env.get(FORK_OF_ENV) or "").strip()
+    head = f"fork of session {parent}. " if parent else ""
+    if not turns_tool_list.stamped(env):
+        forms = "not narrowed by a Moxi tool list"
+    else:
+        the_stamp = turns_tool_list.read_stamp(env.get(turns_tool_list.TOOLS_ENV))
+        forms = "none" if the_stamp is None else \
+            turns_tool_list.admitted_forms(the_stamp.entries)
+    me = (f"This fork is session {fork}; use {fork}, not an earlier session id or "
+          "identity in the inherited conversation." if fork else
+          "This is a fork; use no earlier session id or identity in the inherited "
+          "conversation.")
+    parts = [f"{head}{me} Run moxi by its bare name. Allowed shell forms: {forms}."]
+    if duty is not None:
+        parts.append(turns_report.duty_text(duty))
+    return "[turns: " + " ".join(parts) + "]"
+
+
 @dataclass
 class _Hold:
     """One prompt's hold on one invocation."""
@@ -2526,4 +2681,4 @@ def _moved(reading: Reading, version_seen: int | None) -> str | None:
 
 __all__ = ["COMMAND_RATE_S", "COMMAND_WAIT_S", "SETTLED_KEPT", "PENDING_TTL_S",
            "SHELL_REPORT_MARGIN_S", "Endpoint",
-           "Handed", "package_version"]
+           "Handed", "fork_note", "package_version"]

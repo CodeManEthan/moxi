@@ -48,8 +48,8 @@ the bypass-prompt guard) are judged harder than the rest:
 
 - an entry of the three whose judge does not import has not loaded, so its break refuses
   the call whatever its `on_error`;
-- a runner made with `watched` false (a run nobody watches: the guards-only endpoint, a
-  Codex host with no window, the guards-only ping) gives the three's entries
+- a runner made with `watched` false (a run nobody watches: a headless Claude Code
+  endpoint, a Codex host with no window, the guards-only ping) gives the three's entries
   `on_error = "deny"`, so a judge that doesn't answer in time refuses the call.
 
 Such a runner also leaves question mode's entry out of its table:
@@ -63,7 +63,10 @@ config read. On Codex and OpenCode the table ends with the stand-ins' entries
 turns' config, didn't load; Claude's runner applies its own copies of those rules instead.
 A session stamped with a tool list whose table lacks the tool-list guard gets its
 stand-in the same way: an entry refusing every call, or on Claude `tool_list` in
-`stand_in`, which the runner applies (`moxi_turns.tool_list`).
+`stand_in`, which the runner applies (`moxi_turns.tool_list`). A session stamped with a
+run limit whose table lacks `turns.run-limit` gets its stand-in the same way
+(`moxi_turns.run_limit`), keeping a reporting child's listed safe `moxi turns report`
+command available.
 
 Threads here are daemon threads, so a hung judge never holds the endpoint's exit.
 """
@@ -404,6 +407,8 @@ class GuardRunner:
         self._loaded: Loaded | None = None
         #: Whether the last `reload` read turns' config; False before the first.
         self.config_ok = False
+        self._reloaded = False
+        self._run_limit_missing = False
         self._jobs = itertools.count(1)
         self._warm: threading.Thread | None = None
         self._closed = False
@@ -483,6 +488,13 @@ class GuardRunner:
             entries.extend(seen.stand_ins(self.facts, known, self.harness,
                                           config_ok=self.config_ok))
         entries.extend(self._tool_list_stand_in(entries))
+        entries.extend(self._run_limit_stand_in(entries))
+        from .. import run_limit
+
+        run_limit_missing = (
+            run_limit.stamped(self.env if self.env is not None else os.environ)
+            and not any(e.id == run_limit.GUARD_ID for e in entries)
+        )
         for module, ms in loaded.import_ms.items():
             if ms > IMPORT_WARN_MS:
                 log.warning("guards: module %s's guards took %.1f ms to import (over %.0f)",
@@ -492,6 +504,8 @@ class GuardRunner:
             self._entries = tuple(entries)
             self._by_id = {e.id: e for e in entries}
             self._dead = {}
+            self._reloaded = True
+            self._run_limit_missing = run_limit_missing
             for e in entries:
                 self._lanes.setdefault(e.id, _Lane(e.id))
         self._warm_judges([e for e in entries if e.judge and e.found is not None])
@@ -514,6 +528,38 @@ class GuardRunner:
             return []
         return [Entry.of(seen_prefix() + tool_list.STAND_IN, {
             "calls": ["*"], "judge": False, "deny": tool_list.NO_GUARD,
+            "on_error": "deny", "deadline_ms": 1, "step": "call"})]
+
+    def _run_limit_stand_in(self, entries: list[Entry]) -> list[Entry]:
+        """The run-limit stand-in, for a session stamped with a run limit whose table
+        lacks the run-limit guard: on Claude its name in `stand_in`, which the runner
+        applies; elsewhere an entry refusing every call other than a reporting child's
+        listed safe `moxi turns report` command."""
+        from .. import run_limit, tool_list
+        from . import Guard
+
+        env = self.env if self.env is not None else os.environ
+        if not run_limit.stamped(env):
+            return []
+        if any(e.id == run_limit.GUARD_ID for e in entries):
+            return []
+        self._note(run_limit.GUARD_ID, "it did not load in a session stamped with a run "
+                   "limit, so calls are refused", refused=True)
+        if self.harness == "claude":
+            self.stand_in.append(run_limit.STAND_IN)
+            return []
+        tools = tool_list.read_stamp(env.get(tool_list.TOOLS_ENV))
+        if tools is not None and run_limit.REPORT_COMMAND in tools.entries:
+            guard = Guard(name=run_limit.STAND_IN, calls={self.harness: ("*",)},
+                          judge="moxi_turns.run_limit:stand_in_judge", on_error="deny",
+                          deadline_ms=1000)
+            found = Found(seen_prefix() + run_limit.STAND_IN, guard, "module",
+                          module="turns")
+            return [Entry.of(found.id, {
+                "calls": ["*"], "judge": True, "on_error": "deny",
+                "deadline_ms": 1000, "step": "call"}, found=found)]
+        return [Entry.of(seen_prefix() + run_limit.STAND_IN, {
+            "calls": ["*"], "judge": False, "deny": run_limit.NO_GUARD,
             "on_error": "deny", "deadline_ms": 1, "step": "call"})]
 
     def take_notes(self) -> list[str]:
@@ -616,6 +662,16 @@ class GuardRunner:
             chosen = [e for e in self._entries if e.id in wanted and e.step == step]
             dead = dict(self._dead)
             closed = self._closed
+            reloaded = self._reloaded
+            run_limit_missing = self._run_limit_missing
+        if step == "call":
+            from .. import run_limit
+
+            missing = run_limit_missing if reloaded else run_limit.stamped(
+                call.env if call.env else (
+                    self.env if self.env is not None else os.environ))
+            if missing and not run_limit.stand_in_admits(call):
+                return Answer(deny=run_limit.NO_GUARD)
         for i in wanted:
             if all(e.id != i for e in chosen):
                 log.info("guards: asked about %s, which is not on the table; skipped", i)
@@ -660,10 +716,7 @@ class GuardRunner:
             except concurrent.futures.TimeoutError:
                 outcomes[gid] = _Outcome(
                     why=f"it took longer than {by_id[gid].deadline_ms} ms", clean=False)
-        answer = self._answer(call, chosen, outcomes, step)
-        if fork_deny is not None:
-            return Answer(fork_deny, answer.lines, answer.broken, answer.breaks)
-        return answer
+        return self._answer(call, chosen, outcomes, step, prior_deny=fork_deny)
 
     def _start(self, lane: _Lane, e: Entry, call: ToolCall,
                deadline: float) -> concurrent.futures.Future:
@@ -713,8 +766,9 @@ class GuardRunner:
         return _judged(answer)
 
     def _answer(self, call: ToolCall, chosen: list[Entry],
-                outcomes: dict[str, _Outcome], step: str = "call") -> Answer:
-        deny: str | None = None
+                outcomes: dict[str, _Outcome], step: str = "call",
+                *, prior_deny: str | None = None) -> Answer:
+        deny = prior_deny
         lines: list[str] = []
         broken: list[str] = []
         breaks: list[Break] = []
@@ -740,6 +794,15 @@ class GuardRunner:
                     self._allow_at_ask(e.id)
                 elif o.allow:
                     lines.append(o.allow)
+        if step == "call" and deny is None:
+            from .. import run_limit
+
+            limit_outcome = outcomes.get(run_limit.GUARD_ID)
+            if limit_outcome is not None and limit_outcome.why is None \
+                    and limit_outcome.deny is None:
+                limit_deny = run_limit.admit(call)
+                if limit_deny is not None:
+                    deny = limit_deny.reason
         if step == "ask":
             return Answer(deny, (), (), tuple(breaks))
         return Answer(deny, tuple(lines), tuple(broken), tuple(breaks))

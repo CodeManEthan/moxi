@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi import store
+from moxi import store, times
 
 from . import builds, decisions, folders, log, paths, questions, since, state, versions
 from .errors import NoLog, Unreadable
@@ -111,7 +111,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 33
+DERIVED = 34
 
 #: What a log holds open, by kind: each function is given the log's `State` and lists
 #: `(id, body)` pairs, the body a JSON-ready mapping. A question is here while it is
@@ -231,7 +231,7 @@ class Summary:
         machine, or None."""
         if self.changed_since is None:
             return None
-        return f"log changed outside this machine since {self.changed_since}"
+        return f"log changed outside this machine since {times.moment(self.changed_since)}"
 
 
 @dataclass(frozen=True)

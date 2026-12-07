@@ -40,3 +40,23 @@ doc = "The home shell for slots on native Windows: an absolute executable path. 
 read = "start"
 label = "Windows home shell"
 line = "Optional absolute executable path for the home shell on native Windows. Not set: COMSPEC, then cmd.exe."
+
+[memory.pane_max_mib]
+type = "int"
+default = 0
+doc = "The MemoryMax, in MiB, of the job scope each slots pane runs in, while memory.pane_swap_mib turns the scopes on; past it the kernel ends the scope's largest process. 0 sets none."
+read = "use"
+label = "A pane's cap"
+line = "In MiB; past it the kernel ends the pane's largest process. 0 sets none."
+group = "Memory caps"
+unit = "MiB"
+
+[memory.pane_swap_mib]
+type = "int"
+default = 0
+doc = "The MemorySwapMax, in MiB, of the job scope each slots pane runs in, a slot's shell windows and jobs included; above 0 it turns the scopes on, Linux with a systemd user manager only. 0 runs panes as before."
+read = "use"
+label = "A pane's swap cap"
+line = "In MiB; above 0 every pane runs in a capped scope of its own. 0 runs panes as before."
+group = "Memory caps"
+unit = "MiB"

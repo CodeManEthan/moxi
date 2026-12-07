@@ -25,9 +25,9 @@ The steps, in this process (no job: the exit is over before the verb returns):
    (`held_next`): for a list judged live, run the exit again once they finish; for one
    read only in part, again in a moment, and if it repeats send it to the launcher's
    owner; for one turns could not judge, trying again won't help, so send it to the
-   owner. Each says once not to wake the session. A recall's slot fork and a child
-   session's launch (`fork.child_launch`) are the system's own sessions, so recent client
-   activity does not count as a person for them; every other hold still does.
+   owner. Each says once not to wake the session. A child session's launch
+   (`fork.child_launch`) is the system's own session, so recent client activity does not
+   count as a person for it; every other hold still does.
    An exit started because a child invocation or its parent ended skips this read and
    exits the child even while its turn runs.
 4. The background shells. A background shell or Monitor the session runs (`claude`'s
@@ -79,8 +79,9 @@ from typing import Any
 
 from moxi import exit as codes
 from moxi import proc
+from moxi import times
 
-from . import (catalog, first, fork, headless, job, quiet, recycle, relaunch, slots,
+from . import (catalog, first, fork, job, quiet, recycle, relaunch, slots,
                store, target)
 
 #: What each verdict exits with.
@@ -168,7 +169,7 @@ def exit_session(session_id: str, *, dry_run: bool = False,
 def end_plain(conn: sqlite3.Connection, row: store.LaunchRow, *,
               dry_run: bool = False, clock: Callable[[], float] = time.monotonic,
               sleep: Callable[[float], None] = time.sleep) -> Result:
-    """End a plain harness's recorded process tree at once with `headless.end_tree`, on
+    """End a plain harness's recorded process tree at once with `moxi.proc.end_tree`, on
     any target. A plain launch has no turns session, so nothing reads whether it is
     mid-turn."""
     return end_process_tree(conn, row, dry_run=dry_run, clock=clock, sleep=sleep)
@@ -205,7 +206,7 @@ def end_process_tree(conn: sqlite3.Connection, row: store.LaunchRow, *,
              "can't be read",),
             data={**data, "outcome": "dry-run"})
     try:
-        headless.end_tree(root)
+        proc.end_tree(root)
         deadline = clock() + PLAIN_STOP_S
         alive = proc.alive(root)
         while alive:
@@ -247,8 +248,7 @@ def _exit(conn: sqlite3.Connection, found: target.Target, api: Any, env: Mapping
     in_slot = host is None and row.target == "slot" and bool(row.slot) and _slots_here(api)
     data = {"session_id": sid, "request_id": row.request_id, "slot": row.slot}
     person_s = float(current["relaunch.person_s"])
-    count_activity = (mode != "park" and not fork.recall_fork(row)
-                      and not fork.child_launch(row))
+    count_activity = mode != "park" and not fork.child_launch(row)
     if dry_run:
         relaunch._no_open_run(conn, row, api)
         reading = quiet.read(found.session, slot=row.slot if in_slot else None,
@@ -403,7 +403,7 @@ class ExitRun(job.RelaunchJob):
         self.child = run.mode == "child"
         self.deadline = deadline
         self.count_activity = not self.parking and not self.child
-        if fork.recall_fork(self.row) or fork.child_launch(self.row):
+        if fork.child_launch(self.row):
             self.count_activity = False
         self.count_shells = not self.parking and not self.child
         # The exit starts at once: there is no wait for a stop to end.
@@ -622,7 +622,7 @@ def exits(*, limit: int | None = None, before: str | datetime | None = None,
 
 def exit_line(row: store.ExitRow) -> str:
     """One line for an exit-log row."""
-    said = f"{row.at} {row.verdict}"
+    said = f"{times.moment(row.at, show_seconds=True)} {row.verdict}"
     if row.word:
         said += f" ({row.word})"
     said += (f" session {row.session_id}, launch {row.request_id}"

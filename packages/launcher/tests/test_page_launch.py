@@ -1,4 +1,4 @@
-"""A launch from the launcher's page: the form's values read as typed, the whole form
+"""A launch through the launcher's page server: the form's values read as typed, the whole form
 compared with what the layers give each row, `/api/preview` with its refusals, the PATH
 check and the ticket, `/api/launch` with its request file and its detached job (a fake
 spawn), and the job's `launch` act against a fake harness on PATH."""
@@ -745,11 +745,19 @@ def test_the_presets_file_is_written_only_through_the_preset_api():
                "projects_api", "INLINE_TEXT", "spelling", "UNSPELLED", "Unsaved",
                "PresetChanged", "PLACE_ROWS", "ChildTable", "typed_child_values"}
     writers = {"save", "remove", "save_child", "remove_child"}
+    here = f"{Path(__file__).name}::test_the_presets_file_is_written_only_through_the_preset_api"
     for module in (page, pagehandlers):
         text = Path(module.__file__).read_text(encoding="utf-8")
         assert "presets.toml" not in text and "presets.path" not in text, module.__name__
-        assert _presets_names(module) <= readers | writers, module.__name__
-    assert writers <= _presets_names(pagehandlers)
+        unlisted = sorted(_presets_names(module) - readers - writers)
+        assert not unlisted, (
+            f"{module.__name__} uses presets.{', presets.'.join(unlisted)}, which {here} "
+            "does not list: add each name to its `readers` set, or to `writers` if it "
+            "writes the presets file")
+    unused = sorted(writers - _presets_names(pagehandlers))
+    assert not unused, (
+        f"{pagehandlers.__name__} no longer uses presets.{', presets.'.join(unused)}: "
+        f"remove each from the `writers` set in {here}")
 
 
 def test_the_page_server_writes_nothing_to_the_presets_file(rule_file, work, harness,

@@ -69,8 +69,11 @@ def test_a_parent_session_gets_the_fork_brief_and_skips_itself(monkeypatch):
     assert "--project" not in search_line
     assert "End of recall." not in text
     assert "your last message" not in text
-    assert "one single-quoted argument to moxi turns report" in text
-    assert "cannot contain an apostrophe" in text
+    report_text = " ".join(text.split())
+    assert "one double-quoted argument to moxi turns report" in report_text
+    assert "An apostrophe needs no escape" in report_text
+    assert ("Backslash-escape each backslash, dollar sign, backtick or double quote" in
+            report_text)
     assert "at most 8 tool calls" not in text
 
 
@@ -85,6 +88,28 @@ def test_the_project_scope_searches_with_project(monkeypatch):
     assert "at most 3 points" in text
     assert "In this project" not in text
     assert "These search past" not in text
+
+
+def test_a_sessions_notes_dir_override_is_where_its_recall_reads_notes(
+        monkeypatch, tmp_path):
+    from moxi_memory import links
+
+    notes_api = types.SimpleNamespace(NOTES_DIR_ENV="MOXI_NOTES_DIR")
+    monkeypatch.setattr(links, "notes", lambda: links.Link(links.READY, notes_api))
+    monkeypatch.setenv("MOXI_NOTES_DIR", str(tmp_path))
+    asked = []
+
+    def places(cwd, override):
+        asked.append((cwd, override))
+        return None, None
+
+    recall_brief.recall(Facts("why did the ingest stall", session="s1", cwd="/work"),
+                        search=FakeSearch({}), places=places)
+    assert asked == [("/work", str(tmp_path))]
+    monkeypatch.delenv("MOXI_NOTES_DIR")
+    recall_brief.recall(Facts("why did the ingest stall", session="s1", cwd="/work"),
+                        search=FakeSearch({}), places=places)
+    assert asked[-1] == ("/work", None)
 
 
 def test_an_empty_prompt_and_caller_declines():

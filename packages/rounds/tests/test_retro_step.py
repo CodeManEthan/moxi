@@ -169,6 +169,8 @@ def test_next_gives_the_retro_its_reads_its_block_its_verdict_and_the_numbers(
     assert group["write"] == (f"a report in {round_dir} with the block from: moxi rounds "
                               "next --schema retro")
     assert group["then"] == [f"moxi rounds verdict {ROUND} <your report>"]
+    assert group["claim"] == f"moxi rounds claim {ROUND} --step retro --role helper"
+    assert f"\nclaim: moxi rounds claim {ROUND} --step retro --role helper, first\n" in text
     assert group["numbers"]["design_passes"] == 0
     assert "\nnumbers:\n  design: passes 0, " in text
     assert "\n  time in steps, overlapping (steps due side by side each count the same time): " in text

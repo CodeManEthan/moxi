@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from moxi import cli
+from moxi import cli, times as moxi_times
 
 from moxi_rounds import (asking, dropping, index, leads, log, moving, numbers, opening,
                          options, paths, preparing, ruling, showing, state)
@@ -24,6 +24,10 @@ RULED = "Usage is not calculated in the status line; it may be shown there."
 #: Times a second apart.
 T1, T2, T3, T4, T5, T6, T7, T8 = (f"2026-01-02T03:04:0{second}Z"
                                   for second in range(1, 9))
+
+
+def shown(at, *, seconds=False):
+    return moxi_times.moment(at, show_seconds=seconds)
 
 
 @pytest.fixture
@@ -103,18 +107,19 @@ verdicts: none
 repairs: none
 
 history: 1 event
-  1  {T1}  planner  round.opened
+  1  {shown(T1, seconds=True)}  planner  round.opened
 """
     found = data(capsys, B)
     assert list(found) == ["name", "project", "slug", "folder", "notice", "status",
                            "ended", "description", "lead", "parent", "inherits",
                            "flow",
                            "steps", "checklist", "step", "close", "skips",
-                           "stages", "versions", "standing", "trace", "threads",
+                           "stages", "step_workers", "step_claims", "versions",
+                           "standing", "trace", "threads",
                            "register_unreadable", "builds", "waits", "decisions",
                            "questions",
                            "rulings", "verdicts", "repairs", "history"]
-    assert {key: found[key] for key in list(found)[:23]} == {
+    assert {key: found[key] for key in list(found)[:25]} == {
         "name": B, "project": "proj-a", "slug": "b-round",
         "folder": str(rounds / "b-round"), "notice": None, "status": "open",
         "ended": None, "description": "a placeholder round", "lead": None,
@@ -124,7 +129,8 @@ history: 1 event
         "step": {"step": "commission", "stage": None, "state": "ready",
                  "waits": [], "questions": []},
         "close": {"waits": [*OPENED_WAITS]},
-        "skips": [], "stages": [], "versions": [],
+        "skips": [], "stages": [], "step_workers": [], "step_claims": [],
+        "versions": [],
         "standing": "none", "trace": None, "threads": [],
         "register_unreadable": None}
     assert found["questions"] == found["rulings"] == []
@@ -181,17 +187,17 @@ def test_questions_are_shown_by_state_each_with_who_asked_it_and_when(rounds, ca
     assert f"""\
 questions: 1 open, 1 parked, 1 ruled, 1 withdrawn
   Q3: {THIRD}
-    from: https://example.test/q   blocks: all   state: open   by: helper   at: {T4}
+    from: https://example.test/q   blocks: all   state: open   by: helper   at: {shown(T4)}
   Q2: {OTHER}
-    from: comms:11   blocks: B1   state: parked   by: critic   at: {T3}   \
+    from: comms:11   blocks: B1   state: parked   by: critic   at: {shown(T3)}   \
 until: B1   ruling: C2
   Q1: {SAID}
-    from: comms:11   blocks: all   state: ruled   by: scout   at: {T2}   \
+    from: comms:11   blocks: all   state: ruled   by: scout   at: {shown(T2)}   \
 ruling: C1   chose: a
     option a: prose yes, parsed rows no
     option b: both follow the settings
   Q4: Is a fourth one needed?
-    from: comms:11   blocks: all   state: withdrawn   by: scout   at: {T5}   \
+    from: comms:11   blocks: all   state: withdrawn   by: scout   at: {shown(T5)}   \
 ruling: C3
 """ in out
     found = data(capsys)["questions"]
@@ -232,7 +238,7 @@ def test_a_questions_newest_prepared_answer_is_shown_under_it(rounds, tmp_path, 
 
     assert f"""\
   Q1: {SAID}
-    from: comms:11   blocks: all   state: open   by: scout   at: {T2}
+    from: comms:11   blocks: all   state: open   by: scout   at: {shown(T2)}
     option a: prose yes, parsed rows no
     option b: both follow the settings
     prepared by builder-1 (a-model, sure: high): recommends b. prose is what a person \
@@ -293,14 +299,14 @@ def test_rulings_are_shown_with_their_pointers_and_words(rounds, capsys):
 rulings: 3
   C1: {RULED}
     said: the operator's words
-    record: comms:12   kind: substance   by: planner   at: {T2}   stages: all
+    record: comms:12   kind: substance   by: planner   at: {shown(T2)}   stages: all
     reason: it is only a display
   C2: {RULED} Again.
     said: the operator's words
-    record: https://example.test/said   kind: substance   by: planner   at: {T3}   stages: all
+    record: https://example.test/said   kind: substance   by: planner   at: {shown(T3)}   stages: all
   C3: {RULED} Thrice.
     said: the operator's words
-    record: comms:12   kind: substance   by: planner   at: {T5}   stages: all
+    record: comms:12   kind: substance   by: planner   at: {shown(T5)}   stages: all
 """ in printed(capsys, A)
     found = data(capsys)["rulings"]
     assert [(one["id"], one["record"]) for one in found] == [
@@ -326,7 +332,7 @@ def test_a_ruling_is_shown_with_the_operators_words_and_the_question_it_answers(
   C1: prose yes, parsed rows no
     answers Q1: {SAID}
     chose a: prose yes, parsed rows no
-    record: comms:12   kind: substance   by: planner   at: {T4}   rules: Q1   chose: a   stages: all
+    record: comms:12   kind: substance   by: planner   at: {shown(T4)}   rules: Q1   chose: a   stages: all
   C2: {ANSWER}
     said: Asked: Q2. Said: "yes, and
       keep it short"
@@ -374,11 +380,11 @@ def test_old_showing_records_stay_in_the_history_and_take_ids(rounds, capsys):
 
     assert output.endswith(f"""\
 history: 5 events
-  1  {T1}  planner  round.opened
-  2  {T2}  scout  question.asked  Q1
-  3  {T3}  planner  ruling.recorded  C1
-  4  {T4}  curator  ruling.shown  C1
-  5  {T5}  planner  ruling.recorded  C2
+  1  {shown(T1, seconds=True)}  planner  round.opened
+  2  {shown(T2, seconds=True)}  scout  question.asked  Q1
+  3  {shown(T3, seconds=True)}  planner  ruling.recorded  C1
+  4  {shown(T4, seconds=True)}  curator  ruling.shown  C1
+  5  {shown(T5, seconds=True)}  planner  ruling.recorded  C2
 """)
     assert data(capsys)["history"] == log.read(path)
 

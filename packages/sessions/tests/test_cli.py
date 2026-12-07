@@ -28,6 +28,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("GROK_HOME", raising=False)
     return home
 
 
@@ -153,11 +154,11 @@ def test_root_names_every_harness_and_its_default(env, capsys):
     code, out, _ = run(capsys, "root")
     lines = out.splitlines()
     assert code == 0
-    assert lines[0] == f"claude: {env / '.claude' / 'projects'}"
+    assert lines[0] == f"claude: {env / '.claude' / 'projects'} (live)"
     assert "CLAUDE_CONFIG_DIR is unset" in lines[1]
-    assert lines[2] == f"codex: {env / '.codex' / 'sessions'}"
+    assert lines[2] == f"codex: {env / '.codex' / 'sessions'} (live)"
     assert "CODEX_HOME is unset" in lines[3]
-    assert lines[4].startswith("opencode: ") and lines[4].endswith("opencode.db")
+    assert lines[4].startswith("opencode: ") and lines[4].endswith("opencode.db (live)")
     assert lines[5].startswith("  from: ")
 
 
@@ -165,24 +166,48 @@ def test_root_names_claude_config_dir(env, capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
     code, out, _ = run(capsys, "root", "--json")
     assert code == 0
-    assert json.loads(out)["claude"] == {"root": str(tmp_path / "cfg" / "projects"),
-                                         "source": "environment",
-                                         "detail": "CLAUDE_CONFIG_DIR/projects",
-                                         "archives": []}
+    claude_root = str(tmp_path / "cfg" / "projects")
+    assert json.loads(out)["claude"] == {
+        "root": claude_root,
+        "source": "environment",
+        "detail": "CLAUDE_CONFIG_DIR/projects",
+        "archives": [],
+        "roots": [{"root": claude_root, "held_in": "live",
+                   "from": "CLAUDE_CONFIG_DIR/projects"}],
+    }
 
 
 def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_path):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     data = json.loads(run(capsys, "root", "--json")[1])
-    assert set(data) == {"shape", "claude", "codex", "opencode"}
-    assert data["codex"] == {"root": str(tmp_path / "codex" / "sessions"),
-                             "source": "environment", "detail": "CODEX_HOME/sessions",
-                             "archives": []}
-    assert data["opencode"] == {"root": str(tmp_path / "data" / "opencode" / "opencode.db"),
-                                "source": "environment",
-                                "detail": "XDG_DATA_HOME/opencode/opencode.db",
-                                "archives": []}
+    assert set(data) == {"shape", "claude", "codex", "opencode", "muse", "grok",
+                         "antigravity"}
+    codex_root = str(tmp_path / "codex" / "sessions")
+    oc_root = str(tmp_path / "data" / "opencode" / "opencode.db")
+    grok_root = str(env / ".grok" / "sessions")
+    assert data["codex"] == {
+        "root": codex_root,
+        "source": "environment", "detail": "CODEX_HOME/sessions",
+        "archives": [],
+        "roots": [{"root": codex_root, "held_in": "live", "from": "CODEX_HOME/sessions"}],
+    }
+    assert data["opencode"] == {
+        "root": oc_root,
+        "source": "environment",
+        "detail": "XDG_DATA_HOME/opencode/opencode.db",
+        "archives": [],
+        "roots": [{"root": oc_root, "held_in": "live",
+                   "from": "XDG_DATA_HOME/opencode/opencode.db"}],
+    }
+    assert data["grok"] == {
+        "root": grok_root,
+        "source": "default",
+        "detail": "~/.grok/sessions (GROK_HOME is unset)",
+        "archives": [],
+        "roots": [{"root": grok_root, "held_in": "live",
+                   "from": "~/.grok/sessions (GROK_HOME is unset)"}],
+    }
 
 
 def test_root_names_the_config_file(env, capsys, own_config, tmp_path):

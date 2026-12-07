@@ -176,12 +176,12 @@ def test_a_crashed_slot_with_nothing_to_restore_is_settled_with_the_reason(conn,
     assert rig.calls("hold") == []
 
 
-def test_a_crashed_slot_whose_launch_was_a_recalls_fork_is_settled(conn, rig):
-    launch_row(conn, env={"MOXI_MEMORY_SUBCONSCIOUS_FORK": "recall-1"})
+def test_a_crashed_slot_whose_launch_was_a_callers_child_is_settled(conn, rig):
+    launch_row(conn, child="chat-recall", lifetime="until-report")
     rig.plan(slots={"3": crashed()})
     [found] = discover(conn)
     assert found.action == "settle"
-    assert found.why == "launch r3 was a recall's fork, which nothing brings back"
+    assert found.why == "launch r3 was a caller's child, which nothing brings back"
     assert store.open_entries(conn) == [] and rig.calls("hold") == []
     [settle] = rig.calls("settle")
     assert settle["why"] == found.why
@@ -208,8 +208,8 @@ def test_discovery_ends_a_live_child_whose_parent_endpoint_crashed(
     monkeypatch.setattr(live, "alive", lambda row: row.request_id == "child")
     monkeypatch.setattr(store, "endpoint_gone", lambda endpoint: endpoint == "100@1")
     ended = []
-    monkeypatch.setattr(firing, "end_child",
-                        lambda row: ended.append(row.request_id) or "exited")
+    monkeypatch.setattr(firing, "start_end",
+                        lambda row: ended.append(row.request_id))
     rig.plan(slots={})
     assert discover(conn) == []
     assert ended == ["child"] and parent.request_id == "parent" and child.child_of == \

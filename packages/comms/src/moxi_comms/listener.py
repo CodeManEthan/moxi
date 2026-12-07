@@ -164,7 +164,8 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     The new adapter (`adapters.respawn`) binds the same name from the claim file. Its
     start and its word are waited for at most `wait_s` together, inside turns' bound;
     one that comes later still binds. A respawn that can't run or whose bind fails leaves the claim file, so the
-    next start or prompt tries again and says the same."""
+    next start or prompt tries again and says the same. A headless session's adapter is
+    not replaced: the line says the session ends with it (`headless_ended_line`)."""
     from . import claimfile
     from .adapters import respawn
     from .claimhold import CLAIM_SOCKET_ENV
@@ -178,6 +179,8 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
         who = (record.get("claim") or {}).get("qualified") or "this session"
         try:
             word = respawn.respawn_adapter(env, key, record, wait_s=wait_s)
+        except respawn.HeadlessEnded:
+            return headless_ended_line(who)
         except respawn.CannotRespawn as exc:
             return mail_stopped_line(who, f"a new one can't be started: {exc}")
         return respawn_line(who, word)
@@ -187,11 +190,13 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
 def respawn_line(who: str, word, *, stopped_at: float | None = None) -> str:
     """The line for a session whose adapter had stopped and a new one was started, by
     the new one's word (None when it gave none in time). `stopped_at`, when the old one's
-    stop is known (the daemon's), is said as the local `HH:MM`."""
+    stop is known (the daemon's), is said in the shown zone and clock."""
+    from moxi import times
+
     from .adapters.word import BOUND, OFFLINE, STARTING
 
     stopped = "had stopped" if stopped_at is None else \
-        f"had stopped at {time.strftime('%H:%M', time.localtime(stopped_at))}"
+        f"had stopped at {times.near(stopped_at)}"
     if word is None or word[0] == STARTING:
         return (f"comms: this session's comms adapter {stopped}. A new one is binding "
                 f"{who} again; its mail resumes once it has.")
@@ -206,6 +211,13 @@ def respawn_line(who: str, word, *, stopped_at: float | None = None) -> str:
                                   f"{why or 'it ended before it bound'}")
 
 
+def headless_ended_line(who: str) -> str:
+    """The line for a headless session whose adapter is gone: it ends with it, and no
+    new one is started."""
+    return (f"comms: this headless session's comms adapter is gone, so the session ends "
+            f"with it and {who} is released; no new adapter is started for it.")
+
+
 def mail_stopped_line(who: str, why: str) -> str:
     """The line for a session whose adapter is gone and could not be replaced."""
     return (f"comms: mail has stopped for {who}. This session's comms adapter is gone, "
@@ -214,6 +226,7 @@ def mail_stopped_line(who: str, why: str) -> str:
             "its mail back.")
 
 
-__all__ = ["HARNESSES", "MEMORY", "QUERY_TIMEOUT", "answer", "mail_stopped_line",
+__all__ = ["HARNESSES", "MEMORY", "QUERY_TIMEOUT", "answer", "headless_ended_line",
+           "mail_stopped_line",
            "memory_path", "respawn_gone_adapter", "respawn_line", "session_dir_of",
            "take_note"]

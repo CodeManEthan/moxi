@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 from test_queue_batch import (  # noqa: F401 -- fixtures
-    OTHER, ROUND, Killed, back_from, configure, fake, lander_pass, queue, ready, repo)
-from test_queue_carry import install_reach, set_answers
+    DEPARTURES, OTHER, ROUND, Killed, back_from, configure, depart, fake, lander_pass, queue,
+    ready, repo)
 
 from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view
 from moxi_rounds import settings as own
@@ -185,6 +185,48 @@ def test_a_kill_during_a_middle_cascade_finishes_it_and_its_descendant(
     assert repo.git("branch", "--list", top.branch) == ""
 
 
+def test_a_stack_above_a_held_parent_cascades(
+        ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
+    lower, upper = make_stack(ready, fake, lander_pass)
+    member = queue().member(ROUND, "B1")
+    pass_obj(fake).hold(lower, member, [
+        {"job": "linux", "test": "tests/test_one.py::test_one"}], "not compared")
+    fake.full_read_fails = True
+
+    lander_pass()
+
+    ended = queue().batch(upper.id)
+    assert ended.why == f"the batch below, {lower.id}, ended: {batching.HELD_WHY}"
+    assert queue().member(ROUND, "B1").state == queue_file.HELD
+
+
+@pytest.mark.parametrize("how", DEPARTURES)
+def test_a_departure_while_green_behind_rebuilds_the_survivor_in_the_same_pass(
+        ready, fake, lander_pass, configure, how):
+    configure_cap(configure, 2)
+    fake.word = ci.PENDING
+    ready()
+    lander_pass()
+    ready(OTHER, branch="other", file="other.txt")
+    third = ready(THIRD, branch="third", file="third.txt")
+    lander_pass()
+    lower, upper = queue().running_batches()
+    assert [one[0] for one in upper.members] == [OTHER, THIRD]
+    fake.words[str(lower.candidate)] = ci.PENDING
+    fake.words[str(upper.candidate)] = ci.GREEN
+    lander_pass()
+    assert queue().batch(upper.id).ended is False
+    depart(how, third, THIRD)
+
+    lander_pass()
+
+    assert queue().batch(upper.id).why == "a member left"
+    assert queue().member(THIRD, "B1").state == queue_file.LEFT
+    survivor = next(one for one in queue().running_batches() if one.source is not None)
+    assert [one[0] for one in survivor.members] == [OTHER]
+
+
 def test_split_halves_run_alone_and_never_take_a_stacked_batch(
         ready, fake, lander_pass, configure):
     configure_cap(configure, 3)
@@ -243,25 +285,18 @@ def test_a_red_stack_compares_its_recorded_base_after_main_moves_again(
     lander_pass(4.0)
 
     assert queue().batch(lower.id).why == batching.LANDED_WHY
-    assert queue().batch(upper.id).why == batching.RED_WHY
-    assert queue().member(OTHER, "B1").state == queue_file.EJECTED
+    assert queue().batch(upper.id).why == batching.CONFIRM_WHY
+    assert queue().member(OTHER, "B1").state == queue_file.IN_BATCH
+    assert queue().running().role == batching.CONFIRMATION
     assert upper.main not in fake.full_reads
     assert not any(ref == "ci/main" for _commit, ref in fake.pushes)
 
 
 def test_a_green_stack_lands_through_the_lower_batchs_carry(
-        repo, ready, fake, lander_pass, configure, tmp_path):
-    log_path, answers = install_reach(
-        tmp_path, configure, extra="batches_at_once = 2")
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
     repo.commit("hand.txt", "main moved")
-    head = repo.rev("main")
-    set_answers(answers, {
-        f"{lower.candidate} {lower.main}": ["lower-pkg"],
-        f"{head} {lower.main}": ["main-pkg"],
-        f"{upper.candidate} {upper.main}": ["upper-pkg"],
-        "*": [],
-    })
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.GREEN
 
@@ -274,25 +309,21 @@ def test_a_green_stack_lands_through_the_lower_batchs_carry(
     upper_carry = next(one for one in queue().batch(upper.id).runs
                        if one.get("kind") == batching.CARRY and one.get("carried"))
     assert upper_carry["paths"] == ["hand.txt"]
-    assert upper_carry["reach"] == {"batch": ["upper-pkg"], "main": ["main-pkg"]}
+    assert upper_carry["ignored"] == {"batch": [], "main": []}
+    assert "reach" not in upper_carry
     assert upper_carry["onto"] == lower_carry["commit"]
     assert repo.rev("main") == upper_carry["commit"]
-    assert log_path.read_text(encoding="utf-8").splitlines()[-1] == \
-        f"{lower_carry['commit']} {lower_carry['commit']}"
+    assert [one["argv"][-1] for one in fake.checks] == [str(lower.main), str(upper.main)]
+    assert [one["values"]["tip"] for one in fake.checks] == [lower_carry["commit"],
+                                                             upper_carry["commit"]]
 
 
 def test_a_red_stack_ends_when_the_batch_below_lands_carried(
-        repo, ready, fake, lander_pass, configure, tmp_path):
-    _log_path, answers = install_reach(
-        tmp_path, configure, extra="batches_at_once = 2")
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
     red_upper_while_lower_runs(lower, upper, fake, lander_pass)
     repo.commit("hand.txt", "main moved")
-    head = repo.rev("main")
-    set_answers(answers, {
-        f"{lower.candidate} {lower.main}": ["lower-pkg"],
-        f"{head} {lower.main}": ["main-pkg"],
-    })
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.RED
 

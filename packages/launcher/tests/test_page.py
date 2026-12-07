@@ -20,12 +20,14 @@ import textwrap
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 from moxi import modules
 from moxi import proc
+from moxi_dev.testing import time_settings
 
-from moxi_launcher import catalog, first, names, page, pagehandlers, presets, slots, store, targets
+from moxi_launcher import catalog, children, first, names, page, pagehandlers, presets, slots, store, targets
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where the web build writes the page's assets.
@@ -39,9 +41,12 @@ ROUTES = ["/api/catalog", "/api/presets", "/api/agent-names", "/api/form", "/api
           "/api/last", "/api/recents", "/api/recent", "/api/name", "/api/preview",
           "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
           "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
-          "/api/running", "/api/queue", "/api/events"]
+          "/api/running", "/api/queue", "/api/queue-job", "/api/queue-hold",
+          "/api/queue-release", "/api/queue-remove", "/api/queue-tick", "/api/events"]
 #: Keys no answer of the page may declare, at any depth: an environment, a launch's
-#: recorded values, argv or brief, and a process's facts.
+#: recorded values, argv or brief, and a process's facts. The opened job's `brief` in
+#: `/api/queue-job` is the one deliberate exception: it is shown only after the user opens
+#: a queued job.
 NEVER_SENT = {"env", "env_json", "base_env", "base_env_json", "environ", "brief",
               "values_json", "argv_json", "pid", "pid_started", "endpoint", "pane_id", "job"}
 
@@ -127,14 +132,33 @@ def keys(shape, out=None) -> dict[str, set]:
     return out
 
 
-def declared() -> dict[str, set]:
+def declared_by_route() -> dict[str, dict[str, set]]:
     lb = loopback()
-    found: dict[str, set] = {}
+    found: dict[str, dict[str, set]] = {}
     for route in page.PAGE.routes:
-        shapes = route.returns or {}
-        shapes = {**shapes, **(route.topics or {})}
-        keys(lb.Out("table", items=shapes), out=found)
+        if route.returns:
+            route_found: dict[str, set] = {}
+            keys(lb.Out("table", items=route.returns), out=route_found)
+            found[route.path] = route_found
+        for topic, shape in (route.topics or {}).items():
+            topic_found: dict[str, set] = {}
+            keys(shape, out=topic_found)
+            found[f"{route.path} topic {topic}"] = topic_found
     return found
+
+
+def declared() -> dict[str, set]:
+    found: dict[str, set] = {}
+    for route_found in declared_by_route().values():
+        for key, marks in route_found.items():
+            found.setdefault(key, set()).update(marks)
+    return found
+
+
+def assert_no_forbidden_answer_keys(found: dict[str, dict[str, set]]) -> None:
+    for route, route_found in found.items():
+        allowed = {"brief"} if route == "/api/queue-job" else set()
+        assert not (set(route_found) & (NEVER_SENT - allowed)), route
 
 
 # --- the table ------------------------------------------------------------------------------
@@ -149,7 +173,8 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
     assert list(routes) == ROUTES
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/preview", "/api/launch", "/api/resume", "/api/preset", "/api/preset-remove",
-        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment"}
+        "/api/child-preset", "/api/child-preset-remove", "/api/child-attachment",
+        "/api/queue-hold", "/api/queue-release", "/api/queue-remove", "/api/queue-tick"}
     assert [p for p, r in routes.items() if r["gateway"]] == ["/api/running"]
     assert [p for p, r in routes.items() if r["stream"]] == ["/api/events"]
     assert list(routes["/api/events"]["topics"]) == ["sessions", "launches", "running",
@@ -166,14 +191,20 @@ def test_the_removed_keep_warm_route_is_not_found():
 
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
-    assert exported["assets"] == ["build-stamp.txt", "launches.js", "page.js",
+    assert exported["assets"] == ["build-stamp.txt", "launches.js",
                                   "project-facts.js", "prompt.js", "queue.js", "running.js",
                                   "sessions.js", "state.js"]
 
 
 def test_no_answer_declares_an_env_a_brief_or_a_process():
-    found = declared()
-    assert not set(found) & NEVER_SENT
+    assert_no_forbidden_answer_keys(declared_by_route())
+
+
+def test_a_brief_on_another_route_fails_the_no_answer_guard():
+    found = declared_by_route()
+    found["/api/launches"]["brief"] = set()
+    with pytest.raises(AssertionError, match="/api/launches"):
+        assert_no_forbidden_answer_keys(found)
 
 
 def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
@@ -187,10 +218,12 @@ def test_paths_are_marked_path_and_what_may_hold_the_brief_redact():
 def test_a_launch_request_takes_every_settable_catalog_key_and_no_other():
     settable = {row.name: row for rows in (catalog.launcher(), catalog.load("claude"),
                                            catalog.load("codex"), catalog.load("grok"),
-                                           catalog.load("muse"), catalog.load("antigravity"))
+                                           catalog.load("muse"), catalog.load("antigravity"),
+                                           catalog.load("opencode"))
                 for row in rows if row.settable}
     assert set(page.VALUES) == set(settable)
-    assert {"resume", "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
+    assert {"model_auto_compact_token_limit", "model_context_window", "resume",
+            "session_id", "skip_git_check", "update_check"}.isdisjoint(page.VALUES)
     for name, item in page.VALUES.items():
         many = settable[name].type == "list" or settable[name].repeatable
         assert item.type == ("list" if many else "string") and not item.required, name
@@ -208,11 +241,50 @@ def catalog_answer() -> dict[str, list[dict]]:
 
 def test_the_catalog_gives_each_harness_the_launcher_rows_then_its_own():
     answer = catalog_answer()
-    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity"]
+    assert list(answer) == ["claude", "codex", "grok", "muse", "antigravity", "opencode"]
     want = [row.name for row in (*catalog.launcher(), *catalog.load("claude")) if row.settable]
     assert list(answer["claude"]) == want
     assert "resume" not in answer["claude"] and "skip_git_check" not in answer["codex"]
     assert "search" in answer["codex"] and "search" not in answer["claude"]
+
+
+def catalog_children() -> dict[str, dict | None]:
+    status, said, _ = get("/api/catalog")
+    assert status == 200 and said["state"] == "up"
+    return {h["name"]: h["child"] for h in said["harnesses"]}
+
+
+def runs_no_child(harness: str) -> bool:
+    """Whether the child checker refuses a child on `harness` for the harness alone."""
+    problems = children.check_child_problems(
+        "kid", {"route": "subagent"}, harness, available=lambda _: True,
+        conditions=lambda _: True)
+    return any(p.code == "child-needs" and "cannot run on" in p.problem for p in problems)
+
+
+def test_the_catalog_sends_no_child_form_for_a_harness_that_runs_no_children():
+    child = catalog_children()
+    assert child["codex"] is None and runs_no_child("codex")
+    assert child["claude"]["definition_fields"] and not runs_no_child("claude")
+
+
+def test_the_catalog_and_the_child_checker_read_one_list_of_harnesses_without_children(
+        monkeypatch):
+    monkeypatch.setattr(children, "NO_CHILDREN", frozenset({"grok"}))
+    child = catalog_children()
+    assert child["grok"] is None and runs_no_child("grok")
+    assert child["codex"] is not None and not runs_no_child("codex")
+
+
+def test_the_catalog_sends_the_keys_a_child_takes_whatever_harness_runs_no_children():
+    status, said, _ = get("/api/catalog")
+    assert status == 200
+    keys = said["child_keys"]
+    assert [f["name"] for f in keys["definition_fields"]] == list(children.KEYS)
+    assert [f["name"] for f in keys["report_fields"]] == list(children.REPORT_KEYS)
+    claude = catalog_children()["claude"]
+    assert keys["definition_fields"] == claude["definition_fields"]
+    assert keys["report_fields"] == claude["report_fields"]
 
 
 def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
@@ -220,7 +292,7 @@ def test_a_catalog_row_is_spelled_as_the_command_line_spells_it():
     assert claude["scratch"]["default"] == "false" and claude["scratch"]["type"] == "bool"
     assert claude["harness"]["default"] == "claude"
     assert claude["harness"]["values"] == [
-        "claude", "codex", "grok", "muse", "antigravity"]
+        "claude", "codex", "grok", "muse", "antigravity", "opencode"]
     assert claude["cwd"]["default"] is None and claude["cwd"]["type"] == "path"
     assert claude["add_dir"]["default"] is None and claude["add_dir"]["value_items"] is None
     assert claude["add_dir"]["repeatable"] is True
@@ -260,7 +332,7 @@ def test_a_failed_catalog_read_says_only_the_class(monkeypatch):
     status, said, raw = get("/api/catalog")
     assert status == 200 and said == {
         "state": "error", "detail": pagehandlers.UNEXPECTED.format("RuntimeError"),
-        "harnesses": [], "harness_names": {}}
+        "harnesses": [], "harness_names": {}, "child_keys": None}
     assert b"someone" not in raw
 
 
@@ -473,9 +545,9 @@ def form_modes(query: str = "") -> dict[str, str | None]:
 
 
 def test_the_form_names_the_command_a_launch_composes_in_each_target():
-    assert form()["modes"] == [{"target": "terminal", "mode": "interactive"},
-                               {"target": "headless", "mode": "print"},
-                               {"target": "slot", "mode": "interactive"}]
+    assert form()["modes"] == [{"target": "terminal", "mode": "interactive", "fixed": []},
+                               {"target": "headless", "mode": "print", "fixed": []},
+                               {"target": "slot", "mode": "interactive", "fixed": []}]
     assert form_modes("harness=codex") == {"terminal": "interactive", "headless": "exec",
                                            "slot": "interactive"}
 
@@ -483,7 +555,7 @@ def test_the_form_names_the_command_a_launch_composes_in_each_target():
 def test_the_forms_modes_follow_turns_host_for_codex(monkeypatch):
     installed(monkeypatch, "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
-    assert form_modes("harness=codex") == {"terminal": "host", "headless": "exec",
+    assert form_modes("harness=codex") == {"terminal": "host", "headless": "host",
                                            "slot": "host"}
     assert form_modes("harness=claude")["terminal"] == "interactive"
 
@@ -492,7 +564,9 @@ def test_the_forms_modes_are_null_where_a_launch_under_the_identity_is_refused(m
     installed(monkeypatch, "comms", "turns")
     monkeypatch.setattr(presets, "_host_installed", lambda: True)
     monkeypatch.setattr(presets, "comms_codex", lambda: True)
-    assert form_modes("identity=planner") == {"terminal": "interactive", "headless": None,
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        HEADLESS=frozenset({"claude", "codex"})))
+    assert form_modes("identity=planner") == {"terminal": "interactive", "headless": "print",
                                               "slot": "interactive"}
     monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace())
     assert form_modes("harness=codex&identity=planner") == {
@@ -521,16 +595,30 @@ def test_the_forms_modes_are_for_the_harness_it_is_drawn_for():
     assert form_modes("seat=coder")["headless"] == "exec"
     # A form that is refused still says its harness's modes.
     said = form("seat=coder&harness=claude")
-    assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print"}
-    # Every mode named is one some row of that harness composes into.
-    # None where no mode composes the target: Muse and Antigravity refuse those targets.
+    assert said["rows"] == [] and said["modes"][1] == {"target": "headless", "mode": "print",
+                                                       "fixed": []}
+    # Every mode named is one some row of that harness composes into. None where no mode
+    # composes the target: Antigravity refuses headless.
     for harness in catalog.HARNESSES:
         known = {mode for row in catalog.load(harness) for mode in row.modes}
         assert set(form_modes(f"harness={harness}").values()) - {None} <= known
     assert form_modes("harness=muse") == {
-        "terminal": "interactive", "headless": "exec", "slot": None}
+        "terminal": "interactive", "headless": "exec", "slot": "interactive"}
     assert form_modes("harness=antigravity") == {
         "terminal": "interactive", "headless": None, "slot": "interactive"}
+    assert form_modes("harness=opencode") == {
+        "terminal": "interactive", "headless": "run", "slot": "interactive"}
+
+
+def test_the_forms_modes_carry_target_fixed_values():
+    by_target = {entry["target"]: entry["fixed"] for entry in form("harness=muse")["modes"]}
+    assert by_target == {
+        "terminal": [],
+        "headless": [],
+        "slot": [{"name": "trust_cwd", "value": "true", "items": None}],
+    }
+    for harness in ("claude", "codex", "grok"):
+        assert all(entry["fixed"] == [] for entry in form(f"harness={harness}")["modes"])
 
 
 def test_a_failed_form_read_says_only_the_class(monkeypatch):
@@ -1023,12 +1111,13 @@ def test_a_session_with_no_registry_row_is_not_listed(fake_slots):
 
 
 def test_a_taken_slot_names_the_launch_the_log_holds_for_it(fake_slots, log):
+    time_settings("Asia/Kolkata", "24-hour")
     launched(log, "named", "2026-01-01T09:00:00.000000Z", identity="planner",
              cwd="/src/proj-a")
     launched(log, "bare", "2026-01-01T10:30:00.000000Z", cwd="/src/proj-b")
     launched(log, "called", "2026-01-01T11:00:00.000000Z", identity="planner",
              cwd="/src/proj-a", values={"name": "proj-a-opus-Jan-01 11:00"})
-    at = store.parse_time("2026-01-01T10:30:00.000000Z").astimezone()
+    at = store.parse_time("2026-01-01T10:30:00.000000Z").astimezone(ZoneInfo("Asia/Kolkata"))
 
     def taken(request_id, state="occupied"):
         return {"state": state, "launchable": state != "occupied",
@@ -1178,22 +1267,23 @@ def test_a_failed_targets_read_without_slots_does_not_say_slots_are_unread(monke
 
 # --- the announcement, and the launcher without the UI ---------------------------------------
 
-def test_the_announcement_names_the_page_and_the_ui_link():
+def test_the_announcement_names_the_page_server_and_the_ui_link():
     from moxi_launcher import module
 
     assert module.PAGE == "moxi_launcher.page:PAGE"
-    assert module.OPTIONAL["ui"].startswith("The launcher's page in the browser UI shell")
+    assert module.OPTIONAL["ui"].startswith("Home in the browser UI shell")
     found = modules.load("launcher")
     assert found.ok and found.page == module.PAGE
 
 
-def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_state():
+def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_no_panel():
     from moxi_launcher import module
 
-    assert set(module.COMPONENTS) == {"page", "prompt", "running", "launches", "queue",
+    assert set(module.COMPONENTS) == {"prompt", "running", "launches", "queue",
                                       "sessions", "state", "project-facts"}
+    # No panel: the launcher's work is on Home, so nothing of it sits in the band.
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == {
-        "page": "page", "prompt": "block", "running": "block", "launches": "block",
+        "prompt": "block", "running": "block", "launches": "block",
         "queue": "block", "sessions": "block", "state": "inline",
         "project-facts": "inline"}
     facts = module.COMPONENTS["project-facts"]
@@ -1223,9 +1313,8 @@ def test_the_announcement_declares_the_panel_the_home_pieces_the_block_and_the_s
         assert decl["contract"] == 1
         assert decl["title"].strip() and "\n" not in decl["doc"]
     found = modules.load("launcher")
-    assert found.ok and set(found.components) == {"page", "prompt", "running", "launches",
-                                                  "queue", "sessions", "state",
-                                                  "project-facts"}
+    assert found.ok and set(found.components) == {"prompt", "running", "launches", "queue",
+                                                  "sessions", "state", "project-facts"}
 
 
 def test_each_components_script_is_a_built_asset_that_defines_its_element():
@@ -1263,8 +1352,8 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert "api/keep-warm" not in running and "Keep warm" not in running
     assert "fetch(" not in running and "WebSocket" not in running
     assert "EventSource" not in running
-    # Home's Launches row reads the launch log and the live launches' states as the panel
-    # does, follows both topics, and places a state per opened live launch.
+    # Home's Launches row reads the launch log and the live launches' states,
+    # follows both topics, and places a state per opened live launch.
     launches = (WEB / "launches.js").read_text(encoding="utf-8")
     for route in ("api/launches", "api/state"):
         assert f'"{route}"' in launches, route
@@ -1281,16 +1370,14 @@ def test_the_components_reach_data_only_through_their_routes_and_topics():
     assert "api/catalog" not in facts
     assert '"launcher",' in facts and '"running"' in facts
     assert "fetch(" not in facts and "WebSocket" not in facts and "EventSource" not in facts
-    # The panel reads and acts only through its own routes, follows both topics, draws the
-    # launch form with the shell's one form renderer and places a state per live row.
-    panel = (WEB / "page.js").read_text(encoding="utf-8")
-    assert "fetch(" not in panel and "WebSocket" not in panel and "EventSource" not in panel
-    for route in ("api/catalog", "api/presets", "api/launches", "api/state", "api/sessions",
-                  "api/preview", "api/launch", "api/resume"):
-        assert f'"{route}"' in panel, route
-    assert '"launcher","launches"' in panel and '"launcher","sessions"' in panel
-    assert "moxi-ui-form" in panel and 'mode="submit"' in panel
-    assert '"launcher","state"' in panel
+    # Home's box reads and acts only through the launcher's own routes, and draws its
+    # Options with the shell's one form renderer.
+    prompt = (WEB / "prompt.js").read_text(encoding="utf-8")
+    assert "fetch(" not in prompt and "WebSocket" not in prompt and "EventSource" not in prompt
+    for route in ("api/catalog", "api/presets", "api/form", "api/preview", "api/launch",
+                  "api/resume", "api/running"):
+        assert f'"{route}' in prompt, route
+    assert "moxi-ui-form" in prompt
     # Red is drawn with the theme's error colour; a live session that's fine with its live
     # colour.
     for text in (sessions, state):
@@ -1340,12 +1427,6 @@ def test_the_launcher_works_without_the_ui(tmp_path):
     out = json.loads(done.stdout.strip().splitlines()[-1])
     assert out["code"] == 0 and out["rows"] > 0
     assert out["loaded"] == []
-    assert out["refused"].startswith("the launcher's page needs the ui module")
+    assert out["refused"].startswith("the launcher's page server needs the ui module")
     assert out["findings"] == []
 
-
-def test_the_page_states_its_group_and_order_among_the_pages():
-    from moxi_launcher import module
-
-    page_decl = module.COMPONENTS["page"]
-    assert (page_decl["group"], page_decl["order"]) == ("daily", 10)

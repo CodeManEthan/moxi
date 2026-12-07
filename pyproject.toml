@@ -29,7 +29,10 @@ members = [
     "packages/publishing",
     "packages/memory",
     "packages/statusline",
+    "packages/directories",
     "packages/fleet",
+    "packages/machines",
+    "packages/remote",
 ]
 
 [tool.uv.sources]
@@ -55,7 +58,10 @@ moxi-rounds = { workspace = true }
 moxi-publishing = { workspace = true }
 moxi-memory = { workspace = true }
 moxi-statusline = { workspace = true }
+moxi-directories = { workspace = true }
 moxi-fleet = { workspace = true }
+moxi-machines = { workspace = true }
+moxi-remote = { workspace = true }
 
 # The contributor's tools: `uv sync` installs moxi-dev, whose `moxi-dev check` runs the
 # checks a change must pass.
@@ -95,7 +101,10 @@ not-ready = [
     "moxi-publishing",
     "moxi-memory",
     "moxi-statusline",
+    "moxi-directories",
     "moxi-fleet",
+    "moxi-machines",
+    "moxi-remote",
 ]
 ready = []
 check-workflow = "ci.yml"
@@ -115,7 +124,7 @@ full-jobs = [
 extend-exclude = ["packages/moxi/src/moxi/_vendor"]
 
 [tool.ruff.lint]
-select = ["N", "A", "FBT"]
+select = ["N", "A", "FBT", "F821"]
 ignore = ["N818"]
 external = ["MX"]
 

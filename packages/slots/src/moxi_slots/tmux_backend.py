@@ -15,7 +15,7 @@ from collections.abc import Iterator, Mapping
 from moxi.doctor import Row
 
 from . import (answer, doctor, health, jobs, launch, launchfile, panes, places, registry,
-               server, setup, slots, tmux)
+               server, setup, shell, slots, tmux)
 from .errors import Refused, TmuxError, TryAgain, UsageError
 from .model import (ENDED, MISSING, Ended, Job, Listing, PaneUse, Placed,
                     session_name, session_target)
@@ -80,7 +80,7 @@ class TmuxBackend:
                   env: dict[str, str], cwd: str, label: str, meta: dict | None,
                   hold: str | None, create: bool, status_trusted: bool) -> Placed:
         script = launchfile.trampoline()
-        self.ensure()
+        argv = shell.launch_argv(argv, env, cwd, server_pid=self.ensure())
         with registry.locked():
             launchfile.sweep()
             reg = registry.read()
@@ -134,7 +134,7 @@ class TmuxBackend:
                     env: dict[str, str], cwd: str, label: str, meta: dict | None,
                     hold: str | None, status_trusted: bool) -> Placed:
         script = launchfile.trampoline()
-        self.ensure()
+        argv = shell.launch_argv(argv, env, cwd, server_pid=self.ensure())
         with registry.locked():
             launchfile.sweep()
             reg = registry.read()

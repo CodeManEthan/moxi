@@ -17,8 +17,8 @@ def _parser() -> argparse.ArgumentParser:
                     "`moxi-dev <verb> --help` shows a verb's own arguments.")
     verbs = parser.add_subparsers(dest="verb", metavar="<verb>", required=True)
     verbs.add_parser("cap", add_help=False,
-                     help="cap [--] CMD [ARG...]: run one command in a memory scope of its "
-                          "own")
+                     help="cap [--workers N] [--] CMD [ARG...]: run one command in a "
+                          "memory cap of its own")
     verbs.add_parser("check", add_help=False,
                      help="run the checks a change must pass before it merges")
     verbs.add_parser("contract", add_help=False,
@@ -26,6 +26,8 @@ def _parser() -> argparse.ArgumentParser:
                           "the module contract")
     verbs.add_parser("new", add_help=False,
                      help="new <module>: start a new package under packages/")
+    verbs.add_parser("precheck", add_help=False,
+                     help="show, run or describe stateless pre-check parts")
     verbs.add_parser("rename", add_help=False,
                      help="rename [--dry-run] [ROOT]: apply the identifier rename table")
     verbs.add_parser("stamp", add_help=False,
@@ -49,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     if verb == "contract":
         from moxi_dev import contract
         return contract.main(args[1:])
+    if verb == "precheck":
+        from moxi_dev import precheck
+        return precheck.main(args[1:])
     if verb == "stamp":
         from moxi_dev import stamp
         return stamp.main(args[1:])

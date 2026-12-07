@@ -40,7 +40,8 @@ withdrawn takes none of the four.
 **Skips and the flow.** `skip:<step>`, or `skip:<step>:<stage>` for a step of one
 stage, says the step is not done; `skips` has what may be skipped and what a skip of
 the questions step lets its stage past. `skip-action:<stage>=<id>` says one finish
-action is not run for one stage and counts as done. `credit:<stage>` is the operator's word that
+action is not run for one stage and counts as done. `skip-precheck:<stage>` lets one
+stage's check run without the pre-check's gate. `credit:<stage>` is the operator's word that
 what the target gained under the head of the stage's open build is the build's work,
 taken only for a build `unclear` because its target was fast-forwarded with no reading
 of the build's (`builds.credit_refusal`); it records the head it credits, and the build
@@ -664,7 +665,7 @@ def _park(item: str, asked: Asked) -> Form | None:
             def waits_for_a_stage_of_the_round(view):
                 if not questions.unrecorded((until,), view.state):
                     return None
-                return Unmet(f"{until} is not a stage of {asked.name}: "
+                return Unmet(f"{until} is not a stage of {asked.name}: "  # noqa: MX7 -- until is a stage
                              f"{questions.stages_said(view.state)}",
                              f"moxi rounds rule {asked.name} {item} --record PTR "
                              "[--until B<n>|round:<project>/<slug>]")
@@ -872,6 +873,18 @@ def _skip_action(item: str, asked: Asked) -> Form | None:
                                                supersedes=asked.supersedes)))
 
 
+def _skip_precheck(item: str, asked: Asked) -> Form | None:
+    """A skip of the pre-check's gate for one stage: its check runs without the gate.
+    The ruling's event is the whole of it."""
+    stage = skips.parse_precheck(item)
+    if stage is None:
+        return None
+    _of_the_round(asked, "a skip of the pre-check")
+    return Form(kind=PROCESS, rules=item, fields=_sentence(asked),
+                gates=tuple(skips.precheck_gates(stage, name=asked.name,
+                                                 supersedes=asked.supersedes)))
+
+
 def _flow(item: str, asked: Asked) -> Form | None:
     """A move of the round to another flow, any the config has: the event holds the
     new name and its steps, and is the whole of the move."""
@@ -989,8 +1002,8 @@ def _unafter(item: str, asked: Asked) -> Form | None:
 #: The builders of the forms that rule an item, each `fn(item, asked) -> Form | None`,
 #: None when the item is not its own. The first that knows the item builds the form.
 _ITEM_FORMS: tuple[Callable[[str, Asked], Form | None], ...] = (
-    _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _flow,
-    _credit, _unstage, _unafter, _decide)
+    _answer, _park, _narrow, _withdraw, _revoke, _skip, _skip_action, _skip_precheck,
+    _flow, _credit, _unstage, _unafter, _decide)
 
 
 def _form(item: str | None, asked: Asked) -> Form:

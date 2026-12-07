@@ -15,7 +15,7 @@ import pytest
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_launcher import (catalog, defaults, doctor, exits, first, fork, headless,
+from moxi_launcher import (catalog, defaults, doctor, exits, first, fork,
                            joiner, keepwarm, park, pagehandlers, recycle, relaunch, resume,
                            state, store, target, targets, waits)
 
@@ -74,14 +74,6 @@ def test_relaunch_refuses_a_plain_launch_before_asking_slots():
     assert plain_refused(caught.value, "relaunch") and not asked
 
 
-def test_continue_headless_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(store, "resolve", lambda c, sid: toy_row(target="headless"))
-    launched = []
-    with pytest.raises(catalog.PlainHarness) as caught:
-        headless.continue_headless(SID, "more", launch=lambda *a, **k: launched.append(1))
-    assert plain_refused(caught.value, "continue") and not launched
-
-
 def test_exit_session_ends_a_plain_launch_by_its_request_id(conn):
     store.insert(conn, request_id="r1", by="ann", harness="toy", target="slot", slot="3",
                  cwd="/work", values={}, argv=["toy"], env={}, posture="")
@@ -115,7 +107,7 @@ def test_a_plain_exit_reports_not_exited_when_its_tree_outlives_the_bound(monkey
         now[0] += seconds
 
     monkeypatch.setattr(exits.proc, "alive", lambda _root: True)
-    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    monkeypatch.setattr(exits.proc, "end_tree", lambda _root: None)
     result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
 
     assert result.data["outcome"] == "not-exited"
@@ -135,7 +127,7 @@ def test_a_plain_exit_reports_ended_when_its_tree_dies_within_the_bound(monkeypa
         now[0] += seconds
 
     monkeypatch.setattr(exits.proc, "alive", lambda _root: now[0] < 0.2)
-    monkeypatch.setattr(exits.headless, "end_tree", lambda _root: None)
+    monkeypatch.setattr(exits.proc, "end_tree", lambda _root: None)
     result = exits.end_plain(conn, row, clock=clock, sleep=sleep)
 
     assert result.data["outcome"] == "exited"
@@ -182,7 +174,7 @@ def test_a_plain_exit_reports_not_exited_when_its_ender_raises(monkeypatch, conn
         def fail(_root):
             raise RuntimeError("ender failed")
 
-        monkeypatch.setattr(headless, "end_tree", fail)
+        monkeypatch.setattr(proc, "end_tree", fail)
         result = exits.exit_session(
             "r1", conn=conn, turns=SimpleNamespace(find=lambda **kw: None), slots_api=None,
             settings={})
@@ -209,14 +201,14 @@ def test_a_plain_launch_whose_process_is_gone_is_refused_not_live(conn):
 
 
 def test_keep_warm_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None, **kw: toy_row())
     verdict = keepwarm.ask(SID, conn=conn, turns=None, slots_api=None)
     assert verdict.word == "plain-harness"
     assert verdict.detail == "the launcher doesn't keep warm toy sessions"
 
 
 def test_clear_expired_refuses_a_plain_launch(monkeypatch, conn):
-    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None: toy_row())
+    monkeypatch.setattr(target, "resolve", lambda c, sid, turns=None, **kw: toy_row())
     verdict = recycle.ask_expiry(SID, conn=conn, turns=None, slots_api=None)
     assert verdict.word == "plain-harness"
     assert verdict.detail == "the launcher doesn't recycle toy sessions"
@@ -302,9 +294,9 @@ def everything(module: str) -> bool:
 
 
 @pytest.mark.parametrize("harness", ["toy", "grok"])
-def test_both_launch_forms_leave_out_the_rows_a_plain_launch_cant_carry(harness):
-    # Each form reads `/api/catalog`'s fields: Home's options panel drops a row marked
-    # needs_absent, and the Launcher page draws it off with the note.
+def test_the_launch_form_leaves_out_the_rows_a_plain_launch_cant_carry(harness):
+    # Home's options panel reads `/api/catalog`'s fields and drops a row marked
+    # needs_absent.
     got = {f["name"]: f for f in pagehandlers.fields(harness, everything)}
     for name in NOT_CARRIED:
         assert got[name]["needs_absent"] is True, name
@@ -330,9 +322,11 @@ def test_claude_and_codex_forms_offer_every_row_their_modules_allow(harness):
 
 
 def test_a_shared_row_line_names_the_harnesses_that_have_it():
-    assert defaults.read_by(["claude", "codex"]) == "Claude and Codex launches both read it."
+    assert defaults.read_by(["claude", "codex"]) == (
+        "Claude Code and Codex launches both read it.")
+    # A harness with no row in the harness table is named by its own name.
     assert defaults.read_by(["claude", "codex", "toy"]) == (
-        "Claude, Codex and Toy launches all read it.")
+        "Claude Code, Codex and toy launches all read it.")
 
 
 @pytest.mark.parametrize("meta, hint", [

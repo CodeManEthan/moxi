@@ -309,16 +309,15 @@ def held_mark(stamp, *, now=None) -> str:
 
 
 def sent_at(stamp, *, now=None) -> str | None:
-    """A record timestamp as the local wall clock: `19:22`, or `Sep 26 19:22` when it
-    was not today. None when the stamp will not parse; a rendering never raises."""
+    """A record timestamp in the shown zone and clock. None when the stamp will not
+    parse; a rendering never raises."""
     epoch = parse_timestamp(stamp)
     if epoch is None:
         return None
+    from moxi import times
+
     now = time.time() if now is None else now
-    then = time.localtime(epoch)
-    if time.strftime("%Y-%m-%d", then) == time.strftime("%Y-%m-%d", time.localtime(now)):
-        return time.strftime("%H:%M", then)
-    return time.strftime("%b %d %H:%M", then)
+    return times.near(epoch, now=now)
 
 
 def end_line(payload: dict) -> str:
@@ -544,7 +543,8 @@ class ClaudeShim:
                  clock=time.time, session_id=None, owed_query=None,
                  projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
-                 listen_claims: bool = False, claim_proc=None, policy_directors=()):
+                 listen_claims: bool = False, claim_proc=None, policy_directors=(),
+                 headless_exit=None):
         #: The live Claude session behind this shim, the latest it has been told. It
         #: starts from the environment Claude
         #: Code spawned the shim with, which is right at spawn and goes stale after a
@@ -662,6 +662,9 @@ class ClaudeShim:
         #: reported only in that hold of that name.
         self.awaiting_mark = None
         self.listen_claims = listen_claims
+        #: A headless launch's exit rule as its `--exit` values; None for a launch with a
+        #: person. A new claim records it as `headless` and `exit`.
+        self.headless_exit = None if headless_exit is None else tuple(headless_exit)
         self._make_holder(claim_key, claim_socket, claim_roots, claim_proc)
         # The claim socket's `mail` answers the replies this session owes from the
         # ledger; the holder keeps the last refusal itself.
@@ -701,6 +704,8 @@ class ClaudeShim:
                  "qualified": qualify(name, scope) if name else None,
                  "tier": None, "directors": list(self.directors),
                  "policy_directors": list(self.policy_directors)}
+        if self.headless_exit is not None:
+            claim.update(headless=True, exit=list(self.headless_exit))
         self.claims.start_launch(claim)
 
     def _apply_claim(self, claim: dict) -> None:

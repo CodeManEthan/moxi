@@ -26,9 +26,11 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 # Only the core declares the `moxi` script; the module's commands run as `moxi slots <verb>`.
 # The server wrapper, which the core's writer installs as the module's daemon, the POSIX
-# trampoline, and the native-Windows run worker are its three scripts; none is run by hand.
+# trampoline every launch's pane runs first, the shell a pane with no command runs, and
+# the native-Windows run worker are its four scripts; none is run by hand.
 [project.scripts]
 moxi-slots-server = "moxi_slots.server:main"
+moxi-slots-shell = "moxi_slots.shell:main"
 moxi-slots-exec = "moxi_slots.trampoline:main"
 moxi-slots-run = "moxi_slots.worker:main"
 

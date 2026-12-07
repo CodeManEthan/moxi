@@ -41,7 +41,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, installed, navigate, setAddress, subscribe } from "/m/ui/client.js";
+import { api, installed, navigate, setAddress, subscribe, times } from "/m/ui/client.js";
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
@@ -53,7 +53,7 @@ import {
   closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdOf, isManyProjects, isOpenNow,
   isShown, isUnreadableShown, itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
   KEY_HERE, KEY_STATES, KEY_TITLE,
-  LOCAL, markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
+  markAttributes, markKey, noLongerOpen, NOTHING_WAITS, OPEN_ROUNDS,
   parseAddress, parseMarkKey, PASSAGE_LINES, phoneWaiting, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
   lineMotion, READ_PASSAGE, READING, READING_AFTER_MS, recentMotion, recordQuery, revealing, roundSession, rulingQuery,
@@ -155,6 +155,11 @@ export class RoundsPage extends LitElement {
     .waiting .n { font-weight: 600; }
     .walk { border: 1px solid var(--moxi-border-strong); background: var(--moxi-bg-raised); border-radius: 6px;
             padding: 6px 12px; cursor: pointer; }
+    .noticebox { border: 1px solid var(--moxi-state-failed); border-radius: 8px; padding: 9px 12px;
+                 margin-bottom: 20px; display: flex; flex-direction: column; gap: 4px; }
+    .noticebox h2 { color: var(--moxi-state-failed); }
+    .noticerow, .stall { overflow-wrap: anywhere; }
+    .stall { margin: 3px 0 7px 132px; color: var(--moxi-state-failed); }
 
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
     .strip-head { margin-bottom: 8px; }
@@ -757,7 +762,7 @@ export class RoundsPage extends LitElement {
 
   #ctx(value: Board): Context {
     return {
-      today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: LOCAL,
+      today: value.today, home: value.home, now: this.#feed?.now() ?? null, clock: times,
       hasSessions: installed("sessions"),
       kindOf: (round, id) => {
         const found = itemsOf(value).find((one) => one.holder === round && one.id === id);
@@ -771,6 +776,7 @@ export class RoundsPage extends LitElement {
     return html`
       <div class=${stale}>
         ${this.#waitingLine(value)}
+        ${this.#unresolved(value)}
         ${this.#trayView(value)}
         ${this.#strip(value)}
         ${value.rounds.length + value.unreadable.length === 0 ? this.#empty(value) : this.#board(value)}
@@ -791,6 +797,16 @@ export class RoundsPage extends LitElement {
         <span class="dim">${one.words}</span>`)}</span>
       <button type="button" class="walk" @click=${() => this.#open({ kind: "walk", item: null })}>${WALK_BUTTON}</button>
     </div>`;
+  }
+
+  #unresolved(value: Board): TemplateResult | typeof nothing {
+    if (value.notices.length === 0) return nothing;
+    return html`<section class="noticebox" aria-label="Unresolved queue notices">
+      <h2>Unresolved queue notices</h2>
+      ${value.notices.map((one) => html`<div class="noticerow" data-notice=${`${one.repo}:${one.line}`}>
+        <span class="strong">${one.repo}</span> line ${one.line}: ${one.about ?? "notice"} to
+        ${one.to ?? "nobody"} — ${one.delivery}${one.why ? html` <span class="dim">(${one.why})</span>` : nothing}
+      </div>`)}</section>`;
   }
 
   #oneMark(cell: Cell): TemplateResult {
@@ -871,7 +887,11 @@ export class RoundsPage extends LitElement {
   }
 
   #round(round: Round, value: Board, many: boolean): TemplateResult {
-    return roundLines(round, value.columns, this.#lineHost(many));
+    return html`${roundLines(round, value.columns, this.#lineHost(many))}
+      ${(round.stalls ?? []).map((stall) => html`<div class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
+        Stalled at ${stall.scope} ${stall.step}; ${stall.delivery.map((one, at) => html`${at ? ", " : ""}${one.to ?? "owner"}
+          ${one.delivery}${one.why ? ` (${one.why})` : ""}`)}
+      </div>`)}`;
   }
 
   /** The board's side of its lines: a mark or a name opens its popover, and a fold is
@@ -932,13 +952,13 @@ export class RoundsPage extends LitElement {
           @click=${() => this.#toggle({ kind: "round", round: one.name })}>${slugOf(one.name)}</button></span>
         <span class="stagecell"></span><moxi-ui-rail data-closed=${one.name}>${value.columns.map((column) => html`<moxi-ui-mark
           ${attributes({ state: "done", settled: "", quiet: "", label: `${column.label}: done` })}></moxi-ui-mark>`)}</moxi-ui-rail>
-        <span class="phrase dim">${closedWords(one)}</span><span class="age"></span>
+        <span class="phrase dim">${closedWords(one, times)}</span><span class="age"></span>
       </div>`) : nothing}`;
   }
 
   #foot(value: Board): TemplateResult {
     const feed = this.#feed!;
-    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today), ...this.#notes];
+    const lines = [...footWords(value, feed.readAt, feed.failure?.why ?? null, value.today, times), ...this.#notes];
     const parked = parkedWords(value);
     // The parked questions' list opens from the foot at the desk only: the phone does not act.
     return html`<div class="foot">${lines.map((one) => (one === parked && !this.#phone
@@ -1007,7 +1027,8 @@ export class RoundsPage extends LitElement {
       body = html`<div class="question">${view.text}</div>
         ${view.lines.map((one) => html`<div class="dim keeps">${one}</div>`)}
         ${this.#itemBody(item, read.record, view, value)}
-        ${view.passage ? this.#passage(view.passage) : nothing}`;
+        ${view.passage ? this.#passage(view.passage) : nothing}
+        ${view.see ? html`<div class="dim keeps">${view.see}</div>` : nothing}`;
       foot = this.#itemFoot(item, read.record, view, value);
     } else if (address.kind === "step") {
       head = { title: stepName(address.column, address.stage), sub: address.round, cell: this.#cellFor(address, value) };
@@ -1277,7 +1298,7 @@ export class RoundsPage extends LitElement {
         <button type="button" class="linkish" @click=${() => { tray.clearSent(); this.requestUpdate(); }}>Clear</button></div>
         ${tray.sent.map((draft) => sentRow(draft, host))}
         ${tray.value.messages.length ? html`<div class="messages" aria-label="Messages sent">${tray.value.messages.map(
-          (one) => html`<div class=${one.refused ? "t-failed" : "dim"}>${messageWords(one, { today: value.today })}</div>`)}
+          (one) => html`<div class=${one.refused ? "t-failed" : "dim"}>${messageWords(one, { today: value.today, clock: times })}</div>`)}
         </div>` : nothing}` : nothing}
     </section>`;
   }
@@ -1285,7 +1306,7 @@ export class RoundsPage extends LitElement {
   /** The tray's rows' host: this page's tray, To choice, sending and correction. */
   #trayHost(value: Board): TrayHost {
     return {
-      tray: this.#tray, reach: this.#reach(value), today: value.today, sending: this.#sending, editing: this.#editing,
+      tray: this.#tray, reach: this.#reach(value), today: value.today, times, sending: this.#sending, editing: this.#editing,
       edit: (act) => { this.#editing = act; this.requestUpdate(); },
       send: (drafts) => void this.#send(drafts),
       correction: (draft) => this.#correction(draft),
@@ -1322,7 +1343,7 @@ export class RoundsPage extends LitElement {
   /** An item's popover body: a question's prepared answer and its options to pick, or a
    * parked question's parking. */
   #itemBody(item: ItemRef, record: RecordValue, view: ItemView, value: Board): TemplateResult {
-    const parked = item.kind === "question" ? parkingWords(record, value.today) : "";
+    const parked = item.kind === "question" ? parkingWords(record, value.today, times) : "";
     const lead = leadOf(value)(item.holder);
     const prepared = item.kind === "question" ? preparedView(record.item?.prepared, lead) : null;
     const open = item.kind === "question" && record.item?.state !== "parked"
@@ -1443,7 +1464,7 @@ export class RoundsPage extends LitElement {
     const keep = html`<button type="button" class="btn" @click=${() => { this.#drop = null; this.requestUpdate(); }}>
       ${drop.receipt ? "Close" : "Keep it"}</button>`;
     if (drop.receipt) {
-      return html`<div class="confirm" role="status">${dropReceipt(drop.receipt, value.today, value.home)
+      return html`<div class="confirm" role="status">${dropReceipt(drop.receipt, value.today, value.home, times)
         .map((one) => html`<div>${one}</div>`)}<div class="acts">${keep}</div></div>`;
     }
     if (drop.why) return html`<div class="confirm"><div class="t-failed">${drop.why}</div><div class="acts">${keep}</div></div>`;
@@ -1453,7 +1474,7 @@ export class RoundsPage extends LitElement {
         <div class="acts">${keep}</div></div>`;
     }
     return html`<div class="confirm" role="group" aria-label="Drop ${drop.stage}'s build">
-      ${dropLines(drop.facts, value.today, value.home).map((one) => html`<div class="sec"><h3>${one.head}</h3>
+      ${dropLines(drop.facts, value.today, value.home, times).map((one) => html`<div class="sec"><h3>${one.head}</h3>
         ${one.rows.map((row) => html`<div class="row">${row}</div>`)}</div>`)}
       ${drop.lost ? html`<div class="t-failed">The drop got no answer (${drop.lost}), so it may or may not have run.
         Drop again sends the same drop once more, and it runs at most once.</div>` : nothing}
@@ -1480,6 +1501,7 @@ export class RoundsPage extends LitElement {
     return html`<div class="phone ${this.#feed?.failure ? "stale" : ""}">
       <div class="waiting ${counted ? "" : "none"}">${this.#oneMark(counted ? { ...DONE, state: "yours", settled: false }
         : DONE)}<span class="strong">${phoneWaiting(value)}</span></div>
+      ${this.#unresolved(value)}
       ${value.rounds.length + value.unreadable.length === 0 ? this.#empty(value) : nothing}
       ${groups.map((view, n) => html`<div class="group">${view.label}<span class="dim">
           ${view.rounds.length + view.unreadable.length}</span></div>
@@ -1519,6 +1541,8 @@ export class RoundsPage extends LitElement {
       <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#sessions).map((mark) => html`<moxi-ui-mark
         ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
+      ${(round.stalls ?? []).map((stall) => html`<p class="stall" data-stall=${`${stall.scope}:${stall.step}`}>
+        Stalled at ${stall.scope} ${stall.step}</p>`)}
     </div>`;
   }
 }

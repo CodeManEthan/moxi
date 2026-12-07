@@ -33,6 +33,10 @@ Each placement is a new run: it records a fresh run token and the server's id in
 slot's last launch, and sets the run window's ended hook for that token (see `runs`).
 
 Neither call needs an attached terminal, so a timer can launch into a slot.
+
+The launch file holds the argv under the pane cap when slots' pane figures are on
+(`shell.launch_argv`), worked out before the module lock: a cap that can't be made, or one
+that is required and absent, refuses the start (`PaneCapError`) before any pane is made.
 """
 
 from __future__ import annotations

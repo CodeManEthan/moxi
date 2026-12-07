@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -46,9 +47,7 @@ from playwright.sync_api import expect
 import page_kit
 from page_kit import put, record
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(300, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="cache runs on Linux only")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(300, method="thread")]
 
 PANEL = "#moxi-panel > moxi-cache-page"
 #: The modules a small install holds beside the core.
@@ -73,19 +72,57 @@ CACHE_LINE = re.compile(r"^A session shows here from its first request")
 NAMES_FAILED = "Moxi couldn't read these sessions' names"
 READ_TAIL = "not rewritten since; this reading may be old"
 
+#: The zone each `ui_times` arrangement sets on the shells' root (`on_both` holds it so).
+SHOWN_ZONE = "Asia/Kolkata"
+
 #: Words of pieces no fact these walks write carries: a cost, and what keeps a session warm.
 LEFT_OUT = re.compile(r"\$|re-read|keep warm|kept warm|keep-alive|\bslot\b|\bproject\b", re.I)
 
 #: The Sessions page's rule for a row's name, in that page's own source.
 RULE = Path(__file__).resolve().parents[2] / "sessions" / "web" / "src" / "list.ts"
 HARNESS_NAMES = RULE.with_name("harness-names.ts")
+#: ui's shared formatter, which words the times in a name in the shell's time setting.
+TIMES = Path(__file__).resolve().parents[2] / "ui" / "web" / "src" / "times.ts"
 _RUN_RULE = """
 const { rowName } = await import(process.argv[1]);
 const { setHarnessNames } = await import(process.argv[2]);
-const [rows, today, harnessNames] = JSON.parse(process.argv[3]);
+const { timesFor } = await import(process.argv[3]);
+const [rows, today, harnessNames, settings] = JSON.parse(process.argv[4]);
 setHarnessNames(harnessNames);
-process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today))));
+const shown = timesFor(settings);
+const times = { ...shown, start: () => NaN };
+process.stdout.write(JSON.stringify(rows.map((row) => rowName(row, today, times))));
 """
+
+
+def run_rule(rule: Path, rows: list[dict], today: str, harness_names: dict,
+             settings: dict) -> list[dict]:
+    """Run a Sessions naming rule with ui's formatter. Each module goes to `import()` as
+    a file URL, which Node takes on every system (a bare `C:\\` path it does not)."""
+    out = subprocess.run([
+        "node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
+        *(Path(m).resolve().as_uri() for m in (rule, HARNESS_NAMES, TIMES)),
+        json.dumps([rows, today, harness_names, settings]),
+    ], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True).stdout
+    return json.loads(out)
+
+
+def test_sessions_name_fixture_supplies_the_whole_formatter(tmp_path):
+    rule = tmp_path / "future-list.mjs"
+    rule.write_text("""
+export function rowName(row, today, times) {
+  const now = Date.parse(`${today}T12:00:00Z`) / 1000;
+  return {
+    name: `${row.folder} · started ${times.near(row.started, { now, sayToday: true, words: true })}`,
+    where: null,
+  };
+}
+""", encoding="utf-8")
+    rows = [{"folder": "atlas", "started": 1_794_079_980}]
+    assert run_rule(rule, rows, "2026-11-07", {}, {"zone": "UTC", "clock": "12-hour"}) == [
+        {"name": "atlas · started today 7:33 PM", "where": None},
+    ]
+
 
 #: What the page shows, top to bottom: each run of text, each control, each element with a
 #: name of its own, and each row with the facts it was given.
@@ -154,17 +191,17 @@ def others() -> list[str]:
     return [found.name for found in modules.scan() if found.name not in SMALL]
 
 
-def hhmm(at: float, seconds: str = "") -> str:
-    """A pattern for the time of day of `at`, to the minute, as the browser's locale gives
-    it: on a 24-hour clock or a 12-hour one."""
-    moment = time.localtime(at)
-    return (rf"(?:{time.strftime('%H:%M' + seconds, moment)}|"
-            rf"{time.strftime('%I:%M' + seconds, moment)}\s?[AP]M)")
+def hhmm(at: float, *, seconds: bool = False) -> str:
+    """A pattern for the time of day of `at`, to the minute, as the page shows it in
+    `SHOWN_ZONE`: in either clock, since `on_both` holds each walk's text to its own."""
+    shown = (re.escape(page_kit.shown_clock(at, SHOWN_ZONE, clock, seconds=seconds))
+             for clock in ("24-hour", "12-hour"))
+    return f"(?:{'|'.join(shown)})"
 
 
 def hhmmss(at: float) -> str:
     """The same, to the second."""
-    return hhmm(at, ":%S")
+    return hhmm(at, seconds=True)
 
 
 def seed(shell, moment: float) -> None:
@@ -265,7 +302,8 @@ def shown(page) -> list[str]:
 
 def named_as(shell, *sessions: str) -> dict[str, tuple[str, str | None]]:
     """What the Sessions page's rule names each of `sessions`, from the facts the page's
-    names read gives it, or from none for a session it does not hold: `(name, where)`."""
+    names read gives it, or from none for a session it does not hold, with its times in
+    the shell's time setting: `(name, where)`."""
     status, answer = page_kit.session(shell).get("/m/cache/api/names")
     assert status == 200 and answer["state"] == "up", answer
     clocks_status, clocks = page_kit.session(shell).get(page_kit.CLOCKS)
@@ -273,11 +311,10 @@ def named_as(shell, *sessions: str) -> dict[str, tuple[str, str | None]]:
     by = {item["session"]: item for item in answer["sessions"]}
     none = {"harness": "claude", "name": None, "folder": None, "started": None}
     facts = [{key: by.get(one, none)[key] for key in none} for one in sessions]
-    out = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", _RUN_RULE,
-                          str(RULE), str(HARNESS_NAMES),
-                          json.dumps([facts, answer["today"], clocks["harness_names"]])],
-                         capture_output=True, text=True, timeout=60, check=True).stdout
-    return {one: (said["name"], said["where"]) for one, said in zip(sessions, json.loads(out))}
+    config = shell.config_file("moxi")
+    settings = tomllib.loads(config.read_text()).get("time", {}) if config.exists() else {}
+    said = run_rule(RULE, facts, answer["today"], clocks["harness_names"], settings)
+    return {one: (name["name"], name["where"]) for one, name in zip(sessions, said)}
 
 
 def named_by_rule(panel, names: dict[str, tuple[str, str | None]]) -> None:
@@ -291,7 +328,7 @@ def named_by_rule(panel, names: dict[str, tuple[str, str | None]]) -> None:
 
 
 @pytest.fixture
-def on_both(installs, ui_contexts, moment, ui_days):
+def on_both(installs, ui_contexts, moment, ui_days, ui_times):
     """`on_both(walk, *, still=True, **context_args)` runs `walk(page, shell)` on the
     small install and on the full one, each in a context of its own. Unless `still` is
     false, the context's browser clock stands still at `moment` (its timers still run),
@@ -303,16 +340,23 @@ def on_both(installs, ui_contexts, moment, ui_days):
     that is not cache's page or the row, no session's id and no word of a cost or of
     keeping a session warm. Returns what was shown."""
     def run(walk, *, still: bool = True, **context_args) -> list:
-        ui_days.wait_out_midnight()
+        assert ui_times.zone == SHOWN_ZONE, ui_times
+        # The page server's today is the shell's: midnight is waited out in its zone, by
+        # ui's own kit (the `ui_days` fixture's class).
+        type(ui_days)(zone=ui_times.zone).wait_out_midnight()
         seen = {}
         for name, shell in installs.items():
-            context = ui_contexts(shell, **context_args)
+            context = ui_times.context(shell, **context_args)
             if still:
                 context.clock.set_fixed_time(moment)
             page = context.pages[0]
             try:
                 seen[name] = walk(page, shell)
-                expect(page.locator(PANEL).get_by_text(LEFT_OUT)).to_have_count(0)
+                panel = page.locator(PANEL)
+                expect(panel.get_by_text(LEFT_OUT)).to_have_count(0)
+                # A walk that follows a link ends on another module's page.
+                if panel.count():
+                    ui_times.check(panel)
             except AssertionError as exc:
                 exc.add_note(f"on the {name} install")
                 raise
@@ -710,9 +754,9 @@ def colour_of(locator, token: str) -> bool:
     }""", token)
 
 
-def test_the_page_says_reading_until_the_records_answer(small, ui_contexts, moment):
+def test_the_page_says_reading_until_the_records_answer(small, ui_contexts, ui_times, moment):
     lay(small, moment, record(NAMED, now=moment, age=600), reading=FRESH_READING)
-    page = ui_contexts(small).pages[0]
+    page = ui_times.context(small).pages[0]
     held = Held()
     page.route("**" + page_kit.CLOCKS, held)
     page.goto("/m/cache/")
@@ -724,6 +768,7 @@ def test_the_page_says_reading_until_the_records_answer(small, ui_contexts, mome
     held.release()
     expect(rows(panel)).to_have_count(1)
     expect(waiting).to_have_count(0)
+    ui_times.check(panel)
 
 
 def test_a_404_draws_nothing(small, ui_contexts, moment):
@@ -740,12 +785,13 @@ def test_a_404_draws_nothing(small, ui_contexts, moment):
     assert panel.evaluate("el => el.shadowRoot.querySelectorAll('*').length") == 0
 
 
-def test_rows_are_drawn_before_their_names_come_and_named_when_they_do(small, ui_contexts, moment):
+def test_rows_are_drawn_before_their_names_come_and_named_when_they_do(
+        small, ui_contexts, ui_times, moment):
     lay(small, moment, record(NAMED, now=moment, age=600), record(HEADED, now=moment, age=1200),
         reading=FRESH_READING)
+    page = ui_times.context(small).pages[0]
     unnamed = dict.fromkeys((NAMED, HEADED), named_as(small, STRANGER)[STRANGER])
     names = named_as(small, NAMED, HEADED)
-    page = ui_contexts(small).pages[0]
     held = Held()
     page.route("**/m/cache/api/names", held)
     panel = open_page(page, moment)
@@ -756,22 +802,26 @@ def test_rows_are_drawn_before_their_names_come_and_named_when_they_do(small, ui
     named_by_rule(panel, unnamed)
     held.release()
     named_by_rule(panel, names)
+    ui_times.check(panel)
 
 
-def test_names_that_could_not_be_read_are_one_dim_line_after_the_foot(small, ui_contexts, moment):
+def test_names_that_could_not_be_read_are_one_dim_line_after_the_foot(
+        small, ui_contexts, ui_times, moment):
     lay(small, moment, record(NAMED, now=moment, age=600), reading=FRESH_READING)
-    page = ui_contexts(small).pages[0]
+    page = ui_times.context(small).pages[0]
     page.route("**/m/cache/api/names", lambda route: route.fulfill(status=500, json={"error": "no"}))
     panel = open_page(page, moment)
     foot_then(panel, NAMES_FAILED)
     assert colour_of(panel.locator('[data-line="last"]').filter(has_text=NAMES_FAILED), "--moxi-text-dim")
     named_by_rule(panel, {NAMED: named_as(small, STRANGER)[STRANGER]})
+    ui_times.check(panel)
 
 
-def test_a_failed_read_and_the_servers_error_go_after_the_foot_and_keep_the_rows(small, ui_contexts, moment):
+def test_a_failed_read_and_the_servers_error_go_after_the_foot_and_keep_the_rows(
+        small, ui_contexts, ui_times, moment):
     lay(small, moment, record(NAMED, now=moment, age=600), record(HEADED, now=moment, age=1200),
         reading=FRESH_READING)
-    page = ui_contexts(small).pages[0]
+    page = ui_times.context(small).pages[0]
     reads = []
 
     def handle(route) -> None:
@@ -791,11 +841,12 @@ def test_a_failed_read_and_the_servers_error_go_after_the_foot_and_keep_the_rows
     foot_then(panel, failed)
     assert colour_of(panel.locator('[data-line="last"]').filter(has_text=failed), "--moxi-text")
     expect(rows(panel)).to_have_count(2)
+    ui_times.check(panel)
     page.unroute("**" + page_kit.CLOCKS)
 
     # The page server's own error, by the topic: a record holding a number JSON can't
     # carry makes its read fail.
-    other = ui_contexts(small).pages[0]
+    other = ui_times.context(small).pages[0]
     panel = open_page(other, moment)
     expect(rows(panel)).to_have_count(2)
     put(small, record(STRANGER, now=moment, ttl=float("inf")))
@@ -804,4 +855,5 @@ def test_a_failed_read_and_the_servers_error_go_after_the_foot_and_keep_the_rows
     foot_then(panel, error)
     assert colour_of(panel.locator('[data-line="last"]').filter(has_text=error), "--moxi-text")
     expect(rows(panel)).to_have_count(2)
+    ui_times.check(panel)
     page_kit.clear(small)

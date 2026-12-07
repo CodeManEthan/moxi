@@ -40,10 +40,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_5():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5})
+def test_the_announcement_offers_interfaces_2_through_6():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 5
+    assert api.INTERFACE == 6
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -74,11 +74,14 @@ def test_the_set_of_wrappers_that_end_on_a_bind_timeout_is_what_they_do(
 def test_headless_names_the_wrappers_that_take_a_headless_launch():
     """The launcher lifts its refusal of a headless launch with an identity for the
     harnesses `HEADLESS` names, so it names only a wrapper that takes the flags."""
-    from moxi_comms.adapters import codex_wrapper
+    from moxi_comms.adapters import codex_wrapper, session
 
-    assert api.HEADLESS == frozenset({"codex"})
+    assert api.HEADLESS == frozenset({"claude", "codex"})
     assert isinstance(api.HEADLESS, frozenset)
     args = codex_wrapper.build_parser().parse_args(
+        ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
+    assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
+    args = session.build_parser().parse_args(
         ["--name", "w", "--headless", "--exit", "after=2h", "--brief", "go"])
     assert (args.headless, args.exit, args.brief) == (True, ["after=2h"], "go")
 
@@ -113,7 +116,9 @@ def test_load_finds_comms_and_its_api():
     modules.reset()
     assert modules.load("comms", interface=5).api is api
     modules.reset()
-    assert not modules.load("comms", interface=6).ok
+    assert modules.load("comms", interface=6).api is api
+    modules.reset()
+    assert not modules.load("comms", interface=7).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -158,7 +163,8 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
         "to_live_agents": False, "to_directors": False, "to_queue_owner": False,
         "split": False, "expires": None,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
-        "keep_days": 30, "fields": None, "why_nobody": "", "dry_run": False}
+        "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
+        "dry_run": False}
     params = inspect.signature(api.retry_told).parameters
     assert list(params) == ["module", "prefix", "recheck", "hold_s"]
     assert list(inspect.signature(api.told_records).parameters) == ["module", "key",
@@ -182,7 +188,7 @@ def test_the_send_and_check_signatures():
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
                                 "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "on"], fn
+                                "asks", "see", "on"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
@@ -190,7 +196,8 @@ def test_the_send_and_check_signatures():
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
                                             "no_cap", "standing", "new_name")] == [
             None, False, None, False, None, False, False, False]
-        assert [params[n].default for n in ("ask", "asks", "on")] == [(), (), None]
+        assert [params[n].default for n in ("ask", "asks", "see", "on")] == [
+            (), (), (), None]
 
 
 def test_the_outcomes_deliveries_and_exit_codes():

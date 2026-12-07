@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  BUSY, NOT_FINISHED, NOTHING_ELSE, Pending, allSaved, answerWords, clockOf, confirmOf, heldWords, hurtsOf, leaveAsk,
+  BUSY, NOT_FINISHED, NOTHING_ELSE, Pending, allSaved, answerConfirmOf, answerWords, clockOf, confirmOf, heldWords, hurtsOf, leaveAsk,
   numberValue, outcomeNote, same, shownKey, staysWarned, transportWords,
 } from "../src/save-model.ts";
-import { clock } from "../src/health-model.ts";
+import { noRawTimes, timesFor } from "../src/times.ts";
+
+const SHOWN = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
 
 function key(name, type, value, fallback, extra = {}) {
   return { name, type, json: JSON.stringify(value), default_json: JSON.stringify(fallback), source: "file",
@@ -276,6 +278,18 @@ test("Save turns into a confirm naming each act, then that nothing else can hurt
   assert.equal(confirmOf(UI, []), null);
 });
 
+test("an install choice's answer asks the confirm Save asks for the same change", () => {
+  const p = new Pending();
+  p.edit("launcher", TRUST, true);
+  const saving = confirmOf([TRUST, PORT], p.changes("launcher", [TRUST, PORT]));
+  assert.deepEqual(answerConfirmOf([TRUST, PORT], TRUST.name, true), saving);
+  assert.equal(saving.button, "Turn on and save");
+  // An answer that is no change, or that its hurts doesn't name, asks nothing.
+  assert.equal(answerConfirmOf([TRUST, PORT], TRUST.name, false), null);
+  assert.equal(answerConfirmOf([GUARD], GUARD.name, true), null);
+  assert.deepEqual(answerConfirmOf([GUARD], GUARD.name, false).asks.map((a) => a.ask), ["Turn off No nested agents?"]);
+});
+
 test("a key whose held value is the danger stays in the warning colour while it holds it", () => {
   assert.equal(staysWarned(TRUST, true), true);
   assert.equal(staysWarned(TRUST, false), false);
@@ -313,6 +327,7 @@ test("leaving with changes in several modules, or one not shown, names each and 
 
 test("a save's time is written as Home writes a clock time", () => {
   const at = Date.UTC(2026, 10, 15, 19, 12, 30) / 1000;
-  assert.equal(clockOf(at), clock(new Date(at * 1000).toISOString()));
-  assert.match(clockOf(at), /^\d{1,2}:\d{2}/);
+  const shown = clockOf(at, SHOWN);
+  assert.equal(shown, "12:42 AM");
+  noRawTimes(shown, "12-hour");
 });

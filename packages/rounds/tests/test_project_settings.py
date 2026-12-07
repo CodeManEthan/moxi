@@ -32,7 +32,9 @@ def test_an_empty_config_gives_a_round_the_defaults():
     assert {key: settings.round_setting(read, "proj-a", key)
             for key in settings.ROUND_KEYS} == {
         "flow": "full", "dir": "rounds", "ratify": "majors", "trace": False,
-        "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10}
+        "idle_days": 14, "dormant_days": 30, "slice_minutes": 45, "sitting_at": 10,
+        "stall_notice_minutes": 60, "stage_files": 0, "stage_packages": 0,
+        "start_when_ready": False}
 
 
 def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
@@ -41,9 +43,13 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
             for key in settings.BUILD_KEYS} == {
         "into": None, "land": "finish", "check": None, "ci": None,
         "finish": [{"do": "merge", "id": "merge"}],
-        "check_on": "merged", "shared_paths": [], "drift_ignore": [], "keep_branch": False,
+        "check_on": "merged", "shared_paths": [], "drift_ignore": [], "drift_merge": "always",
+        "keep_branch": False,
+        "landed_to": [],
         "lock_ref": None, "brief": [], "director": "", "private_files": [],
-        "generated_files": None, "batches_at_once": 1,
+        "generated_files": None, "batches_at_once": 1, "ci_server_error_minutes": 15,
+        "role_brief": {"build": [], "fix": [], "merge": [], "check": []},
+        "bookkeeping": None,
         "disposable": [".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache",
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
@@ -117,6 +123,17 @@ def test_a_project_with_no_table_reads_the_defaults_table(write_config):
                                                                  "id": "merge"}]
 
 
+@pytest.mark.parametrize("minutes", [10, 1440])
+def test_a_project_stall_notice_accepts_each_boundary(minutes):
+    assert settings.check_text(project(f"stall_notice_minutes = {minutes}")) is None
+
+
+@pytest.mark.parametrize("minutes", [9, 1441])
+def test_a_project_stall_notice_refuses_a_value_outside_the_range(minutes):
+    error = refusal(project(f"stall_notice_minutes = {minutes}"))
+    assert "10 through 1440" in error.problem
+
+
 def test_a_round_reads_its_home_project_and_a_build_its_repo(write_config):
     write_config("""\
         [projects.proj-a]
@@ -157,7 +174,10 @@ def test_two_tables_that_name_one_project_in_two_cases_are_refused():
 def test_the_keys_for_a_round_and_for_a_build_share_none():
     assert not set(settings.ROUND_KEYS) & set(settings.BUILD_KEYS)
     assert set(settings.ROUND_KEYS) | {
-        "check_on", "disposable", "director", "brief", "batches_at_once"} >= {
+        "check_on", "disposable", "director", "brief", "batches_at_once",
+        "landed_to",
+        "ci_server_error_minutes", "role_brief"} | {
+        f"{settings.RENDER_KEY}.{key}" for key in settings.RENDER_KEYS} >= {
         key.name.removeprefix("defaults.") for key in settings.schema().live()
         if key.name.startswith("defaults.")}
 
@@ -197,6 +217,34 @@ def test_a_projects_brief_adds_to_the_default_lines_and_does_not_replace_them(
 def test_a_default_brief_that_is_not_a_list_of_strings_is_refused(value):
     error = refusal(f"[defaults]\nbrief = {value}\n")
     assert error.key == "defaults.brief"
+
+
+def test_a_projects_role_lines_add_to_the_default_ones_role_by_role(write_config):
+    write_config('''\
+        [defaults.role_brief]
+        build = ["Run the whole suite."]
+        check = ["Past about 300k, stop."]
+
+        [projects.proj-a]
+        role_brief = { build = ["Run the browser tests too."], fix = ["One test a finding."] }
+        ''')
+    read = settings.load()
+    assert settings.build_setting(read, "proj-a", "role_brief") == {
+        "build": ["Run the whole suite.", "Run the browser tests too."],
+        "fix": ["One test a finding."], "merge": [], "check": ["Past about 300k, stop."]}
+    assert settings.build_setting(read, "proj-b", "role_brief")["build"] == [
+        "Run the whole suite."]
+
+
+@pytest.mark.parametrize("text, key", [
+    ('[defaults]\nrole_brief = ["a line"]\n', "defaults.role_brief"),
+    ('[defaults.role_brief]\nreview = ["a line"]\n', "defaults.role_brief.review"),
+    ('[defaults.role_brief]\nbuild = "a line"\n', "defaults.role_brief.build"),
+    ('[projects.proj-a]\nrole_brief = { merge = [1] }\n', "projects.proj-a.role_brief.merge"),
+    ('[projects.proj-a]\nrole_brief = "a line"\n', "projects.proj-a.role_brief"),
+])
+def test_role_lines_that_are_not_lists_of_strings_by_role_are_refused(text, key):
+    assert refusal(text).key == key
 
 
 def test_a_value_as_read_is_the_callers_own_copy(write_config):
@@ -353,6 +401,89 @@ def test_a_malformed_check_is_refused(value, key, words):
     assert error.key == f"projects.proj-a.{key}" and words in error.problem
 
 
+#: A check's `workers` in each table that takes it: the check, `ci.local` and a lane's.
+WORKERS_TABLES = {
+    "check.workers": 'check = {{ command = "make", workers = {value} }}',
+    "ci.local.workers": ('check = {{ command = "make" }}\nci = {{ workflows = ["a.yml"], '
+                         'local = {{ command = "run-local", workers = {value} }} }}'),
+    "lanes.far.workers": ('check = {{ command = "make" }}\n\n'
+                          "[projects.proj-a.lanes.far]\nworkers = {value}"),
+}
+
+
+def workers_text(key: str, value: str) -> str:
+    """A config whose project `proj-a` declares `workers = value` at `key`."""
+    return '[lanes.far]\nshared_lock = "/var/lock/far.lock"\n\n' + project(WORKERS_TABLES[key].format(value=value))
+
+
+@pytest.mark.parametrize("key", list(WORKERS_TABLES))
+@pytest.mark.parametrize("value", ["0", "-2", "2.5", '"8"', "true"])
+def test_workers_that_is_not_a_whole_number_of_at_least_1_is_refused(key, value):
+    error = refusal(workers_text(key, value))
+    assert error.key == f"projects.proj-a.{key}"
+    assert error.problem.endswith(", not a whole number of at least 1")
+    assert "{workers}" in error.fix
+
+
+@pytest.mark.parametrize("key", list(WORKERS_TABLES))
+def test_workers_of_1_is_taken_in_each_table(key):
+    assert settings.check_text(workers_text(key, "1")) is None
+
+
+@pytest.mark.parametrize("pick, key, words", [
+    ('{ timeout_s = 30 }', "pick.command", "is missing"),
+    ('{ command = "pick", timeout_s = 0 }', "pick.timeout_s", "above 0"),
+    ('{ command = "pick", extra = 1 }', "pick.extra", "is not a key of pick"),
+    ('{ command = "pick", folder = "packages" }', "pick.folder", "does not hold"),
+    ('{ command = "pick", folder = 3 }', "pick.folder", "is not a string"),
+])
+def test_a_malformed_check_pick_is_refused(pick, key, words):
+    error = refusal(project(f'check = {{ command = "make", pick = {pick} }}'))
+    assert error.key == f"projects.proj-a.check.{key}" and words in error.problem
+
+
+def test_a_check_pick_s_unknown_key_is_refused_in_the_pick_s_own_words():
+    error = refusal(project('check = { command = "make", '
+                            'pick = { command = "pick", extra = 1 } }'))
+    assert error.problem == "is not a key of pick"
+    assert error.fix == "remove it; pick takes `command`, `folder` and `timeout_s`"
+
+
+@pytest.mark.parametrize("pick_dir", [
+    "/packages/{name}",
+    "~/packages/{name}",
+    "packages\\{name}",
+    "C:/packages/{name}",
+    "C:{name}",
+    "packages//{name}",
+    "packages/{name}/",
+    "./packages/{name}",
+    "packages/./{name}",
+    "../{name}",
+    "packages/../{name}",
+])
+def test_a_check_pick_dir_outside_the_run_s_root_is_refused(pick_dir):
+    error = refusal(project(
+        f'check = {{ command = "make", pick = {{ command = "pick", '
+        f'folder = {json.dumps(pick_dir)} }} }}'))
+    assert error.key == "projects.proj-a.check.pick.folder"
+    assert error.problem == "is not a relative folder"
+
+
+@pytest.mark.parametrize("pick_dir", ["{name}", "packages/{name}", "src/{name}/pkg"])
+def test_a_check_pick_dir_relative_to_the_run_s_root_is_accepted(pick_dir):
+    assert settings.check_text(project(
+        f'check = {{ command = "make", pick = {{ command = "pick", '
+        f'folder = {json.dumps(pick_dir)} }} }}')) is None
+
+
+def test_a_check_pick_may_leave_its_optional_keys_out(write_config):
+    write_config(project('check = { command = "make", '
+                         'pick = { command = "pick {base}" } }'))
+    table = settings.build_setting(settings.load(), "proj-a", "check")["pick"]
+    assert table == {"command": "pick {base}"}
+
+
 def test_a_sitting_count_below_zero_is_refused_in_the_defaults():
     error = refusal("[defaults]\nsitting_at = -1\n")
     assert error.key == "defaults.sitting_at"
@@ -368,6 +499,16 @@ def test_a_sitting_count_below_zero_is_refused_in_a_project_table():
 def test_a_sitting_count_of_zero_is_accepted():
     assert settings.check_text("[defaults]\nsitting_at = 0\n"
                                + project("sitting_at = 0")) is None
+
+
+@pytest.mark.parametrize("cap", settings.STAGE_CAPS)
+def test_a_stage_cap_below_zero_is_refused_and_zero_is_no_cap(cap):
+    error = refusal(f"[defaults]\n{cap} = -1\n")
+    assert error.key == f"defaults.{cap}"
+    assert error.problem == "is -1, below 0" and "0 for no cap" in error.fix
+    error = refusal(project(f"{cap} = -2"))
+    assert error.key == f"projects.proj-a.{cap}"
+    assert settings.check_text(f"[defaults]\n{cap} = 0\n" + project(f"{cap} = 15")) is None
 
 
 @pytest.mark.parametrize("body, key, words", [
@@ -520,6 +661,47 @@ def test_generated_files_is_a_projects_own_key_with_no_default():
     error = refusal('[defaults]\ngenerated_files = { paths = ["out/*"], '
                     'commands = ["make"] }\n')
     assert error.key == "defaults.generated_files"
+
+
+# -- bookkeeping -------------------------------------------------------------------------
+
+BOOKKEEPING = ('bookkeeping = { paths = ["packages/*/CHANGELOG.md", ".residue-allow"], '
+               'version_only = ["uv.lock"], checked_lockfiles = ["uv.lock", "Cargo.lock"] }')
+
+
+def test_a_bookkeeping_table_passes_the_check_and_reads_as_written(write_config):
+    assert settings.check_text(project(BOOKKEEPING)) is None
+    assert settings.check_text(project("bookkeeping = {}")) is None
+    write_config(project(BOOKKEEPING))
+    assert settings.build_setting(settings.load(), "proj-a", "bookkeeping") == {
+        "paths": ["packages/*/CHANGELOG.md", ".residue-allow"],
+        "version_only": ["uv.lock"], "checked_lockfiles": ["uv.lock", "Cargo.lock"]}
+    assert settings.build_setting(settings.load(), "proj-b", "bookkeeping") is None
+
+
+@pytest.mark.parametrize("value, key, words", [
+    ('["CHANGELOG.md"]', "", "is a list, not a table"),
+    ('{ paths = "CHANGELOG.md" }', ".paths", "is not a list of strings"),
+    ('{ paths = [""] }', ".paths", "which is empty"),
+    ('{ paths = ["*"] }', ".paths", "so every change would read as bookkeeping"),
+    ('{ paths = ["/CHANGELOG.md"] }', ".paths", "not relative"),
+    ('{ version_only = "uv.lock" }', ".version_only", "is not a list of strings"),
+    ('{ version_only = [""] }', ".version_only", "which is empty"),
+    ('{ checked_lockfiles = "uv.lock" }', ".checked_lockfiles", "is not a list of strings"),
+    ('{ checked_lockfiles = [""] }', ".checked_lockfiles", "which is not a lockfile"),
+    ('{ checked_lockfiles = ["requirements.txt"] }', ".checked_lockfiles",
+     "'requirements.txt', which is not a lockfile rounds knows"),
+    ('{ paths = ["README.md"], ignore = ["x"] }', ".ignore", "is not a key of bookkeeping"),
+])
+def test_a_bookkeeping_table_that_is_not_lists_of_its_keys_is_refused(value, key, words):
+    error = refusal(project(f"bookkeeping = {value}"))
+    assert error.key == f"projects.proj-a.bookkeeping{key}"
+    assert words in error.problem
+
+
+def test_bookkeeping_is_a_projects_own_key_with_no_default():
+    error = refusal('[defaults]\nbookkeeping = { paths = ["README.md"] }\n')
+    assert error.key == "defaults.bookkeeping"
 
 
 def test_a_project_that_is_not_a_table_is_refused():

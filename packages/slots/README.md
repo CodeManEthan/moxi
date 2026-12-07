@@ -129,7 +129,12 @@ pause after upgrading so new server, watcher or core behavior takes effect.
 - It installs a user daemon that runs `moxi-slots-server`.
   - On tmux, the server reads your usual tmux config, or the file in `tmux_conf`, so your
     bindings work when you attach. After that it sets `exit-empty` and `exit-unattached`
-    off and the global `destroy-unattached` off, since slots rely on them.
+    off and the global `destroy-unattached` off, since slots rely on them, and the global
+    `default-command` to `moxi-slots-shell`, which runs the `default-command` your config
+    set (else your shell as a login shell) under the pane cap below. The unit runs in
+    `moxi-sessions.slice` on systemd.
+  - On systemd, with linger off, the server and every slot stop at your last logout. The
+    doctor warns and names `loginctl enable-linger`.
   - On native Windows, `moxi-slots-server` generates private server and GUI Lua configs
     in slots' config directory. The GUI config imports your own WezTerm config if one is
     found, then binds only the reserved slots mux domain.
@@ -186,6 +191,8 @@ had in 10 s, or the server isn't answering yet.
 | `max_slots` | 999 | the most slots there may be, from 1 to 999. A value below 1 is read as 1 and one above 999 as 999, and `moxi doctor slots` warns of it |
 | `wezterm` | `wezterm` | the WezTerm binary on native Windows. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept. Ignored on Linux, macOS and WSL2 |
 | `windows_shell` | empty | optional absolute executable path for the home shell on native Windows. Empty uses `COMSPEC`, then `cmd.exe`. Ignored on Linux, macOS and WSL2 |
+| `memory.pane_swap_mib` | 0 | in MiB. Above 0, every pane slots makes runs in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax; Linux with a systemd user manager only, and elsewhere a launch is refused, saying why. 0 runs panes as before |
+| `memory.pane_max_mib` | 0 | in MiB, that scope's MemoryMax: past it the kernel ends the pane's largest process. 0 sets none |
 
 ## The Python API
 
@@ -218,7 +225,9 @@ had in 10 s, or the server isn't answering yet.
   answers one of the first four, and is the only call that sends a key. `pane_use` reads
   whether a person is at the pane.
 - Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`, including
-  `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError` and `UsageError`.
+  `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError`, `UsageError`, and
+  `PaneCapError` when a launch's pane cap is on and can't be made, or is required by the
+  core's `memory_cap.required` and absent.
 
 Every call reaches the server through the private runtime directory under `MOXI_HOME`, so
 a caller gets a server of its own by setting `MOXI_HOME`.

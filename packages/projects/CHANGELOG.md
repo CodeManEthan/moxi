@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
+
+- The `connector` extra gives the chat apps three read-only tools, `list_files`,
+  `read_file` and `search_files`, over the projects projects' new config names
+  (`chat.read`, empty by default), with per-project blocked globs (`chat.blocked`) and
+  lifted dependency or build-output folders (`chat.unblock`). Dot names, key names,
+  dependency and build-output folders and secrets' paths are blocked in every project; a
+  file under two projects' roots is read only when neither blocks it. Every text is
+  redacted with secrets' chat sets. projects' first config file, `moxi config projects`,
+  holds the three keys; `moxi connector status` shows a `projects` row with what is
+  served and every block that reaches nothing. The extra needs connector 0.1.2 and its
+  provider interface 5.
 
 - Every time projects shows now follows the core time zone and clock settings:
   `moxi projects show`'s `created` line (`2026-11-08 7:33 PM` or `2026-11-08 19:33`,
@@ -9,6 +20,9 @@
   time in another year now shows its year: `last active 2025-10-10 08:52` and `not used
   since 2025-10-10`, where it read `Oct 10 08:52` and `Oct 10`. projects needs moxi
   0.1.12 or later, and its page moxi-ui 0.2.9 or later.
+- A project's key is checked by the core's portable-name rule (`moxi.names.portable_fault`),
+  with the same refusals as before; `rules.DEVICE_NAMES` is the core's. projects needs
+  moxi 0.1.12, the first release that carries the rule.
 - The doctor's `notes root` row, given while notes is not installed and some project
   keeps a notes root, is now `off` where it was `ok`, and says so in a field of its own:
   `moxi doctor --json` writes `"needs": "notes"` on it. Its words are unchanged, and it

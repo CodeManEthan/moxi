@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -316,7 +317,7 @@ def test_a_held_lock_refuses_naming_its_holder_with_nothing_written(ready, repo)
     before = events(path)
     with pytest.raises(Refused) as refused:
         finishing.finish(ROUND, "B1", by="coder")
-    assert held.holder.line in refused.value.unmet[0].reason
+    assert held.holder.shown in refused.value.unmet[0].reason
     assert events(path) == before and lock_ref(repo) == held.blob
 
 
@@ -339,7 +340,7 @@ def test_a_dead_holders_lock_is_cleared_and_recorded_before_the_merge(ready, rep
 
     done = finishing.finish(ROUND, "B1", by="coder")
 
-    assert done.cleared == line
+    assert done.cleared == finish_lock.parse(line).shown
     kinds = [one["type"] for one in events(path)][-4:]
     assert kinds == ["lock.cleared", "finish.action", "finish.done", "round.closed"]
     (cleared,) = of_type(path, "lock.cleared")
@@ -812,6 +813,50 @@ def test_the_command_finishes_by_name_and_says_what_it_did(ready, repo, capsys):
     assert "finished B1" in out
 
 
+@pytest.fixture
+def next_stage(ready, configure, _git_template, tmp_path):
+    """B2, after B1, in a second project (a fix round builds one stage in a repo), its
+    builder given ahead, and the self-start on for proj-a's rounds."""
+    from moxi import cli
+
+    root = tmp_path / "repo-b"
+    shutil.copytree(_git_template, root, symlinks=True)
+    assert cli.main(["projects", "add", "proj-b", "--root", str(root)]) == 0
+    configure("start_when_ready = true")
+    path, _tree = ready
+    log.append(path, "stage.declared",
+               {"id": "B2", "repo": "proj-b", "branch": "next", "after": ["B1"]},
+               by="planner")
+    assert main(["mark", ROUND, "B2", "--start-builder", "coder-2", "--as", "planner"]) == 0
+    return ready
+
+
+def test_the_command_starts_the_stage_its_finish_made_ready_and_says_so(
+        next_stage, capsys):
+    path, _tree = next_stage
+    capsys.readouterr()
+
+    assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
+
+    [made] = [one for one in of_type(path, "build.commissioned") if one["stage"] == "B2"]
+    assert made["self_start"] is True and made["actor"] == "coder"
+    assert f"self-start: {ROUND} B2 is commissioned and ready to start" in (
+        capsys.readouterr().out)
+
+
+def test_the_landers_finish_of_a_member_starts_the_stage_it_made_ready(next_stage, repo):
+    path, tree = next_stage
+    repo.git("merge", "--no-ff", "-m", "Merge branch 'work'", "work")
+
+    done = finishing.finish_member(ROUND, "B1", tip=tree.rev(), by="lander",
+                                   settings=own.load())
+
+    [started] = done.started
+    assert (started.stage, started.outcome) == ("B2", "ready")
+    [made] = [one for one in of_type(path, "build.commissioned") if one["stage"] == "B2"]
+    assert made["self_start"] is True and made["actor"] == "lander"
+
+
 def test_the_command_in_the_builds_worktree_finds_its_build(ready, repo, monkeypatch,
                                                             capsys):
     _path, tree = ready
@@ -852,4 +897,3 @@ def _blob(repo, text: str) -> str:
                           input=text, capture_output=True, text=True, env=repo.env(),
                           check=True)
     return done.stdout.strip()
-

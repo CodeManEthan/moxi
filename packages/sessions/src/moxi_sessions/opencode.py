@@ -73,15 +73,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .errors import Unreadable
-from .shape import (BAD_STRUCTURE, NOT_OBJECT, OPENCODE, UNDECODABLE, UNKNOWN, Malformed,
-                    Marker, Message, Other, Record, Request, ToolCall, ToolResult,
-                    tool_summary)
+from .shape import (BAD_STRUCTURE, NOT_OBJECT, OPENCODE, UNDECODABLE, UNKNOWN, VIA_SKILL,
+                    Malformed, Marker, Message, Other, Record, Request, SkillLoad,
+                    ToolCall, ToolResult, tool_summary)
 
 #: The OpenCode versions whose rows the mapping was checked against.
 CHECKED_VERSIONS = ("1.18.34",)
@@ -154,6 +155,30 @@ def _sqlite():
 
 # --- the connection ---------------------------------------------------------------------
 
+def _windows_read_only_uri(path: str) -> str:
+    r"""SQLite's read-only URI for an absolute Windows drive, UNC or long path.
+
+    A long path keeps its `\\?\` prefix in the URI path, so a path over the ordinary
+    path-length limit stays readable. SQLite still resolves the name itself: one ending
+    in a dot opens the file of that name without the dot, prefix or not.
+    """
+    from urllib.parse import quote
+
+    prefix = "file://" if path.startswith("\\\\") else "file:///"
+    return prefix + quote(path.replace("\\", "/"), safe="/:") + "?mode=ro"
+
+
+def _read_only_uri(path: Path) -> str:
+    """SQLite's read-only URI for `path`, including Windows long and UNC forms."""
+    path = path.absolute()
+    if os.name != "nt":
+        return path.as_uri() + "?mode=ro"
+    # Keep a UNC name in the URI path. A `file://server/...` authority is not a UNC name
+    # to SQLite when the server is `localhost`; SQLite discards that authority and opens
+    # a local `/share/...` path instead.
+    return _windows_read_only_uri(str(path))
+
+
 def authorize(action: int, arg1: str | None, arg2: str | None, _db: str | None,
               _source: str | None) -> int:
     """The authorizer every connection runs under: the reads, pragmas, transaction
@@ -182,7 +207,7 @@ def connect(path: str | Path):
     if not os.access(path, os.R_OK):
         raise Unreadable(f"the OpenCode database {path} cannot be read")
     try:
-        conn = sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True,
+        conn = sqlite3.connect(_read_only_uri(path), uri=True,
                                timeout=BUSY_MS / 1000, isolation_level=None)
     except sqlite3.Error as exc:
         raise Unreadable(f"the OpenCode database {path} could not be opened ({exc})") from exc
@@ -258,6 +283,58 @@ _NAMED_MESSAGE = {
 }
 _NAMED_STEP = frozenset({"type", "tokens", "cost"})
 _NAMED_PART = frozenset({"type", "text", "time", "tool", "callID", "state"})
+_SKILL_DIR = re.compile(r"^Base directory for this skill:\s*(.+?)\s*$", re.M)
+
+
+def _absolute_dir(value: Any) -> str | None:
+    """An absolute skill folder as OpenCode wrote it, else None."""
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith(("/", "\\\\")) or re.match(r"^[A-Za-z]:[\\/]", value):
+        return value
+    return None
+
+
+def _skill_part(message: tuple, message_data: Mapping[str, Any],
+                context: Mapping[str, Any], prow: tuple, pdata: Mapping[str, Any],
+                state: Mapping[str, Any]) -> SkillLoad | None:
+    """A `skill` tool part as one load. A fork keeps its `callID` and the message's
+    creation time, so both form the id while its new message and part ids do not."""
+    if pdata.get("tool") != "skill":
+        return None
+    call_id = pdata.get("callID")
+    tool_input = state.get("input")
+    if not isinstance(call_id, str) or not call_id or not isinstance(tool_input, Mapping):
+        return None
+    name = tool_input.get("name")
+    metadata = state.get("metadata")
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    if not isinstance(name, str) or not name:
+        name = metadata.get("name")
+    if not isinstance(name, str) or not name:
+        name = None
+    skill_dir = _absolute_dir(metadata.get("dir"))
+    if skill_dir is None:
+        skill_dir = _absolute_dir(metadata.get("directory"))
+    if skill_dir is None:
+        skill_dir = _absolute_dir(state.get("directory"))
+    output = state.get("output")
+    if skill_dir is None and isinstance(output, str):
+        found = _SKILL_DIR.search(output)
+        skill_dir = _absolute_dir(found.group(1)) if found is not None else None
+    status = state.get("status")
+    final = status in ("completed", "error")
+    ok = status == "completed" if final else None
+    message_time = message_data.get("time")
+    created = message_time.get("created") if isinstance(message_time, Mapping) else None
+    if not _is_int(created):
+        created = message[2]
+    return SkillLoad(
+        harness=OPENCODE, session_id=context["session_id"],
+        agent_id=context["agent_id"], at={"table": "part", "id": prow[0]},
+        time=_seconds(prow[3]), turn_id=context["turn_id"], raw_kind="part/tool",
+        name=name, dir=skill_dir, via=VIA_SKILL,
+        id=f"{call_id}:{created}", copy=False, ok=ok, final=final)
 
 
 def _injected(role: str, data: dict, synthetic: list[bool]) -> Any:
@@ -313,7 +390,7 @@ def _step(message: dict, start: tuple | None, finish: tuple | None,
 
 
 def message_records(message: tuple, parts: Iterable[tuple], *, agent_id: str | None = None,
-                    keep_raw: bool = False) -> list[Record]:
+                    keep_raw: bool = False, skill_loads: bool = False) -> list[Record]:
     """One message row and its part rows as records, in order: the message, then its
     parts' records by part `id`, a step's request where the step finishes (an open step's
     at the end), and a compaction marker last.
@@ -389,6 +466,10 @@ def message_records(message: tuple, parts: Iterable[tuple], *, agent_id: str | N
             call_id = _text(pdata, "callID")
             after.append(ToolCall(**pcommon, call_id=call_id, name=name, input=tool_input,
                                   summary=tool_summary(name, tool_input)))
+            if skill_loads:
+                load = _skill_part(message, data, context, prow, pdata, state)
+                if load is not None:
+                    after.append(load)
             output = state.get("output")
             if not isinstance(output, str) and state.get("status") == "error":
                 output = state.get("error")
@@ -716,10 +797,12 @@ class Snapshot:
         time. With `kinds`, only records of those kinds."""
         self.require("message", "part")
         wanted = frozenset(kinds) if kinds is not None else None
+        skill_loads = wanted is not None and "skill_load" in wanted
         agent_id = self._agent_id(session_id)
         for message in self._messages(session_id):
             for record in message_records(message, self._parts(message[0]),
-                                          agent_id=agent_id, keep_raw=keep_raw):
+                                          agent_id=agent_id, keep_raw=keep_raw,
+                                          skill_loads=skill_loads):
                 if wanted is None or record.kind in wanted:
                     yield record
 
@@ -920,7 +1003,9 @@ def since(path: str | Path, cursor: Cursor | None = None, *, session_id: str | N
                 m = message[0]
             agent_id = message[1] if snap._parents.get(message[1]) is not None else None
             for record in message_records(message, parts, agent_id=agent_id,
-                                          keep_raw=keep_raw):
+                                          keep_raw=keep_raw,
+                                          skill_loads=(wanted is not None
+                                                       and "skill_load" in wanted)):
                 if wanted is None or record.kind in wanted:
                     records.append(record)
 

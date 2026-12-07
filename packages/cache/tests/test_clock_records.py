@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from conftest import write_cache_config
+from moxi_dev.testing import time_settings
 
 from moxi_cache import api, cli, records
 
@@ -94,7 +95,8 @@ def test_clock_records_is_in_interface_1():
 def test_required_is_the_ten_names_and_asks_is_not_one():
     assert records.REQUIRED == ("v", "session", "harness", "pid", "kind", "last_request",
                                 "ttl", "read_at", "seen_at", "code")
-    assert records.FIELDS[-1] == records.ASKS == "asks"
+    assert records.FIELDS[-2:] == (records.ASKS, records.PROCESS_STARTED)
+    assert records.ASKS == "asks" and records.PROCESS_STARTED == "process_started"
 
 
 @pytest.mark.parametrize("asks", [["launcher.keep-warm"], [], None, "absent"])
@@ -117,7 +119,8 @@ def test_the_segments_render_of_a_record_with_asks_is_unchanged():
 # --- moxi cache timers, unchanged ---------------------------------------------------------
 #
 # The text and JSON below are what `moxi cache timers` printed over these records before
-# its listing moved into the API.
+# its listing moved into the API, with each session's `process` state (here every process
+# confirmed) added since.
 
 TIMERS_TEXT = """\
 subscriptions: 1
@@ -148,11 +151,11 @@ TIMERS_JSON = {
     "refused": [],
     "sessions": [
         {"session": A, "pid": 4242, "kind": "warm", "age": 100.0, "ttl": 3600,
-         "seen_at": NOW - 2, "asks": [_ask("waiting", NOW + 2600, NOW + 2600, NOW + 3500)]},
+         "seen_at": NOW - 2, "process": None, "asks": [_ask("waiting", NOW + 2600, NOW + 2600, NOW + 3500)]},
         {"session": B, "pid": 4242, "kind": "cold", "age": 4000.0, "ttl": 3600,
-         "seen_at": NOW - 2, "asks": [_ask("closed", None, NOW - 1300, NOW - 400)]},
+         "seen_at": NOW - 2, "process": None, "asks": [_ask("closed", None, NOW - 1300, NOW - 400)]},
         {"session": C, "pid": 4242, "kind": "unknown", "age": None, "ttl": None,
-         "seen_at": NOW - 2, "asks": [_ask("no-clock", None, None, None)]},
+         "seen_at": NOW - 2, "process": None, "asks": [_ask("no-clock", None, None, None)]},
     ],
     "log": "<log>",
 }
@@ -160,7 +163,8 @@ TIMERS_JSON = {
 
 @pytest.fixture
 def frozen(monkeypatch, own_roots, tmp_path):
-    """The clock stopped at NOW in UTC, and one subscription in cache's config."""
+    """The clock stopped at NOW, times shown in UTC on a 24-hour clock, and one
+    subscription in cache's config."""
     exe = tmp_path / "bin" / "verb"
     exe.parent.mkdir()
     exe.write_text("#!/bin/sh\nexit 0\n")
@@ -171,27 +175,21 @@ name = "before"
 at = -900
 until = 0
 every = 120
-run = ["{exe}", "--session", "{{session}}"]
+run = ['{exe}', "--session", "{{session}}"]
 """)
-    zone = os.environ.get("TZ")
-    os.environ["TZ"] = "UTC"
-    time.tzset()
+    time_settings("UTC", "24-hour")
     monkeypatch.setattr(cli.time, "time", lambda: NOW)
-    try:
-        yield exe
-    finally:
-        if zone is None:
-            del os.environ["TZ"]
-        else:
-            os.environ["TZ"] = zone
-        time.tzset()
+    monkeypatch.setattr(cli._timer, "process_state", lambda record: None)
+    return exe
 
 
 def run_timers(capsys, frozen, *argv) -> str:
     assert cli.main(["timers", *argv], prog="moxi cache") == 0
     out = capsys.readouterr().out
-    log = str(cli._timer.log_path())
-    return out.replace(log, "<log>").replace(str(frozen), "<exe>")
+    for path, mark in ((str(cli._timer.log_path()), "<log>"), (str(frozen), "<exe>")):
+        # As printed, and as a JSON string holds it (a Windows path's \\ doubled).
+        out = out.replace(json.dumps(path)[1:-1], mark).replace(path, mark)
+    return out
 
 
 def test_timers_text_is_unchanged(fixture_records, frozen, capsys):

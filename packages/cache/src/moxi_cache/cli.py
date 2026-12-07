@@ -47,6 +47,7 @@ import sys
 import time
 from collections.abc import Sequence
 
+from moxi import times
 from moxi.config import ConfigError
 
 from . import api, drift, records, table
@@ -201,7 +202,7 @@ def _config_entries() -> tuple[object, str | None]:
 def _clock_time(t: float | None, now: float) -> str:
     if t is None:
         return "never"
-    when = time.strftime("%H:%M:%S", time.localtime(t))
+    when = times.clock(t, show_seconds=True)
     delta = t - now
     if abs(delta) < 1:
         return f"now ({when})"
@@ -220,15 +221,17 @@ def timers_view(now: float | None = None) -> dict:
         env = None
         if any(s.requires_env for s in loaded.subscriptions):
             env = _timer.read_process_env(record["pid"])
+        process = _timer.process_state(record)
         asks = []
         for sub in loaded.subscriptions:
             mine = [e for e in logged if e.get("subscriber") == sub.name
                     and e.get("session") == record["session"]]
-            asks.append(_timer.plan(sub, record, now, env, mine))
+            asks.append(_timer.plan(sub, record, now, env, mine, process=process))
         age = (now - record["last_request"]) if record["last_request"] is not None else None
         sessions.append({"session": record["session"], "pid": record["pid"],
                          "kind": record["kind"], "age": age, "ttl": record["ttl"],
-                         "seen_at": record["seen_at"], "asks": asks})
+                         "seen_at": record["seen_at"], "process": process,
+                         "asks": asks})
     return {"now": now, "config_error": config_error,
             "subscriptions": [s.as_dict() for s in loaded.subscriptions],
             "refused": [r.as_dict() for r in loaded.refused],
@@ -249,6 +252,9 @@ def _sub_line(sub: dict) -> str:
 
 _STATES = {
     "no-clock": "no clock to count from (no request read yet)",
+    "no-start-time": "not asked: the record holds no start time for its process, so the "
+                     "process can't be confirmed",
+    "process-gone": "not asked: its process has ended, or its pid names another process",
     "env-not-met": "not asked: the process lacks {missing}",
     "closed": "window closed {closes}",
     "waiting": "asks when the window opens, {next}",
@@ -404,11 +410,8 @@ def _timer_lines() -> list[str]:
 
 
 def _when(t: float, now: float) -> str:
-    """A local time to the second, with its date when that is not today's."""
-    when = time.localtime(t)
-    if time.strftime("%Y-%m-%d", when) != time.strftime("%Y-%m-%d", time.localtime(now)):
-        return time.strftime("%Y-%m-%d %H:%M:%S", when)
-    return time.strftime("%H:%M:%S", when)
+    """A shown time to the second, with its date when that is not today's."""
+    return times.near(t, now=now, show_seconds=True)
 
 
 def _watcher_line(now: float | None = None) -> str:

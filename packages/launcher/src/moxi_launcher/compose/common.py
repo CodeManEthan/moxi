@@ -48,7 +48,8 @@ _WIDTH = len("start posture: ")
 #: The commands every launch with turns grants; `commands(values)` adds those its
 #: recycle rows need.
 COMMANDS = ("exit",)
-#: The launch's keep-warm and recycle-on-expiry options, read by cache's timer.
+#: The launch's keep-warm and recycle-on-expiry options, stamped for a user's own cache
+#: subscription to filter by; the launcher's own asks decide by the launch log instead.
 KEEP_WARM_ENV = "MOXI_LAUNCHER_KEEP_WARM"
 RECYCLE_ON_EXPIRY_ENV = "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY"
 #: The identity block's line on a keep-warm launch.
@@ -108,6 +109,9 @@ CODEX_KEEP = frozenset({
 
 #: The two classes of the keep-lists' names and the provider names, for a replay.
 RECORDED, CREDENTIAL = "recorded", "credential"
+
+#: The turns interface that exports its fork-parent session stamp.
+_TURNS_FORK_INTERFACE = 3
 
 
 def _stamp(env: dict[str, str], module: str, interface: int, name: str, value: str) -> None:
@@ -257,8 +261,11 @@ class Context:
     the seat's instructions (inline or from their file). `handoff_dir` is the folder the
     identity block names, None without a handoff key; `role_found` is False when the
     `agent` role was asked for and did not resolve. `user_settings` are the settings the
-    launch's own `--settings` gives, read only for a launch that carries the bypass
-    warning's skip key (`skip_key_owed`). `codex_trust` is how a Codex launch settles its
+    launch's own `--settings` gives, read when the launcher needs to merge its own
+    per-run settings into that layer. `compaction_enabled` is the launcher's setting;
+    false makes a composer apply its harness's per-run control. `codex_context_window`
+    is the launch model's full window read from Codex's models cache, or None when it
+    could not be read. `codex_trust` is how a Codex launch settles its
     folder's trust (`codex_trust.Trust`), None to pass only what the `trust_cwd` row
     gives. `runs_dir` holds the system prompt file and the
     settings run file. `moxi` is the command comms' wrappers run under; `host` turns' Codex host, None
@@ -295,6 +302,8 @@ class Context:
     role_found: bool | None = None
     additions: Additions | None = None
     user_settings: Mapping[str, object] | None = None
+    compaction_enabled: bool = True
+    codex_context_window: int | None = None
     codex_trust: Trust | None = None
     runs_dir: str = ""
     moxi: str = "moxi"
@@ -309,6 +318,9 @@ class Context:
     fork_of: str | None = None
     relaunched: bool = False
     extra_stamps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    stable_prefix: bool = False
+    context_handoff: str | None = None
+    queue_stop: str | None = None
 
     def posture_of(self, values: Mapping[str, object]) -> str:
         """The start posture the launch shows: the replay's, else the values' own."""
@@ -318,7 +330,7 @@ class Context:
 
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's."""
-        return {**option_stamps(values), **self.extra_stamps}
+        return {**option_stamps(values, queue_stop=self.queue_stop), **self.extra_stamps}
 
 
 @dataclass(frozen=True)
@@ -351,11 +363,12 @@ class Composition:
     launch log keeps for the sender. `values` are the launch's values as the launch
     records them (`values_json`): the resolved values with the `mode` and the rows
     `not_applied`. `prompt_file` is Claude's system prompt file, and `settings_file` the
-    settings file a bypass slot launch passes, each written before the start;
+    per-run settings file a Claude launch passes, each written before the start;
     `brief_file` the run file a plain launch's first turn goes in, when its mode takes it
     in a file, also written before the start. `unset_env` names the variables taken out of
     the child's environment after the scrub (the catalog's `env_remove`). `warnings` are
-    one line each.
+    one line each. `compaction_controlled` is true when the composer applied its
+    harness's per-run control for a launch with automatic compaction off.
     """
 
     harness: str
@@ -373,6 +386,7 @@ class Composition:
     not_applied: tuple[str, ...] = ()
     unset_env: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    compaction_controlled: bool = False
 
 
 # -- values -----------------------------------------------------------------------------
@@ -422,12 +436,19 @@ def identity_block(*, cwd: str, project_key: str | None = None,
     return "\n".join([HEADER, *_labelled(lines)])
 
 
-def launch_lines(*, session_id: str | None, posture: str) -> str:
-    """The launch lines: the session id and the start posture, the values a launch of a
-    seat does not share with the seat's other launches, under `LAUNCH_HEADER`; empty when
-    neither has a value."""
-    lines = _labelled([("session id:", session_id), ("start posture:", posture)])
+def launch_lines(*, cwd: str | None = None, session_id: str | None, posture: str) -> str:
+    """The first-turn lines that vary for each launch."""
+    lines = _labelled([("project cwd:", cwd), ("session id:", session_id),
+                       ("start posture:", posture)])
     return "\n".join([LAUNCH_HEADER, *lines]) if lines else ""
+
+
+def with_launch_lines(text: str | None, launch: str) -> str | None:
+    """Put per-launch facts after an existing first-turn header."""
+    if text is None or not launch:
+        return text
+    header, separator, rest = text.partition("\n")
+    return f"{header}\n{launch}" + (f"{separator}{rest}" if separator else "")
 
 
 def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
@@ -435,9 +456,7 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
 
 
 def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
-    """A launched session's system prompt text: the identity block, the seat's
-    instructions when there are any, then the launch lines. What changes from one launch
-    of a seat to the next comes last, so a harness's prompt cache can reuse the rest."""
+    """A launched session's stable system prompt text."""
     parts = [block]
     if instructions and instructions.strip():
         parts.append(instructions.strip())
@@ -514,6 +533,29 @@ def without_settings(extra: Sequence[str]) -> list[str]:
     return kept
 
 
+def given_settings(values: Mapping[str, object]) -> str | None:
+    """The `--settings` value a launch gives: its `settings` row, or the `--settings` its
+    passed-on flags carry; None when it gives neither. `Refused` when it gives both, since
+    Claude reads only one of them."""
+    row = str(values.get("settings") or "") or None
+    passed = settings_value(values.get(catalog.EXTRA) or ())
+    if row is not None and passed is not None:
+        raise catalog.Refused("settings", f"the settings row {row} and the passed-on "
+                              f"--settings {passed} both give this launch's settings, "
+                              "and Claude reads only one",
+                              "give the settings once: in the settings row, or as a "
+                              "passed-on --settings")
+    return row if row is not None else passed
+
+
+def settings_arg(value: str) -> str:
+    """A `--settings` value as Claude is given it: a JSON object (a value starting with
+    `{`) as it is, a settings file's name with `~` expanded, which Claude does not do."""
+    if value.lstrip().startswith("{"):
+        return value
+    return str(Path(value).expanduser())
+
+
 def read_settings(value: str, cwd: str) -> dict[str, object]:
     """The settings a `--settings` value gives: the JSON object it spells (a value starting
     with `{`), or the one in the file it names (relative to `cwd`), which is read and never
@@ -525,7 +567,7 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
             raise Unreadable(catalog.EXTRA, f"--settings {value} is not JSON: {exc}",
                              "pass a JSON object or a settings file") from exc
         return given
-    path = Path(value).expanduser()
+    path = Path(settings_arg(value))
     if not path.is_absolute():
         path = Path(cwd) / path
     try:
@@ -540,10 +582,11 @@ def read_settings(value: str, cwd: str) -> dict[str, object]:
 
 
 def settings_file(runs_dir: str, request_id: str,
-                  user_settings: Mapping[str, object] | None) -> SettingsFile:
-    """The settings run file of a launch that carries the skip key: the user's own
-    settings, when the launch passes some, with the key added."""
-    merged = {**dict(user_settings or {}), SKIP_BYPASS_WARNING: True}
+                  user_settings: Mapping[str, object] | None,
+                  managed: Mapping[str, object] | None = None) -> SettingsFile:
+    """A launch's settings run file: the user's own settings, when the launch passes
+    some, with the launcher's per-run settings laid over them."""
+    merged = {**dict(user_settings or {}), **dict(managed or {})}
     return SettingsFile(settings_path(runs_dir, request_id),
                         json.dumps(merged, indent=2, sort_keys=True) + "\n")
 
@@ -558,7 +601,8 @@ def write_settings(settings: SettingsFile) -> None:
 
 def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
                handoff_text: str | None = None, posture: str | None = None,
-               relaunched: bool = False, handoff_to: str | None = None) -> str | None:
+               relaunched: bool = False, handoff_to: str | None = None,
+               context_handoff: str | None = None) -> str | None:
     """The text of a launch's first turn, or None when it owes none: the first turn's own
     text (one header line, then the handoff's text and the brief), with the posture line
     second when `posture` is given. The header begins every first turn, so the text is
@@ -567,7 +611,8 @@ def first_turn(by: str, *, brief: str | None = None, handoff: str | None = None,
 
     text = first.text(by=by, brief=brief, handoff=handoff or None,
                       handoff_text=(handoff_text or "") if handoff else None,
-                      relaunched=relaunched, handoff_to=handoff_to)
+                      relaunched=relaunched, handoff_to=handoff_to,
+                      context_handoff=context_handoff)
     if text is None or not posture:
         return text
     header, _, rest = text.partition("\n")
@@ -761,15 +806,16 @@ def commands(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(granted)
 
 
-def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
+def option_stamps(values: Mapping[str, object], *,
+                  queue_stop: str | None = None) -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
-    it warns at a mark. A stop (`stop_holds`) stamps its mark and the launch's handoff
-    folder under usage's variables. The subconscious row stamps its mode under memory's
-    variable, and with it the route row its route (`subagent` when the row is unset). A
-    subconscious at `off` stamps neither. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead."""
+    it warns at a mark. A queued run's stop (`queue_stop_holds`, `queue_stop` its exact
+    hand-off file) stamps its mark, the queue way out and that file under usage's
+    variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
+    folder. The lead_fleet row, on, stamps 1 under fleet's variable, which makes the
+    session the fleet lead."""
     env: dict[str, str] = {}
     if values.get("keep_warm") == "on":
         env[KEEP_WARM_ENV] = "on"
@@ -777,7 +823,13 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
         env[RECYCLE_ON_EXPIRY_ENV] = str(values["recycle_on_expiry"])
     if relaunch_holds(values):
         _stamp(env, "usage", 1, "CROSSING_AT_ENV", limit_mark(values))
-    if stop_holds(values):
+    if queue_stop_holds(values, queue_stop):
+        found = modules.load("usage", interface=QUEUE_STOP_USAGE_INTERFACE)
+        if found.ok and found.api is not None:
+            env[found.api.STOP_AT_ENV] = str(values[catalog.STOP_AT])
+            env[found.api.STOP_WAY_OUT_ENV] = str(found.api.QUEUE_STOP_WAY_OUT)
+            env[found.api.STOP_HANDOFF_ENV] = str(queue_stop)
+    elif stop_holds(values):
         from .. import handoffs
 
         _stamp(env, "usage", catalog.STOP_USAGE_INTERFACE, "STOP_AT_ENV",
@@ -786,10 +838,6 @@ def option_stamps(values: Mapping[str, object]) -> dict[str, str]:
             handoffs.handoff_dir(str(values.get("cwd") or "."),
                                  notes_dir=str(values.get("notes_dir") or "") or None,
                                  create=False, create_own=False)))
-    if values.get("subconscious") in ("automatic", "on-demand"):
-        _stamp(env, "memory", 1, "SUBCONSCIOUS_ENV", str(values["subconscious"]))
-        _stamp(env, "memory", 1, "SUBCONSCIOUS_ROUTE_ENV",
-               str(values.get("subconscious_route") or "subagent"))
     if values.get("lead_fleet") is True:
         _stamp(env, "fleet", 1, "LEAD_ENV", "1")
     return env
@@ -825,6 +873,24 @@ def stop_holds(values: Mapping[str, object]) -> bool:
     return True
 
 
+#: usage's interface that takes a queued run's stop: the way-out and hand-off-file stamps.
+QUEUE_STOP_USAGE_INTERFACE = 9
+
+
+def queue_stop_holds(values: Mapping[str, object], queue_stop: str | None) -> bool:
+    """Whether a launch of `values` takes its `stop_at` as a queued run's stop: the queue
+    gave the run's hand-off file (`queue_stop`), a `stop_at` is set, and the mark lies
+    past `warn_at` (`catalog.refuse_stop_mark`). Its way out is the queue's next run, so
+    it needs no self relaunch."""
+    if not queue_stop or not catalog.is_set(values.get(catalog.STOP_AT)):
+        return False
+    try:
+        catalog.refuse_stop_mark(values)
+    except catalog.Refused:
+        return False
+    return True
+
+
 def limit_mark(values: Mapping[str, object]) -> str:
     """The mark a launch that relaunches itself is stamped to cross at, read when the
     launch is composed: its `warn_at`, the mark usage warns it at, so the relaunch line
@@ -833,6 +899,7 @@ def limit_mark(values: Mapping[str, object]) -> str:
 
 
 def stamps(request_id: str, *, turns: bool = False, additions: Additions | None = None,
+           fork_of: str | None = None,
            warn_at: str | None = None, notes_dir: str | None = None,
            granted: Sequence[str] = COMMANDS,
            options: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -845,6 +912,8 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
         _stamp(env, "turns", 2, "COMMANDS_ENV", ",".join(granted))
     if additions is not None:
         env.update(additions.env)
+    if fork_of:
+        _stamp(env, "turns", _TURNS_FORK_INTERFACE, "FORK_OF_ENV", fork_of)
     if warn_at:
         _stamp(env, "usage", 1, "WARN_AT_ENV", str(warn_at))
     if notes_dir:
@@ -1034,11 +1103,15 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "SKIP_BYPASS_WARNING", "SettingsFile", "TooLong", "TurnsAdditions",
            "Unreadable", "agent_role", "base_env", "check_sizes", "commands",
            "director_words", "encode",
-           "env_class", "child_env", "first_turn", "headless_words", "identity_block",
+           "env_class", "child_env", "first_turn",
+           "given_settings",
+           "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
            "limit_mark", "locator", "no_credentials", "option_stamps",
            "prompt_path", "read_settings", "relaunch_holds", "stop_holds",
            "launch_env", "replay_env", "scratch_dir", "scratch_name", "scratch_root",
-           "scratch_root_problem", "scrub", "seat_text", "settings_file", "settings_path",
+           "scratch_root_problem", "scrub", "seat_text",
+           "settings_arg",
+           "settings_file", "settings_path",
            "settings_value", "short_env",
            "skip_key_owed", "stamps", "without_settings", "write_prompt", "write_settings"]

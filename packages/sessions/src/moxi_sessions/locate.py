@@ -1,11 +1,13 @@
 """Which harness holds a session, and which source of it to read: what
 `moxi sessions read` and the chat's `read_session` both open.
 
-`locate(harness, session)` asks as the read does. With `harness` named, that harness's
-live root, then its archive folders. Without it, every harness's live root in turn with
-`find`, which looks at names and, for OpenCode, one row, never a whole transcript; only
-when none holds the session are the archive folders of every harness tested together,
-once, and asked. It decides nothing: the caller words what it found.
+`locate(harness, session)` asks as the read does. With `harness` named, every non-archive
+root of that harness (`roots()`), then its archive folders. For Claude, the non-archive
+roots start with the reading process's account and then `claude.account_dirs`. Without it, every harness's
+non-archive roots in turn with `find`, which looks at names and, for OpenCode, one row,
+never a whole transcript; only when none holds the session are the archive folders of
+every harness tested together, once, and asked. It decides nothing: the caller words what
+it found.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ class Located:
     * `offline`: `(folder, why)` for each archive folder asked that didn't answer. With
       `source` set, a harness not asked through it may hold the session too.
     * `probed`: each root asked and its outcome, in words.
+    * `held_in`: the kind (`live`, `cowork`, `cloud`, `uploaded`, `archive`) of the root
+      that holds `source`, or None when `source` is None.
     """
 
     harness: str | None
@@ -36,6 +40,7 @@ class Located:
     held: tuple[str, ...]
     offline: tuple[tuple[str, str], ...]
     probed: str
+    held_in: str | None = None
 
 
 def _probed(found: Found) -> str:
@@ -61,7 +66,8 @@ def locate(harness: str | None, session: str) -> Located:
         found = find(harness, session, include_archives=True)
         offline = _offline([found], set(archive_dirs(harness)))
         if found.found:
-            return Located(harness, pick(found), (harness,), offline, _probed(found))
+            return Located(harness, pick(found), (harness,), offline, _probed(found),
+                           held_in=found.held_in)
         return Located(None, None, (), offline, _probed(found))
     asked = [find(each, session) for each in HARNESSES]
     held = [found for found in asked if found.found]
@@ -76,7 +82,8 @@ def locate(harness: str | None, session: str) -> Located:
     probed = "; ".join(f"{found.harness}: {_probed(found)}" for found in asked)
     if len(held) == 1:
         offline = _offline([found for found in asked if not found.found], set(asked_dirs))
-        return Located(held[0].harness, pick(held[0]), names, offline, probed)
+        return Located(held[0].harness, pick(held[0]), names, offline, probed,
+                       held_in=held[0].held_in)
     return Located(None, None, names, _offline(asked, set(asked_dirs)), probed)
 
 

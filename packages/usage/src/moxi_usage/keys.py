@@ -11,6 +11,13 @@ falls back on Claude's `line:<n>` and Codex's `tc:<thread>:<line>` when the harn
 no id. The same such id turns up in unrelated files, so it is qualified by the file's
 lane and path before digesting, and two files can never claim each other's requests
 through it. `path` is the text the index stores in `files.path`.
+
+A skill load's key (`load_key`) is digested the same way from the harness's id for the
+load (sessions' `SkillLoad.id`, the id every copy of its record keeps), under its own
+prefix, so a load and a request never share a key; a file-local load id (Codex's `line:`
+for an item that wrote no id) is qualified by lane and path as a request's is. A record
+sessions hands as `unsure` is not a load, and its key (`unsure_key`) is always file-local:
+its id and where it sits, qualified by lane and path.
 """
 
 from __future__ import annotations
@@ -49,4 +56,16 @@ def request_key(harness: str, request_id: str, *, lane: str, path: str) -> int:
     return digest(namespaced(harness, request_id, lane=lane, path=path))
 
 
-__all__ = ["FILE_LOCAL", "is_file_local", "namespaced", "digest", "request_key"]
+def load_key(harness: str, load_id: str, *, lane: str, path: str) -> int:
+    """The index key of one skill load read from the file at `path` in `lane`."""
+    return digest("load\0" + namespaced(harness, load_id, lane=lane, path=path))
+
+
+def unsure_key(harness: str, load_id: str, place: str, *, lane: str, path: str) -> int:
+    """The index key of one `unsure` record: its id and `place` (where in the source it
+    sits, as text), qualified by `lane` and `path`."""
+    return digest(f"unsure\0{harness}\0{load_id}\0{place}\0{lane}\0{path}")
+
+
+__all__ = ["FILE_LOCAL", "is_file_local", "namespaced", "digest", "request_key",
+           "load_key", "unsure_key"]

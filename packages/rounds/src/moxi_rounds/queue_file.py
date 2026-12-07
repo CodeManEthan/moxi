@@ -13,6 +13,8 @@ The kinds:
   `urgent` or not, by `by`.
 - `left`: a member left (`reason`: "by hand", "moved", or the gate that failed), by
   `by`.
+- `urgent`: a member waiting at `tip` was made urgent, by `by`, after it joined: it is
+  taken from then on as if it had joined urgent.
 - `batch`: a candidate was built (`state` "built", with its `id`, `n`, `main` (`B`),
   `branch` and `members`, `on`, the batch below it when stacked, and `source`,
   `[batch id, index]`, when it is one of the groups an ended batch named) or ended
@@ -23,12 +25,19 @@ The kinds:
 - `run`: what the lander read of a batch's CI run or did to it, or, with `head` and no
   batch, of the target's full run at `head`: a read, a rerun, `ci.local` there, a push
   of the head to the target's `ci` ref, and giving the head up after two pushes showed
-  no run. A batch's run may also be its `reach` (the packages the project's reach
-  command named at its candidate, in `reach`, and `commit`, that candidate) or a `carry`
-  (one attempt to land the batch on a moved target: `onto`, `base`, `commit`,
-  `carried`, `why` when it was not, `reach` for the reaches that ran, main's
-  `paths`, the `shared` and `meeting` paths, and, where `ci.local` ran at the
-  merge, that run's argv, exit code, duration, output and the check lock's place).
+  no run. A batch's run may also be a `carry`: one attempt to land the batch on a moved
+  target, with `onto`, `base`, `commit` (the merge), `carried`, `why` when it was not,
+  main's `paths`, the `shared` and `meeting` paths, `ignored` (`batch` and `main`, the
+  paths of each side that left the count as bookkeeping or a checked lockfile),
+  `rebuilt` (the generated paths the merge rebuilt, by `<round> <stage>`) and `check`,
+  the check of the merge: its `kind` (`scoped`, `local` or `none`), `same_tree` (the
+  green commit whose tree the merge's is, or None), and for a run its `argv`,
+  `exit_code`, `ended`, `duration_s`, `output` and the check lock's place. A
+  `carry wait` is a carry whose check the machine ended (the check line was not free in
+  time, memory, the time limit, a signal or exit 75), so the next pass carries the
+  batch again: `onto`, `commit`, `reason` and `check`. A `reach` run, and a carry's
+  `reach` and flat `ci.local` fields, are found only in records from before the carry
+  took its check from the scoped check; they are read as before.
 - `landed`, `ejected`: a member's end in a batch, with its `landing` or `reason`. A
   carried landing names `carried`: the head it was carried onto, the merge, and the
   candidate whose run was read.
@@ -41,6 +50,9 @@ The kinds:
   landed), the landings it `covers` and, for red, its `failures` and its red
   spell: the head the spell started at (`since`), main's `owner` and the build that
   makes it the owner (`owning`), and `starts` on the run that starts the spell.
+- `flaky`: one test a focused retest excused as flaky at main, with its repo-wide key,
+  batch, main head, candidate and rolling seven-day count; `listed` marks the excuse
+  that put it on the flake list.
 - `told`: a message the lander sent or could not send, with what comms reported.
 
 Several batches run at once while candidates stack, or while a red batch is split
@@ -67,7 +79,7 @@ from pathlib import Path
 
 from moxi import files
 
-from . import log, paths
+from . import log, paths, write
 
 #: The folder, in rounds' state directory, of each repo's queue folder.
 QUEUE_DIR = "queue"
@@ -80,15 +92,35 @@ BATCH = "batch"
 RUN = "run"
 LANDED = "landed"
 EJECTED = "ejected"
+FLAKY = "flaky"
 WAITING = "waiting"
 PAUSED = "paused"
 RESUMED = "resumed"
 RED = "red"
 GREEN = "green"
 TOLD = "told"
+HOLD = "hold"
+RELEASED = "released"
+URGENT = "urgent"
 #: Every kind of event the file holds.
-KINDS = (JOIN, LEFT, BATCH, RUN, LANDED, EJECTED, WAITING, PAUSED, RESUMED, RED, GREEN,
-         TOLD)
+KINDS = (
+    BATCH,
+    EJECTED,
+    FLAKY,
+    GREEN,
+    HOLD,
+    JOIN,
+    LANDED,
+    LEFT,
+    PAUSED,
+    RED,
+    RELEASED,
+    RESUMED,
+    RUN,
+    TOLD,
+    URGENT,
+    WAITING,
+)
 
 #: A batch's states: built and not yet ended, or ended.
 BUILT = "built"
@@ -97,6 +129,7 @@ ENDED = "ended"
 #: A member's states.
 QUEUED = "queued"
 IN_BATCH = "in batch"
+HELD = "held"
 #: The reasons a member leaves that are not a gate: `finish --leave`, and a branch that
 #: moved after the member joined.
 BY_HAND = "by hand"
@@ -120,7 +153,8 @@ def queue_file(repo: str, env=None) -> Path:
 class Member:
     """One build in the queue, from its newest `join`: the round `name`, the `stage`,
     the tip `tip` it joined at, the target's head `main` then, whether it is `urgent`,
-    who joined it (`by`), when (`joined_at`) and its join's line (`line`, from 1).
+    who joined it (`by`), when (`joined_at`) and its join's line (`line`, from 1);
+    `urgent_by`, who made it urgent after it joined (an `urgent` event).
     `state` is `QUEUED`, `IN_BATCH`, or the kind of its end (`LANDED`, `EJECTED`,
     `LEFT`); `batch` the batch it is in or ended in; `reason` why it left or was
     ejected; `blocker`, for a conflict, the member (`<round> <stage>`) or target it
@@ -140,6 +174,7 @@ class Member:
     landing: str | None = None
     blocker: str | None = None
     ended_at: str | None = None
+    urgent_by: str | None = None
 
     @property
     def key(self) -> tuple[str, str]:
@@ -147,7 +182,7 @@ class Member:
 
     @property
     def waiting(self) -> bool:
-        return self.state in (QUEUED, IN_BATCH)
+        return self.state in (QUEUED, IN_BATCH, HELD)
 
 
 @dataclass
@@ -173,7 +208,12 @@ class Batch:
     source: tuple[str, int] | None = None
     on: str | None = None
     regroups: list[tuple[tuple[str, str, str], ...]] = field(default_factory=list)
+    regroup_roles: list[str | None] = field(default_factory=list)
+    regroup_ids: list[str | None] = field(default_factory=list)
     target: str | None = None
+    role: str | None = None
+    group_id: str | None = None
+    comparison: str | None = None
 
 
 @dataclass
@@ -252,6 +292,19 @@ class Queue:
                     found.append(((batch.id, index), members))
         return found
 
+    def group_fields(self, source: tuple[str, int]) -> dict:
+        """The additive fields of an ended batch's source group."""
+        batch = self.batch(source[0])
+        if batch is None or source[1] >= len(batch.regroups):
+            return {}
+        index = source[1]
+        return {"role": batch.regroup_roles[index], "group_id": batch.regroup_ids[index]}
+
+    def held(self) -> list[Member]:
+        """The members set aside by a presence hold, in join order."""
+        return sorted((one for one in self.members.values() if one.state == HELD),
+                      key=lambda one: one.line)
+
     def main_at(self, head: str) -> dict | None:
         """The newest `red` or `green` event of the target's full run at `head`."""
         return next((one for one in reversed(self.mains) if one.get("head") == head), None)
@@ -288,6 +341,9 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
             tip=str(event.get("tip")), main=event.get("main"),
             urgent=bool(event.get("urgent")), by=event.get("by"),
             joined_at=event.get("at"), line=line)
+    elif kind == URGENT and member is not None and member.waiting \
+            and event.get("tip") == member.tip:
+        member.urgent, member.urgent_by = True, event.get("by")
     elif kind in (LEFT, LANDED, EJECTED) and member is not None \
             and event.get("tip") in (None, member.tip) and (
                 member.waiting or _landed_late(member, event)):
@@ -305,7 +361,8 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
                       candidate=event.get("candidate"),
                       source=(tuple(event["source"]) if event.get("source") else None),
                       on=event.get("on"),
-                      target=event.get("target"))
+                      target=event.get("target"), role=event.get("role"),
+                      group_id=event.get("group_id"), comparison=event.get("comparison"))
         queue.batches.append(batch)
         queue.waiting_on = None
         for name, stage, tip in batch.members:
@@ -316,9 +373,21 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         batch = queue.batch(str(event.get("id")))
         if batch is not None:
             batch.ended, batch.why = True, event.get("why")
-            batch.regroups = [tuple((str(name), str(stage), str(tip))
-                                    for name, stage, tip in group)
-                              for group in event.get("regroups") or ()]
+            groups = event.get("groups")
+            if groups is None:
+                batch.regroups = [tuple((str(name), str(stage), str(tip))
+                                        for name, stage, tip in group)
+                                  for group in event.get("regroups") or ()]
+                batch.regroup_roles = [None] * len(batch.regroups)
+                batch.regroup_ids = [None] * len(batch.regroups)
+            else:
+                batch.regroups = [tuple((str(one.get(write.ROUND)), str(one.get("stage")),
+                                         str(one.get("tip"))) if isinstance(one, dict)
+                                        else (str(one[0]), str(one[1]), str(one[2]))
+                                        for one in group.get("members") or ())
+                                  for group in groups]
+                batch.regroup_roles = [group.get("role") for group in groups]
+                batch.regroup_ids = [group.get("id") for group in groups]
             for one in queue.members.values():
                 if one.state == IN_BATCH and one.batch == batch.id:
                     one.state = QUEUED
@@ -345,6 +414,17 @@ def _apply(queue: Queue, event: dict, line: int) -> None:
         queue.mains.append(event)
     elif kind == TOLD:
         queue.told.append(event)
+    elif kind == HOLD and member is not None and member.waiting:
+        member.state = HELD
+        member.batch = event.get("batch") or member.batch
+        member.reason = event.get("reason")
+    elif kind == RELEASED and member is not None and member.state in (HELD, QUEUED):
+        member.state = QUEUED
+        batch = queue.batch(str(event.get("batch")))
+        if batch is not None:
+            batch.regroups.append(((member.name, member.stage, member.tip),))
+            batch.regroup_roles.append(event.get("role"))
+            batch.regroup_ids.append(event.get("group_id"))
 
 
 def _landed_late(member: Member, event: dict) -> bool:
@@ -384,8 +464,42 @@ def append(repo: str, event: dict, env=None) -> dict:
         return add(event)
 
 
-__all__ = ["QUEUE_DIR", "QUEUE_FILE", "KINDS", "JOIN", "LEFT", "BATCH", "RUN", "LANDED",
-           "EJECTED", "WAITING", "PAUSED", "RESUMED", "RED", "GREEN", "TOLD", "BUILT",
-           "ENDED", "QUEUED", "IN_BATCH", "BY_HAND", "MOVED", "READ_KIND",
-           "BRANCH_PREFIX", "queue_dir", "queue_file", "Member", "Batch", "Queue", "read",
-           "fold", "appending", "append"]
+__all__ = [
+    "BATCH",
+    "BRANCH_PREFIX",
+    "BUILT",
+    "BY_HAND",
+    "Batch",
+    "EJECTED",
+    "ENDED",
+    "FLAKY",
+    "GREEN",
+    "HELD",
+    "HOLD",
+    "IN_BATCH",
+    "JOIN",
+    "KINDS",
+    "LANDED",
+    "LEFT",
+    "MOVED",
+    "Member",
+    "PAUSED",
+    "QUEUE_DIR",
+    "QUEUE_FILE",
+    "QUEUED",
+    "Queue",
+    "READ_KIND",
+    "RED",
+    "RELEASED",
+    "RESUMED",
+    "RUN",
+    "TOLD",
+    "URGENT",
+    "WAITING",
+    "append",
+    "appending",
+    "fold",
+    "queue_dir",
+    "queue_file",
+    "read",
+]

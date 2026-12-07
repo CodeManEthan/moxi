@@ -1,7 +1,72 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
+- The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
+  latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
+  before each call and compares it with the read before the first call of the request
+  that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
+- The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
+  forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
+  refused the rest.
+- A stopped session may also write its `.md` notes in the round folder its launch stamps
+  as `MOXI_USAGE_STOP_ROOT`, when that is an existing folder, and run the commands
+  `stop.allow_commands` lists (none by default). A listed command's new word
+  `<work-paths>` stands for one or more paths under the folder the command runs in.
+- Module interface 11 adds `STOP_ROOT_ENV`, `hand_in`, the hand-in steps a run's record
+  shows with each step's own limit, and `stop_state`, whether a run has passed its stop
+  mark.
+- A `[[notice]]` row takes `tell_queue_owner` (default false), which adds comms' queue
+  owner (`[policy] queue_owner`) to its recipients and counts as the one recipient a row
+  needs. It goes through comms' interface 5, so the `comms` extra now asks for
+  moxi-comms 0.3.2 or newer; against an older comms such a row's firing is recorded and
+  sent to no one.
+- Live warn and stop marks are capped at 90% of each session's reported context window,
+  or its model-table window when none is reported. A hard mark uses that bound even
+  before the calls give a restart point. The stop guard reads each Claude record forward
+  before every call and latches on a hard-mark request or a compaction past the warn
+  mark, without waiting for the after-tool listener.
+- The worker ceiling accepts empty-by-default `[[ceiling.scopes]]` rows. A row matches
+  from a line's start in an agent's first prompt and gives that agent live `<k>x` warn
+  and stop marks, its hand-in commands, and an optional existing absolute hand-off root
+  captured as `root`. Unmatched agents keep the fixed token-growth rule.
+- The token index keeps skill loads. The pass asks sessions for its `skill_load` records
+  beside the requests and keeps them in a new `loads` table that follows its files: held,
+  replaced and deleted with them, and each load's id counted once by the same claim as a
+  request, with a copy the harness marks never the one counted and a copy still waiting
+  for its outcome listed after the row that has it. The index moves to version 5; the
+  first pass after it, and after sessions raises the version of `skill_load`, reads every
+  transcript again.
+- `moxi usage skills` and the `skills` report (interface 10, with `skills_answer`) count
+  each skill's loads in the last 30 days, once per skill per turn per agent, with the
+  sessions that loaded it, and say whether every transcript in the window was read, and
+  what was not, by code (`index`, `root`, `held`, `unread`, `old`, `compressed`, `kept`,
+  `archived`, and `unsure` for the records it could not tell). The page server answers
+  the same at `GET /api/skill-loads?tz=`, with `running`. A Codex agent that opens a
+  listed `SKILL.md` to review it counts as a load, as Codex records it like a use; the same
+  review in another harness does not. usage now needs moxi-sessions 0.2.11, the first
+  that serves `skill_load`.
+- A pass writes when it started into the index before it reads, so a reader can tell a
+  pass that runs now, or one that stopped short, from the last whole one.
+
+- Every time usage shows follows the core's time zone and clock settings: the limits
+  reset and fill words, the marks and doctor moments, the requests clock, the day
+  reports are cut in, and every time on the page, through the shared formatter. Days
+  typed back (`--since`, `--until`) accept the forms the formatter prints, such as
+  `Nov 5` or `today`, besides a compact day (`20261105`) and a time
+  (`2026-11-05T10:00`); under `--utc`, `today`, `yesterday` and `tomorrow` are UTC's days.
+  A report's footer and the page's answers name the zone days are cut in, and the Windows
+  tab names its weekdays short (`Sat to Fri`). This needs moxi-ui 0.2.9 or newer for the
+  page.
+- `refresh_usage`'s text shows its times and today's date in the core's clock and forms
+  (`9:35 PM`, `Fri May 15 11:00`, `Today, May 12`). Its structured value gains a field
+  ending in `_shown` beside each time and day the text shows (`resets_at_shown`,
+  `full_at_shown`, `read_at_shown`, `day_shown`), written when the answer is built; the
+  UTC fields are as before.
 - The page needs moxi-ui 0.2.9, the first whose meter draws several ticks and the first
   with the kit's tabs, switch, popover and spark it is built from, so the `ui` extra asks
   for moxi-ui 0.2.9 or later. An older meter drew no mark ticks on Sessions.

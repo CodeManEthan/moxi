@@ -106,7 +106,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
-        part: [moxi]
+        part: [moxi, cache]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -172,7 +172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [ui, cache, comms, launcher, usage, loadout, projects, sessions, turns, services, connector, rounds]
+        package: [ui, cache, comms, launcher, usage, loadout, projects, sessions, turns, services, connector, rounds, repo, statusline]
         engine: [chromium, firefox]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -183,16 +183,69 @@ jobs:
           version: "0.12.19"
           python-version: "3.12"
       - run: uv sync --locked --all-packages --all-extras
+      # apt gives up on a host that doesn't answer in 20 s, not in minutes, so an archive
+      # outage fails a try quickly and the window below tries again.
+      - name: apt fails fast on a host that does not answer
+        run: |
+          printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "20";' 'Acquire::https::Timeout "20";' | sudo tee /etc/apt/apt.conf.d/80-moxi-ci
+      # An apt fetch failure (Playwright's exit code 100) is tried again until 12 minutes
+      # have passed since the first try, 30 s, then 60 s, then 120 s apart; any other
+      # failure ends the step at once.
       - name: install the browser and the system libraries it needs
         working-directory: packages/${{ matrix.package }}
-        run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          set -o pipefail
+          started="$(date +%s)"
+          attempt=1
+          while :; do
+            log="$(mktemp)"
+            set +e
+            uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }} 2>&1 | tee "$log"
+            status="${PIPESTATUS[0]}"
+            set -e
+            if [ "$status" -eq 0 ]; then
+              rm -f "$log"
+              exit 0
+            fi
+            if ! grep -q "Installation process exited with code: 100" "$log"; then
+              rm -f "$log"
+              exit "$status"
+            fi
+            rm -f "$log"
+            case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; esac
+            left_s="$((started + 720 - $(date +%s)))"
+            if [ "$left_s" -le "$pause_s" ]; then
+              echo "apt fetch failed on try $attempt; the 12-minute window is spent"
+              exit "$status"
+            fi
+            attempt="$((attempt + 1))"
+            echo "apt fetch failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+            sleep "$pause_s"
+          done
       # The browser tests run without the theme's first font, Adwaita Sans, in the face the
       # runner falls back to, DejaVu Sans, so a layout that holds only in Adwaita's widths
       # fails here. A runner image that gains Adwaita fails the job rather than hide that.
+      # The step takes no apt step when DejaVu Sans and fc-match are already there, and
+      # otherwise runs apt under the browser install's 12-minute window.
       - name: the fallback fonts
         run: |
-          sudo apt-get update
-          sudo apt-get install -y fontconfig fonts-dejavu-core
+          if command -v fc-match >/dev/null && command -v fc-list >/dev/null && fc-list : family | grep -q "DejaVu Sans"; then
+            echo "DejaVu Sans and fc-match are installed: no apt step"
+            exit 0
+          fi
+          started="$(date +%s)"
+          attempt=1
+          until sudo apt-get update && sudo apt-get install -y fontconfig fonts-dejavu-core; do
+            case "$attempt" in 1) pause_s=30 ;; 2) pause_s=60 ;; *) pause_s=120 ;; esac
+            left_s="$((started + 720 - $(date +%s)))"
+            if [ "$left_s" -le "$pause_s" ]; then
+              echo "apt failed on try $attempt; the 12-minute window is spent"
+              exit 1
+            fi
+            attempt="$((attempt + 1))"
+            echo "apt failed; try $attempt in ${pause_s}s, $(((left_s - pause_s) / 60)) of 12 minutes left"
+            sleep "$pause_s"
+          done
       - name: the theme's first font is not installed
         run: |
           family="$(fc-match -f '%{family}' 'Adwaita Sans')"
@@ -213,20 +266,32 @@ jobs:
           if-no-files-found: ignore
 
   browser-other:
-    # ui's tests in Chromium on Windows and macOS, and in WebKit on macOS, in the full
-    # workspace like the Linux ones. Like the other non-Linux runs, on pushes to main and
-    # to a ci-full/ branch, gating nothing.
+    # ui's and cache's tests in Chromium on Windows and macOS, and in WebKit on macOS, in
+    # the full workspace like the Linux ones. Like the other non-Linux runs, on pushes to
+    # main and to a ci-full/ branch, gating nothing.
     if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/ci-full/')) && !github.event.deleted
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - package: ui
+            os: windows-latest
             engine: chromium
-          - os: macos-latest
+          - package: ui
+            os: macos-latest
             engine: chromium
-          - os: macos-latest
+          - package: ui
+            os: macos-latest
+            engine: webkit
+          - package: cache
+            os: windows-latest
+            engine: chromium
+          - package: cache
+            os: macos-latest
+            engine: chromium
+          - package: cache
+            os: macos-latest
             engine: webkit
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -236,19 +301,24 @@ jobs:
         with:
           version: "0.12.19"
           python-version: "3.12"
+      # cache's browser tests run its naming rules under Node, which these runners may
+      # lack at the version the rules need.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
       - run: uv sync --locked --all-packages --all-extras
       - name: install the browser and the system libraries it needs
-        working-directory: packages/ui
+        working-directory: packages/${{ matrix.package }}
         run: uv run --locked --all-packages --all-extras playwright install --with-deps ${{ matrix.engine }}
       - name: the browser tests
-        working-directory: packages/ui
+        working-directory: packages/${{ matrix.package }}
         run: uv run --locked --all-packages --all-extras pytest -m browser --ui-browser ${{ matrix.engine }} -n auto --ui-traces ui-traces
       - name: a failed test's Playwright traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ui-traces-${{ matrix.os }}-${{ matrix.engine }}
-          path: packages/ui/ui-traces
+          name: ui-traces-${{ matrix.package }}-${{ matrix.os }}-${{ matrix.engine }}
+          path: packages/${{ matrix.package }}/ui-traces
           if-no-files-found: ignore
 
   secrets-windows:

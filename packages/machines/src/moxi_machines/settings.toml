@@ -1,0 +1,37 @@
+# machines' config: the record of the user's machines, one [machines.<name>] table each.
+# The loader in moxi_machines.settings checks each table's keys and values beyond this
+# schema (the announcement's CONFIG_CHECK).
+
+[machines]
+type = "table"
+default = {}
+doc = "Your machines, [machines.<name>] tables: os (linux, macos or windows; required), reach (ssh, or none for a machine Moxi doesn't reach from here; default ssh), host (the ssh destination, a Host of your ssh config or user@host; default the name), ssh (the words that run the ssh client here, a list used as given; default [\"ssh\"]), connect_timeout_s (how long reaching it may take, in seconds, above 0 and at most 86400; default 10), moxi (the command line that runs Moxi there, as its login shell reads it; default moxi), shell (posix, powershell or cmd; default posix on Linux and macOS, cmd on Windows), path_form (Windows only: windows or posix) and roles (words for what it is for, such as test). A machine with reach none takes none of host, ssh, connect_timeout_s, moxi and shell."
+read = "use"
+label = "Your machines"
+line = "[machines.<name>] tables: os, reach, host, ssh, connect_timeout_s, moxi, shell, path_form, roles."
+
+[watch.enabled]
+type = "bool"
+default = false
+doc = "Run the five-minute watch timer, which asks every machine reached by ssh that holds a role of watch.roles whether it answers, and tells comms' queue owner when one stops answering and when it answers again."
+read = "use"
+label = "Watch your machines"
+line = "Tells the queue owner when a watched machine stops answering, and when it answers again."
+group = "Watch"
+
+[watch.roles]
+type = "list"
+default = ["test"]
+items = "str"
+doc = "The roles whose machines the watch asks; a machine reached by ssh holding any of them is asked. Add the role you give the machines a check lane runs on to watch them too."
+read = "use"
+label = "Roles the watch asks"
+group = "Watch"
+
+[watch.notice_after_failures]
+type = "int"
+default = 2
+doc = "How many watch passes in a row a machine must fail to answer before the queue owner is told, 1 to 20; a value outside is read as the nearer end."
+read = "use"
+label = "Tell after this many failed checks"
+group = "Watch"

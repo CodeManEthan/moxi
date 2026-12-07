@@ -6,8 +6,9 @@
 
 `report` hands the text to this session's own endpoint, found by this process as turns
 finds any session, which keeps it for the check at the session's Stop: it prints
-`held for check`, or refuses `no-report-owed` (exit 3) when the session owes no report
-now. Nothing is sent anywhere until the Stop accepts it. `reports` lists the recorded
+`report held: the check runs when you stop. Stop now.` (a Claude Code fork is told
+`End with one word.` in place of `Stop now.`), or refuses `no-report-owed`
+(exit 3) when the session owes no report now. Nothing is sent anywhere until the Stop accepts it. `reports` lists the recorded
 outcomes of SESSION's children (default: this session's, or every session's outside
 one), oldest first; `--json` prints them as a list of objects with `at`, `parent`,
 `child`, `session`, `invocation`, `outcome`, `tries` and `reason`.
@@ -25,6 +26,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from moxi import exit as codes
+from moxi import times
 
 from . import report as turns_report
 
@@ -105,8 +107,7 @@ def _reports(args, out) -> int:
         return codes.OK
     for r in rows:
         at = r.get("at")
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) \
-            if isinstance(at, (int, float)) else "?"
+        when = times.moment(at, show_seconds=True) if isinstance(at, (int, float)) else "?"
         reason = f"  {r['reason']}" if r.get("reason") else ""
         print(f"{when}  {r.get('child')}  {r.get('outcome')}  tries {r.get('tries')}  "
               f"{r.get('invocation')}{reason}", file=out)

@@ -26,7 +26,6 @@ TICK_S = 10.0
 @pytest.fixture(autouse=True)
 def timed_here(monkeypatch):
     """cache's timer can read a session's environment on this machine."""
-    monkeypatch.setattr(catalog, "session_env_readable", lambda: True)
 
 
 def listed(*entries, complete=True):

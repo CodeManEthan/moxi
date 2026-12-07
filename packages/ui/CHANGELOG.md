@@ -1,14 +1,76 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
+- The contract check (`ui_component_check`) no longer counts against a component a fetch
+  another module's script in the page started while it was placed, such as comms' Home
+  row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.
+  A fetch the component's own scripts or the shell's kit start still counts, and so does
+  one from another module's element the component placed without `allow`.
+- The modules view test reads its first boxes only once every block is placed and has its
+  answer.
+- For module authors, a page may declare an upload route, `Route(path, "upload", handler,
+  upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
+  to a new owner-only file in a folder of that one name under the module's state
+  directory, never holding it whole, and the handler gets it as `call.upload` (an
+  `Upload` with `path` and `size_bytes`). The cap is required and has no 1 MiB ceiling; a
+  body past it is a 413. A refused body, a client gone mid-body, a short body and a
+  handler that raises leave no file. The request carries `Content-Type:
+  application/octet-stream`, and an upload route is never reached through the gateway.
+  The shell's proxy sends it as an act, its body streamed. The export carries
+  `upload_cap_bytes`, and `gate_matrix` sends upload routes their refusals.
+- The Settings page opens each module's pane with its install choices, the questions
+  `moxi install` asks once per machine (`install` on a key of `moxi config <module> show
+  --json`), under `Install choices`: each with its question; an answered one is the key's
+  own row, saved like any key; an unanswered one shows On and Off with the module's
+  suggested answer selected and `Confirm`, which runs `moxi config answer --by ui` through
+  the new `POST /api/settings/answer`. Nothing is written for a choice until Confirm, and
+  an answer that can hurt asks first with the confirm Save shows for the same change. The
+  choices leave the pane's other rows. A key set in the config file by hand counts as
+  answered.
+- The shell shows one line before the page at the desk while any module has an unanswered
+  install choice: `N install choices to review`, linking to the Settings page's first
+  module holding one. The line follows the pages band when it is shown. The new
+  `GET /api/settings/review` counts again after an answer or a save on the Settings page,
+  when the modules change and when the
+  browser signs in again, and goes when none is left. A page opened or drawn anew while
+  a count is out, from a link, Back or Forward too, waits for that count, so the line's
+  arrival never moves it.
+- `check_component` and `check_width` place a component only once the page has settled
+  (`settled`): the shell draws a page opened anew only once the install choices' count is
+  in, and that draw would take a host placed before it out of the panel.
+- The band of pages is shown by default wider than a phone (above 720 px), and stays
+  shown across a pick, Escape, a click on the page and a focus moving away. The page's
+  name in the top line hides it and shows it again, and the browser keeps that choice
+  (`localStorage` item `moxi-ui-band`) across moves and reloads. At a phone's width it
+  starts hidden on every page, opens from the page's name and hides again on a pick, and
+  nothing is kept; there it still closes on Escape, a click outside and a focus moving
+  away, quiets the list keys while open, and keeps Tab in the order it is seen. Wider
+  than a phone the list keys stay with the page, and Tab walks the band in the document's
+  order, after the top line.
+- The band of pages takes room under the top line while it is shown, at every width, and
+  the page moves down under it. It was a layer over the page, and its lower edge cut
+  through whatever the page showed first, such as the Rounds page's `Go through in
+  order`.
+- `moxi_ui.testing.browser.check_clipped`, the clipped-text check, and its fixture
+  `ui_clip_check`: at 1280, 1440, 1920 and 390 px, with the band of pages hidden, shown,
+  hidden again and shown again, no text or control is cut off by a box that clips it,
+  runs past the page's edge, or sits under a layer of the page's layout. An ellipsis or
+  line clamp that hides a quarter of its text or less, and a deliberate overlay (a
+  dropdown, popover, dialog, sheet or toast), pass.
+
+- The kit's surfaces and tabs draw their edges: cards, the pages band, page-server boxes
+  and the desktop reading pane use `--moxi-border-strong`; rows, list dividers, tags,
+  badges, switches, toasts, inline Markdown code and Settings' pick selects and grid
+  tables draw 1 px `--moxi-border` edges; and each tab is edged top, left and right with
+  the selected tab open onto its view.
 - `<moxi-ui-meter>`'s `tick` takes several numbers, separated by commas or spaces, and
   draws a tick for each on the bar's scale, such as the marks a context passes on its way
   to the window. One number draws one tick, as before.
-- The open band of pages closes on a focus outside the top line and the band only when a
-  person's key or press moved that focus. A page that focuses itself as it arrives, such
-  as Home's launch box taking the caret, no longer closes a band opened in Home's first
-  moments; a Tab or a press out of the band still closes it.
+- The band of pages opened at a phone's width closes on a focus outside the top line and
+  the band only when a person's key or press moved that focus. A page that focuses itself
+  as it arrives, such as Home's launch box taking the caret, no longer closes a band
+  opened in Home's first moments; a Tab or a press out of the band still closes it.
 - Pages show times by the core's time settings. The shell's document carries
   `data-time-zone` and `data-clock` on its root, the zone and clock `moxi.times.read()`
   gives each time it is served, and the gateway's document carries them beside its own
@@ -19,6 +81,10 @@
   `TimeSettings` and `TimeSpan` types in `client.d.ts`. The forms are the core's, held to
   the core's `time_cases.json` by ui's Node test; a zone the browser doesn't know, or none
   on the root, is shown in the browser's own zone.
+- The reachability band, offline page, Phone settings, Health row and Settings save line
+  use those page time forms. `moxi ui status`, the ui doctor rows, `moxi ui gateway
+  devices` and the gateway's plain-text log use the core forms. Stored audit rows and
+  `--json` output keep their UTC stamps.
 - `GET /m/ui/api/times` gives `{"zone", "clock"}` as the shell resolves them now. When
   Settings saves a core `time.*` key it reads the route and sets the root's two
   attributes, so the tab's times follow at their next drawing.

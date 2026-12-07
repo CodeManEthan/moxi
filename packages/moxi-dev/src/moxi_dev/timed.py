@@ -12,7 +12,13 @@ copied from a synced source (`moxi_dev.tick`). Outside git the root is the neare
 directory up whose `pyproject.toml` declares the uv workspace, the commit is the one in
 `.moxi-dev/timed/commit.json`, which only a tick writes once the tree verified against its
 stamp, and the record needs `--record-dir`; with no `commit.json` or no `--record-dir` the
-run exits 2 before measuring. In order:
+run exits 2 before measuring. With `memory_cap.tests` true, the measuring verb first
+restarts as one bound core run cap in `tests`, at one worker's figures. On Windows each
+session's existing Job Object carries the same memory limit and its completion-port
+watch. A cap that cannot start exits 2 and measures nothing. The setting ships false;
+with `memory_cap.required`, an off test cap or `MOXI_TEST_MEMORY_MAX_MIB=none` is refused.
+A core config that can't be read counts as every setting off, and says so.
+In order:
 
 1. Take the run lock, before anything else touches the tree: `.run-lock` in
    `<git common dir>/moxi-dev/timed/` in a clone, or in the tree's own
@@ -20,7 +26,12 @@ run exits 2 before measuring. In order:
    "another timed run is measuring in this clone" and exits 2. A tick that changed the
    tree first holds the lock on a descriptor its run inherits and names it in
    `MOXI_TEST_TIMED_LOCK_FD`; the run locks that descriptor, and exits 2 when it isn't
-   open on this tree's lock file.
+   open on this tree's lock file. On Windows a lock can't be handed to a child, so the
+   tick holds it (byte 0, `msvcrt.locking`) for the whole tick, writes a holder line at
+   offset 1, a fresh 32-hex-character token, and names the token in
+   `MOXI_TEST_TIMED_LOCK_TOKEN`. Given it, the run takes no lock of its own: it goes on
+   only when the lock is held and the holder line is its token, and exits 2 when the lock
+   is free or the line differs. `MOXI_TEST_TIMED_LOCK_FD` on Windows exits 2.
 2. With `--scheduled`: when this machine's record for the commit has a `collected` list
    and every test on it is settled at this run's factor (`moxi_dev.timed_record.counts`),
    print `already measured` and exit 0.
@@ -37,7 +48,14 @@ run exits 2 before measuring. In order:
    `MOXI_TEST_TEMP=ram` reaches the sessions as `disk`, the verb says so on one line,
    and a value the kit would refuse exits 2. Browser packages take the check's browser
    handling. Each session writes its `durations.json` under `.moxi-dev/timed-run/`. A
-   session that collects no test is a package with no timed test.
+   session that collects no test is a package with no timed test. On Windows each
+   session starts inside a Job Object of its own, `Local\\moxi-dev-timed-<pid>-<n>`
+   (`<n>` its place in the run), made to end what it holds when closed: it is created
+   suspended, put in the job and only then resumed (`moxi._win.Job.start`), so every
+   process of the session is in the job from its first instruction, and the job's name
+   reaches the kit in `MOXI_TEST_TIMED_JOB` (`moxi_dev.testing`, The gauge). The job is
+   closed when the session ends. A job that can't be made, or a session that can't be
+   started in it, exits 2 and starts no later session.
 5. Read each session's tests, their `timed` entries and the gate's figures, and keep the
    record (`moxi_dev.timed_record`) unless `--no-record` or the tree has changes of its
    own.
@@ -69,10 +87,13 @@ from pathlib import Path
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import check, temp, timed_record
+from moxi import config, proc
+
+from . import check, scope, temp, timed_record
 from .durations import fcntl, msvcrt
 from .testing import (DURATIONS_ENV, FINDING_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV,
-                      TIMED_LOCK_FD_ENV, TIMED_SLACK_ENV)
+                      TIMED_JOB_ENV, TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV,
+                      TIMED_SLACK_ENV)
 
 ENV_DIR = Path(".moxi-dev") / f"timed-env-{check.PYTHON}"
 RUN_DIR = Path(".moxi-dev") / "timed-run"
@@ -83,6 +104,22 @@ RUN_LOCK = ".run-lock"
 DEFAULT_WAIT_S = 300.0
 DEFAULT_LINE = 2.0
 SUBVERBS = ("show", "take", "schedule", "unschedule")
+#: Whether this is Windows, where each pytest session starts inside its own Job Object
+#: (module doc, step 4); tests replace it.
+WINDOWS = os.name == "nt"
+#: The start of a session's Job Object name, before `<pid>-<n>`.
+SESSION_JOB = "Local\\moxi-dev-timed-"
+
+
+def session_job(name: str, memory_mib: int | None = None) -> Any:
+    """A new Job Object named `name` that ends every process it holds when it is closed;
+    `OSError` (`FileExistsError` for a name in use) when it can't be made. Tests replace
+    it."""
+    from moxi import _win
+    options = {"name": name, "kill_on_close": True}
+    if memory_mib is not None:
+        options["memory_mib"] = memory_mib
+    return _win.Job(**options)
 
 
 class TimedError(Exception):
@@ -151,11 +188,68 @@ def find_tree(start: Path) -> Tree:
                 lock_path=root / TREE_TIMED_DIR / RUN_LOCK, record_dir=None, has_git=False)
 
 
-def lock_run(lock_path: Path, env: Mapping[str, str]) -> int:
+def _try_lock(fd: int) -> bool:
+    """Lock the run lock open on `fd` without waiting: whether it was free. Without
+    `fcntl` or `msvcrt` there is no lock, and it reads as free."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    """Let go of the run lock `_try_lock` took on `fd`."""
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
+def _holder_line(fd: int) -> str:
+    """The run lock's holder line, read from offset 1, without its line break (a
+    carriage return a text-mode write left is not part of the token)."""
+    os.lseek(fd, 1, os.SEEK_SET)
+    return os.read(fd, 64).decode("ascii", "replace").partition("\n")[0].rstrip("\r")
+
+
+def _held_by_tick(lock_path: Path, token: str) -> None:
+    """Go on only when the run lock is held and its holder line is `token` (module doc,
+    step 1); TimedError otherwise. The lock is left as it was found."""
+    try:
+        fd = os.open(lock_path, os.O_RDWR)
+    except OSError as exc:
+        raise TimedError(f"{TIMED_LOCK_TOKEN_ENV} is set, but no tick holds the run lock "
+                         f"({exc})") from exc
+    try:
+        if _try_lock(fd):
+            _unlock(fd)
+            raise TimedError(f"{TIMED_LOCK_TOKEN_ENV} is set, but no tick holds the run lock")
+        if _holder_line(fd) != token:
+            raise TimedError("the run lock is held, but not by the tick that started this run")
+    finally:
+        os.close(fd)
+
+
+def lock_run(lock_path: Path, env: Mapping[str, str]) -> int | None:
     """Hold the run lock without waiting (module doc, step 1); the descriptor, which stays
-    open for the run. TimedError when it is held or the handed descriptor is wrong."""
+    open for the run, or None when a tick's token proves it holds the lock for the run.
+    TimedError when it is held, the handed descriptor is wrong, or the token isn't the
+    holder's."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     given = env.get(TIMED_LOCK_FD_ENV, "").strip()
+    token = env.get(TIMED_LOCK_TOKEN_ENV, "").strip()
+    if given and WINDOWS:
+        raise TimedError(f"{TIMED_LOCK_FD_ENV} can't hand on the run lock on Windows; a "
+                         f"tick there names its lock's token in {TIMED_LOCK_TOKEN_ENV}")
+    if token and not given:
+        _held_by_tick(lock_path, token)
+        return None
     if given:
         try:
             fd = int(given)
@@ -167,16 +261,10 @@ def lock_run(lock_path: Path, env: Mapping[str, str]) -> int:
             raise TimedError(f"{TIMED_LOCK_FD_ENV}={given} is not open on {lock_path}")
     else:
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        elif msvcrt is not None:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-    except OSError as exc:
+    if not _try_lock(fd):
         if not given:
             os.close(fd)
-        raise TimedError("another timed run is measuring in this clone") from exc
+        raise TimedError("another timed run is measuring in this clone")
     return fd
 
 
@@ -317,8 +405,10 @@ def run_timed(start: Path, opts: Options, *, env: Mapping[str, str] | None = Non
                              "pass it")
         factor = slack_of(env)
         fd = lock_run(tree.lock_path, env)
-        _Run(tree, opts, env, run, probe, result, record_dir, factor).steps()
-    except (TimedError, check.CheckError) as exc:
+        policy = scope.read_policy(env, say=_warn)
+        memory_mib = scope.default_max_mib(1) if WINDOWS and policy.tests else None
+        _Run(tree, opts, env, run, probe, result, record_dir, factor, memory_mib).steps()
+    except (TimedError, check.CheckError, config.ConfigError) as exc:
         print(f"moxi-dev timed: {exc}", file=sys.stderr, flush=True)
         result.code = 2
     finally:
@@ -338,6 +428,7 @@ class _Run:
     result: Result
     record_dir: Path
     factor: float
+    memory_mib: int | None = None
 
     def steps(self) -> None:
         tree, opts, result = self.tree, self.opts, self.result
@@ -417,7 +508,8 @@ class _Run:
         work = self.tree.root / RUN_DIR
         work.mkdir(parents=True, exist_ok=True)
         suite_env = {key: value for key, value in base.items()
-                     if key not in (*check.SUITE_DROPPED_ENV, TIMED_LOCK_FD_ENV)}
+                     if key not in (*check.SUITE_DROPPED_ENV, TIMED_LOCK_FD_ENV,
+                                    TIMED_LOCK_TOKEN_ENV, TIMED_JOB_ENV)}
         suite_env = {**suite_env, "VIRTUAL_ENV": str(venv),
                      "PATH": os.pathsep.join(filter(None, [str(check.venv_bin(venv)),
                                                            base.get("PATH")]))}
@@ -429,12 +521,12 @@ class _Run:
         plans, _ = check.browser_plans(chosen, venv, suite_env, self.probe, "timed")
         python = str(check.venv_program(venv, "python"))
         out = {}
-        for package in chosen:
+        for place, package in enumerate(chosen, start=1):
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
             args, extra = plans.get(package.dir, ((), {}))
-            code = self.run([python, "-m", "pytest", "-n", "0", *args], package.path,
-                            {**suite_env, **extra, DURATIONS_ENV: str(where)})
+            code = self.session(package, place, [python, "-m", "pytest", "-n", "0", *args],
+                                {**suite_env, **extra, DURATIONS_ENV: str(where)})
             body = _read_json(where)
             tests = body.get("tests") if isinstance(body.get("tests"), dict) else None
             if code == check.NO_TESTS and not tests:
@@ -442,6 +534,28 @@ class _Run:
             gate = body.get("gate") if isinstance(body.get("gate"), dict) else None
             out[package.dir] = (code, tests, gate)
         return out
+
+    def session(self, package: check.Package, place: int, cmd: Sequence[str],
+                env: Mapping[str, str]) -> int:
+        """Run one package's pytest session and return its exit code; on Windows inside
+        a Job Object of its own (module doc, step 4)."""
+        if not WINDOWS:
+            return self.run(cmd, package.path, env)
+        name = f"{SESSION_JOB}{os.getpid()}-{place}"
+        why = f"the pytest session of {package.dir} couldn't be put in its job"
+        try:
+            job = session_job(name, self.memory_mib)
+        except OSError as exc:
+            raise TimedError(f"{why}: {exc}") from exc
+        try:
+            try:
+                child = job.start(list(cmd), cwd=package.path,
+                                  env={**env, TIMED_JOB_ENV: name})
+            except OSError as exc:
+                raise TimedError(f"{why}: {exc}") from exc
+            return child.wait()
+        finally:
+            job.close()
 
 
 def chosen_packages(packages: Sequence[check.Package], names: Sequence[str]
@@ -509,6 +623,13 @@ def main(argv: list[str]) -> int:
         from . import schedule
         return schedule.schedule_main(rest) if verb == "schedule" \
             else schedule.unschedule_main(rest)
+    try:
+        capped = _timed_outer(argv)
+    except (config.ConfigError, proc.CapError, scope.ScopeError) as exc:
+        print(f"moxi-dev timed: {exc}", file=sys.stderr, flush=True)
+        return 2
+    if capped is not None:
+        return capped
     args = _parser().parse_args(argv)
     opts = Options(machine=args.machine or timed_record.default_machine(),
                    wait_s=args.wait_s, line=args.idle_line, findings=args.finding,
@@ -518,3 +639,34 @@ def main(argv: list[str]) -> int:
     result = run_timed(Path.cwd(), opts)
     print(result.line(), flush=True)
     return result.code
+
+
+def _warn(text: str) -> None:
+    print(f"moxi-dev timed: {text}", file=sys.stderr, flush=True)
+
+
+def _timed_outer(argv: Sequence[str]) -> int | None:
+    """Start the whole timed run in one configured run cap; None means in place."""
+    policy = scope.read_policy(say=_warn)
+    held = proc.capped_here()
+    if held is not None and held.kind == "run":
+        return None
+    if not policy.tests:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   "(memory_cap.required); set memory_cap.tests = true")
+        return None
+    found = scope.figures(os.environ, 1)
+    if found is None:
+        if policy.required:
+            raise scope.ScopeError("this machine requires a memory cap "
+                                   f"(memory_cap.required); {scope.MEMORY_MAX_ENV}=none "
+                                   "is not allowed")
+        return None
+    child = proc.spawn([sys.executable, "-m", "moxi_dev", "timed", *argv],
+                       lifeline="watch", env=os.environ, cwd=Path.cwd(),
+                       cap=scope.core_cap(found, name="run", held=held))
+    if isinstance(child, int):
+        raise RuntimeError("a non-detached capped start returned no child")
+    code = child.wait()
+    return 128 - code if code < 0 else code

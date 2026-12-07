@@ -1,7 +1,32 @@
 # Changelog
 
-## 0.1.3 (unreleased)
+## Unreleased
 
+- The Git hooks page draws an act's answer once it has read the repos again after it.
+  It drew the answer first, so the read landing a moment later could move the confirm
+  under a press of its new button: after `This changed since you looked:`, a press of
+  `Add <piece>` could miss and send nothing.
+- Interface 3 adds `moxi_repo.api.read_added`, the one policy-free reader of what commits
+  or the index add. It accepts revision arguments, exact commits, pre-push updates or the
+  index; reads only the requested headers, message, added lines, new paths and changed
+  blobs; intersects merge additions across parents, numbering each new path among the
+  first diff's new files so one a merge drops leaves a gap; leaves a gitlink (a submodule's
+  commit) out of the changed blobs; and ignores replacement refs,
+  renames, text conversions and external diff drivers. Headers and messages keep their
+  stored bytes with surrogate escapes, and each batch says whether Git converts the whole
+  commit from its declared encoding, as Git itself answers. `identity(batch, header)` gives
+  the author or committer exactly as `git log --format=%an <%ae>` (or `%cn <%ce>`) prints
+  it in the reader's `to` encoding, so Git's encoding names and fallbacks hold; an unknown
+  or invalid encoding leaves every field stored as-is instead of breaking a scan. The shared `FileChange`, `parse_patch`, `ReadError` and `ScanError`
+  names belong to the same interface.
+- Every time repo shows follows the core time zone and clock settings: the `refused
+  since` line of `moxi repo specs` (an epoch number before), the doctor's `last commit
+  at` and `last pass ... at` rows (UTC ISO before), the committer's record text (the
+  machine's zone and a 24-hour clock before), and the page's times, day words and
+  `Today`, whose day is now cut in the setting's zone. The page uses ui's shared
+  formatter. A time in another year now shows its year: the page's `2025-10-10 08:52`
+  and the committer's `refused since 2025-11-05 14:05`, where they read `Oct 10 08:52`
+  and `Nov 5 14:05`. repo needs moxi 0.1.13 or later, and its `ui` extra moxi-ui 0.2.9 or later.
 - The package metadata names Linux, macOS and Windows as the systems CI covers.
 - A refused commit's line says `repo:` once (`repo: demo/snap refused: pre-commit refused
   by demo/gate: ...`); `Result.detail` no longer repeats the piece's `repo: ` lead.

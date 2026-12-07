@@ -6,6 +6,7 @@ import {
   autoView, eventsOf, gitLine, openedView, RULES_NONE, RULES_ONLY_PROOF, RULES_PROOF, RULES_SAID, rulesView,
   todayLines, turnOffView,
 } from "../src/opened-model.ts";
+import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 import { AT, event, HOME, offered, piece, problem, record, repo, spec, T, TODAY, UTC } from "./fixtures.mjs";
 
 const GATE = offered({ id: "notes/secret-gate", event: "pre-commit", order: 10, doc: "leaves out a file that holds a secret" });
@@ -62,6 +63,22 @@ test("Today: today's open records only, newest first, each in words with its fir
   assert.equal(todayLines(said, TODAY, UTC)[0].what, "the auto-commit said something");
 });
 
+test("Today and an auto-commit's times are cut and worded in the shown zone and clock", () => {
+  const kolkata = timesFor({ zone: "Asia/Kolkata", clock: "12-hour" });
+  const r = repo({
+    pieces: [piece({ id: "notes/secret-gate", event: "pre-commit" })],
+    records: [record({ piece: "notes/secret-gate", text: "late", at: AT("20:00") }),
+              record({ piece: "notes/secret-gate", text: "early", at: AT("19:00", "2026-11-17") }),
+              record({ piece: "notes/secret-gate", text: "noon", at: AT("06:30") })],
+  });
+  const lines = todayLines(r, TODAY, kolkata);
+  assert.deepEqual(lines.map((l) => [l.time, l.first]), [["12:00 PM", "noon"], ["12:30 AM", "early"]]);
+  const view = autoView(spec({ refused_since: T("20:00", "2026-11-17") }), [], TODAY, kolkata);
+  assert.equal(view.state, "refused since 1:30 AM · last commit tomorrow 12:00 AM");
+  assert.deepEqual(view.lines.slice(0, 1), ["last commit abc1234 at tomorrow 12:00 AM"]);
+  noRawTimes([...lines.map((l) => l.time), view.state, ...view.lines].join("\n"), "12-hour");
+});
+
 test("an auto-commit: state words, last commit, pushes, last pass only with no item, unsaved", () => {
   const quiet = spec({ remote: "origin", pushed: [{ branch: "main", sha: "fedcba9876543" }], saved: false });
   const view = autoView(quiet, [], TODAY, UTC);
@@ -70,7 +87,7 @@ test("an auto-commit: state words, last commit, pushes, last pass only with no i
                                 "last pass committed at 18:30: committed abc1234", "ran without being saved"]);
   const refused = spec({ refused_since: T("18:45"), refused_passes: 2 });
   const r = repo({ specs: [refused] });
-  const items = repoItems(r, { today: TODAY, clock: UTC });
+  const items = repoItems(r, { today: TODAY, times: UTC });
   const view2 = autoView(refused, items, TODAY, UTC);
   assert.equal(view2.state, "refused since 18:45 · last commit 18:30");
   assert.deepEqual(view2.lines, ["last commit abc1234 at 18:30", "doesn't push"]);
@@ -93,7 +110,7 @@ test("Git: version, mode in words, pinned, root in full; a moved shim that is fi
   assert.equal(gitLine(repo({ mode: "shim", pinned: true, git_version: null })),
                `hooks run from scripts in its hooks folder · pinned · ${HOME}/code/atlas-api`);
   const r = repo({ problems: [problem({ state: "ok", code: "shim-moved", detail: "its hooks folder moved" })] });
-  const view = openedView(r, [], [], { home: HOME, today: TODAY, clock: UTC });
+  const view = openedView(r, [], [], { home: HOME, today: TODAY, times: UTC });
   assert.equal(view.moved, "its hooks folder moved");
   assert.equal(view.project, null);
   assert.deepEqual(view.commands.map((c) => c.label), ["List", "Refresh", "Specs"]);

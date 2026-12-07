@@ -160,7 +160,7 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
         "/api/drift", "/api/job", "/api/replace-preview"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
         "/api/add", "/api/remove", "/api/enable", "/api/disable", "/api/global-mode",
-        "/api/install", "/api/replace", "/api/global-remove"}
+        "/api/install", "/api/replace", "/api/global-remove", "/api/copy-back"}
     assert not any(r.get("confirmed") for r in routes.values())
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -201,7 +201,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         "/api/status kept[].copy", "/api/job outcome.kept[].target",
         "/api/job outcome.kept[].copy", "/api/replace-preview target",
         "/api/replace-preview kept_in", "/api/replace-preview skipped[].path",
-        "/api/status strays[].path", "/api/job outcome.strays[].path"}
+        "/api/status strays[].path", "/api/job outcome.strays[].path",
+        "/api/status codex_skills[].path", "/api/job outcome.codex_skills[].path",
+        "/api/view codex_skills[].path"}
     for said in ("/api/status problem", "/api/status rows[].reason", "/api/status rows[].name",
                  "/api/status rows[].scope", "/api/status lines[]", "/api/status notes[]",
                  "/api/list items[].source", "/api/list items[].scope",
@@ -220,7 +222,10 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
                  "/api/folder uncommitted[]", "/api/folder unlisted[].name",
                  "/api/status kept[].id", "/api/status kept[].back",
                  "/api/job outcome.kept[].id", "/api/job outcome.kept[].back",
-                 "/api/replace-preview problem", "/api/replace-preview diff"):
+                 "/api/replace-preview problem", "/api/replace-preview diff",
+                 "/api/status codex_skills[].description",
+                 "/api/job outcome.codex_skills[].description",
+                 "/api/view codex_skills[].description"):
         assert marks[said] == "redact", said
     plain = {"/api/view harnesses[]", "/api/view harness_names.*",
              "/api/view present[]", "/api/view shown[]", "/api/view counts.ok", "/api/view sections[].where",
@@ -243,7 +248,9 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/status kept[].how", "/api/job outcome.kept[].how",
              "/api/replace-preview case",
              "/api/replace-preview others", "/api/replace-preview label",
-             "/api/replace-preview lines", "/api/replace-preview skipped[].why"}
+             "/api/replace-preview lines", "/api/replace-preview skipped[].why",
+             "/api/status codex_skills[].name", "/api/job outcome.codex_skills[].name",
+             "/api/view codex_skills[].name"}
     assert not plain & set(marks)
 
 
@@ -436,6 +443,18 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert "claude" in body["harnesses"]
     assert body["home"] == str(paths.home())
     assert body["folder"] == str(lo)
+    assert body["codex_skills"] == status["codex_skills"] == []
+
+
+def test_view_and_status_give_the_skills_codex_brings_itself(lo):
+    from moxi_loadout import harness
+
+    skill_dir = harness.codex_home() / "skills" / ".system" / "atlas"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("---\nname: atlas\ndescription: Maps.\n---\n")
+    given = [{"name": "atlas", "path": str(skill_dir), "description": "Maps."}]
+    assert read("/api/view")["codex_skills"] == given
+    assert read("/api/status")["codex_skills"] == given
 
 
 def test_view_notes_a_difference_from_the_terminal_in_the_pages_words(
@@ -968,6 +987,13 @@ def test_an_act_starts_its_verb_as_a_job_and_answers_202(lo, spawned, path, body
     ("/api/replace", {"replace": "skill:review@claude", "job": "K" * 32}, "32 hex"),
     ("/api/replace", {"replace": "skill:review@claude", "job": JOB.upper()}, "32 hex"),
     ("/api/global-remove", {"job": "x"}, "32 hex"),
+    ("/api/copy-back", {"id": "review", "job": JOB}, "is not <kind>:<name>@<harness>"),
+    ("/api/copy-back", {"id": "skill:review@*", "job": JOB}, "name one harness"),
+    ("/api/copy-back", {"id": "skill:review@claude", "user": True, "project": "alpha",
+                        "job": JOB}, "not both"),
+    ("/api/copy-back", {"id": "skill:review@claude", "project": "sub/dir", "job": JOB},
+     "by an absolute path"),
+    ("/api/copy-back", {"id": "skill:review@claude", "job": "K" * 32}, "32 hex"),
 ])
 def test_an_act_the_verb_would_misread_is_refused_before_anything_is_written(
         lo, spawned, path, body, says):
@@ -1030,6 +1056,10 @@ def test_a_job_whose_pid_cant_be_recorded_is_still_accepted(lo, spawned, monkeyp
     ("/api/replace", {"replace": "global:global@claude", "job": JOB},
      ["install", "--replace=global:global@claude", "--accept-diff"]),
     ("/api/global-remove", {"job": JOB}, ["global", "remove"]),
+    ("/api/copy-back", {"id": "skill:review@codex", "user": True, "job": JOB},
+     ["copy-back", "skill:review@codex", "--user"]),
+    ("/api/copy-back", {"id": "agent:helper@claude", "project": "alpha", "job": JOB},
+     ["copy-back", "agent:helper@claude", "--project=alpha"]),
 ])
 def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
         lo, spawned, path, body, verb):
@@ -1041,6 +1071,7 @@ def test_a_named_act_runs_its_verb_and_nothing_else_as_the_job_it_names(
 @pytest.mark.parametrize("path, body", [
     ("/api/replace", {"replace": "skill:review@claude", "user": True}),
     ("/api/global-remove", {}),
+    ("/api/copy-back", {"id": "skill:review@claude", "user": True}),
 ])
 def test_a_named_act_needs_its_job(lo, spawned, path, body):
     status, _ = post(path, body)

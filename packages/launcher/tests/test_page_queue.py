@@ -1,0 +1,421 @@
+"""The run queue's page data: `/api/queue` and `/api/queue-job` through loopback's strict
+app, `tick.listing()`'s rotation entries and job ordering, and `room.pulls`."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+from moxi_launcher import (
+    compose,
+    pagehandlers,
+    presets,
+    queue,
+    queue_store,
+    room,
+    rotation,
+    store,
+    tick,
+)
+from test_page import get, post
+
+
+def _write_presets(text: str) -> Path:
+    path = presets.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _write_room(answers: dict) -> Path:
+    path = tick.state_dir() / tick.ROOM_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(answers), encoding="utf-8")
+    return path
+
+
+def test_queue_read_creates_no_launch_log_and_returns_empty():
+    assert not store.path().exists()
+    status, said, _ = get("/api/queue")
+    assert status == 200
+    assert said["state"] == "up"
+    assert said["entries"] == []
+    assert said["jobs"] == []
+    assert said["walked"] == 0
+    assert said["presets_error"] is None
+    assert not store.path().exists()
+
+
+def test_queue_lists_rotation_entries_in_file_order_with_answers_refusals_and_wrap_notes(
+        monkeypatch):
+    _write_presets(
+        """
+[project.grok-q]
+harness = "grok"
+
+[rotation.grok]
+preset = "project.grok-q"
+max_running = 2
+wall_clock_s = 10800
+[rotation.grok.limit]
+marks = [{ window = "7d", percent = 80 }]
+wrap_marks = [{ window = "7d", percent = 85 }]
+
+[rotation.codex]
+in_rotation = false
+max_running = 4
+wall_clock_s = 14400
+[rotation.codex.limit]
+marks = [{ window = "5h", percent = 90 }]
+wrap_marks = [{ window = "5h", percent = 92 }]
+
+[rotation.bad]
+harness = "antigravity"
+max_running = 1
+"""
+    )
+    _write_room({
+        "grok": {
+            "has_room": False, "wrap": False, "reason": "at-mark",
+            "why": "7d at 82% (mark 80%)", "window": "7d", "used_percent": 82,
+            "room_at": 1_796_000_000.0, "at": "2026-11-30T10:00:00Z",
+        },
+        # codex intentionally omitted so it reads unread
+    })
+    fake_usage = SimpleNamespace(check_rule=lambda h, r: [])
+    monkeypatch.setattr(room, "usage_api", lambda: fake_usage)
+    monkeypatch.setattr(compose, "installed", lambda: frozenset({"turns"}))
+    monkeypatch.setattr(compose, "host_script", lambda: None)
+    monkeypatch.setattr("moxi_launcher.first.turns_api", lambda quiet=False: object())
+
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "up"
+    entries = said["entries"]
+    assert [entry["name"] for entry in entries] == ["grok", "codex", "bad"]
+
+    grok, codex, bad = entries
+    assert grok["harness"] == "grok"
+    assert grok["in_rotation"] is True
+    assert grok["running"] == 0 and grok["max_running"] == 2
+    assert grok["wall_clock_s"] == 10800
+    assert grok["pulled"] is False
+    assert grok["answer"]["has_room"] is False
+    assert grok["answer"]["why"] == "7d at 82% (mark 80%)"
+    assert grok["answer"]["used_percent"] == 82.0
+    assert grok["answer"]["room_expected"] == room.expected(1_796_000_000.0)
+    assert grok["refused"] == []
+    assert "without turns" in (grok["wrap_marks_note"] or "")
+
+    assert codex["harness"] == "codex"
+    assert codex["in_rotation"] is False
+    assert codex["max_running"] == 4
+    assert codex["pulled"] is True
+    assert codex["answer"] is None
+    assert "Codex host can't start here" in (codex["wrap_marks_note"] or "")
+
+    assert bad["harness"] == "antigravity"
+    assert any("only a person may start antigravity" in problem for problem in bad["refused"])
+
+    # CLI listing text matches the same data.
+    listed = tick.listing()
+    joined = "\n".join(listed.lines)
+    assert "wall clock 10800 s" in joined
+    assert "early clear shows after a run by hand" in joined
+    assert "unread" in joined
+    assert "wrap_marks can't reach its runs" in joined
+
+
+def test_wrap_marks_note_is_none_when_turns_reaches_slot_and_warns_without_turns():
+    item = rotation.entry("claude", {
+        "harness": "claude", "target": "slot",
+        "limit": {"wrap_marks": [{"window": "5h", "percent": 92}]},
+    })
+    assert tick.wrap_marks_note(item, links=frozenset({"turns"})) is None
+    note = tick.wrap_marks_note(item, links=frozenset())
+    assert note is not None and "turns is not installed" in note
+
+
+def test_queue_without_usage_invents_no_numbers_and_surfaces_usage_missing_warning(monkeypatch):
+    _write_presets(
+        """
+[rotation.claude]
+max_running = 1
+[rotation.claude.limit]
+marks = [{ window = "5h", percent = 90 }]
+"""
+    )
+    monkeypatch.setattr(room, "usage_api", lambda: None)
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "up"
+    [entry] = said["entries"]
+    assert entry["answer"] is None
+    assert entry["pulled"] is False
+    assert any("usage is not installed" in warning for warning in entry["warnings"])
+
+
+def test_queue_preserves_listing_pick_order_running_facts_command_summary_and_ended(tmp_path):
+    conn = store.connect()
+    try:
+        req_id = "req-run-1"
+        store.insert(conn, request_id=req_id, by="queue", harness="codex", target="headless",
+                     cwd=str(tmp_path), argv=["codex"], env={}, posture="go",
+                     values={"model": "gpt-5.6-sol"}, session_id="sess-1")
+        running = queue_store.add(
+            conn, job_id="run-1", by="ann", work="build", harness="codex", chain="c1",
+            notify="lead", cwd=str(tmp_path), brief="Build feature.", settings={"cwd": str(tmp_path)},
+        )
+        queue_store.update(
+            conn, running.seq, expect=("waiting",), state="running", entry="codex",
+            request_id=req_id,
+            runs=[{"n": 1, "request_id": req_id, "entry": "codex", "harness": "codex",
+                   "started_at": "2026-12-01T10:00:00Z", "ends_by": "2026-12-01T14:00:00Z",
+                   "bound_s": 14400, "bound_from": "entry"}],
+        )
+        w1 = queue_store.add(
+            conn, job_id="wait-a", by="ann", work="build", harness="claude,codex", chain="c2",
+            notify="lead", cwd=str(tmp_path), brief="First added.",
+            settings={"harness": ["claude", "codex"], "cwd": str(tmp_path)},
+        )
+        w2 = queue_store.add(
+            conn, job_id="wait-b", by="ann", work="build", harness="any", chain="c3",
+            notify="lead", cwd=str(tmp_path), brief="Moved first.", settings={"cwd": str(tmp_path)},
+        )
+        cont = queue_store.add(
+            conn, job_id="cont-1", by="ann", work="build", harness="codex", chain="c4",
+            notify="lead", cwd=str(tmp_path), brief="Continuing.", settings={"cwd": str(tmp_path)},
+        )
+        queue_store.update(conn, cont.seq, expect=("waiting",), state="continuing",
+                           reason="no-room codex: 5h at 92%")
+        held = queue_store.add(
+            conn, job_id="held-1", by="ann", work="build", harness="any", chain="c5",
+            notify="lead", cwd=str(tmp_path), brief="Held job.",
+            settings={"cwd": str(tmp_path), "held_from": "waiting"},
+        )
+        queue_store.update(conn, held.seq, expect=("waiting",), state="held", reason="paused")
+        cmd = queue_store.add(
+            conn, job_id="cmd-1", by="ann", work="command", harness="command", chain="cmd-1",
+            notify="lead", cwd=str(tmp_path), brief="",
+            settings={"command": True, "argv": [sys.executable, "check.py", "--fast", "extra"],
+                      "cwd": str(tmp_path)},
+        )
+        ended = queue_store.add(
+            conn, job_id="done-1", by="ann", work="check", harness="claude", chain="c6",
+            notify="lead", cwd=str(tmp_path), brief="Done job.", settings={"cwd": str(tmp_path)},
+        )
+        queue_store.update(conn, ended.seq, expect=("waiting",), state="done",
+                           reason="done")
+        # Move wait-b ahead of wait-a using queue first.
+        queue_store.write_first_ranks(conn, [w2.job_id], clear=False)
+    finally:
+        conn.close()
+
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "up"
+    assert said["walked"] == 4
+    by_group = {}
+    for row in said["jobs"]:
+        by_group.setdefault(row["group"], []).append(row)
+
+    [r] = by_group["running"]
+    assert r["job_id"] == "run-1"
+    assert r["model"] == "gpt-5.6-sol"
+    assert r["session_id"] == "sess-1"
+    assert r["request_id"] == req_id
+    assert r["since"] == "2026-12-01T10:00:00Z"
+    assert r["ends_by"] == "2026-12-01T14:00:00Z"
+    assert r["bound_s"] == 14400 and r["bound_from"] == "entry"
+
+    # Waiting order must match tick.listing() exactly: cont-1 (pos 1), wait-b (first, pos 2),
+    # wait-a (pos 3), held-1 (no position), cmd-1 (pos 4).
+    waiting_ids = [row["job_id"] for row in by_group["waiting"]]
+    assert waiting_ids == ["cont-1", "wait-b", "wait-a", "held-1", "cmd-1"]
+    waiting_map = {row["job_id"]: row for row in by_group["waiting"]}
+    assert waiting_map["cont-1"]["position"] == 1
+    assert waiting_map["wait-b"]["position"] == 2
+    assert waiting_map["wait-b"]["moved_first"] is True
+    assert waiting_map["wait-a"]["position"] == 3
+    assert waiting_map["wait-a"]["harnesses"] == ["claude", "codex"]
+    assert waiting_map["held-1"]["position"] is None
+    assert waiting_map["cmd-1"]["position"] == 4
+    assert waiting_map["cmd-1"]["harness"] == "command"
+    assert "check.py" in (waiting_map["cmd-1"]["summary"] or "")
+    assert "extra" not in (waiting_map["cmd-1"]["summary"] or "")
+
+    assert [row["job_id"] for row in by_group["ended"]] == ["done-1"]
+    assert by_group["ended"][0]["state"] == "done"
+
+    # Sanity check unused locals are the rows we created.
+    assert w1.seq and cmd.seq
+
+
+def test_queue_job_detail_returns_settings_brief_runs_handoffs_and_events(tmp_path):
+    conn = store.connect()
+    try:
+        req_id = "req-detail-1"
+        store.insert(conn, request_id=req_id, by="queue", harness="claude", target="headless",
+                     cwd=str(tmp_path), argv=["claude"], env={}, posture="go",
+                     values={"model": "opus"}, session_id="sess-detail")
+        created = queue_store.add(
+            conn, job_id="detail-job", by="ann", work="build", harness="claude",
+            chain="chain-d", notify="lead", cwd=str(tmp_path),
+            brief="Fix the bug.\nSecond line of brief.",
+            settings={"harness": ["claude"], "cwd": str(tmp_path), "wall_clock_s": 3600,
+                      "effort": "high"},
+        )
+        queue_store.update(
+            conn, created.seq, expect=("waiting",), state="done", entry="claude",
+            request_id=req_id,
+            runs=[{"n": 1, "request_id": req_id, "entry": "claude", "harness": "claude",
+                   "bound_s": 3600, "bound_from": "job", "ends_by": "2026-12-01T11:00:00Z",
+                   "end": {"outcome": "done", "status": 0}}],
+            events=[queue_store.NewEvent("launched", {"entry": "claude", "request_id": req_id})],
+        )
+        handoff_file = tick.handoff_path(created, {"n": 1})
+        handoff_file.parent.mkdir(parents=True, exist_ok=True)
+        handoff_file.write_text("state: done\nAll tests pass.\n", encoding="utf-8")
+    finally:
+        conn.close()
+
+    status, said, _ = get("/api/queue-job", f"job_id=detail-job&seq={created.seq}")
+    assert status == 200 and said["state"] == "up" and said["refused"] is None
+    item = said["item"]
+    assert item["job_id"] == "detail-job"
+    assert item["brief"] == "Fix the bug.\nSecond line of brief."
+    assert item["wall_clock_note"] == "3600 s, the job's own"
+    assert {"name": "effort", "value": "high"} in item["settings"]
+    assert len(item["runs"]) == 1
+    run = item["runs"][0]
+    assert run["request_id"] == req_id
+    assert run["session_id"] == "sess-detail"
+    assert run["model"] == "opus"
+    assert run["handoff_path"] == str(handoff_file)
+    assert run["handoff_first_line"] == "state: done"
+    assert run["handoff_note"] is None
+    assert "3600 s from its job" in run["bound_words"]
+    assert any(event["kind"] == "launched" for event in item["events"])
+
+    # Missing job returns a refusal, not an error.
+    status, missing, _ = get("/api/queue-job", "job_id=no-such-job")
+    assert status == 200 and missing["state"] == "up"
+    assert missing["item"] is None
+    assert missing["refused"]["code"] == "no-job"
+
+
+def test_presets_error_is_reported_in_queue_without_crashing():
+    _write_presets("not valid toml === [\n")
+    status, said, _ = get("/api/queue")
+    assert status == 200 and said["state"] == "up"
+    assert said["entries"] == []
+    assert said["presets_error"] is not None
+
+
+def test_version_reads_queue_room_and_presets_stamps():
+    version = pagehandlers._Version()
+    try:
+        before = version.read()
+        _write_room({"codex": {"has_room": True, "wrap": False, "reason": "under", "why": "ok"}})
+        after = version.read()
+        assert after != before
+    finally:
+        version.close()
+
+
+def test_queue_acts_hold_release_remove_and_refuse_running_or_ended(tmp_path):
+    conn = store.connect()
+    try:
+        waiting = queue_store.add(
+            conn, job_id="act-wait", by="ann", work="build", harness="any", chain="act-wait",
+            notify="lead", cwd=str(tmp_path), brief="Wait.", settings={"cwd": str(tmp_path)},
+        )
+        running = queue_store.add(
+            conn, job_id="act-run", by="ann", work="build", harness="codex", chain="act-run",
+            notify="lead", cwd=str(tmp_path), brief="Run.", settings={"cwd": str(tmp_path)},
+        )
+        queue_store.update(conn, running.seq, expect=("waiting",), state="running", entry="codex")
+    finally:
+        conn.close()
+
+    # Hold waiting job.
+    status, said = post("/api/queue-hold", {"job_id": "act-wait", "reason": "wait a minute"})
+    assert status == 200 and said["refused"] is None
+    assert any("held act-wait" in line for line in said["lines"])
+
+    # Holding again refuses cleanly.
+    status, refused = post("/api/queue-hold", {"job_id": "act-wait"})
+    assert status == 200 and refused["refused"]["code"] == "not-waiting"
+
+    # Release back to waiting.
+    status, said = post("/api/queue-release", {"job_id": "act-wait"})
+    assert status == 200 and said["refused"] is None
+    assert any("released act-wait" in line for line in said["lines"])
+
+    # Releasing a non-held job refuses cleanly.
+    status, refused = post("/api/queue-release", {"job_id": "act-wait"})
+    assert status == 200 and refused["refused"]["code"] == "not-held"
+
+    # Remove refuses a running job (the page removes waiting jobs only).
+    status, refused = post("/api/queue-remove", {"job_id": "act-run"})
+    assert status == 200 and refused["refused"]["code"] == "running"
+
+    # Remove succeeds on a waiting job and refuses once ended.
+    status, said = post("/api/queue-remove", {"job_id": "act-wait"})
+    assert status == 200 and said["refused"] is None
+    assert any("removed act-wait" in line for line in said["lines"])
+
+    status, refused = post("/api/queue-remove", {"job_id": "act-wait"})
+    assert status == 200 and refused["refused"]["code"] == "ended"
+    assert waiting.seq
+
+
+def test_queue_tick_act_runs_tick_and_asks_usage_afresh(monkeypatch, tmp_path):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": False})
+    monkeypatch.setattr(tick, "teller_api", lambda: None)
+    status, said = post("/api/queue-tick", {})
+    assert status == 200 and said["refused"] is None
+    assert said["outcome"] == "ticked" and said["enabled"] is False
+    assert any("queue.enabled" in line for line in said["lines"])
+
+    # With switch on, a waiting job and a rotation entry, Tick now asks usage afresh and
+    # writes the new answer into queue-room.json.
+    _write_presets(
+        """
+[rotation.codex]
+max_running = 1
+[rotation.codex.limit]
+marks = [{ window = "5h", percent = 90 }]
+"""
+    )
+    conn = store.connect()
+    try:
+        queue_store.add(
+            conn, job_id="tick-wait", by="ann", work="build", harness="codex", chain="tick-wait",
+            notify="lead", cwd=str(tmp_path), brief="Tick me.",
+            settings={"harness": ["codex"], "cwd": str(tmp_path)},
+        )
+    finally:
+        conn.close()
+    asks: list[str] = []
+    fake_usage = SimpleNamespace(
+        check_rule=lambda h, r: [],
+        room=lambda h, r: (
+            asks.append(h),
+            SimpleNamespace(has_room=False, wrap=False, reason="at-mark",
+                            why="5h at 95% (mark 90%)", window="5h", used_percent=95.0,
+                            room_at=1_796_000_000.0),
+        )[1],
+    )
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
+    monkeypatch.setattr(tick.usage_client, "api", lambda: fake_usage)
+    monkeypatch.setattr(room, "usage_api", lambda: fake_usage)
+
+    status, said = post("/api/queue-tick", {})
+    assert status == 200 and said["refused"] is None
+    assert said["outcome"] == "ticked" and said["enabled"] is True
+    assert asks == ["codex"]
+
+    status, listed, _ = get("/api/queue")
+    assert status == 200
+    [entry] = listed["entries"]
+    assert entry["answer"]["why"] == "5h at 95% (mark 90%)"

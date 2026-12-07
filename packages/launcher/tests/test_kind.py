@@ -1,12 +1,15 @@
 """A session's launch kind, read from the launch log by session id: each of the five kinds
 and the order they are decided in, each case that answers None, ids learned after the
-start, launches made end to end, and a log that can't be read."""
+start, launches made end to end, and a log that can't be read. And a fork's fork point:
+its parent and its first launch's time, a resumed fork's first one, a fork of a fork's
+own, and each case that answers None."""
 
 from __future__ import annotations
 
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from moxi import modules
@@ -180,6 +183,65 @@ def test_many_ids_are_answered_in_one_read_each_once(conn, monkeypatch):
     assert api.launch_kinds([]) == {} and len(opened) == 1
 
 
+# -- a fork's fork point -------------------------------------------------------------------
+
+FORK_ID = "6e0d4b2f-8a54-4d9f-a0b1-2c3d4e5f6a7b"
+FORK2_ID = "7f1e5c3a-9b65-4ea0-b1c2-3d4e5f6a7b8c"
+FIRST_AT = "2026-12-06T08:00:00.250000Z"
+
+
+def test_a_forks_point_is_its_parent_and_its_rows_creation_time(conn):
+    row = launch(conn, "f1", session_id=FORK_ID, fork_of=CLAUDE_ID, at=FIRST_AT)
+    assert row.created_at == FIRST_AT
+    assert api.fork_points([FORK_ID]) == {FORK_ID: api.ForkPoint(CLAUDE_ID, FIRST_AT)}
+
+
+def test_a_resumed_fork_keeps_the_point_of_the_launch_that_made_it(conn):
+    launch(conn, "f1", session_id=FORK_ID, fork_of=CLAUDE_ID, at=FIRST_AT)
+    launch(conn, "f2", session_id=FORK_ID, fork_of=CLAUDE_ID, resume_of="f1",
+           starting_s=0.0, at="2026-12-06T09:00:00.000000Z")
+    launch(conn, "f3", session_id=FORK_ID, fork_of=CLAUDE_ID, resume_of="f2",
+           starting_s=0.0, at="2026-12-06T10:00:00.000000Z")
+    assert store.resolve(conn, FORK_ID).request_id == "f3"
+    assert api.fork_points([FORK_ID])[FORK_ID] == api.ForkPoint(CLAUDE_ID, FIRST_AT)
+
+
+def test_a_fork_of_a_fork_has_its_own_point(conn):
+    launch(conn, "f1", session_id=FORK_ID, fork_of=CLAUDE_ID, at=FIRST_AT)
+    launch(conn, "f2", session_id=FORK2_ID, fork_of=FORK_ID,
+           at="2026-12-06T09:30:00.000000Z")
+    assert api.fork_points([FORK2_ID, FORK_ID]) == {
+        FORK2_ID: api.ForkPoint(FORK_ID, "2026-12-06T09:30:00.000000Z"),
+        FORK_ID: api.ForkPoint(CLAUDE_ID, FIRST_AT)}
+
+
+def test_no_fork_no_launch_and_a_lost_first_launch_answer_none(conn):
+    launch(conn, "r1", preset_kind="seat")
+    launch(conn, "f1", session_id=FORK_ID, fork_of=CLAUDE_ID, at=FIRST_AT)
+    launch(conn, "f2", session_id=FORK_ID, fork_of=CLAUDE_ID, resume_of="f1",
+           starting_s=0.0)
+    assert api.fork_points([FORK_ID])[FORK_ID] == api.ForkPoint(CLAUDE_ID, FIRST_AT)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("DELETE FROM launches WHERE request_id = 'f1'")
+    assert api.fork_points([CLAUDE_ID, HAND_ID, FORK_ID]) == {
+        CLAUDE_ID: None, HAND_ID: None, FORK_ID: None}
+
+
+def test_with_no_launch_log_every_fork_point_is_none_and_none_is_made():
+    assert api.fork_points([FORK_ID, HAND_ID]) == {FORK_ID: None, HAND_ID: None}
+    assert api.fork_points([]) == {}
+    assert not store.path().exists()
+
+
+def test_many_fork_points_are_read_in_one_opening_each_once(conn, monkeypatch):
+    launch(conn, "f1", session_id=FORK_ID, fork_of=CLAUDE_ID, at=FIRST_AT)
+    opened = []
+    real = store.connect
+    monkeypatch.setattr(store, "connect", lambda *a, **k: opened.append(1) or real(*a, **k))
+    got = api.fork_points(iter([FORK_ID, HAND_ID, FORK_ID]))
+    assert list(got) == [FORK_ID, HAND_ID] and len(opened) == 1
+
+
 # -- launches made end to end --------------------------------------------------------------
 
 
@@ -198,7 +260,11 @@ def harness(tmp_path, monkeypatch) -> Harness:
     ('', {}, "one-off"),
 ])
 def test_a_launch_made_through_the_api_answers_its_kind(harness, tmp_path, preset, typed,
-                                                        kind):
+                                                        kind, monkeypatch):
+    monkeypatch.setattr(presets, "comms_api", lambda: SimpleNamespace(
+        HEADLESS=frozenset({"codex"}),
+        identity_state=lambda name, scope=None: SimpleNamespace(
+            state="free", qualified=name, holder=None)))
     work = tmp_path / "work"
     work.mkdir()
     file = presets.path()
@@ -249,10 +315,12 @@ def test_the_launcher_offers_interface_1_with_the_kind_read(conn):
     try:
         found = modules.load("launcher", interface=1)
         assert found.state == modules.PRESENT, found.reason
-        assert found.interfaces == frozenset({1, 2, 3, 4})
+        assert found.interfaces == frozenset({1, 2, 3, 4, 5, 6})
         assert found.api.launch_kind(CLAUDE_ID) == "scratch"
         assert found.api.launch_kinds([CLAUDE_ID]) == {CLAUDE_ID: "scratch"}
-        assert modules.load("launcher", interface=5).state == modules.BROKEN
+        forks = modules.load("launcher", interface=6)
+        assert forks.state == modules.PRESENT, forks.reason
+        assert forks.api.fork_points([CLAUDE_ID]) == {CLAUDE_ID: None}
+        assert modules.load("launcher", interface=7).state == modules.BROKEN
     finally:
         modules.reset()
-

@@ -74,13 +74,22 @@ a `ready`'s start context. Each table handed over also writes the record of the 
 reads to refuse what those guards could refuse before a table comes; a record that can't
 be written costs one log line, never the line.
 
-Guards only: in a session nobody attends (Claude Code's `isInteractive` false), the runner
-runs the endpoint with `--guards-only` (`GuardsOnly`). It loads the guards that are on
-once, nobody watching (`GuardRunner`'s `watched` false: question mode left out, the three
-guards' entries at `on_error = "deny"`), sends the table on its first line with
-`guards_ok` and `stand_in`, writes the record, and answers `/ask/guard` on its `mod.sock`.
-It does nothing else: no caller socket, so no caller finds the session, no listener event,
-no context, no after-tool rows, no usage, no submit. It ends as the full endpoint does.
+Headless: in a session nobody attends (Claude Code's `isInteractive` false), the runner
+runs the endpoint with `--headless`. It is the full endpoint, with its caller socket, its
+listeners, its Stop and a reporting child's check, whose guards run nobody watching
+(`GuardRunner`'s `watched` false: question mode left out, the three guards' entries at
+`on_error = "deny"`). `--guards-only`, the flag an older runner passes for such a session,
+runs it the same way.
+
+A host's run: `moxi-turns-claude-host` serves a headless session's endpoint itself and
+names its pid in each run's environment (`CLAUDE_HOST_ENV`). A headless endpoint whose
+Claude Code is that host's child (`hosted`) serves the guards alone (`GuardsOnly`): it
+loads the guards that are on once, nobody watching, sends the table on its first line
+with `guards_ok` and `stand_in`, writes the record, and answers `/ask/guard` on its
+`mod.sock`. It opens no caller socket, so no caller finds it; its context, Stop and
+after-tool answers add nothing, and it raises no listener event, keeps no usage and
+submits nothing. The host's endpoint is the session's one endpoint. A Claude Code a
+host's run starts in turn is not the host's child, so its endpoint is the full one.
 
 After-tool and usage: the hello carries each after-tool row's floor, and a `floors` line
 follows each change. The runner asks `/ask/after-tool` after a call ran, naming the rows
@@ -238,11 +247,14 @@ class ClaudeHarness(Harness):
 
     def __init__(self, out: BinaryIO, *, pid: int | None = None, cwd: str | None = None,
                  on_end=None, guards: GuardRunner | None = None,
-                 seen_path: str | os.PathLike | None = None):
+                 seen_path: str | os.PathLike | None = None, watched: bool = True):
         self.pid = os.getppid() if pid is None else pid
         self.cwd = os.getcwd() if cwd is None else cwd
         #: The guard runner; made at `attach` with the endpoint's environment when None.
         self.guards = guards
+        #: False in a session nobody attends: the runner `attach` makes leaves question
+        #: mode out and refuses where the three guards can't check.
+        self.watched = watched
         #: Where each table handed over is recorded; set at `attach` from the endpoint's
         #: environment when None.
         self.seen_path = None if seen_path is None else Path(seen_path)
@@ -287,7 +299,7 @@ class ClaudeHarness(Harness):
     def attach(self, endpoint) -> None:
         super().attach(endpoint)
         if self.guards is None:
-            self.guards = GuardRunner(self.name, env=endpoint.env)
+            self.guards = GuardRunner(self.name, env=endpoint.env, watched=self.watched)
         if self.seen_path is None:
             self.seen_path = guards_seen.record_path(endpoint.env)
         if self.guards.seen_path is None:
@@ -318,6 +330,7 @@ class ClaudeHarness(Harness):
             self._live_answer(body)
             return {}
         if path == leg.PATH_STOP:
+            # The endpoint orders the report check, stop listeners and stop handler.
             return {"reason": self.endpoint.on_stop(_stop_facts(body))}
         if path == leg.PATH_CONTEXT:
             if "wait_ms" in body or "ask" in body:
@@ -751,7 +764,7 @@ class ClaudeHarness(Harness):
             self._lines.write({"op": leg.LINE_GUARDS, "table": table, **health})
             if source == "clear":
                 self._clear_ran(session_id)
-            context = self.endpoint.ready(source, session_id)
+            context = self.endpoint.ready(source, session_id, late=body.get("late") is True)
             notes = self.guards.take_notes()
             if notes:
                 context = turns_listeners.JOIN.join([*([context] if context else []),
@@ -848,7 +861,8 @@ class ClaudeHarness(Harness):
         ep = self.endpoint
         tc, ids, step = guard_ask(body, session_id=ep.ledger.session_id,
                                   record_path=self.record_path, env=ep.env,
-                                  launch_cwd=self.cwd)
+                                  launch_cwd=self.cwd,
+                                  turn_started_at=ep.turn_started_at())
         return self.guards.ask(tc, ids, step).to_leg()
 
     def _after_tool(self, body: dict[str, Any]) -> str | None:
@@ -1003,7 +1017,8 @@ def load_table(guards: GuardRunner) -> tuple[list[dict[str, Any]], dict[str, Any
 
 
 def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str | None,
-              env: dict[str, str], launch_cwd: str) -> tuple[ToolCall, list[str], str]:
+              env: dict[str, str], launch_cwd: str,
+              turn_started_at: float | None = None) -> tuple[ToolCall, list[str], str]:
     """An `/ask/guard` body as the call to judge, the guard ids named, and the step.
     The call's `transcript_path` is its record path, else `record_path`. The call runs in
     its `cwd` when that is an absolute path, else in `launch_cwd`: a shell `cd` moves the
@@ -1026,7 +1041,8 @@ def guard_ask(body: dict[str, Any], *, session_id: str | None, record_path: str 
     tc = ToolCall(ClaudeHarness.name, session_id, _opt_str(call, "agentId"), call["tool"],
                   _opt_str(call, "tool_use_id"), dict(given or {}),
                   cwd if cwd is not None and os.path.isabs(cwd) else launch_cwd,
-                  record_path, env, prompts_of(call.get("prompts")), mode)
+                  record_path, env, prompts_of(call.get("prompts")), mode,
+                  turn_started_at)
     return tc, ids, step
 
 
@@ -1147,17 +1163,33 @@ def _stop_facts(body: dict[str, Any]) -> StopFacts:
         crons=crons if isinstance(crons, int) and not isinstance(crons, bool) else None)
 
 
-# -- guards only ------------------------------------------------------------------------
+# -- a host's run ------------------------------------------------------------------------
+
+
+def hosted(env: Mapping[str, str], ppid: int) -> bool:
+    """Whether the Claude Code at `ppid` is a run of the host `env` names
+    (`CLAUDE_HOST_ENV`): its parent is that host's pid. A Claude Code a run starts in turn
+    reads False, as does a stamp that is not a pid."""
+    from moxi import proc as moxi_proc
+
+    from .claude_host import CLAUDE_HOST_ENV
+
+    stamp = env.get(CLAUDE_HOST_ENV, "")
+    if not stamp.isdecimal() or int(stamp) <= 0:
+        return False
+    return moxi_proc.parent(ppid) == int(stamp)
 
 
 class GuardsOnly:
-    """The endpoint of a session nobody attends: the guards' half alone (`--guards-only`).
+    """The endpoint of a host's run: the guards' half alone.
 
     It loads the guards that are on once, at its first line, with nobody watching, and
-    answers `/ask/guard` on `mod.sock`. A `/report` is answered and changes nothing but the
-    session id a `session` report names, which the guards' calls carry; every other path
-    but the leg's own `/hook-times` is refused. With no `guards` given it makes its runner
-    with `watched` false."""
+    answers `/ask/guard` on `mod.sock`. A `/report` is answered in sequence order and
+    records the session id from `session` and the open main turn's id and start time from
+    `turn.start` and `turn.complete`, which the guards' calls carry. A context, Stop or
+    after-tool ask is answered with nothing to add, and a usage report or the runner's
+    `/live`, `/agents` and `/recent` answers are taken and dropped; the gate's paths are
+    refused. With no `guards` given it makes its runner with `watched` false."""
 
     name = ClaudeHarness.name
 
@@ -1174,6 +1206,12 @@ class GuardsOnly:
             self.guards.seen_path = guards_seen.record_path(self.env)
         #: The session's id, once a `session` report names it.
         self.session_id: str | None = None
+        #: The open main turn's id, while one was reported.
+        self.turn_id: str | None = None
+        #: The wall-clock start of the open main turn, while one was reported.
+        self.turn_started_at: float | None = None
+        self._lock = threading.Lock()
+        self._last_seq = 0
         self.server: leg.LegServer | None = None
         #: The directory `mod.sock` was made in by `make_dir`, removed at `close`.
         self.endpoint_dir: Path | None = None
@@ -1214,14 +1252,45 @@ class GuardsOnly:
 
     def handle(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == leg.PATH_GUARD:
-            tc, ids, step = guard_ask(body, session_id=self.session_id, record_path=None,
-                                      env=self.env, launch_cwd=self.cwd)
+            with self._lock:
+                session_id = self.session_id
+                turn_started_at = self.turn_started_at
+            tc, ids, step = guard_ask(body, session_id=session_id, record_path=None,
+                                      env=self.env, launch_cwd=self.cwd,
+                                      turn_started_at=turn_started_at)
             return self.guards.ask(tc, ids, step).to_leg()
         if path == leg.PATH_REPORT:
-            if body.get("kind") == leg.R_SESSION:
-                self.session_id = _opt_str(body, "session_id") or self.session_id
+            self._report(body)
             return {}
-        raise leg.BadRequest(f"{path} is not served by a guards-only endpoint")
+        if path in (leg.PATH_CONTEXT, leg.PATH_AFTER_TOOL):
+            return {"context": None}
+        if path == leg.PATH_STOP:
+            return {"reason": None}
+        if path in (leg.PATH_USAGE, leg.PATH_LIVE, leg.PATH_AGENTS, leg.PATH_RECENT):
+            return {}
+        raise leg.BadRequest(f"{path} is not served by a host's run's endpoint")
+
+    def _report(self, body: dict[str, Any]) -> None:
+        kind = body.get("kind")
+        seq = body.get("seq")
+        with self._lock:
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                if seq <= self._last_seq:
+                    return
+                self._last_seq = seq
+            if kind == leg.R_SESSION:
+                self.session_id = _opt_str(body, "session_id") or self.session_id
+            elif kind == leg.R_TURN_START:
+                turn_id = _opt_str(body, "turn_id")
+                if turn_id is None or turn_id != self.turn_id \
+                        or self.turn_started_at is None:
+                    self.turn_id = turn_id
+                    self.turn_started_at = time.time()
+            elif kind == leg.R_TURN_COMPLETE:
+                turn_id = _opt_str(body, "turn_id")
+                if turn_id is None or self.turn_id is None or turn_id == self.turn_id:
+                    self.turn_id = None
+                    self.turn_started_at = None
 
     def close(self) -> None:
         self.guards.close()
@@ -1303,12 +1372,15 @@ def mod_sock_path(ep) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     """`moxi-turns-endpoint`: spawned by the runner, never typed by a person. With
-    `--guards-only` it runs as `GuardsOnly`."""
+    `--headless` its guards run nobody watching, and in a host's run (`hosted`) it runs
+    as `GuardsOnly`."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="moxi-turns-endpoint", allow_abbrev=False)
-    parser.add_argument("--guards-only", action="store_true",
-                        help="serve the guards alone, for a session nobody attends")
+    parser.add_argument("--headless", action="store_true",
+                        help="a session nobody attends: guards run nobody watching")
+    parser.add_argument("--guards-only", action="store_true", dest="headless",
+                        help=argparse.SUPPRESS)
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     # The leg owns the real stdout. Anything else that prints (a listener, a library)
     # goes to stderr, so it can never break a line the runner reads.
@@ -1324,9 +1396,9 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: life.end("SIGTERM: Claude Code ended the "
                                                       "endpoint"))
     ppid = os.getppid()
-    if args.guards_only:
+    if args.headless and hosted(os.environ, ppid):
         return _guards_only(leg_out, life, ppid)
-    harness = ClaudeHarness(leg_out, pid=ppid, on_end=life.end)
+    harness = ClaudeHarness(leg_out, pid=ppid, on_end=life.end, watched=not args.headless)
 
     from moxi.config import ConfigError
 
@@ -1365,9 +1437,8 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-
 def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
-    """The guards-only endpoint's life: its first line, `/ask/guard`, then its end."""
+    """A host's run's endpoint's life: its first line, `/ask/guard`, then its end."""
     harness = GuardsOnly(leg_out, on_end=life.end)
     sock: str | None = None
     try:
@@ -1385,7 +1456,7 @@ def _guards_only(leg_out: BinaryIO, life: Life, ppid: int) -> int:
     harness.first_line()
     life.wait()
     harness.close()
-    log.info("guards-only endpoint ended: %s", life.reason or "the endpoint ended")
+    log.info("a host's run's endpoint ended: %s", life.reason or "the endpoint ended")
     return 0
 
 
