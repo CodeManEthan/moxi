@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
 - The loopback server fills `platform` before uvicorn starts through the core's
   `moxi.paths.uname`, the same WMI-free read, in place of its own copy of it.

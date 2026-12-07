@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.14 (unreleased)
+## Unreleased
 
 - New public module `moxi.archives`: archive folders a module reads after its live
   folders, each tested before anything touches it. `archive_answers(paths, fresh=False,
@@ -34,7 +34,6 @@
   daemon and whether its supervisor reads the slice. The key comes with announcement
   schema 4; a module announcing less that gives it is broken with the reason.
 
-## 0.1.13 (unreleased)
 
 - Named-zone time conversion no longer depends on the C library's timestamp range on
   Windows, so years 0001 through 9999 read there as they do elsewhere.
@@ -154,7 +153,6 @@
   with no program and no tool mark, and a program or mark of yours this process's tree or
   start environment holds; one `ok` row lists the harnesses it knows.
 
-## 0.1.12 (unreleased)
 
 - An install question whose setting `needs` a module that isn't present is left alone
   until that module is: install doesn't ask, record or write it, and the line an install
@@ -352,7 +350,6 @@
   zone database can't load is ignored. No other process reads `TZ` for shown times.
 - The catalogue lists fleet, the fleet lead, marked `unreleased`. Its version is 8.
 
-## 0.1.11 (unreleased)
 
 - `moxi.paths.link_target(path)`: the target a link or junction holds, spelled as the
   system spells a path. On Windows `os.readlink` gives an absolute target as
@@ -585,7 +582,6 @@
   `moxi config unset` removes its line from the file. A module that marks a key `left_out` needs `moxi>=0.1.11`: an older core refuses its
   schema for the unknown field.
 
-## 0.1.10 (unreleased)
 
 - `moxi.doctor.Row` gains `needs`, given by keyword: on an `off` row given because a
   module or an extra is not installed, it names that part, a module (`projects`) or
@@ -600,7 +596,6 @@
 - The catalogue gains `memory` (`moxi-memory`), marked unreleased, so `moxi install memory`
   and `moxi modules --available` know it by name. Its version is 6.
 
-## 0.1.9 (unreleased)
 
 - A settings key may carry page fields, which say how a settings page shows it: `label`,
   `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal` and
@@ -624,7 +619,6 @@
   named only the schema's file. The exit code is still 3.
 - The core's own keys carry their page fields.
 
-## 0.1.8 (unreleased)
 
 - `moxi.proc.run` takes `output`, a file path: the child's stdout and stderr both go
   straight to that file, created 0600 or appended to, so a long run's output is not held

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## Unreleased
 
 - On Windows a `ProcView` read through `/proc` no longer sends Ctrl-C. Where it found
   no `/proc/<pid>` it asked whether the process runs with `os.kill(pid, 0)`, and on

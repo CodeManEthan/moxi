@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (unreleased)
+## Unreleased
 
 - Every time projects shows now follows the core time zone and clock settings:
   `moxi projects show`'s `created` line (`2026-11-08 7:33 PM` or `2026-11-08 19:33`,

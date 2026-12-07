@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.11 (unreleased)
+## Unreleased
 
 - Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
   shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
@@ -156,7 +156,6 @@
   expands under the supplied environment's home, an edge where Codex itself does not
   expand the tilde.
 
-## 0.2.10 (unreleased)
 
 - `start.order`'s default gains `machines`, after `memory`: `["launcher", "comms",
   "notes", "memory", "machines", "fleet"]`. With machines installed and a machine
@@ -429,7 +428,6 @@
   A row keeps the value of the newest read begun for it: an older read that finishes
   later no longer overwrites it.
 
-## 0.2.9 (unreleased)
 
 - The doctor's `Codex extra` row, `off` while the `codex` extra is not installed, now
   says so in a field of its own: `moxi doctor --json` writes `"needs": "turns[codex]"`
@@ -486,7 +484,6 @@
   quoted or escaped `=`, and one in an argument, stay in their word. `shell_scripts`
   reads the command as any other (`$x = pwsh -c '...'`).
 
-## 0.2.8 (unreleased)
 
 - On Windows a hook's one line ended `\r\n`: `hooks.emit` wrote through the text
   stream, which turns `\n` into `\r\n` there. The process's stdout writes `\n` as it is
@@ -600,7 +597,6 @@
   panel gives one reason per kind, such as `the session did not answer in time`, in
   place of one sentence for all.
 
-## 0.2.7
 
 - A new request, `fork {text, by, ref?}` (the client's `fork(text, by=, ref=)`), and a new
   capability, `fork`: start a fork of the session's main loop with `text` as its task. It
@@ -653,7 +649,6 @@
   kept end in the session is not acked yet is answered invalid params, so no kept end
   replaces another.
 
-## 0.2.6 (unreleased)
 
 - The Codex host takes `--fork THREAD_ID` (`codex.launch(fork=...)`), beside and never
   with `--resume`: its first load forks that thread with `thread/fork`, live or not, into a

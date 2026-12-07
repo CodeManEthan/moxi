@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
 - On Windows the index could hold no live file: a file's `st_dev` and `st_ino` there (the
   volume serial and 64-bit file id) can pass SQLite's signed range, and the pass stopped

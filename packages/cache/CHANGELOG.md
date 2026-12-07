@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.8 (unreleased)
+## Unreleased
 
 - Every timer ask starts through the core's detached spawn on every system and writes its
   stdout and stderr to a file of its own, `STATE/cache/asks/<at in ms>-<n>-<subscriber>.log`,
@@ -52,7 +52,6 @@
   `CLAUDE_CONFIG_DIR="~/x"` now expands under the supplied environment's home instead of
   being read as a literal `~` folder.
 
-## 0.1.7 (unreleased)
 
 - `moxi cache timers` said "not asked: the process lacks the process's environment cannot
   be read" for a `requires_env` subscription where a process's environment can't be read
@@ -88,7 +87,6 @@
   module imports `records`. It keeps its fields, equality, hash and repr, and refuses
   assignment with a plain `AttributeError`.
 
-## 0.1.6 (unreleased)
 
 - Every setting carries page fields, which `moxi config cache show --json` prints and
   the settings page draws: a plain label, a line where the label can't carry it, and
@@ -112,7 +110,6 @@
 - A watcher already running when cache updates to 0.1.6 writes no `asks` until it
   restarts on 0.1.6.
 
-## 0.1.5 (unreleased)
 
 - The watcher writes its reading, `watch.json` beside the clock records, after every
   tick: when it last ticked, when it last listed Claude Code's live sessions (null until

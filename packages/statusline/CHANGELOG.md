@@ -1,12 +1,11 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
 - Status-line detection takes Claude Code's home-variable name from the core harness
   table when it sanitizes the test script's environment. The sandboxed environment is
   unchanged.
 
-## 0.1.0 (unreleased)
 
 - `moxi statusline status` shows when the saved line was kept in the core's time
   settings, `time.zone` and `time.clock` (`2026-11-08 7:12 PM`), not as the stored UTC

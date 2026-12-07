@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6 (unreleased)
+## Unreleased
 
 - The push's scan reads every line it judges through repo's shared reader of what a push
   adds (`read_added`, repo's interface 3), which the push now reaches repo through, and
@@ -75,7 +75,6 @@
   status scoped to a project section or to one item gives none. `/api/status` and
   `/api/view` give them too; a path is marked `path` and a description `redact`.
 
-## 0.1.5 (unreleased)
 
 - A global block saved with CRLF line endings is loadout's still, as written. A Windows
   editor or git's autocrlf turns LF into CRLF without the text changing, and loadout read

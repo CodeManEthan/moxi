@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.11 (unreleased)
+## Unreleased
 
 - On Windows the transcript-read guard refuses what it refuses elsewhere. It read only
   POSIX paths, so a Windows path (`C:\...`) never matched a root and nothing was refused.

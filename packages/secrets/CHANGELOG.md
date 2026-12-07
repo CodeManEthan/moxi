@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## Unreleased
 
 - On Windows the engine's platform facts (for the `re2` wheel) are read through
   `moxi.paths.uname`, which makes no WMI query: CPython 3.12's query, given up under
