@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## Unreleased
 
+- Layer one uses bare `moxi comms` only when the agent shell positively resolves this
+  install. A different or unavailable lookup gets this install's absolute command in
+  POSIX, PowerShell or cmd syntax and a line saying which case it is. Older Claude
+  wrappers keep their generic line, and tools-only sessions keep no shell line.
 - A teller alert can name a heads-up: `api.tell(..., heads_up="<subject>")` (comms API
   interface 6) sends one line to the new `[policy] heads_up_to`, else the queue owner,
   for each named recipient whose delivery reads `held-cold`, `unbound` or `waiting`,

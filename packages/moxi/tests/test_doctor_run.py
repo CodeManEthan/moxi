@@ -1148,10 +1148,9 @@ def test_comms_world_readable_record_warns_with_its_chmod(monkeypatch, tmp_path)
     assert (row.state, row.fix) == ("warn", f"chmod 600 {record}")
 
 
-def test_cache_s_doctor_runs_through_the_runner_with_no_fail_row():
+def test_cache_has_no_separate_doctor_rows():
     found = modules.load("cache")
-    assert found.ok and found.doctor
-    assert not [r for r in _run.doctor_rows(found) if r.state == "fail"]
+    assert found.ok and found.doctor is None
 
 
 # -- 6 to 9: home, strays, setup versions, records ---------------------------------------------

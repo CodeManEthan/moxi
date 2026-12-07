@@ -1,8 +1,8 @@
 """rounds' page: the routes its page server answers, declared as data.
 
-    GET /api/rounds   the board: every open round as lines of its steps, what waits on
-                      the operator, the builds last acted on and the closed rounds, with
-                      the server's `now`
+    GET /api/rounds   the board: every open round as lines of its steps and overdue
+                      stalls, what waits on the operator, unresolved queue notices, the
+                      builds last acted on and the closed rounds, with the server's `now`
     GET /api/record   `?what=&round=&column=&stage=&id=`: one marker's record, one waiting
                       item's or one round's card, from the last gather; `gone` is true,
                       and `record` null, for a round no longer open or an item no longer
@@ -206,6 +206,12 @@ ROUND = lb.Out("table", items={
                                                   "state": TEXT}),
     "counts": lb.Out("table", items={"open": lb.Out("int", nullable=True),
                                      "parked": lb.Out("int", nullable=True)}),
+    "stalls": _list(lb.Out("table", items={"name": TEXT, "scope": TEXT, "step": TEXT,
+                                             "since": _s(), "delivery": _list(
+                                                 lb.Out("table", items={
+                                                     "to": _s(), "delivery": TEXT,
+                                                     "owner": BOOL, "why": _s("scrub"),
+                                                     "message_id": _s()}))})),
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
     "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
 })
@@ -216,13 +222,19 @@ CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),
 UNREADABLE = lb.Out("table", items={"name": TEXT, "reason": lb.Out("string", mark="scrub"),
                                     "fix": _s("scrub")})
 
+UNRESOLVED_NOTICE = lb.Out("table", items={
+    "repo": TEXT, "line": INT, "key": TEXT, "to": _s(), "about": _s("scrub"),
+    "delivery": TEXT, "owner": BOOL, "why": _s("scrub"), "at": _s(),
+    "text": _s("scrub"),
+})
+
 #: The board, as the route and the topic carry it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
     "detail": _s("scrub"), "columns": _list(COLUMN), "waiting": WAITING,
     "recent": _list(RECENT), "rounds": _list(ROUND), "closed": _list(CLOSED),
-    "unreadable": _list(UNREADABLE),
+    "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
 }
 
 EVENT = lb.Out("table", items={"n": lb.Out("int", nullable=True), "at": _s(), "by": _s(),

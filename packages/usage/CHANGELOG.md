@@ -1,12 +1,15 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
 - The stop has a commit switch: a marked launch stamped `MOXI_USAGE_STOP_AT_COMMIT=1`
   latches at its first commit after its warn mark. The guard reads the worktree's `HEAD`
   before each call and compares it with the read before the first call of the request
   that crossed the mark. A `[[ceiling.scopes]]` row's `stop_at_commit` (default false)
-  does the same for a scoped agent. Module interface 12 adds `STOP_AT_COMMIT_ENV`.
+  does the same for a scoped agent. Module interface 13 adds `STOP_AT_COMMIT_ENV`.
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
 - The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
   forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
   refused the rest.

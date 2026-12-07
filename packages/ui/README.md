@@ -635,7 +635,12 @@ beside it. Its `ui_*` fixtures start a real shell over the installed modules
 (`ui_component_check`) and the 360 px width check (`ui_width_check`) on a module's own
 components, and the clipped-text check (`ui_clip_check`) on its page. The browser fixtures need the `testing` extra and a browser:
 `pip install 'moxi-ui[testing]'`, then `playwright install chromium`. The plugin's
-docstring lists every fixture.
+docstring lists every fixture. The contract check holds every request made while the
+component is placed to the component's own module (and the modules it is allowed to
+place), except a fetch started by another module's script already in the page, such as
+a Home row reading its own module on a timer: the check tells those apart by the call
+stack that started each fetch. A fetch from an element of another module that the
+component placed itself still counts.
 
 A signed-in page opens on the shell's document at `LANDING_PATH` (`/m/ui/blank`), which
 places no module's component, so a test shell starts a module's page server only when a

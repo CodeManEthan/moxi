@@ -371,6 +371,8 @@ and sends the report itself:
 
 The command hands the text to the session's own endpoint, which holds it for the check
 and answers `report held: the check runs when you stop. Stop now.`; nothing is sent yet.
+A Claude Code fork is told `End with one word.` in place of `Stop now.`, so its closing
+reply is as short as it can be.
 At each Stop the endpoint checks it: the fields it must hold (lines starting `<field>:`)
 and the references that must point to something real (`path`: a backticked path, relative
 to the child's folder; a module can register more kinds in `moxi.turns.reference_kinds`).
@@ -454,7 +456,12 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   killed, so a program with longer work starts it in a session of its own and exits.
   Default `["launcher", "comms", "notes", "directories", "memory", "machines", "fleet"]`;
   setting it replaces the whole list. Add `turns` to the list to give each session its
-  own id at every start, resume, clear and compaction.
+  own id at every start, resume, clear and compaction. A Claude Code session forked from
+  another (`claude --resume SESSION --fork-session`, or a launcher fork) runs no entry of
+  the list: it already holds its parent's start context. It gets one turns note instead,
+  which names the parent when its launch stamped one, gives the fork's own session id to
+  use, says to run `moxi` by its bare name, lists the shell forms its tool list admits,
+  and carries the report duty when one is owed.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
   an entry with nothing to say for a session takes no room, and an answer shorter than

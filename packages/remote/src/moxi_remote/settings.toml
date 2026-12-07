@@ -1,0 +1,18 @@
+# remote's settings. Each optional [machines.<name>] table chooses the guarded work
+# directory on that recorded machine. A missing table uses ~/moxi-work.
+
+[machines]
+type = "table"
+default = {}
+doc = "Per-machine tables with work_dir, the guarded directory remote uses on that recorded machine. A missing table uses ~/moxi-work. Its last segment must be moxi-work."
+read = "use"
+label = "Remote work directories"
+line = "Per-machine [machines.<name>] tables may set work_dir; the default is ~/moxi-work."
+
+[sweep.age_hours]
+type = "int"
+default = 24
+doc = "How old a marked remote work directory must be before a sweep removes it, in hours, from 1 to 8760."
+read = "use"
+label = "Remove stale work after"
+unit = "hours"
