@@ -1113,9 +1113,9 @@ def other_repo(tmp_path):
     return other
 
 
-def commit_env(where, *, switch=True):
+def commit_env(where, *, switch_on=True):
     env = {**stamps(where, "1.5x"), "MOXI_USAGE_WARN_AT": "1x"}
-    return {**env, stop.STOP_AT_COMMIT_ENV: "1"} if switch else env
+    return {**env, stop.STOP_AT_COMMIT_ENV: "1"} if switch_on else env
 
 
 def settled():
@@ -1310,7 +1310,7 @@ def test_a_commit_before_the_crossing_is_the_baseline_and_latches_nothing(repo):
 def test_without_the_switch_a_commit_past_the_mark_latches_nothing(repo, monkeypatch):
     run = ClaudeRun()
     monkeypatch.setattr(stop, "read_head", lambda cwd: pytest.fail("HEAD was read"))
-    env = commit_env(repo, switch=False)
+    env = commit_env(repo, switch_on=False)
     run.request(crossing_tokens(), "call_x")
     assert judged(repo, run, "call_x", env=env) is None
     commit(repo.work)
