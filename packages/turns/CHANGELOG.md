@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi-turns-claude-host` is declared in `pyproject.toml` again, so an install has the
+  host comms' Claude wrapper execs. A test reads every name the workspace's code hands
+  `moxi.paths.script` and fails on one no package declares.
 - Interface 4 adds the Codex and OpenCode agent-shell lookups. Codex uses its existing
   shell-selection mirror with model-command arguments; OpenCode mirrors 1.18.34's
   selector and uses the OS default dialect when that pinned choice cannot be read.
