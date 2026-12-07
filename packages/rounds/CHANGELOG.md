@@ -1,12 +1,18 @@
 # Changelog
 
-## 0.1.6 (unreleased)
+## Unreleased
 
 - The page shows each step's times: an owed step's marker shows how long its line has
   been on it, every marker's name and title says when its step was done and how long it
   took or how long it has been due, a step's record gains `Times`, a strip card reads
   `check 14m`, and a build's line gives how long since its commission. Every length on
   the page, a check run's included, is worded by the shell's shared `duration` form.
+- A project's `check`, its `ci.local` and its lane tables may declare `workers`, how many
+  test workers one run uses (a whole number of at least 1). It fills a new `{workers}`
+  placeholder in that table's command lines, as `memory_mib` fills `{memory_mib}`, and the
+  run's ticket, holder record and `check.ran` name it, a lander's `ci.local` run's too. It
+  is read whatever the `check_lock` settings say and admits nothing: no project declares
+  it until you set it.
 - A queue project's optional `ci.retest` table lets the lander judge a red batch by
   running its named pytest failures twice at main's head and once at the candidate when
   they pass there. Main failures excuse the batch; candidate-only failures continue
@@ -510,7 +516,6 @@
   kept on its rail. `GET /api/rounds` gives each recent build its `on`, the step and its
   state. The record popover's events keep their act words.
 
-## 0.1.5 (unreleased)
 
 - The read API gains `operator_items()`: what waits on the operator's answer, read with
   no git and no other process. It gives the open questions and the unruled major
@@ -575,7 +580,6 @@
   line's current step stays 5 px clear of the step words of the line above, where it
   stood 1 px from them. An unreadable round's line keeps at least that height.
 
-## 0.1.4 (unreleased)
 
 - A project's table takes three settings of its own, empty by default and with no
   `defaults.` form: `checklist`, items of an `id`, a line of `text` and the `skills` to

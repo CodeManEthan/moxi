@@ -1969,7 +1969,8 @@ def test_static_takes_no_other_mode(repo, monkeypatch, args):
 
 LINE = re.compile(
     r"moxi-dev check: commit (?P<commit>[0-9a-f]{12}(\+dirty)?) \| "
-    r"packages: (?P<packages>[^|]+) \| lock (pass|fail|not run) \| "
+    r"packages: (?P<packages>[^|]+) \| (skipped (?P<skipped>[^|]+) \| )?"
+    r"lock (pass|fail|not run) \| "
     r"tags (pass|fail|not run) \| "
     r"refs (pass|fail|not run) \| "
     r"names (pass|fail|not run) \| "
@@ -2625,3 +2626,143 @@ def test_a_suite_in_memory_after_all_is_named_in_the_summary(repo):
     result = run_check(repo, Writing())
     assert ("| temp disk (2 suites in memory at /tmp: /var/tmp is not writable) |"
             in result.line())
+
+
+# --- the skip on rounds' line passes ----------------------------------------------------
+
+LISTS = "from moxi import modules\n\n\ndef test_it():\n    modules.scan()\n"
+
+
+@pytest.fixture
+def listed(repo, monkeypatch):
+    """`repo` with a commit that touches sessions (one of whose test files lists the
+    installed modules), turns (whose src lists them) and comms: the commit a line pass
+    was recorded at."""
+    monkeypatch.delenv(check.PASSED_ENV, raising=False)
+    (repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(repo, "packages/sessions/tests/test_scan.py", LISTS)
+    commit_file(repo, "packages/turns/src/moxi_turns/scan.py",
+                "from moxi import modules\n\nmodules.scan()\n")
+    commit_file(repo, "packages/comms/src/moxi_comms/one.py")
+    return repo
+
+
+def line_pass(root: Path) -> str:
+    """The list naming a clean line pass at HEAD under its merge-base with main."""
+    tip = git(root, "rev-parse", "HEAD").strip()
+    return f"{tip}:{git(root, 'merge-base', 'main', 'HEAD').strip()}:clean"
+
+
+def skip_check(root, given: str, **kw):
+    runs, linted = Runs(), []
+
+    def plan(package, work, members):
+        linted.append(package.name)
+        return []
+
+    kw.setdefault("with_dependents", False)
+    env = {"PATH": "/usr/bin", **kw.pop("env", {}), check.PASSED_ENV: given}
+    result = check.check(root, run=runs, env=env, plan=plan, **kw)
+    return result, runs, linted
+
+
+def test_a_package_standing_at_an_earlier_commit_runs_only_its_listing_files(listed,
+                                                                             capsys):
+    earlier = line_pass(listed)
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    capsys.readouterr()
+    result, runs, linted = skip_check(listed, earlier)
+    assert result.code == 0, result.line()
+    suites = dict(runs.suites())
+    # sessions runs only its listing file, with the suite's own command before it.
+    assert suites["sessions"][-1] == "tests/test_scan.py"
+    assert suites["sessions"][:-1] == suites["comms"]
+    # turns lists in src: its whole suite runs; comms changed: so does its.
+    assert "tests/test_scan.py" not in suites["turns"] + suites["comms"]
+    assert linted == ["turns", "comms"]
+    commit = earlier[:12]
+    out = capsys.readouterr().out
+    assert (f"moxi-dev check: sessions stands: the check rounds recorded at {commit} covered "
+            f"it, and neither sessions, its declared moxi dependencies (2 packages) nor any "
+            f"root file changed since; its suite is skipped but for 1 test file that lists "
+            f"installed modules\n") in out
+    match = LINE.match(result.line())
+    assert match, result.line()
+    assert match["skipped"] == f"sessions@{commit}"
+    assert "sessions pass" in match["suites"] and "listing files only" in match["suites"]
+    # The whole-tree steps still ran.
+    assert result.lock == result.sync == result.tags == "pass"
+    assert result.stamps == "none"
+    assert result.kept is None or "sessions" not in json.loads(result.kept.read_text())
+
+
+def test_at_the_tip_every_package_the_pass_covered_is_skipped_whole(listed, capsys):
+    here = line_pass(listed)
+    capsys.readouterr()
+    result, runs, linted = skip_check(listed, here)
+    assert result.code == 0 and runs.suites() == [] and linted == []
+    out = capsys.readouterr().out
+    for name in ("sessions", "turns", "comms"):
+        assert (f"moxi-dev check: {name} stands: the check rounds recorded at this tip, "
+                f"{here[:12]}, under the same settings passed it; skipped whole\n") in out
+    assert LINE.match(result.line())["skipped"] == ", ".join(
+        f"{name}@{here[:12]}" for name in ("sessions", "turns", "comms"))
+    assert result.sync == "pass" and result.lint == []
+    # With the dependents, cache wasn't covered by the pass: it runs whole.
+    result, runs, linted = skip_check(listed, here, with_dependents=True)
+    assert [name for name, _ in runs.suites()] == ["cache"] and linted == ["cache"]
+
+
+def test_an_empty_list_skips_nothing_and_says_so(listed):
+    result, runs, _ = skip_check(listed, "")
+    assert [name for name, _ in runs.suites()] == ["sessions", "turns", "comms"]
+    assert LINE.match(result.line())["skipped"] == "none"
+
+
+def test_on_a_changed_tree_nothing_is_skipped(listed, capsys):
+    here = line_pass(listed)
+    (listed / "packages" / "sessions" / "loose.txt").write_text("x\n")
+    capsys.readouterr()
+    result, runs, _ = skip_check(listed, here)
+    assert [name for name, _ in runs.suites()] == ["sessions", "turns", "comms"]
+    assert ("moxi-dev check: the worktree has changes, so nothing is skipped\n"
+            in capsys.readouterr().out)
+    assert LINE.match(result.line())["skipped"] == "none"
+
+
+@pytest.mark.parametrize("kw", [{"full": True}, {"finding": ["L1"]},
+                                {"packages": ["sessions"]}])
+def test_the_list_is_ignored_where_the_check_runs_what_it_names(listed, kw):
+    result, runs, _ = skip_check(listed, line_pass(listed), **kw)
+    assert result.skipped is None and "skipped" not in result.line()
+    assert "sessions" in [name for name, _ in runs.suites()]
+    assert all("tests/test_scan.py" not in cmd for _, cmd in runs.suites())
+
+
+def test_the_static_steps_pick_and_only_read_no_list(listed, monkeypatch, capsys):
+    monkeypatch.setenv(check.PASSED_ENV, "nonsense")
+    monkeypatch.chdir(listed)
+    result = check.check(listed, static=True, env={check.PASSED_ENV: "nonsense"})
+    assert result.skipped is None
+    assert check.main(["--pick"]) == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["packages"]
+
+
+def test_a_list_that_cant_be_read_stops_the_check(listed, capsys):
+    result, runs, _ = skip_check(listed, "nonsense")
+    assert result.code == 2 and runs.suites() == []
+    assert "MOXI_ROUNDS_PASSED: entry 1 of the list" in capsys.readouterr().err
+
+
+def test_the_check_takes_no_passed_flag_and_no_suite_inherits_the_list(listed):
+    with pytest.raises(SystemExit):
+        check._parser().parse_args(["--passed", line_pass(listed)])
+    commit_file(listed, "packages/comms/src/moxi_comms/two.py")
+    earlier = git(listed, "rev-parse", "HEAD~1").strip()
+    _, runs, _ = skip_check(listed, line_pass(listed).replace(
+        git(listed, "rev-parse", "HEAD").strip(), earlier))
+    assert runs.suites()
+    for cmd, _, env in runs.calls:
+        if "pytest" in cmd:
+            assert check.PASSED_ENV not in env
+    assert check.PASSED_ENV in check.SUITE_DROPPED_ENV
