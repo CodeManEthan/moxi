@@ -311,9 +311,10 @@ def test_plan_actions_map_to_rows(d):
     got = d.rows("demo")
     assert (got[("demo", "timer snapshot")].state, got[("demo", "timer snapshot")].detail,
             got[("demo", "timer snapshot")].fix) == ("warn", "not installed",
-                                                     "moxi install demo")
+                                                     "moxi install demo --units-only")
     foreign = got[("demo", "daemon relay")]
-    assert (foreign.state, foreign.fix) == ("warn", "moxi install demo --replace")
+    assert (foreign.state, foreign.fix) == ("warn",
+                                            "moxi install demo --units-only --replace")
     assert foreign.detail == "moxi-demo-relay.service exists and was not written by moxi"
     # The timer is not written, so it has no switch or last-run row.
     assert ("demo", "timer snapshot switch") not in got
@@ -328,7 +329,7 @@ def test_a_unit_no_longer_declared_and_a_stale_one_warn(d):
     assert got[("demo", "daemon relay")].detail.startswith("stale; active")
     assert got[("demo", "daemon relay")].state == "warn"
     gone = got[("demo", "timer snapshot")]
-    assert (gone.state, gone.fix) == ("warn", "moxi install demo")
+    assert (gone.state, gone.fix) == ("warn", "moxi install demo --units-only")
     assert gone.detail.startswith("no longer declared")
 
 
@@ -340,7 +341,7 @@ def test_a_stale_socket_names_the_written_port_and_the_setting(d):
     got = d.rows("demo")
     assert got[("demo", "socket relay")].detail.startswith(
         "port 8470 written, setting says 8471")
-    assert got[("demo", "socket relay")].fix == "moxi install demo"
+    assert got[("demo", "socket relay")].fix == "moxi install demo --units-only"
 
 
 @pytest.fixture
@@ -377,7 +378,7 @@ def test_a_path_only_change_is_named(d, path_dirs, path_anchor, case, detail):
         terminal.write({"PATH": first if case == "new" else second})
     row = d.rows("demo")[("demo", "daemon relay")]
     assert row.detail.startswith(detail)
-    assert row.fix == "moxi install demo"
+    assert row.fix == "moxi install demo --units-only"
 
 
 def test_any_other_change_with_path_stays_stale(d, path_dirs, path_anchor):
@@ -414,7 +415,7 @@ def test_a_path_only_change_is_named_on_launchd(d, path_dirs, path_anchor, case)
     expected = ("PATH written from an older terminal record" if case == "older"
                 else "PATH not written yet")
     assert change.action == "change"
-    assert row.detail == expected and row.fix == "moxi install demo"
+    assert row.detail == expected and row.fix == "moxi install demo --units-only"
 
 
 @pytest.mark.parametrize(("case", "state", "detail", "fix"), [
@@ -427,12 +428,16 @@ def test_a_path_only_change_is_named_on_launchd(d, path_dirs, path_anchor, case)
     ("taken", "ok", "written into each unit from your terminal record: 2 folders; left "
      "out: ~/bin (relative)", None),
     ("no-record", "warn", "there is no terminal record", "type moxi modules in your own "
-     "terminal, then moxi install each module that has units"),
+     "terminal, then moxi install <module> --units-only for each module that has "
+     "units"),
     ("unreadable", "warn", "can't be read", "fix the record's permissions or remove it, "
      "then type moxi modules in your own terminal"),
     ("newer", "warn", "written by a newer moxi (9.9)", "type moxi modules in your own "
-     "terminal, then moxi install each module that has units"),
-    ("no-path", "warn", "holds no PATH", "give your terminal a PATH of full folder paths"),
+     "terminal, then moxi install <module> --units-only for each module that has "
+     "units"),
+    ("no-path", "warn", "holds no PATH", "give your terminal a PATH of full folder paths, "
+     "then type moxi modules there, then moxi install <module> --units-only for each "
+     "module that has units"),
     ("empty", "warn", "PATH is empty", "give your terminal a PATH of full folder paths"),
     ("nothing", "warn", "no folder on the terminal record's PATH can be taken",
      "give your terminal a PATH of full folder paths"),
@@ -571,6 +576,7 @@ def test_a_failing_units_from_and_a_bad_health_key_are_reported(d):
              files_={"runtime.py": "def units():\n    raise RuntimeError('no rows')\n"})
     row = d.rows("demo")[("demo", "UNITS_FROM")]
     assert row.state == "fail" and "RuntimeError: no rows" in row.detail
+    assert row.fix == "fix moxi_demo.runtime:units, then: moxi install demo --units-only"
 
 
 def test_a_timer_s_newest_run_line_is_its_row(d):
@@ -805,7 +811,7 @@ def test_an_address_taken_out_names_the_unit_the_set_drops(d, ipv6):
     d.module(DAEMONS=sockets("127.0.0.1"))
     got = d.rows("demo")
     sock = got[("demo", "socket relay")]
-    assert sock.state == "warn" and sock.fix == "moxi install demo"
+    assert sock.state == "warn" and sock.fix == "moxi install demo --units-only"
     assert sock.detail.startswith(f"stale (drops {STEM}-1.socket); active")
     assert got[("demo", "daemon relay")].detail.startswith("stale; ")
 

@@ -2627,7 +2627,7 @@ moxi	packages/moxi/src/moxi/doctor/_run.py	f"the record at {record} can't be rea
 moxi	packages/moxi/src/moxi/doctor/_run.py	terminal_row	name	no	exc
 moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folder	folder
 moxi	packages/moxi/src/moxi/doctor/_run.py	f"{'folder' if count == 1 else 'folders'}")	keep	folders	folders
-moxi	packages/moxi/src/moxi/doctor/_run.py	"record": (f"type {RECORD_COMMAND} in your own terminal, then moxi install each "	keep	record	record
+moxi	packages/moxi/src/moxi/doctor/_run.py	"record": f"type {RECORD_COMMAND} in your own terminal, then {each}",	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	"""Append `record` to the log `path` as one JSON line.	keep	record	record
 moxi	packages/moxi/src/moxi/files.py	-	name	CLAIM_VARIABLE	LOCK_FD_ENV
 moxi	packages/moxi/src/moxi/files.py	Collapse._take	kwonly	durable	durable
@@ -2919,10 +2919,13 @@ moxi	packages/moxi/tests/test_config_set.py	assert [r["op"] for r in config.hist
 moxi	packages/moxi/tests/test_config_set.py	assert run(capsys, "config", "set", "moxi", "skills.form", "copy")[0] == 0	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, _ = run(capsys, "config", "set", "demo", "private_names", "--add", "2024",	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, _ = run(capsys, "config", "set", "demo", "private_names", "--remove",	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "false")	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "block", "true", "--json")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "name", "boom")	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "private_names",	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	code, out, err = run(capsys, "config", "set", "demo", "tags", flag, item)	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	got, out, err = run(capsys, "config", "set", *argv)	keep	set	set
+moxi	packages/moxi/tests/test_config_set.py	for argv in (("set", "demo", "block", "false"), ("set", "demo", "name", "x"),	keep	set	set
 moxi	packages/moxi/tests/test_config_set.py	monkeypatch.setenv("HOME", str(tmp_path))	keep	HOME	HOME
 moxi	packages/moxi/tests/test_config_set.py	reader = config.Config("demo", schema, path=str(named), env={"HOME": str(tmp_path)})	keep	HOME	HOME
 moxi	packages/moxi/tests/test_config_set.py	run(capsys, "config", "set", "demo", "block", "true", "--by", "ui")	keep	set	set
