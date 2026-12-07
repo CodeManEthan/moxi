@@ -15,7 +15,10 @@ its file's `format` field.
 null: the clone's own), `slack`, `idle_line` (or null: the verb's default), `takes` (a
 host's name to its results folder), `writes_stamp` (whether this machine writes the
 stamp), and the absolute paths `uv`, `git` (null with no git) and `python`, with
-`python_version`.
+`python_version`. The run and the take step (`main`'s steps 4 and 5) are `<uv> run
+--locked --python <python>`, so uv makes or reuses the run tree's `.venv` on that Python,
+never on its own default. Each line the tick reads from the run ends at its `\\n` or
+`\\r\\n`, and neither is part of the line.
 
 `tick.py --stamp-only` writes the stamp, `.moxi-dev-stamp.json` at the source's root:
 its `format`, main's commit, the time it was written, the object hash git names (`sha1`
@@ -72,7 +75,7 @@ try:
 except ImportError:
     msvcrt = None
 
-TICK_VERSION = 4
+TICK_VERSION = 5
 TICK_FORMAT = 1
 STAMP_FORMAT = 1
 SCHEDULE_FORMAT = 1
@@ -134,6 +137,7 @@ class Settings:
         self.writes_stamp = bool(data.get("writes_stamp"))
         self.uv = str(data["uv"])
         self.git = str(data["git"]) if data.get("git") else None
+        self.python = str(data["python"])
 
 
 def read_settings(run_dir: Path) -> Settings:
@@ -642,10 +646,11 @@ class Tick:
     def run_cmd(self) -> list[str]:
         """The run's command line (`main`'s doc, step 4)."""
         settings = self.settings
-        cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "--machine",
-               self.machine]
+        cmd = [settings.uv, "run", "--locked", "--python", settings.python, "moxi-dev",
+               "timed"]
         if not self.by_hand:
-            cmd.insert(5, "--scheduled")
+            cmd.append("--scheduled")
+        cmd += ["--machine", self.machine]
         if settings.record_dir is not None:
             cmd += ["--record-dir", str(settings.record_dir)]
         if settings.idle_line is not None:
@@ -683,7 +688,7 @@ class Tick:
 
     def _pump(self, proc: subprocess.Popen) -> None:
         for raw in proc.stdout:
-            line = raw.decode("utf-8", "replace").rstrip("\n")
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
             print(line, flush=True)
             if line.startswith(SUMMARY_PREFIX):
                 self.summary = line
@@ -717,8 +722,8 @@ class Tick:
                if key not in (TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV)}
         failed = False
         for name, results_dir in settings.takes.items():
-            cmd = [settings.uv, "run", "--locked", "moxi-dev", "timed", "take",
-                   str(results_dir / name), "--machine", name]
+            cmd = [settings.uv, "run", "--locked", "--python", settings.python, "moxi-dev",
+                   "timed", "take", str(results_dir / name), "--machine", name]
             if settings.record_dir is not None:
                 cmd += ["--record-dir", str(settings.record_dir)]
             try:
@@ -882,19 +887,21 @@ def main(argv: list[str] | None = None, *, run_dir: Path | None = None) -> int:
     3. Tree: on a clone, `git checkout --quiet --force --detach main` in the run tree; on
        a synced source, the verified copy. A copy that doesn't verify ends the tick `not
        measured: tree not settled: <cause>`, which is no failure.
-    4. Run: `<uv> run --locked moxi-dev timed --scheduled --machine <name>`, with
-       `--record-dir` and `--idle-line` as set, and `MOXI_TEST_TIMED_LOCK_FD` (on
-       Windows `MOXI_TEST_TIMED_LOCK_TOKEN`) and `MOXI_TEST_TIMED_SLACK` set for it
-       alone; its output goes to this tick's. Bound at 35 minutes: SIGINT to its process
-       group, SIGKILL 30 s later. A run that exits 1 or 2 (or outside 0-3, read as 2)
-       fails. On Windows the tick first loads `tick_win.py` and refuses to run below the
-       normal priority class (`run failed: below normal priority`, a person must act);
-       then it starts the run suspended inside a kill-on-close Job Object of its own and
-       resumes it there (`Job.start`), so every process of the run is in the job, and at
-       the bound it ends the job, every process at once, with no grace. A run that can't
-       be started (`run failed: could not start`) leaves none behind.
-    5. Take, whatever the run did: `<uv> run --locked moxi-dev timed take DIR/NAME
-       --machine NAME` for each take.
+    4. Run: `<uv> run --locked --python <python> moxi-dev timed --scheduled --machine
+       <name>`, `<python>` being `schedule.json`'s, with `--record-dir` and `--idle-line`
+       as set, and `MOXI_TEST_TIMED_LOCK_FD` (on Windows `MOXI_TEST_TIMED_LOCK_TOKEN`)
+       and `MOXI_TEST_TIMED_SLACK` set for it alone; its output goes to this tick's, each
+       line ending at its `\\n` or `\\r\\n`, neither kept (so on Windows the summary holds
+       no `\\r`). Bound at 35 minutes: SIGINT to its process group, SIGKILL 30 s later.
+       A run that exits 1 or 2 (or outside 0-3, read as 2) fails. On Windows the tick
+       first loads `tick_win.py` and refuses to run below the normal priority class
+       (`run failed: below normal priority`, a person must act); then it starts the run
+       suspended inside a kill-on-close Job Object of its own and resumes it there
+       (`Job.start`), so every process of the run is in the job, and at the bound it ends
+       the job, every process at once, with no grace. A run that can't be started (`run
+       failed: could not start`) leaves none behind.
+    5. Take, whatever the run did: `<uv> run --locked --python <python> moxi-dev timed
+       take DIR/NAME --machine NAME` for each take, in the run tree, on the run's `.venv`.
     6. The tick file, `<record dir>/<machine>/ticks/YYYYMMDDTHHMMSSZ.json` (part file,
        then rename): `format`, `machine`, `started`, `tick_version`, `commit` (or null),
        `steps` (each of lock, stamp, tree, run, take: ok, failed, skipped, or `not

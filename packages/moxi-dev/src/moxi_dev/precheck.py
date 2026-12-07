@@ -19,7 +19,7 @@ from typing import Any, Mapping, Sequence, TextIO
 from moxi import proc
 
 from . import cap, check, durations, lint, listing, passes, scope
-from .testing import SHARD_ENV
+from .kit_names import SHARD_ENV
 
 FORMAT = 1
 RUN_DIR = check.RUN_DIR / "precheck"
