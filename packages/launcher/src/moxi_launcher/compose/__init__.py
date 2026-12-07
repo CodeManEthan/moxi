@@ -295,15 +295,16 @@ def _replay(request) -> dict[str, object] | None:
 
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
-    mark's stamps (`api.ChildMark`), and its reuse and prompt-layout fields, or None
-    when it gives none of them."""
+    mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
+    run's hand-off words and stop file, or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
         stamped.update({str(k): str(v) for k, v in dict(child.stamps).items()})
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
-            and not getattr(request, "context_handoff", None)):
+            and not getattr(request, "context_handoff", None)
+            and not getattr(request, "queue_stop", None)):
         return None
     out: dict[str, object] = {"extra_stamps": stamped}
     if reuse is not None:
@@ -311,6 +312,7 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    out["queue_stop"] = getattr(request, "queue_stop", None)
     return out
 
 

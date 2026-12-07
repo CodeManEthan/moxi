@@ -212,6 +212,19 @@ def launch_row(request_id: str) -> store.LaunchRow:
         conn.close()
 
 
+def assert_queue_marks(row: store.LaunchRow, job: queue_store.Job, run_) -> None:
+    """The run was given the 1x notice and the 1.5x queue stop, whose way out is the
+    queue and whose hand-off file is the run's own."""
+    assert (row.values["warn_at"], row.values["stop_at"]) == ("1x", "1.5x")
+    assert run_["marks"] == {"warn_at": "1x", "stop_at": "1.5x"}
+    assert (row.env["MOXI_USAGE_WARN_AT"], row.env["MOXI_USAGE_STOP_AT"]) == ("1x", "1.5x")
+    assert row.env["MOXI_USAGE_STOP_WAY_OUT"] == "queue"
+    assert row.env["MOXI_USAGE_STOP_HANDOFF"] == str(tick.handoff_path(job, run_))
+    # The self-relaunch stop's folder is usage's own to derive; the queue gives the file.
+    assert "MOXI_USAGE_STOP_HANDOFFS" not in row.env
+    assert "MOXI_USAGE_CROSSING_AT" not in row.env
+
+
 def built(world: World, *, ids=("a", "b", "c", "d", "e", "f"), account=None,
           room=None) -> queue_store.Base:
     """A base made on the first job's ask and built, ready; then `ids` queued and walked,
@@ -445,7 +458,8 @@ def test_jobs_with_no_base_start_fresh_at_once_and_their_ask_makes_one_base_job(
     assert "Read the repository's rules." in base.brief and "state: done" in base.brief
     assert str(world.rule) in base.brief and "Check one thing." not in base.brief
     row = launch_row(base.last_run["request_id"])
-    assert row.values[api.STABLE_PREFIX] is True and row.values.get("warn_at") == "2x"
+    assert row.values[api.STABLE_PREFIX] is True
+    assert_queue_marks(row, base, base.last_run)
     assert FLAG in world.spawned[-1]["argv"]
     [build] = builds()
     assert (build.cause, build.state, build.job_id) == ("first", "building", base.job_id)
@@ -604,7 +618,8 @@ def test_six_jobs_fork_a_ready_base_each_with_its_own_run(world):
         assert run_["fork_of"] == build.session_id and "fresh_because" not in run_
         row = launch_row(run_["request_id"])
         assert row.fork_of == build.session_id and row.session_id != build.session_id
-        assert row.values[api.STABLE_PREFIX] is True and row.values["warn_at"] == "2x"
+        assert row.values[api.STABLE_PREFIX] is True
+        assert_queue_marks(row, job, run_)
         assert run_["session_id"] == row.session_id
         assert row.values["handoff_to"] == str(tick.handoff_path(job, run_))
         assert run_["bound_s"] == 14400
@@ -666,6 +681,58 @@ def test_a_continuation_forks_the_base_again(world):
     assert len(a.runs) == 2 and a.last_run["fork_of"] == build.session_id
     row = launch_row(a.last_run["request_id"])
     assert row.values.get("handoff") == str(tick.handoff_path(a, a.runs[0]))
+
+
+def stopped(job: queue_store.Job, monkeypatch) -> None:
+    """End a job's last run as its 1.5x queue stop leaves it: the brief turn completed,
+    no hand-off written, and usage reading the stop fired inside the run."""
+    run_ = job.last_run
+    path = tick.handoff_path(job, run_)
+    assert not path.exists()
+    result = brief_result.result_path(run_["request_id"])
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text('{"outcome": "answer", "error": null, "turn": "brief", '
+                      '"brief_completed": true}\n')
+    row = launch_row(run_["request_id"])
+    fired_at = store.parse_time(row.created_at).timestamp()
+    monkeypatch.setattr(tick, "marks_fired", lambda row_, end: tick.MarksFired(
+        fired_at, fired_at) if row_.request_id == row.request_id else tick.MarksFired())
+    conn = store.connect()
+    try:
+        store.add_event(conn, "ended", {"status": 0, "signal": None, "at": store.now()},
+                        request_id=run_["request_id"])
+    finally:
+        conn.close()
+
+
+def test_a_fork_stopped_with_no_hand_off_forks_the_clean_base_again(world, monkeypatch):
+    build = built(world)
+    a = find("a")
+    child = a.last_run["session_id"]
+    stopped(a, monkeypatch)
+    run(T0 + timedelta(seconds=120))
+    a = find("a")
+    first, second = a.runs
+    assert first["end"]["outcome"] == "context-stop"
+    assert first["context_handoff"].keys() == {"notice_at", "stop_at"}
+    # The continuation forks the clean base, not the stopped child, with no hand-off to
+    # carry, and is marked again from its own restart point.
+    assert second["fork_of"] == build.session_id and second["session_id"] != child
+    row = launch_row(second["request_id"])
+    assert row.fork_of == build.session_id and not row.values.get("handoff")
+    assert_queue_marks(row, a, second)
+
+
+def test_a_base_whose_queue_stop_fired_without_done_fails(world, monkeypatch):
+    world.write()
+    world.add("first")
+    run()
+    base = base_job()
+    stopped(base, monkeypatch)
+    run(T0 + timedelta(seconds=30))
+    ended = find(base.job_id)
+    assert (ended.state, ended.reason) == ("failed", "base-not-done")
+    assert builds()[-1].state == "failed"
 
 
 # -- eligibility ---------------------------------------------------------------------------
