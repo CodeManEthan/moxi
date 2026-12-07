@@ -144,6 +144,8 @@ def check(settings):
                          settings["defaults.stall_notice_minutes"])
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
+    _check_workers_max(settings.file, "check_lock.workers_max",
+                       settings["check_lock.workers_max"])
     _check_stall_notice(settings.file, "check_lock.stall_notice_minutes",
                         settings["check_lock.stall_notice_minutes"])
     _check_director(settings.file, "defaults.director", settings["defaults.director"])
@@ -176,7 +178,8 @@ def check(settings):
 ROUND_KEYS = ("flow", "dir", "ratify", "trace", "idle_days", "dormant_days",
               "slice_minutes", "sitting_at", "stall_notice_minutes",
               "stage_files",
-              "stage_packages")
+              "stage_packages",
+              "start_when_ready")
 #: The round keys that cap one stage of a design: the files it declares, and its
 #: packages. 0 is no cap.
 STAGE_CAPS = (
@@ -797,6 +800,13 @@ def _check_peaks(settings) -> None:
                           f"is {least}, above check_lock.peak_runs ({runs}), so no "
                           "figure would ever be read",
                           f"give at most {runs}, or raise check_lock.peak_runs")
+
+
+def _check_workers_max(file, where, value) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 0",
+                          "give how many test workers the running checks may use "
+                          "together, or 0 for no budget")
 
 
 def _check_stall_notice(file, where, value) -> None:

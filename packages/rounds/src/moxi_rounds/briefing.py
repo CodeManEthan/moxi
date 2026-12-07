@@ -189,6 +189,13 @@ def _block_lines(it: _Build) -> list[str]:
     return list(made.lines)
 
 
+def block_lines(target: str, stage_id: str, *, settings=None) -> list[str]:
+    """The commission block of the stage's open build as `commission` printed it.
+    Raises `BadArgument` and `Refused` as `write` does for a stage with no open build."""
+    settings = own.load() if settings is None else settings
+    return _block_lines(_open_build(target, stage_id, settings))
+
+
 def _changed_lines(it: _Build) -> list[str]:
     return [line for one in commission_block.changed(it.found.state, it.found.register,
                                                      it.build.stage)
@@ -554,4 +561,5 @@ def _refuse_options(role: str, *, slices, report, base_reads, out) -> None:
 
 
 __all__ = ["ROLES", "BUILD", "FIX", "MERGE", "CHECK", "FIXED_LINE", "STOP_LINE",
-           "ROLE_PARAGRAPHS", "LAST_SLICE", "Written", "report_name", "write"]
+           "ROLE_PARAGRAPHS", "LAST_SLICE", "Written", "block_lines", "report_name",
+           "write"]
