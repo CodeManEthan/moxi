@@ -24,6 +24,7 @@ from moxi_dev.testing import (DURATIONS_ENV, IDLE_ENV, TIERS_ENV, TIMED_ENV, TIM
                               TIMED_LOCK_FD_ENV, TIMED_LOCK_TOKEN_ENV, TIMED_SLACK_ENV)
 from moxi_dev.durations import fcntl, msvcrt
 from test_check import LAYOUT, git, write_workspace
+from test_scope import LineRig
 
 SUMMARY = (r"moxi-dev timed: commit [0-9a-f]{12}(\+dirty)? on [A-Za-z0-9._-]+ \| "
            r"(passed \d+, failed \d+, skipped \d+, not measured \d+( \(.*\))?|already measured)"
@@ -146,8 +147,11 @@ def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
     monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
     monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
 
+    monkeypatch.setattr(timed.proc, "cap_plan",
+                        lambda cap, env=None: proc.CapPlan(cap, "watch", "test"))
+
     class Child:
-        def wait(self):
+        def wait(self, timeout=None):
             return 7
 
     monkeypatch.setattr(timed.proc, "spawn",
@@ -155,8 +159,30 @@ def test_the_verb_restarts_its_whole_run_in_one_test_scope(monkeypatch):
     assert timed._timed_outer(["--no-record"]) == 7
     command, kwargs = calls[0]
     assert command == [sys.executable, "-m", "moxi_dev", "timed", "--no-record"]
-    assert (kwargs["cap"].high_mib, kwargs["cap"].max_mib,
-            kwargs["cap"].group, kwargs["cap"].name) == (5312, 6848, "tests", "run")
+    cap = kwargs["cap"].cap
+    assert (cap.high_mib, cap.max_mib, cap.group, cap.name) == (5312, 6848, "tests", "run")
+
+
+@pytest.mark.parametrize("held_s, rising, code", [(scope.LINE_HOLD_S, True, 1),
+                                                  (scope.LINE_HOLD_S - 1, True, 7),
+                                                  (scope.LINE_HOLD_S + 3, False, 7)])
+def test_a_timed_run_held_at_its_line_is_ended_there_as_the_outer_ends_one(
+        monkeypatch, tmp_path, capsys, held_s, rising, code):
+    rig = LineRig(tmp_path)
+    rig.child.code = 7
+    rig.child.steps = rig.at_the_line(held_s, rising=rising)
+    monkeypatch.setenv(scope.MEMORY_HIGH_ENV, "8000")
+    monkeypatch.setenv(scope.MEMORY_MAX_ENV, "9536")
+    monkeypatch.setattr(timed.proc, "cap_policy", lambda env=None: proc.Policy(tests=True))
+    monkeypatch.setattr(timed.proc, "capped_here", lambda: None)
+    monkeypatch.setattr(timed.proc, "cap_plan", lambda cap, env=None: rig.plan(cap))
+    monkeypatch.setattr(timed.proc, "spawn", lambda command, **kwargs: rig.child)
+    monkeypatch.setattr(scope, "System", lambda env: rig.system)
+    assert timed._timed_outer(["--no-record"]) == code
+    ended = [line for line in capsys.readouterr().err.splitlines()
+             if line.startswith("moxi-dev timed: ended for memory: u.scope held 7.4G")]
+    assert len(ended) == (code == 1)
+    assert len(rig.killed()) == (code == 1)
 
 
 def test_an_unreadable_core_config_measures_in_place_with_the_caps_off(
