@@ -24,7 +24,9 @@ on Linux, the scope's cgroup). The run queue's tick reads each live job scope's 
 `anon + shmem + kernel - slab_reclaimable`, plus swap; page cache never counts) at each
 pass and keeps the highest on the row (`PEAK`). An `ended` event names an end by the
 cap (`cause = MEMORY`): the harness killed while its scope's `oom_kill` count rose. A
-run whose bound scope ended with its waiter reads `cause = WAITER_GONE`.
+run whose bound scope ended with its waiter reads `cause = WAITER_GONE`. On Windows,
+where a job has no kill count, the job's memory limit ends every process in the job with
+`JOB_MEMORY_EXIT`, and a harness that ended so reads `cause = MEMORY` too.
 
 **The memory gate.** Each queue launch, a lost job's again included, asks
 `moxi.memgate.admit` for its need (`need_mib`): the job figure, `memory.job_max_mib`
@@ -57,6 +59,9 @@ PEAK = "peak_mib"
 #: ended with its waiter.
 MEMORY = "memory"
 WAITER_GONE = "waiter-gone"
+#: The exit status a Windows job cap ends every process of its job with once the job
+#: reaches its memory limit (STATUS_NO_MEMORY).
+JOB_MEMORY_EXIT = 0xC0000017
 #: The settings, per kind: the max figure and the swap figure.
 KEYS = {kind: (f"memory.{kind}_max_mib", f"memory.{kind}_swap_mib") for kind in GROUPS}
 
@@ -127,7 +132,7 @@ def plan(kind: str, request_id: str, *, settings: Mapping[str, Any] | None = Non
     settings can't be read."""
     make, held = proc.cap_plan, proc.capped_here
     found = figures(kind, settings)
-    required = proc.cap_policy(env).required
+    required = required_cap(env)
     probe = proc.Cap(found.max_mib or None, found.swap_mib, group=GROUPS[kind],
                      kind="job", name=kind, waiter=waiter)
     if not found.on:
@@ -153,11 +158,68 @@ def plan(kind: str, request_id: str, *, settings: Mapping[str, Any] | None = Non
     return made
 
 
+def required_cap(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the core's `memory_cap.required` is on. A cap figure the core refuses that
+    no job scope reads, such as `memory_cap.static_max_mib` below 0, leaves this reading
+    `required` alone; the doctor names the figure. `moxi.config.ConfigError` when the file
+    or `required` itself can't be read."""
+    from moxi.config import ConfigError
+
+    try:
+        return proc.cap_policy(env).required
+    except ConfigError as exc:
+        if not _other_cap_figure(exc):
+            raise
+    return _core_settings(env)["memory_cap.required"] is True
+
+
+def admit(need: int | None, *, env: Mapping[str, str] | None = None):
+    """The memory gate's answer for a queue launch that needs `need` MiB, now, without
+    waiting for its lock (`moxi.memgate.admit`). A cap figure the core refuses, which a
+    gate that is off (`memory_gate.reserve_mib` 0) never reads, leaves that gate
+    admitting. `moxi.config.ConfigError` otherwise when the settings can't be read."""
+    from moxi import memgate
+    from moxi.config import ConfigError
+
+    try:
+        return memgate.admit(need, wait_s=0, env=env)
+    except ConfigError as exc:
+        if not _other_cap_figure(exc):
+            raise
+        reserve = _core_settings(env)["memory_gate.reserve_mib"]
+        if isinstance(reserve, bool) or not isinstance(reserve, int) or reserve != 0:
+            raise
+    return memgate.Admission(admitted=True, reason="off",
+                             words="memory gate off (memory_gate.reserve_mib 0)")
+
+
+def _other_cap_figure(exc) -> bool:
+    """Whether `exc` refuses a `memory_cap.*` figure other than `memory_cap.required`."""
+    key = getattr(exc, "key", None) or ""
+    return key.startswith("memory_cap.") and key != "memory_cap.required"
+
+
+def _core_settings(env: Mapping[str, str] | None):
+    """The core's settings as its file gives them, its figures not checked."""
+    from moxi.config import Schema, load
+
+    return load("moxi", Schema.from_resource("moxi", "settings.toml"), env=env)
+
+
 def described(made) -> dict[str, object]:
     """What a launch row keeps of the cap plan `made`."""
     cap = made.cap
     return {"backend": made.backend, "unit": made.unit or None, "kind": cap.name,
             "group": cap.group, "max_mib": cap.max_mib, "swap_mib": cap.swap_max_mib}
+
+
+def job_limit_ended(row, status: object) -> bool:
+    """Whether launch `row`'s harness, ended with exit `status`, was ended by its
+    Windows job's memory limit: the row's cap is a job with a max, and the status is the
+    one the cap ends the job with there."""
+    cap = cap_of(row)
+    return (cap is not None and cap.get("backend") == "job" and bool(cap.get("max_mib"))
+            and status == JOB_MEMORY_EXIT)
 
 
 def cap_of(row) -> Mapping[str, Any] | None:
@@ -239,16 +301,18 @@ def oom_kills(cgroup: str, *, root: Path = CGROUP_ROOT) -> int | None:
 
 class Kills:
     """A job scope's `oom_kill` count, read from its `memory.events` held open, so the
-    count read before the scope went is kept. `wait` sleeps until the file changes (the
+    count read before the scope went is kept; on Linux only, 0 elsewhere. `wait` sleeps until the file changes (the
     kernel signals each change) or `timeout_s` pass, then reads it again."""
 
     def __init__(self, cgroup: str, *, root: Path = CGROUP_ROOT):
         self.seen = 0
-        try:
-            self._fd: int | None = os.open(_place(cgroup, root) / "memory.events",
-                                           os.O_RDONLY)
-        except OSError:
-            self._fd = None
+        self._fd: int | None = None
+        if sys.platform.startswith("linux"):
+            # Only Linux has a cgroup to read: elsewhere the count stays 0.
+            try:
+                self._fd = os.open(_place(cgroup, root) / "memory.events", os.O_RDONLY)
+            except OSError:
+                self._fd = None
         self.read()
 
     def read(self) -> int:
@@ -310,6 +374,17 @@ def keep_peak(conn, row, *, root: Path = CGROUP_ROOT) -> int | None:
     return now
 
 
+def reap_scopes() -> list[str]:
+    """End every Moxi scope whose waiter is gone (`moxi.proc.reap`), such as a job
+    scope whose binder was killed with its waiter, and say each one ended. The reaper's
+    own trouble is said, never raised."""
+    try:
+        ended = proc.reap()
+    except OSError as exc:
+        return [f"the reaper could not run: {exc}"]
+    return [f"ended {one.unit}: its waiter {one.waiter} is gone" for one in ended]
+
+
 def scope_left(row, *, root: Path = CGROUP_ROOT) -> str | None:
     """The unit of launch `row`'s job scope while it still holds a process after the
     reaper has run, else None: a lost run is launched again only once it is gone."""
@@ -341,7 +416,8 @@ def need_mib(job, *, settings: Mapping[str, Any], gate_need: int) -> int | None:
     return figures(JOB, settings).max_mib or gate_need
 
 
-__all__ = ["CAP", "GROUPS", "JOB", "KEYS", "MEMORY", "PEAK", "SESSION", "WAITER_GONE",
-           "Figures", "Kills", "Refused", "cap_of", "cgroup_of", "described", "figures", "is_check",
-           "keep_peak", "lives", "need_mib", "oom_kills", "peak_of", "plan", "scope_left",
-           "unit_for", "use_mib", "words"]
+__all__ = ["CAP", "GROUPS", "JOB", "JOB_MEMORY_EXIT", "KEYS", "MEMORY", "PEAK", "SESSION",
+           "WAITER_GONE", "Figures", "Kills", "Refused", "admit", "cap_of", "cgroup_of",
+           "described", "figures", "is_check", "job_limit_ended", "keep_peak", "lives",
+           "need_mib", "oom_kills", "peak_of", "plan", "reap_scopes", "required_cap",
+           "scope_left", "unit_for", "use_mib", "words"]

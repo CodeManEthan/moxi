@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import os
 import sys
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import memgate, proc
+from moxi import config, memgate, proc
 
 from moxi_launcher import jobcap, queue, queue_store, store, targets, tick, waiter
 
@@ -111,6 +112,21 @@ def test_a_check_command_takes_none_of_the_gates_room():
     assert jobcap.need_mib(agent, settings=OFF, gate_need=100) == 100
 
 
+def test_a_bad_cap_figure_no_job_scope_reads_leaves_a_launch_as_before():
+    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+    assert jobcap.plan(jobcap.SESSION, "r1", settings=OFF) is None
+    assert jobcap.plan(jobcap.JOB, "r1", settings=OFF) is None
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    assert jobcap.required_cap() is True
+
+
+def test_a_gate_that_is_on_still_refuses_a_bad_cap_figure():
+    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+    config.set_value("moxi", "memory_gate.reserve_mib", 100, by="test")
+    with pytest.raises(config.ConfigError):
+        jobcap.admit(0)
+
+
 # -- the waiter --------------------------------------------------------------------------
 
 @pytest.fixture
@@ -200,6 +216,46 @@ def test_a_refused_launch_starts_nothing(conn, tmp_path, machine, spawned, monke
     assert "memory_cap.required" in failed.detail["why"]
 
 
+def test_a_capped_start_leaves_the_launch_log_free_to_write(conn, tmp_path, machine,
+                                                          monkeypatch):
+    settings_are(monkeypatch, ON)
+    wrote = []
+
+    def spawn(argv, **kwargs):
+        # Another writer while the scope starts, giving up at once when it is locked.
+        other_conn = store.connect(tmp_path / "launcher.db")
+        try:
+            other_conn.execute("PRAGMA busy_timeout = 0")
+            wrote.append(store.add_values(other_conn, "r1", probe=1))
+        finally:
+            other_conn.close()
+        kwargs.pop("cap")
+        return proc.spawn(argv, **kwargs)
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    assert begin(conn, tmp_path) is not None
+    assert wrote == [True]
+    assert store.get(conn, "r1").state == "started"
+
+
+def test_a_capped_start_whose_row_left_spawning_meanwhile_is_ended(conn, tmp_path, machine,
+                                                                    monkeypatch):
+    settings_are(monkeypatch, ON)
+    ended = []
+
+    def spawn(argv, **kwargs):
+        store.set_state(conn, "r1", "failed", reason="gave-up", leaving=("spawning",))
+        kwargs.pop("cap")
+        return proc.spawn([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+
+    real_end = proc.end_tree
+    monkeypatch.setattr(proc, "end_tree", lambda ident, **kw: ended.append(ident.pid)
+                        or real_end(ident, **kw))
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    assert begin(conn, tmp_path) is None
+    assert len(ended) == 1 and store.get(conn, "r1").state == "failed"
+
+
 class Counted:
     """A stand-in for `jobcap.Kills`: each wait reads the next count."""
 
@@ -228,6 +284,25 @@ def test_an_end_with_no_kill_names_no_cause(conn, tmp_path):
     assert "cause" not in detail and "oom_kills" not in detail
 
 
+@pytest.mark.parametrize(("cap", "named"), [
+    ({"backend": "job", "max_mib": 256}, True),
+    ({"backend": "job", "max_mib": None}, False),
+    ({"backend": "scope", "max_mib": 256}, False),
+    (None, False)])
+def test_a_windows_job_its_memory_limit_ended_names_the_memory_cause(conn, cap, named):
+    if cap is not None:
+        store.add_values(conn, "r1", cap=cap)
+    child = proc.spawn([sys.executable, "-c", "pass"], detached=True)
+
+    def status(pid):
+        # The child's end, read as the status a Windows job's memory limit gives it.
+        return None if proc.status(pid) is None else jobcap.JOB_MEMORY_EXIT
+
+    detail = waiter.follow(conn, "r1", child, status=status)
+    assert detail["status"] == jobcap.JOB_MEMORY_EXIT
+    assert (detail.get("cause") == "memory") is named
+
+
 # -- the tick's reading of a scope ---------------------------------------------------------
 
 def scope_dir(root: Path, *, anon: int, swap: int = 0, procs: str = "1\n") -> str:
@@ -253,11 +328,28 @@ def test_the_tick_keeps_a_scopes_highest_use_plus_swap(conn, tmp_path):
     assert jobcap.keep_peak(conn, store.get(conn, "r1"), root=root) == 50
     assert jobcap.peak_of(store.get(conn, "r1")) == 120
     assert jobcap.oom_kills(cgroup, root=root) == 1
+    assert jobcap.lives(cgroup, root=root) and not jobcap.lives("", root=root)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a cgroup is Linux's")
+def test_the_kill_count_read_before_the_scope_went_is_kept(tmp_path):
+    root = tmp_path / "cg"
+    cgroup = scope_dir(root, anon=1)
     held = jobcap.Kills(cgroup, root=root)
     (root / cgroup.lstrip("/") / "memory.events").unlink()
     assert held.read() == 1
     held.close()
-    assert jobcap.lives(cgroup, root=root) and not jobcap.lives("", root=root)
+
+
+def test_off_linux_the_kill_count_opens_and_reads_nothing(tmp_path, monkeypatch):
+    root = tmp_path / "cg"
+    cgroup = scope_dir(root, anon=1)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delattr(os, "pread", raising=False)
+    held = jobcap.Kills(cgroup, root=root)
+    held.wait(0)
+    assert held.read() == 0
+    held.close()
 
 
 def test_a_lost_runs_scope_is_waited_for_until_the_reaper_ends_it(conn, tmp_path,
@@ -379,6 +471,98 @@ def test_a_lost_run_whose_scope_ended_with_its_waiter_says_so(tmp_path, queue_on
     ended = job("c1")
     assert ended.state == "failed"
     assert ended.runs[-1]["end"]["cause"] == jobcap.WAITER_GONE
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_every_tick_ends_the_scopes_whose_waiter_is_gone(tmp_path, monkeypatch, enabled):
+    monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": enabled})
+    reaped = []
+    monkeypatch.setattr(proc, "reap", lambda: reaped.append(1) or [
+        proc.Reaped("moxi-job-a.scope", "41:99", 12)])
+    done = tick.tick(room_api=None, teller=None)
+    assert reaped == [1]
+    assert "ended moxi-job-a.scope: its waiter 41:99 is gone" in done.lines
+
+
+def test_a_reaper_that_fails_never_stops_the_tick(tmp_path, queue_on, monkeypatch):
+    def reap():
+        raise OSError("no user manager")
+
+    monkeypatch.setattr(proc, "reap", reap)
+    add_command(tmp_path, "c1")
+    done = tick.tick(room_api=None, teller=None)
+    assert "the reaper could not run: no user manager" in done.lines
+    assert job("c1").state in ("launching", "running", "done")
+
+
+def test_an_off_gate_admits_a_launch_whatever_cap_figure_is_bad(tmp_path, queue_on):
+    config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
+    add_command(tmp_path, "c1")
+    done = tick.tick(room_api=None, teller=None)
+    assert not any("memory gate" in line for line in done.lines), done.lines
+    assert job("c1").state in ("launching", "running", "done")
+
+
+@pytest.fixture
+def fake_cgroups(tmp_path, monkeypatch):
+    """jobcap's reads of a scope, the tick's included, from a cgroup tree under the
+    test's own folder."""
+    root = tmp_path / "cg"
+    monkeypatch.setattr(jobcap, "lives", partial(jobcap.lives, root=root))
+    monkeypatch.setattr(jobcap, "scope_left", partial(jobcap.scope_left, root=root))
+    monkeypatch.setattr(jobcap, "keep_peak", partial(jobcap.keep_peak, root=root))
+    return root
+
+
+def test_a_tick_holds_a_lost_jobs_launch_while_its_scope_lives(tmp_path, queue_on,
+                                                               fake_cgroups, monkeypatch):
+    cgroup = scope_dir(fake_cgroups, anon=1)
+    add_command(tmp_path, "c1")
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="old-1", by="ann", harness="command",
+                     target="headless", cwd=str(tmp_path), values={}, argv=["x"], env={},
+                     posture="")
+        store.add_values(conn, "old-1", cap={"backend": "scope", "unit": "moxi-job-a.scope",
+                                             "cgroup": cgroup})
+        found = queue_store.find(conn, "c1")
+        queue_store.update(conn, found.seq, state="waiting", runs=[
+            {"n": 1, "request_id": "old-1", "end": {"outcome": "lost"}}])
+    finally:
+        conn.close()
+    done = tick.tick(room_api=None, teller=None)
+    held = job("c1")
+    assert (held.state, held.reason) == ("waiting", "scope-lives moxi-job-a.scope"), \
+        done.lines
+    monkeypatch.setattr(proc, "reap", lambda: scope_dir(fake_cgroups, anon=1, procs="")
+                        and [])
+    tick.tick(room_api=None, teller=None)
+    assert job("c1").state in ("launching", "running", "done")
+
+
+@pytest.mark.parametrize("shows", [True, False])
+def test_a_tick_frees_the_gates_lock_once_the_started_scope_shows(
+        tmp_path, queue_on, fake_cgroups, monkeypatch, shows):
+    cgroup = scope_dir(fake_cgroups, anon=1, procs="1\n" if shows else "")
+    add_command(tmp_path, "c1")
+    freed = []
+    monkeypatch.setattr(memgate, "admit", lambda need_mib, **kw: memgate.Admission(
+        admitted=True, reason="room", words="ok", lease="l1"))
+    monkeypatch.setattr(memgate, "release", lambda admission, **kw: freed.append(
+        admission.lease))
+
+    def start(launch, *args, **kwargs):
+        store.add_values(launch.conn, launch.request_id,
+                         cap={"backend": "scope", "unit": "moxi-job-a.scope",
+                              "cgroup": cgroup})
+        store.set_state(launch.conn, launch.request_id, "started", leaving=("spawning",),
+                        pid=os.getpid())
+        return os.getpid()
+
+    monkeypatch.setattr(tick.waiter, "start", start)
+    tick.tick(room_api=None, teller=None)
+    assert job("c1").state in ("launching", "running")
+    assert freed == (["l1"] if shows else [])
 
 
 # -- the terminal ----------------------------------------------------------------------------

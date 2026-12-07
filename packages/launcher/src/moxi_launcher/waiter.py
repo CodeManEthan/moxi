@@ -44,7 +44,8 @@ kind's figures are on (`jobcap`): a queued run's at `memory.job_*`, any other la
 gain the cap. A cap that is on and can't be made, or that refuses the launch, ends the
 row `failed`, `spawn-failed`, saying why, and nothing starts. The `ended` event of a run
 in a scope names how many processes the kernel killed there at its MemoryMax
-(`oom_kills`), and `cause = "memory"` when the harness was one of them.
+(`oom_kills`), and `cause = "memory"` when the harness was one of them; on Windows,
+`cause = "memory"` when the job's memory limit ended the job.
 
 A queued command job uses the headless path unchanged: its argv is the child command, so
 the waiter provides the same detached no-shell spawn, log, pid, exit event, wall clock and
@@ -138,22 +139,41 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     start_exc = None
     pid = None
     moved = False
-    with store._writing(conn):
-        row = store.get(conn, request_id)
-        if row is None or row.state != "spawning":
-            return None
+
+    def spawn() -> None:
+        nonlocal pid, start_exc
         try:
             pid = targets._spawn(list(command), detached=True, output=output,
                                  env=dict(os.environ if env is None else env), cwd=cwd,
                                  **capped)
         except OSError as exc:
             start_exc = exc
-        else:
-            ident = proc.identity(pid)
-            moved = store._move_state(
-                conn, request_id, "started", reason=None, leaving=("spawning",),
-                at=store.now(), pid=pid,
-                pid_started=ident.started if ident is not None else None)
+
+    def mark_started() -> bool:
+        ident = proc.identity(pid)
+        return store._move_state(
+            conn, request_id, "started", reason=None, leaving=("spawning",),
+            at=store.now(), pid=pid,
+            pid_started=ident.started if ident is not None else None)
+
+    if made is None:
+        with store._writing(conn):
+            row = store.get(conn, request_id)
+            if row is None or row.state != "spawning":
+                return None
+            spawn()
+            moved = pid is not None and mark_started()
+    else:
+        # A capped start waits for its scope (up to the core's CAP_START_S), so it is
+        # made outside the launch log's write lock; the move to `started` still leaves
+        # only `spawning`, and a harness whose row left it meanwhile is ended below.
+        row = store.get(conn, request_id)
+        if row is None or row.state != "spawning":
+            return None
+        spawn()
+        if pid is not None:
+            with store._writing(conn):
+                moved = mark_started()
     if start_exc is not None:
         targets.fail(conn, request_id, targets.SPAWN_FAILED,
                      f"{command[0]} could not be started: {start_exc}")
@@ -231,7 +251,9 @@ def follow(conn, request_id: str, pid: int, *,
     given (`jobcap.Kills`), reads how many processes the kernel has killed in the run's
     job scope at its MemoryMax, and the wait between polls wakes at each change of it: a
     count above 0 goes in the event as `oom_kills`, and a harness ended by SIGKILL while
-    it rose ended by its cap (`cause = "memory"`). Returns the event's detail."""
+    it rose ended by its cap (`cause = "memory"`). On Windows a harness whose job its
+    memory limit ended (`jobcap.job_limit_ended`) ended by its cap too. Returns the
+    event's detail."""
     row = store.get(conn, request_id)
     bounded = row is not None and row.pid == pid and bound_of(row) is not None
     cut: dict[str, object] = {}
@@ -258,13 +280,15 @@ def follow(conn, request_id: str, pid: int, *,
             kills.wait(WAIT_POLL_S)
         else:
             time.sleep(WAIT_POLL_S)
+    from . import jobcap
+
     killed = kills.read() if kills is not None else 0
     if killed:
-        from . import jobcap
-
         detail["oom_kills"] = killed
         if detail.get("signal") == 9 and not cut:
             detail["cause"] = jobcap.MEMORY
+    elif not cut and jobcap.job_limit_ended(row, detail.get("status")):
+        detail["cause"] = jobcap.MEMORY
     detail.update(cut)
     detail["at"] = store.now()
     store.add_event(conn, ENDED, detail, request_id=request_id)

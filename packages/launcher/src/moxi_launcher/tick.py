@@ -11,7 +11,9 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    which entries in rotation have a preset run limit at or over their own `wall_clock_s`
    (`wall-clock-under-run-limit`), a warning, since a job's own side can make a pair
    that holds;
-2. reaps: a `launching` job whose launch row is missing launches again with the same
+2. reaps: first every Moxi scope whose waiter is gone (`moxi.proc.reap`, the switch on
+   or off), so a job scope whose binder died with its waiter outlives it by at most a
+   tick; then a `launching` job whose launch row is missing launches again with the same
    request id (the launcher starts nothing twice for one id), once the switch is on (a
    base job only after the displacement pass in step 5, unless that pass ended it, and
    only once presets.toml reads; one whose entry is gone ends `no-entry-accepts`); a
@@ -415,6 +417,7 @@ class _Tick:
     def run(self) -> Ticked:
         enabled = _get(self.settings, "queue.enabled", default=False) is True
         self._load_rotation()
+        self.lines += jobcap.reap_scopes()
         for job in queue_store.jobs(self.conn, ("launching", "running")):
             self._reap(job, enabled=enabled)
         self._hold_reminders()
@@ -932,7 +935,7 @@ class _Tick:
         """The memory gate's admission of a launch of `job` now (`moxi.memgate.admit`),
         or None when the gate holds it: its reason is kept as the job's wait and the
         tick says why. A gate that can't read its settings or the memory holds it."""
-        from moxi import memgate, proc
+        from moxi import proc
 
         try:
             gate_need = proc.cap_policy(self.env).job_need_mib
@@ -940,7 +943,7 @@ class _Tick:
             gate_need = 0
         need = jobcap.need_mib(job, settings=self.settings, gate_need=gate_need)
         try:
-            found = memgate.admit(need, wait_s=0, env=self.env)
+            found = jobcap.admit(need, env=self.env)
         except (ConfigError, OSError) as exc:
             found = SimpleNamespace(admitted=False, reason="unread",
                                     words=f"the gate can't read its settings: {_words(exc)}")
