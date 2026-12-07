@@ -41,7 +41,10 @@ class FakeCi:
     set, reads true, the run is unfinished as GitHub sees it: a rerun is refused
     "already running" and a failure log read raises `ci.ReadFailed`; each rerun asked
     for is kept in `reruns` either way. With `red_holding` set to a path, a candidate
-    with no word of its own reads red when its commit holds that path, else green."""
+    with no word of its own reads red when its commit holds that path, else green. A
+    carry's check of its merge (`check`) exits `check_code`, or `check_codes` by tip, and
+    ends as `check_ended` says, or raises `check_line.NotFree` with `check_refusal`; each
+    call is kept in `checks`, as `local`'s wait limit is in `local_waits`."""
 
     def __init__(self):
         self.word = ci.GREEN
@@ -68,6 +71,12 @@ class FakeCi:
         self.failure_reads: list[str] = []
         self.going = None
         self.red_holding: str | None = None
+        self.check_code = 0
+        self.check_codes: dict[str, int] = {}
+        self.check_ended = "exit"
+        self.check_refusal: str | None = None
+        self.checks: list[dict] = []
+        self.local_waits: list[float | None] = []
 
     def push(self, place, commit, ref):
         self.pushes.append((commit, ref))
@@ -79,7 +88,19 @@ class FakeCi:
         self.removed.append(ref)
         return queue_ci.Said(0, "")
 
-    def local(self, place, values):
+    def check(self, place, argv, values, *, timeout_s, memory_mib=None, workers=None,
+              wait_s=None):
+        self.checks.append({"argv": list(argv), "values": dict(values),
+                            "timeout_s": timeout_s, "memory_mib": memory_mib,
+                            "workers": workers, "wait_s": wait_s})
+        if self.check_refusal is not None:
+            raise check_line.NotFree(self.check_refusal, timed_out=True)
+        code = self.check_codes.get(values["tip"], self.check_code)
+        return queue_ci.HeldRun(tuple(argv), code, self.check_ended, 2.5,
+                                str(place / "carry.log"), {"check_lock": 1})
+
+    def local(self, place, values, *, wait_s=None):
+        self.local_waits.append(wait_s)
         self.locals.append(values["tip"])
         self.local_values.append(dict(values))
         if self.local_refusal is not None:
@@ -614,11 +635,11 @@ def test_a_member_held_after_joining_is_dropped_and_the_rest_and_the_inner_land(
     assert repo.git("merge-base", "--is-ancestor", early, "main") == ""
 
 
-def test_the_target_moved_by_hand_before_the_landing_rebuilds_on_it(
+def test_the_target_moved_by_hand_on_a_shared_path_before_the_landing_rebuilds_on_it(
         repo, ready, fake, lander_pass, tmp_path):
     ready()
     lander_pass()
-    repo.commit("hand.txt", "a hand commit on main")
+    repo.commit("uv.lock", "a hand commit on main")
     hand = repo.rev("main")
     lander_pass()
     moved = queue().batches[-1]
@@ -1284,12 +1305,13 @@ def test_a_new_failure_splits_the_batch_and_the_earlier_green_half_lands_first(
     del fake.words[first.candidate]
     lander_pass(batching.ABSENT_S)
     assert queue().member(ROUND, "B1").state == queue_file.LANDED
-    assert queue().batch(second.id).why == batching.MOVED_WHY
-    assert rebuilt_after(tmp_path, OTHER, second.id)
-    rebuilt = queue().running()
-    assert rebuilt.source == (second.id, 0) and rebuilt.main == repo.rev("main")
-    lander_pass(batching.ABSENT_S)
+    # The second half's change meets the first's on no path, so it is carried onto the
+    # first's landing in the same pass.
     assert queue().member(OTHER, "B1").state == queue_file.LANDED
+    assert queue().batch(second.id).why == batching.LANDED_WHY
+    (carried,) = [one for one in queue().batch(second.id).runs
+                  if one.get("kind") == batching.CARRY]
+    assert carried["carried"] is True and carried["onto"] == str(first.candidate)
 
 
 def test_a_unique_exact_path_rank_builds_the_rest_then_the_suspect(
@@ -1530,12 +1552,10 @@ def test_a_half_ended_by_a_pause_keeps_its_role_until_the_queue_resumes(
 
 
 def test_a_half_whose_carry_fails_is_rebuilt_as_the_same_half(
-        repo, ready, fake, configure, lander_pass):
-    command = shlex.join([sys.executable, "-c", "import sys; sys.exit(1)"])
-    configure(f'ci = {{ workflows = ["ci.yml"], local = "none", '
-              f'reach = {{ command = {json.dumps(command)}, timeout_s = 30 }} }}')
+        repo, ready, fake, lander_pass):
     _parent, _names, (first, second), _said = halve_four(repo, ready, fake, lander_pass,
                                                          [IN_SCOPED])
+    fake.check_code = 1
     repo.commit("hand.txt", "a hand commit on main")
     fake.words[str(first.candidate)] = ci.GREEN
     lander_pass(2 * batching.ABSENT_S)

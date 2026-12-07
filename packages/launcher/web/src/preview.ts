@@ -93,6 +93,7 @@ function whereWords(target: string | null): string {
 /** A preview's whole answer. */
 export function previewView(preview: Preview, draw: PreviewDraw, times: Times): TemplateResult {
   const resolvedName = previewIdentity(preview);
+  const launchable = preview.expires_at ? when(preview.expires_at, times) : null; // noqa: MX7 -- when calls times.moment
   return html`<div class="preview" data-part="preview" data-target=${preview.target ?? nothing}>
     <h3>Preview</h3>
     ${preview.refused.length ? html`<p class="problem">This launch is refused:</p>
@@ -114,6 +115,6 @@ export function previewView(preview: Preview, draw: PreviewDraw, times: Times): 
     </div>` : nothing}
     ${draw.stale !== null ? html`<p class="warn" data-line="stale">${draw.stale}</p>`
       : preview.ticket ? html`<button class="launch" data-action="launch" ?disabled=${draw.launching} @click=${draw.onLaunch}>Launch</button>
-        ${preview.expires_at ? html`<p class="dim">This preview can be launched until ${when(preview.expires_at, times)}.</p>` : nothing}` : nothing}
+        ${launchable ? html`<p class="dim">This preview can be launched until ${launchable}.</p>` : nothing}` : nothing}
   </div>`;
 }

@@ -6,7 +6,8 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from moxi import cli, modules
+from moxi import cli, config, modules
+from moxi.units import switch_problem
 
 import moxi_rounds.api
 from moxi_rounds import ci_times, module, notices, paths, sweeping, trial
@@ -88,6 +89,15 @@ def test_the_notice_timer_runs_every_fifteen_minutes_behind_its_shipped_switch()
         "command": "moxi-rounds-notices", "args": (), "every": "15m",
         "switch": "notices.timer",
         "doc": "retry queue notices and tell the owner about stalled rounds"}
+
+
+def test_every_timer_switch_passes_the_core_switch_check():
+    # A switch the core refuses reads off and fails doctor, so each one is held here.
+    found = modules.load("rounds")
+    schema = config.schema_for(found)
+    assert found.timers
+    for name, timer in found.timers.items():
+        assert switch_problem(schema, timer["switch"]) is None, name
 
 
 def test_the_package_declares_psutil_itself():

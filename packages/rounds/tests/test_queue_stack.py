@@ -9,7 +9,6 @@ from test_queue_batch import (  # noqa: F401 -- fixtures
     DEPARTURES, OTHER, ROUND, STEP_S, Killed, back_from, batch_of, beside_hunt, beside_ids,
     configure, depart, fake, join_round, lander_pass, queue, ready, repo, run_until,
     running_in, state_of)
-from test_queue_carry import install_reach, set_answers
 
 from moxi_rounds import batching, ci, queue_ci, queue_file, queue_view, write
 from moxi_rounds import settings as own
@@ -296,18 +295,10 @@ def test_a_red_stack_compares_its_recorded_base_after_main_moves_again(
 
 
 def test_a_green_stack_lands_through_the_lower_batchs_carry(
-        repo, ready, fake, lander_pass, configure, tmp_path):
-    log_path, answers = install_reach(
-        tmp_path, configure, extra="batches_at_once = 2")
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
     repo.commit("hand.txt", "main moved")
-    head = repo.rev("main")
-    set_answers(answers, {
-        f"{lower.candidate} {lower.main}": ["lower-pkg"],
-        f"{head} {lower.main}": ["main-pkg"],
-        f"{upper.candidate} {upper.main}": ["upper-pkg"],
-        "*": [],
-    })
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.GREEN
 
@@ -320,25 +311,21 @@ def test_a_green_stack_lands_through_the_lower_batchs_carry(
     upper_carry = next(one for one in queue().batch(upper.id).runs
                        if one.get("kind") == batching.CARRY and one.get("carried"))
     assert upper_carry["paths"] == ["hand.txt"]
-    assert upper_carry["reach"] == {"batch": ["upper-pkg"], "main": ["main-pkg"]}
+    assert upper_carry["ignored"] == {"batch": [], "main": []}
+    assert "reach" not in upper_carry
     assert upper_carry["onto"] == lower_carry["commit"]
     assert repo.rev("main") == upper_carry["commit"]
-    assert log_path.read_text(encoding="utf-8").splitlines()[-1] == \
-        f"{lower_carry['commit']} {lower_carry['commit']}"
+    assert [one["argv"][-1] for one in fake.checks] == [str(lower.main), str(upper.main)]
+    assert [one["values"]["tip"] for one in fake.checks] == [lower_carry["commit"],
+                                                             upper_carry["commit"]]
 
 
 def test_a_red_stack_ends_when_the_batch_below_lands_carried(
-        repo, ready, fake, lander_pass, configure, tmp_path):
-    _log_path, answers = install_reach(
-        tmp_path, configure, extra="batches_at_once = 2")
+        repo, ready, fake, lander_pass, configure):
+    configure_cap(configure, 2)
     lower, upper = make_stack(ready, fake, lander_pass)
     red_upper_while_lower_runs(lower, upper, fake, lander_pass)
     repo.commit("hand.txt", "main moved")
-    head = repo.rev("main")
-    set_answers(answers, {
-        f"{lower.candidate} {lower.main}": ["lower-pkg"],
-        f"{head} {lower.main}": ["main-pkg"],
-    })
     fake.words[str(lower.candidate)] = ci.GREEN
     fake.words[str(upper.candidate)] = ci.RED
 
@@ -354,10 +341,9 @@ def test_a_red_stack_ends_when_the_batch_below_lands_carried(
 
 @pytest.mark.parametrize("carried", [True, False], ids=["carried", "shared"])
 def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_group_is(
-        repo, ready, fake, configure, lander_pass, tmp_path, carried):
-    _log, answers = install_reach(
-        tmp_path, configure, extra="" if carried else 'shared_paths = ["m1.txt"]\n')
-    set_answers(answers, {"*": []})
+        repo, ready, fake, configure, lander_pass, carried):
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\n'
+              + ("" if carried else 'shared_paths = ["m1.txt"]\n'))
     parent, (first, second), beside, now = beside_hunt(repo, ready, fake, lander_pass)
     fifth = "proj-a/r5-round"
     fake.words[str(first.candidate)] = ci.GREEN
@@ -376,6 +362,8 @@ def test_a_beside_batch_the_hunt_landed_under_is_carried_or_rebuilt_and_no_hunt_
         run.get("kind") == batching.CARRY for run in one.runs) for one in hunt)
     if carried:
         assert ended.why == batching.LANDED_WHY and state_of(fifth) == queue_file.LANDED
+        (carry,) = [run for run in ended.runs if run.get("kind") == batching.CARRY]
+        assert carry["carried"] is True and carry["check"]["kind"] == "scoped"
         assert {one.main for one in halves} == {repo.rev("main")}
     else:
         assert ended.why == batching.MOVED_WHY

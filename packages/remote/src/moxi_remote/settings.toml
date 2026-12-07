@@ -16,3 +16,11 @@ doc = "How old a marked remote work directory must be before a sweep removes it,
 read = "use"
 label = "Remove stale work after"
 unit = "hours"
+
+[sweep.roles]
+type = "list"
+items = "str"
+default = ["test"]
+doc = "The roles from machines' record whose machines a sweep with no machine name reaches; a machine holding any of them and reached by ssh is swept."
+read = "use"
+label = "Sweep machines with roles"

@@ -22,6 +22,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from moxi import exit as codes
 from moxi import proc
 
 from moxi_dev import check, stamp, temp, testing
@@ -247,6 +248,64 @@ def test_pick_with_no_merge_base_exits_2_printing_nothing(repo, monkeypatch, cap
     assert check.main(["--pick", "--base", "no-such-rev"]) == 2
     out, err = capsys.readouterr()
     assert out == "" and "no merge base of no-such-rev" in err
+
+
+def _pick_line(capsys, *args) -> dict:
+    assert check.main(["--pick", *args]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    return json.loads(out)
+
+
+@pytest.mark.parametrize("wide", [[], ["--with-dependents"]])
+def test_ignored_paths_are_dropped_before_the_touch_and_dependents_rules(
+        repo, monkeypatch, capsys, wide):
+    commit_file(repo, "packages/turns/x.py")
+    commit_file(repo, "uv.lock")
+    commit_file(repo, ".residue-allow")
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    before = _pick_line(capsys, *wide)
+    assert before == {"packages": list(LAYOUT) if wide else ["turns", "moxi-dev"]}
+    after = _pick_line(capsys, *wide, "--ignore", "uv.lock", "--ignore", ".residue-allow")
+    assert after == {"packages": ["turns", "comms"] if wide else ["turns"],
+                     "ignored": [".residue-allow", "uv.lock"]}
+    assert runs.calls == []
+
+
+def test_ignore_takes_exact_paths_and_names_only_the_changed_ones(repo, monkeypatch,
+                                                                  capsys):
+    commit_file(repo, "packages/turns/x.py")
+    commit_file(repo, "packages/cache/CHANGELOG.md")
+    monkeypatch.chdir(repo)
+    shown = _pick_line(capsys, "--with-dependents", "--ignore", "packages/turns",
+                       "--ignore", "./packages/cache/CHANGELOG.md", "--ignore", "LICENSE")
+    assert shown == {"packages": ["turns", "cache", "comms"], "ignored": []}
+    shown = _pick_line(capsys, "--with-dependents",
+                       "--ignore", "packages/cache/CHANGELOG.md")
+    assert shown == {"packages": ["turns", "comms"],
+                     "ignored": ["packages/cache/CHANGELOG.md"]}
+
+
+def test_ignoring_every_changed_path_picks_nothing(repo, monkeypatch, capsys):
+    commit_file(repo, "uv.lock")
+    monkeypatch.chdir(repo)
+    assert _pick_line(capsys, "--with-dependents", "--ignore", "uv.lock") == {
+        "packages": [], "ignored": ["uv.lock"]}
+
+
+@pytest.mark.parametrize("args", [[], ["--full"], ["--static"], ["--only", "refs"],
+                                  ["--package", "turns"], ["--finding", "L1"]])
+def test_ignore_without_pick_is_a_usage_error(repo, monkeypatch, capsys, args):
+    runs = Runs()
+    monkeypatch.setattr(check, "_run", runs)
+    monkeypatch.chdir(repo)
+    with pytest.raises(SystemExit) as stop:
+        check.main(["--ignore", "uv.lock", *args])
+    assert stop.value.code == 2
+    assert "--ignore" in capsys.readouterr().err
+    assert runs.calls == []
 
 
 @pytest.mark.parametrize("args", [["--full"], ["--finding", "L1"], ["--static"],
@@ -894,7 +953,7 @@ def test_a_package_run_past_its_bound_is_ended_with_its_tree_and_fails_alone(
     result = run_check(repo, run, full=True,
                        env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
     took = time.monotonic() - began
-    assert result.code == 1
+    assert result.code == codes.TEMPFAIL == 75
     assert [(n, ok) for n, ok, _ in result.suites] == [
         (name, name != "cache") for name in LAYOUT]
     assert result.cut == ["cache"]
@@ -1052,10 +1111,72 @@ def test_a_run_ended_at_its_bound_with_no_stacks_says_so(repo, capsys):
         return 0
 
     result = run_check(repo, run, full=True)
-    assert result.code == 1 and result.cut == ["turns"]
+    assert result.code == 75 and result.cut == ["turns"]
+    assert result.line().endswith("| exit 75")
     assert ("moxi-dev check: turns: its tests ran past their 900 s bound, so the check "
             "ended the run and every process under it and fails the package; none of its "
             "processes wrote its stacks") in capsys.readouterr().out
+
+
+def _cut_at(*names):
+    """A step runner whose suites in the `names` packages run past their bound."""
+    def run(cmd, cwd, env, /, *, timeout_s=None):
+        if "pytest" in cmd and Path(cwd).name in names:
+            raise subprocess.TimeoutExpired(cmd, timeout_s)
+        return 0
+    return run
+
+
+def test_a_check_whose_only_failures_are_runs_ended_at_their_bound_exits_75(repo):
+    commit_file(repo, "packages/sessions/x.py")
+    result = run_check(repo, _cut_at("sessions", "comms"))
+    assert result.code == 75 and result.cut == ["sessions", "comms"]
+    assert [(n, ok) for n, ok, _ in result.suites] == [
+        ("sessions", False), ("cache", True), ("comms", False)]
+    result = run_check(repo, _cut_at("cache"), packages=["cache"])
+    assert result.code == 75 and result.cut == ["cache"]
+
+
+def test_a_check_ended_only_at_its_bound_exits_moxis_try_again_later_code(repo, monkeypatch):
+    monkeypatch.setattr(codes, "TEMPFAIL", 76)
+    commit_file(repo, "packages/sessions/x.py")
+    result = run_check(repo, _cut_at("cache"), packages=["cache"])
+    assert result.code == 76 and result.line().endswith("| exit 76")
+
+
+def test_a_test_failure_beside_a_run_ended_at_its_bound_exits_1(repo):
+    commit_file(repo, "packages/sessions/x.py")
+    cut = _cut_at("cache")
+
+    def run(cmd, cwd, env, /, *, timeout_s=None):
+        if "pytest" in cmd and Path(cwd).name == "comms":
+            return 1
+        return cut(cmd, cwd, env, timeout_s=timeout_s)
+
+    result = run_check(repo, run)
+    assert result.code == 1 and result.cut == ["cache"]
+    assert result.line().endswith("| exit 1")
+
+
+def test_a_failed_static_step_beside_a_run_ended_at_its_bound_exits_1(repo, monkeypatch):
+    monkeypatch.setattr(check.refs, "scan", lambda root: [
+        check.refs.Hit("packages/sessions/x.py", 1, "Gone")])
+    result = run_check(repo, _cut_at("turns"), full=True)
+    assert result.refs == "fail" and result.cut == ["turns"]
+    assert result.code == 1
+
+
+def test_a_failed_lint_beside_a_run_ended_at_its_bound_exits_1(repo):
+    runs = Runs({lambda cmd, cwd: Path(cmd[0]).stem == "lint-imports" and cwd.name == "moxi": 1})
+    cut = _cut_at("turns")
+
+    def run(cmd, cwd, env, /, *, timeout_s=None):
+        cut(cmd, cwd, env, timeout_s=timeout_s)
+        return runs(cmd, cwd, env, timeout_s=timeout_s)
+
+    result = run_check(repo, run, full=True, plan=_one_rule)
+    assert "lint fail (moxi)" in result.line() and result.cut == ["turns"]
+    assert result.code == 1
 
 
 @pytest.mark.parametrize("value", ["0", "-2", "two", "1.5"])
@@ -1094,7 +1215,7 @@ def test_a_stale_lock_stops_before_the_sync(repo):
     result = run_check(repo, runs)
     assert result.code == 1 and len(runs.calls) == 1
     assert ("lock fail | tags not run | refs not run | names not run | ruff not run | "
-            "renames not run | release not run | pronouns not run | machine not run | "
+            "renames not run | release not run | pronouns not run | machine not run | times not run | "
             "stamps not run | web not run | sync not run | lint not run") in result.line()
 
 
@@ -1115,7 +1236,8 @@ def _one_rule(package, work, members):
 
 PACKAGE_SKIPS = ("lock not run | tags not run | refs not run | names not run | "
                  "ruff not run | renames not run | release not run | pronouns not run | "
-                 "machine not run | stamps not run | web not run | sync pass | lint pass")
+                 "machine not run | times not run | stamps not run | web not run | "
+                 "sync pass | lint pass")
 
 
 def test_package_keeps_only_the_named_picked_packages_and_runs_their_steps(
@@ -1213,7 +1335,7 @@ def test_nothing_picked_checks_the_lock_and_passes(repo):
     assert result.code == 0
     assert [cmd for cmd, _, _ in runs.calls] == [["uv", "lock", "--check"]]
     assert ("packages: none | lock pass | tags pass | refs pass | names pass | ruff pass | "
-            "renames none | release pass | pronouns pass | machine pass "
+            "renames none | release pass | pronouns pass | machine pass | times pass "
             "| stamps none | web skipped | sync skipped | lint not run | no suites run") \
         in result.line()
 
@@ -1858,7 +1980,7 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     for module, function in ((check.tags, "scan"), (check.refs, "scan"),
                              (check.naming, "scan"), (check.ruff_check, "scan"),
                              (check.release, "audit"), (check.pronouns, "scan"),
-                             (check.machine_text, "scan")):
+                             (check.machine_text, "scan"), (check.times, "scan")):
         real = getattr(module, function)
         monkeypatch.setattr(module, function,
                             lambda root, real=real, name=module.__name__, **kw:
@@ -1868,14 +1990,14 @@ def test_static_runs_the_static_steps_and_nothing_else(repo, monkeypatch):
     assert result.code == 0 and runs.calls == [], "no command runs: no lock, sync or suite"
     assert [name for name, _ in scanned] == [
         "moxi_dev.tags", "moxi_dev.refs", "moxi_dev.naming", "moxi_dev.ruff_check",
-        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text"]
+        "moxi_dev.release", "moxi_dev.pronouns", "moxi_dev.machine_text", "moxi_dev.times"]
     assert ("moxi_dev.release", {"fork": None}) in scanned, "no fork is compared"
     assert check.STATIC_STEPS == ("tags", "refs", "names", "ruff", "renames",
-                                  "release", "pronouns", "machine")
+                                  "release", "pronouns", "machine", "times")
     line = result.line()
     assert LINE.match(line), line
     assert ("| packages: none | lock not run | tags pass | refs pass | names pass | "
-            "ruff pass | renames none | release pass | pronouns pass | machine pass "
+            "ruff pass | renames none | release pass | pronouns pass | machine pass | times pass "
             + STATIC_NOT_RUN) in line
 
 
@@ -1990,6 +2112,7 @@ LINE = re.compile(
     r"release (pass|fail|not run) \| "
     r"pronouns (pass|fail|not run) \| "
     r"machine (pass|fail|not run) \| "
+    r"times (pass|fail|not run) \| "
     r"stamps (pass|fail|none|skipped|not run) \| "
     r"web (pass|fail|none|skipped|not run) \| "
     r"sync (pass|fail|skipped|not run) \| "
