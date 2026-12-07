@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `cli.VERBS`, the own-package imports of `api`, `cli` and `doctor`, and in the tests
+  the verb set of `test_cli.py`, the own-package imports of `test_doctor.py` and
+  `test_presets.py` and `LABELS` of `test_catalog_panel.py` are kept one per line in
+  sorted order, between `keep-sorted` marks. `LABELS` loses its second, identical
+  `settings` entry. Nothing they do changes: verbs keep their `--help` order.
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
   outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
