@@ -773,7 +773,8 @@ def _article(word: str) -> str:
 def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
     """Warnings at `defaults` of what a launch of each harness with no preset and nothing
     typed meets from `defaults` (checked values): a Muse-only config fence that leaves
-    the default out, the rules between rows as `_value_rules` lays them, each keyed by
+    the default out, a `REFUSED_UNCARRIED` row a plain harness can't carry, which every
+    launch of it is refused for, the rules between rows as `_value_rules` lays them, each keyed by
     the row its rule names; and, for a relaunch those rules let through, the first item
     of the self-relaunch test that needs no launch folder (`selfrecycle.missing`), keyed
     `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
@@ -791,6 +792,14 @@ def _bare_launch(defaults: Mapping[str, object], avail) -> list[Problem]:
                             left_out.code), []).append(harness)
             launch_defaults = {key: value for key, value in defaults.items()
                                if key != left_out.key}
+        uncarried = [problem for key in REFUSED_UNCARRIED
+                     if (problem := _not_carried_problem(
+                         "defaults", key, launch_defaults.get(key), harness)) is not None]
+        if uncarried:
+            found = uncarried[0]
+            met.setdefault((found.key, "refused", found.problem, found.hint, found.code),
+                           []).append(harness)
+            continue
         bare = Preset("project", "", MappingProxyType({"harness": harness}))
         refused = _value_rules(bare, {}, launch_defaults, harness, avail)
         if refused:

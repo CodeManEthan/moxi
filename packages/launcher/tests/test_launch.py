@@ -21,7 +21,8 @@ from moxi_dev.testing import wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import api, catalog, children, first, presets, slots, store, targets
+from moxi_launcher import (api, catalog, children, first, presets, skills, slots, store,
+                           targets)
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import Context, claude, codex, common
 
@@ -1462,6 +1463,22 @@ def test_the_sweep_leaves_the_log_of_a_launch_still_running():
     # Once its process is gone, the next sweep cuts it.
     store.set_facts(conn, "live", pid_started=1.0)
     assert targets.sweep(conn, cap=1000, keep_days=30).cut == ("live.log",)
+
+
+def test_the_sweep_removes_old_skills_settings_files_and_keeps_the_rest():
+    held = targets.skills_dir()
+    held.mkdir(parents=True)
+    old, fresh = held / f"{'a' * 64}.json", held / f"{'b' * 64}.json"
+    other = held / "notes.json"
+    then = time.time() - 31 * 86400
+    for path in (old, fresh, other):
+        path.write_text("{}\n", encoding="utf-8")
+    for path in (old, other):
+        os.utime(path, (then, then))
+    swept = targets.sweep(keep_days=30)
+    assert swept.removed == (f"{skills.SETTINGS_DIR}/{old.name}",)
+    assert not old.exists() and fresh.exists() and other.exists()
+    assert not targets.runs_dir().exists()
 
 
 def test_the_sweep_with_no_runs_dir_does_nothing():

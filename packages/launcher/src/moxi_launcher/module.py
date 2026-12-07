@@ -197,16 +197,19 @@ TIMERS = {"queue": {"command": "moxi-launcher-queue", "every": "1m",
 #: so the watch reads `watch.enabled` itself (`moxi_launcher.watch`).
 UNITS_FROM = "moxi_launcher.watch:declared"
 #: The launch log, the per-launch run files (prompt files and headless logs), the
-#: handoff folder used when notes is absent, the queue tick's stamp and the watch's
-#: record. Each is made at its first write. The run
-#: files' age is the shipped default of the `runs.keep_days` setting; the sweep that
-#: removes them reads the setting, so a user who changes it keeps them that long instead.
+#: hash-named settings files of launches that keep skills, the handoff folder used when
+#: notes is absent, the queue tick's stamp and the watch's record. Each is made at its
+#: first write. The run files' and settings files' age is the shipped default of the
+#: `runs.keep_days` setting; the sweep that removes them reads the setting, so a user who
+#: changes it keeps them that long instead.
 STORES = {
     "launches": {"root": "state", "path": "launcher.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
     "runs": {"root": "state", "path": "runs", "kind": "dir",
              "private": True, "retention": "30d", "rebuildable": True, "lazy": True},
+    "skills": {"root": "state", "path": "skills", "kind": "dir",
+               "private": True, "retention": "30d", "rebuildable": True, "lazy": True},
     "handoffs": {"root": "data", "path": "handoffs", "kind": "dir",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},

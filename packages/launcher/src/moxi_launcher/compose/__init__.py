@@ -130,7 +130,8 @@ def context(values: Mapping[str, object], *, request_id: str,
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
     keeps = harness in skills.HARNESSES and bool(skills.kept_names(values))
-    listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env)
+    listing = (skills.installed(harness, str(values.get("cwd") or ""), launch_env,
+                                skills.added_dirs(values) if harness == "claude" else ())
                if keeps else None)
     user_settings = None
     if (not compaction_enabled and harness == "claude") or common.skip_key_owed(

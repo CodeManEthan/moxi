@@ -100,7 +100,8 @@ def own(found, homes) -> dict[str, str]:
 
 
 #: The names this file's skills are listed by.
-LISTED = {"alpha", "beta", "gamma", "toolkit:delta", "shared:eps", "zeta"}
+LISTED = {"alpha", "beta", "gamma", "toolkit:delta", "shared:eps", "zeta", "theta",
+          "iota", "kappa"}
 
 
 def settings_args(argv) -> list[str]:
@@ -119,6 +120,35 @@ def test_claude_lists_the_account_project_and_plugin_skills_by_their_leaf_names(
     assert got == {"alpha": skills.ACCOUNT, "beta": skills.ACCOUNT,
                    "gamma": skills.PROJECT, "toolkit:delta": skills.PLUGIN,
                    "shared:eps": skills.PLUGIN}
+
+
+def test_a_claude_launchs_added_dirs_come_from_its_row_and_its_passed_on_flag():
+    values = {"add_dir": ["/a"], catalog.EXTRA: ["--add-dir", "/b", "c", "--add-dir=/d"]}
+    assert skills.added_dirs(values) == ("/a", "/b", "c", "/d")
+    assert skills.added_dirs({}) == ()
+
+
+def test_claude_lists_the_skills_of_each_added_dir(homes, tmp_path):
+    claude_skills(homes)
+    skill(tmp_path / "extra" / ".claude" / "skills", "theta")
+    skill(homes["project"] / "near" / ".claude" / "skills", "iota")
+    # A folder added below the launch's own is not walked up from: only its own folder.
+    skill(tmp_path / "other" / "deep" / ".claude" / "skills", "kappa")
+    got = {item.name: item.source for item in skills.installed(
+        "claude", str(homes["project"]), env_of(homes),
+        (str(tmp_path / "extra"), "near"))}
+    assert got["theta"] == got["iota"] == skills.PROJECT
+    assert "kappa" not in got
+
+
+def test_a_claude_launch_switches_off_the_skills_of_its_added_dirs(homes, tmp_path):
+    claude_skills(homes)
+    skill(tmp_path / "extra" / ".claude" / "skills", "theta")
+    skill(tmp_path / "passed" / ".claude" / "skills", "iota")
+    got = compose_claude(homes, skills=["alpha"], add_dir=[str(tmp_path / "extra")],
+                         extra_flags=["--add-dir", str(tmp_path / "passed")])
+    off = own(json.loads(got.settings_file.text)[skills.OVERRIDES], homes)
+    assert off == {"beta": "off", "gamma": "off", "theta": "off", "iota": "off"}
 
 
 def test_codex_lists_its_roots_and_names_a_skill_by_its_file(homes):

@@ -7,7 +7,9 @@ disk is changed. A skill installed later is off unless a role keeps it. `install
 lists what a session of the harness would see from its folder, read at launch:
 
 - Claude Code: the account's skills folder (`<claude home>/skills`), the `.claude/skills`
-  folder of the launch's folder and of each folder above it, and the skills of the
+  folder of the launch's folder and of each folder above it, the `.claude/skills` folder
+  of each folder the launch adds (`added_dirs`: its `add_dir` row and a passed-on
+  `--add-dir`), and the skills of the
   plugins it has installed (`<claude home>/plugins/installed_plugins.json`) or synced
   from claude.ai (`<claude home>/plugins/synced`). A skill is named by its folder, a
   plugin's as `<plugin>:<folder>`. Its bundled skills go all or none: they are off
@@ -63,6 +65,9 @@ OFF = "off"
 SKILL_FILE = "SKILL.md"
 #: The folder, in the launcher's state, that holds the hash-named settings files.
 SETTINGS_DIR = "skills"
+#: Claude's row and flag for another folder a session reaches, whose skills it lists.
+ADD_DIR = "add_dir"
+ADD_DIR_FLAG = "--add-dir"
 
 #: Where each kind of skill comes from.
 ACCOUNT = "account"
@@ -95,11 +100,35 @@ def kept_names(values: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(sorted({str(name) for name in raw if str(name)}))
 
 
-def installed(harness: str, cwd: str, env: Mapping[str, str]) -> tuple[Skill, ...]:
+def added_dirs(values: Mapping[str, object]) -> tuple[str, ...]:
+    """The folders a Claude launch's `values` add to its session: the `add_dir` row's,
+    then each a passed-on `--add-dir` names, as written or attached with `=`, the flag
+    taking every word after it up to the next flag."""
+    raw = values.get(ADD_DIR) or ()
+    found = [str(raw)] if isinstance(raw, str) else [str(item) for item in raw]
+    taking = False
+    for word in (str(token) for token in values.get(catalog.EXTRA) or ()):
+        flag, eq, attached = word.partition("=")
+        if word == ADD_DIR_FLAG:
+            taking = True
+        elif eq and flag == ADD_DIR_FLAG:
+            found.append(attached)
+            taking = False
+        elif taking and not word.startswith("-"):
+            found.append(word)
+        else:
+            taking = False
+    return tuple(added_dir for added_dir in found if added_dir)
+
+
+def installed(harness: str, cwd: str, env: Mapping[str, str],
+              added: Sequence[str] = ()) -> tuple[Skill, ...]:
     """Every skill a `harness` session started in `cwd` would list, with its homes read
-    from `env`, sorted. Empty for a harness that takes no `skills` row."""
+    from `env`, sorted; for Claude, with the folders `added` to the session
+    (`added_dirs`), a relative one read against `cwd`. Empty for a harness that takes no
+    `skills` row."""
     if harness == "claude":
-        found = _claude(cwd, env)
+        found = _claude(cwd, env, added)
     elif harness == "codex":
         found = _codex(cwd, env)
     else:
@@ -115,13 +144,18 @@ def _own_dir(harness: str, env: Mapping[str, str]) -> Path | None:
         return None
 
 
-def _claude(cwd: str, env: Mapping[str, str]) -> list[Skill]:
+def _claude(cwd: str, env: Mapping[str, str], added: Sequence[str]) -> list[Skill]:
     home = _own_dir("claude", env)
     found: list[Skill] = []
     if home is not None:
         found += _skills_in(home / "skills", ACCOUNT, named_in_file=False)
     for above in _upward(cwd):
         found += _skills_in(above / ".claude" / "skills", PROJECT, named_in_file=False)
+    for added_dir in added:
+        path = Path(added_dir).expanduser()
+        if not path.is_absolute():
+            path = Path(os.path.abspath(Path(cwd or ".").expanduser() / path))
+        found += _skills_in(path / ".claude" / "skills", PROJECT, named_in_file=False)
     if home is not None:
         for root in _plugin_roots(home / "plugins"):
             plugin = _plugin_name(root)
@@ -306,6 +340,8 @@ def codex_config(listing: Sequence[Skill], keep: Iterable[str]) -> str | None:
 
 __all__ = [
     "ACCOUNT",
+    "ADD_DIR",
+    "ADD_DIR_FLAG",
     "BUNDLED",
     "BUNDLED_ENV",
     "BUNDLED_KEY",
@@ -319,6 +355,7 @@ __all__ = [
     "SETTINGS_DIR",
     "SKILL_FILE",
     "Skill",
+    "added_dirs",
     "claude_overrides",
     "claude_settings",
     "codex_config",

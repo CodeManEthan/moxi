@@ -3,14 +3,17 @@
 ## Unreleased
 
 - A `skills` launcher row keeps a set of skills on a Claude or Codex launch and switches
-  every other skill the session would see off for that launch only. Claude gets one
+  every other skill the session would see off for that launch only (for Claude, the
+  skills of the folders it adds with `add_dir` or `--add-dir` too). Claude gets one
   settings file named by the SHA-256 of its bytes under the launcher's state folder,
   holding `skillOverrides` (merged with a `settings` row and the launch's own) and, unless
   `bundled` is kept, `disableBundledSkills`, with `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1`
   stamped; plugin skills stay listed, with a warning. Codex gets a `skills.config`
   override that switches skills off by path. `preview` shows the hash and the launch
-  records it as `skills_hash`. Every plain harness refuses the row, and `presets check`
-  refuses it in a seat or project preset of a plain harness.
+  records it as `skills_hash`; the run-file sweep removes a file no launch has passed in
+  `runs.keep_days`, and `uninstall --purge` removes the folder. Every plain harness
+  refuses the row, and `presets check` refuses it in a seat or project preset of a plain
+  harness and warns of a `[defaults]` `skills`, which every launch of one is refused for.
 - The scope-leave guard, `launcher.scope-leave`: a turns guard on Claude Code's `Bash`
   and `PowerShell` and Codex's `Bash` that refuses an agent's `systemd-run --user`
   outside a `moxi-*.slice`, `systemctl --user start` of a unit not Moxi's, and `ssh` to
