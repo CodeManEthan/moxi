@@ -6,11 +6,11 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import stat
 import sys
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import console_script, toml_string
 from moxi import cli, modules
 from moxi.doctor import Row
 
@@ -47,10 +47,7 @@ def git_says(tmp_path, monkeypatch):
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir(exist_ok=True)
         if line is not None:
-            script = bin_dir / "git"
-            script.write_text(f"#!/bin/sh\necho '{line}'\nexit {code}\n",
-                              encoding="utf-8")
-            script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            console_script(bin_dir, "git", f"print({line!r})\nraise SystemExit({code})\n")
         monkeypatch.setenv("PATH", str(bin_dir))
 
     return stand_in
@@ -155,8 +152,7 @@ def test_a_git_that_gives_no_version_fails(git_says, line, code):
 
 def test_a_git_that_does_not_answer_fails(git_says, tmp_path, monkeypatch):
     git_says("unused")
-    (tmp_path / "bin" / "git").write_text("#!/bin/sh\nexec /bin/sleep 30\n",
-                                          encoding="utf-8")
+    console_script(tmp_path / "bin", "git", "import time\ntime.sleep(30)\n")
     monkeypatch.setattr(doctor, "GIT_TIMEOUT_S", 0.2)
 
     row = by_name()["git"]
@@ -166,9 +162,9 @@ def test_a_git_that_does_not_answer_fails(git_says, tmp_path, monkeypatch):
 
 def test_the_git_that_is_asked_sees_no_git_variable(git_says, tmp_path, monkeypatch):
     git_says("unused")
-    (tmp_path / "bin" / "git").write_text(
-        "#!/bin/sh\necho \"git version 2.50.0 ${GIT_DIR:-unset} $KEPT\"\n",
-        encoding="utf-8")
+    console_script(tmp_path / "bin", "git",
+                   "import os\nprint('git version 2.50.0', os.environ.get('GIT_DIR', 'unset'),"
+                   " os.environ.get('KEPT', ''))\n")
     monkeypatch.setenv("GIT_DIR", "/a/placeholder/dir")
     monkeypatch.setenv("KEPT", "kept")
 
@@ -201,7 +197,7 @@ def test_a_dir_given_by_the_setting_is_fine(rounds, add_project, without_notes,
     add_project("proj-b")
     write_config(f"""
         [projects.proj-b]
-        dir = "{tmp_path / 'elsewhere'}"
+        dir = {toml_string(tmp_path / 'elsewhere')}
         """)
 
     row = by_name()["rounds folders"]
@@ -567,7 +563,7 @@ def test_the_doctor_warns_of_a_lock_held_with_no_holder_record(holder):
     row = by_name()["check lock"]
     held.stdin.close()
 
-    assert (row.state, row.detail) == ("warn", f"held by pid {held.pid}, which wrote no "
+    assert (row.state, row.detail) == ("warn", f"held by pid {held.own_pid}, which wrote no "
                                        "holder record; 0 waiting; a check that keeps no "
                                        "holder record holds it")
 
@@ -581,9 +577,9 @@ def test_the_doctor_names_each_place_of_two_and_their_holders(holder, write_conf
 
     assert row.state == "ok", row
     assert row.detail == (
-        f"check lock 1 of 2: held by pid {first.pid} (proj-a/one B1, repo proj-a) for "
+        f"check lock 1 of 2: held by pid {first.own_pid} (proj-a/one B1, repo proj-a) for "
         "0 min; its output is not there yet; check lock 2 of 2: held by pid "
-        f"{second.pid} (proj-a/two B1, repo proj-a) for 0 min; its output is not there "
+        f"{second.own_pid} (proj-a/two B1, repo proj-a) for 0 min; its output is not there "
         "yet; 0 waiting")
 
 
@@ -594,8 +590,8 @@ def test_the_doctor_reads_a_held_place_above_at_once(holder):
 
     assert row.state == "warn"
     assert row.detail.startswith(f"check lock 1 of 1: free; check lock 2, above "
-                                 f"check_lock.at_once: held by pid {held.pid}, which wrote "
-                                 "no holder record; 0 waiting; ")
+                                 f"check_lock.at_once: held by pid {held.own_pid}, which "
+                                 "wrote no holder record; 0 waiting; ")
     assert row.detail.endswith("check lock 2, above check_lock.at_once: a check that "
                                "keeps no holder record holds it")
 

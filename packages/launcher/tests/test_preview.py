@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 from moxi.paths import Layout
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import toml_string, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness, run_child
@@ -419,9 +418,10 @@ LAUNCHES = [
 ]
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="the fake harness is a script run by its #! line")
-@pytest.mark.parametrize("name, typed, with_turns", LAUNCHES, ids=[c[0] for c in LAUNCHES])
+@pytest.mark.parametrize("name, typed, with_turns", [
+    pytest.param(*case, id=case[0],
+                 marks=pytest.mark.slot_target if case[1].get("target") == "slot" else ())
+    for case in LAUNCHES])
 def test_preview_argv_is_the_argv_launch_hands_the_target(tmp_path, monkeypatch, no_turns,
                                                           name, typed, with_turns):
     """For each target, with a fake harness on PATH, turns and slots faked on their seams
@@ -453,7 +453,7 @@ def test_preview_argv_is_the_argv_launch_hands_the_target(tmp_path, monkeypatch,
     code, seen = run_child(tmp_path, req, moxi="moxi-comms-fake", free_identity=True)
     assert code == 0, seen["stderr"]
     run = rig.one()
-    handed = [Path(run["argv"][0]).name, *run["argv"][1:]]
+    handed = [Path(run["argv"][0]).stem, *run["argv"][1:]]
     assert handed == seen["preview"]
     assert run["env"]["MOXI_LAUNCHER_REQUEST"] == "r1"
     if with_turns and typed.get("target") not in ("headless", "slot"):
@@ -502,9 +502,9 @@ permission_mode = "acceptEdits"
 
 [seat.lead]
 harness = "claude"
-cwd = "{tmp_path}"
+cwd = {toml_string(tmp_path)}
 model = "opus"
-add_dir = ["{tmp_path}"]
+add_dir = [{toml_string(tmp_path)}]
 """)
     request = presets.Request(seat="lead", typed={"effort": "high"})
     request = SimpleNamespace(**vars(request), request_id="r1", session_id=SID, actor="ann")

@@ -25,7 +25,7 @@ from moxi_dev.testing import PROC_WAIT_S
 
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
-from moxi_launcher import api, first, presets, slots, store, targets
+from moxi_launcher import api, catalog, first, presets, slots, store, targets
 from moxi_launcher.api import LaunchRequest
 
 TESTS = Path(__file__).resolve().parent
@@ -398,6 +398,9 @@ def test_the_deliverer_waits_the_whole_bind_then_the_whole_ready_wait(conn, monk
     assert (seen["ready_wait_s"], seen["first_wait_s"]) == (float(ready_s), 120.0)
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows: comms' wrapper forks its adapter, so no wrapped launch "
+                           "runs there and the terminal starts no deliverer for one")
 def test_a_terminal_launch_with_an_identity_starts_the_deliverer(tmp_path, monkeypatch):
     # No first turn owed, but the deliverer watches the bind.
     if not modules.available("comms"):
@@ -503,7 +506,9 @@ def test_ending_the_wrapper_sends_sigterm_and_leaves_a_process_already_gone(
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         targets._end_process(child.pid)
-        assert child.wait(PROC_WAIT_S) == -signal.SIGTERM
+        # Windows ends it outright, with SIGTERM's number as its exit code.
+        assert child.wait(PROC_WAIT_S) == (signal.SIGTERM if sys.platform == "win32"
+                                           else -signal.SIGTERM)
     finally:
         if child.poll() is None:
             child.kill()
@@ -634,7 +639,7 @@ def test_comms_codex_wrapper_takes_the_composed_line(tmp_path):
                          text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     assert f"--cwd {work}" in run.stdout and "--model gpt-5" in run.stdout
-    assert f'projects."{work}".trust_level="trusted"' in run.stdout
+    assert f'projects.{catalog.toml_literal(str(work))}.trust_level="trusted"' in run.stdout
 
 
 def test_comms_codex_wrapper_takes_the_composed_resume_line(tmp_path):

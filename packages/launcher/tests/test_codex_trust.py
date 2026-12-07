@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from moxi_dev.testing import need_symlinks
 
 from moxi import paths as core_paths
 from moxi_launcher import catalog, codex_trust, compose
@@ -38,7 +39,8 @@ def git(*args, cwd):
 @pytest.fixture
 def tree(tmp_path) -> Path:
     """`repo` (a git repository with a commit and a subfolder), `repo-wt` (its linked
-    worktree), `plain` (no repository), `link` (a symlink to `repo/sub`) and `codex-home`."""
+    worktree), `plain` (no repository) and `codex-home`. `link` is made by `linked`, for
+    the rows that need it."""
     repo = tmp_path / "repo"
     (repo / "sub").mkdir(parents=True)
     (repo / "sub" / "f.txt").write_text("x\n")
@@ -47,9 +49,17 @@ def tree(tmp_path) -> Path:
     git("commit", "-q", "-m", "one", cwd=repo)
     git("worktree", "add", "-q", str(tmp_path / "repo-wt"), cwd=repo)
     (tmp_path / "plain").mkdir()
-    (tmp_path / "link").symlink_to(repo / "sub")
     (tmp_path / "codex-home").mkdir()
     return tmp_path
+
+
+def linked(tree: Path) -> Path:
+    """`link`, a symlink to `repo/sub`, in `tree`: the row is skipped from here on where
+    this account may not make one."""
+    need_symlinks()
+    link = tree / "link"
+    link.symlink_to(tree / "repo" / "sub")
+    return link
 
 
 def write_config(tree: Path, projects: dict[str, str]) -> Path:
@@ -115,10 +125,10 @@ CASES = [
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("where, entries, trust_cwd, case", CASES)
 def test_each_case_in_each_mode(tree, mode, where, entries, trust_cwd, case):
+    cwd = linked(tree) if where == "link" else tree / where
     config = write_config(tree, {str((tree / key).resolve()): level
                                  for key, level in entries.items()})
     before = hashlib.sha256(config.read_bytes()).hexdigest()
-    cwd = tree / where
     got = composed(tree, cwd, mode, trust_cwd=trust_cwd)
     assert got.mode == mode
     trust = got.values[codex.TRUST]
@@ -166,12 +176,12 @@ def test_the_trust_root_follows_codex(tree):
     repo = (tree / "repo").resolve()
     assert codex_trust.trust_root(tree / "repo" / "sub") == repo
     assert codex_trust.trust_root(tree / "repo-wt") == repo
-    assert codex_trust.trust_root(tree / "link") == repo
     assert codex_trust.trust_root(tree / "plain") is None
     sub = tree / "plain" / "module"
     sub.mkdir()
     (sub / ".git").write_text("gitdir: ../../repo/.git/modules/module\n")
     assert codex_trust.trust_root(sub) is None
+    assert codex_trust.trust_root(linked(tree)) == repo
 
 
 def test_the_preview_and_the_record_carry_the_line(tree):

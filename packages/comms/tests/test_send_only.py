@@ -374,11 +374,13 @@ def test_a_held_lock_is_a_try_again_and_a_failed_write_an_error(monkeypatch, cap
 # --------------------------------------------------------------------------- inside a session
 
 class _Blind(ProcView):
-    """A view of /proc that can't read this process's parent: a walk from here can't
-    tell whether it is inside a session."""
+    """The system's process view, except that it can't read this process's parent: a
+    walk from here can't tell whether it is inside a session."""
+
+    seen = membership.DEFAULT_PROC
 
     def stat(self, pid):
-        return None if pid == os.getppid() else super().stat(pid)
+        return None if pid == os.getppid() else self.seen.stat(pid)
 
 
 @pytest.fixture(params=["inside", "unplaced"])

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import launcher_plain_kit as kit
 import pytest
 from moxi import exit as exits
-from moxi_dev.testing import wait_for
+from moxi_dev.testing import console_script, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
@@ -212,9 +212,7 @@ def test_make_files_writes_the_brief_file_private(tmp_path):
 @POSIX
 def test_a_headless_plain_launch_end_to_end(tmp_path, work, monkeypatch):
     rig = Harness.on_path(tmp_path, monkeypatch)
-    fake = rig.bin / "toy"
-    fake.write_text(FAKE_HARNESS.format(python=sys.executable))
-    fake.chmod(0o755)
+    console_script(rig.bin, "toy", FAKE_HARNESS)
     monkeypatch.setenv("TOY_KEY", "secret")
     req = LaunchRequest(typed={"harness": "toy", "target": "headless", "brief": "do it"},
                         cwd=str(work), request_id="r1", actor="ann")

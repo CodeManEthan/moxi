@@ -28,6 +28,10 @@
   figure no job scope reads, below 0 or of the wrong type, stops no launch while the gate
   is off.
 
+- On Windows, every launch records the profile-folder overrides in its base environment,
+  as POSIX launches record their `XDG_` folders. Replaying a launch recorded before base
+  environments keeps the overrides in its short environment, so its run files stay under
+  that profile.
 - A headless wrapper launch with no adapter record reads its run log's last Claude Code
   `result`: a `success` that is not `is_error` is a completed brief. A tool call's
   result in the log (an `is_error` tool_result) is no longer read as the harness's
@@ -286,6 +290,10 @@
   is gone, since nothing of the launcher needs memory now.
 
 
+- The trust seed sees a write to `.claude.json` made between its read and its rename by
+  the file's bytes as well as its time and size. On Windows two writes in one step of the
+  clock (about 15 ms) share a time, so a session's write of the same size was missed and
+  the rename overwrote it.
 - Every queue terminal, failure, hold, stall and chain notice now goes to comms'
   configured queue owner while retaining a de-duplicated named copy. Queue add accepts
   no named recipient when an owner is configured, and otherwise still refuses it.

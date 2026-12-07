@@ -11,6 +11,7 @@ import sys
 import pytest
 from moxi import paths
 from moxi.paths import Layout, socket_path
+from moxi_dev.testing import need_symlinks
 
 from moxi_ui.loopback import transport
 from moxi_ui.loopback.check import RequestView, browser, check
@@ -126,6 +127,7 @@ def test_the_private_dir_check_refuses_a_link_and_a_file(fence):
     real = fence.short / "real"
     real.mkdir(mode=0o700)
     check_private_dir(real)
+    need_symlinks()
     link = fence.short / "link"
     link.symlink_to(real)
     with pytest.raises(NotPrivate):

@@ -493,6 +493,15 @@
   reads the command as any other (`$x = pwsh -c '...'`).
 
 
+- On Windows a hook's one line ended `\r\n`: `hooks.emit` wrote through the text
+  stream, which turns `\n` into `\r\n` there. The process's stdout writes `\n` as it is
+  now, so the wire is the same bytes on every system.
+- On Windows two `endpoint.json` writes at once could fail one of them ("Access is
+  denied" from the replace). A replace Windows refuses is tried again for up to a second,
+  through the core's `moxi.files.replace`, so turns needs moxi 0.1.11 or later.
+- On Windows a start list's run entry stopped at the bound is logged at once. Turns closed
+  the program's output after the stop while the reader thread still read it, which waited
+  for any process the program started that still held the output.
 - Before a Claude Code session's first guard table, the runner refuses what the last
   table's guards could have refused, with a reason that says the table didn't load: a
   subagent's `Agent` or `Task` call when no-nested-agents was on, a `Bash` command the

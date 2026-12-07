@@ -15,6 +15,7 @@ from test_page import post, write_presets
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
 from moxi import exit as codes
+from moxi_dev.testing import toml_string
 from moxi_launcher import (api, catalog, cli, first, identity, job, pagehandlers, presets,
                            slots, store)
 
@@ -138,7 +139,7 @@ def test_resolve_gives_a_preset_naming_no_project_its_own_names_under_a_projects
     monkeypatch.setattr(presets, "projects_api", lambda what="this", avail=None: SimpleNamespace(
         list_projects=lambda: [kestrel], get=lambda key: kestrel,
         for_path=lambda path: kestrel))
-    write_presets(f'[project.folderish]\ncwd = "{work}"\nharness = "claude"\n')
+    write_presets(f'[project.folderish]\ncwd = {toml_string(work)}\nharness = "claude"\n')
     resolved = presets.resolve(presets.Request(project_preset="folderish"))
     assert resolved.project_key == "kestrel"
     assert resolved.identity == "folderish-lead"
@@ -167,7 +168,7 @@ def test_resolve_takes_the_presets_own_names_in_a_place_picked_elsewhere(
 
 def test_resolve_without_comms_fills_no_name(monkeypatch, work):
     monkeypatch.setattr(slots, "links", lambda name: False)
-    write_presets(f'[project.kestrel]\ncwd = "{work}"\nharness = "claude"\n')
+    write_presets(f'[project.kestrel]\ncwd = {toml_string(work)}\nharness = "claude"\n')
     resolved = presets.resolve(presets.Request(project_preset="kestrel"))
     assert resolved.identity is None
     assert resolved.values["identity"] == ""

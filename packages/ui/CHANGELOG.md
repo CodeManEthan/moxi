@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A page server's idle time now counts from when uvicorn has started serving, not from
+  before it imports uvicorn. A start that took longer than the page's `idle_s`, as one
+  that compiles uvicorn on a loaded machine can with a short test `--idle-s`, stopped
+  the server as idle before it read the request that started it.
+- The loopback server fills `platform` before uvicorn starts through the core's
+  `moxi.paths.uname`, the same WMI-free read, in place of its own copy of it.
+- For module authors: `moxi_ui.testing`'s phone bridge ends a connection on `cut` and
+  `stop` on Windows too. A shutdown there doesn't end a read another thread is waiting
+  in, so a connection whose browser side stayed open was never ended; its pumps now
+  also look every 50 ms whether their sockets were ended.
+- On Windows, a loopback connection whose own deadline ran out while the server was
+  still to prove itself could raise "no answer to /api/prove within 1.0 s" rather than
+  `TimeoutError`, since a timer there can fire a clock step before its time. The bound
+  that applied is now read from the bounds themselves, on every system.
+- On Windows, two sign-ins at the same moment could both spend one sign-in ticket or one
+  phone pairing code, since Windows lets two holders of a file each delete it. A ticket's
+  spend now takes turns with every other spend in the shell, on every system.
+- For module authors: a test shell that a module- or session-scoped fixture starts through
+  `ui_shells` (the `ui_shell` fixture among them) keeps the core's record of the
+  terminal's environment under its own home, as it did before moxi-dev's test kit gave
+  wider fixtures the run's environment; one a test starts still reads the test's.
+  `TestShell` and `shell_env` take `anchor_at_home` for the same choice.
 - The contract check (`ui_component_check`) no longer counts against a component a fetch
   another module's script in the page started while it was placed, such as comms' Home
   row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.
