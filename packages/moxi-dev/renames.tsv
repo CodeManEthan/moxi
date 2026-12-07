@@ -4067,7 +4067,7 @@ rounds	packages/rounds/src/moxi_rounds/errors.py	project's too. `other` is that 
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.folder = Path(folder)	use	self.folder	self.shared_dir
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.folder = Path(shared_dir)	use	self.folder	self.shared_dir
 rounds	packages/rounds/src/moxi_rounds/errors.py	self.problem = (f"it is {self.folder}, which is the rounds folder of the "	use	self.folder	self.shared_dir
-rounds	packages/rounds/src/moxi_rounds/events.py	("id", "repo", "branch", "round", "after", "slices", "why")),	keep	round	round
+rounds	packages/rounds/src/moxi_rounds/events.py	("id", "repo", "branch", "round", "after", "slices", "why", "render_pages")),	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/export.py	"""One export: `name` is the round or the project it is of, `round` the round's name	keep	round	round
 rounds	packages/rounds/src/moxi_rounds/export.py	"""What `folder` is to rounds, once every link on the way is followed: the rounds	use	`folder`	`export_dir`
 rounds	packages/rounds/src/moxi_rounds/export.py	"""Write the export into `folder` as `questions.md` and `questions.json`, both from	use	`folder`	`export_dir`
@@ -4935,6 +4935,7 @@ rounds	packages/rounds/tests/test_drift.py	test_show_s_data_and_the_round_note_c
 rounds	packages/rounds/tests/test_drift.py	test_the_target_merged_into_the_branch_apart_from_the_build_counts_as_verified	name	folder	round_dir
 rounds	packages/rounds/tests/test_drift.py	test_the_target_moved_again_after_its_merge_into_the_branch_is_still_read	name	folder	round_dir
 rounds	packages/rounds/tests/test_drift.py	verify	name	folder	round_dir
+rounds	packages/rounds/tests/test_drift_trial.py	assert cli.main(["projects", "set", "proj-a", "--notes-root",	keep	set	set
 rounds	packages/rounds/tests/test_drop.py	@pytest.mark.parametrize("which", ["round", "project"])	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	path = (write.round_lock("proj-a", "a-round") if which == "round" else	keep	round	round
 rounds	packages/rounds/tests/test_drop.py	rounds	name	folder	rounds_dir
@@ -8110,8 +8111,8 @@ loadout	packages/loadout/src/moxi_loadout/push.py	if done.status == "refused":	k
 loadout	packages/loadout/src/moxi_loadout/push.py	return Result("refused", f"{len(staged)} staged hit{'s' * (len(staged) != 1)}",	keep	refused	refused
 loadout	packages/loadout/src/moxi_loadout/push.py	return Result("refused", f"the commit was refused: {done.detail}", **base)	keep	refused	refused
 loadout	packages/loadout/src/moxi_loadout/push.py	return secrets.Allowlist.read(public=public, private=private,	keep	public	public
-loadout	packages/loadout/src/moxi_loadout/pushscan.py	keep = set(paths)	keep	set	set
-loadout	packages/loadout/src/moxi_loadout/pushscan.py	return [Hit(commit, h.path, h.line, f"{h.hit.set}/{h.hit.rule}", h.hit.fingerprint)	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/push.py	keep = set(paths)	keep	set	set
+loadout	packages/loadout/src/moxi_loadout/push.py	return [Hit(commit, h.path, h.line, f"{h.hit.set}/{h.hit.rule}", h.hit.fingerprint)	keep	set	set
 loadout	packages/loadout/src/moxi_loadout/settings.py	(`project_folders`), and the remote and secrets sets of `moxi loadout push`	keep	project_folders	project_folders
 loadout	packages/loadout/src/moxi_loadout/settings.py	"project_dirs", "push_remote", "push_sets")	keep	project_dirs	project_dirs
 loadout	packages/loadout/tests/test_push.py	result = push.Result("refused", "2 hits", (hit(), hit(None, "notes.md", 1)),	keep	refused	refused
@@ -8740,6 +8741,7 @@ sessions	packages/sessions/tests/test_session_facts.py	{key: row[key] for key in
 memory	packages/memory/tests/test_cowork_memory.py	monkeypatch.setenv("HOME", str(home))	keep	HOME	HOME
 repo	packages/repo/src/moxi_repo/cli.py	cm.add_argument("--spec", metavar="NAME", help="the saved spec to run")	keep	NAME	NAME
 moxi-dev	packages/moxi-dev/src/moxi_dev/schedule.py	parser.add_argument("--machine", metavar="NAME", required=True,	keep	NAME	NAME
+moxi-dev	packages/moxi-dev/tests/test_timed_schedule.py	return {"PATH": str(fakes.bin_dir), "HOME": str(tmp_path / "home"),	keep	HOME	HOME
 moxi-dev	packages/moxi-dev/src/moxi_dev/check.py	parser.add_argument("--package", metavar="NAME", action="append", default=[],	keep	NAME	NAME
 directories	packages/directories/src/moxi_directories/backup.py	return moxi.paths.Layout(MODULE).runtime_dir(env, create=True) / f"backup-{name}.{which}"	keep	create	create
 directories	packages/directories/src/moxi_directories/backup.py	"""What one go-round did: `state` is `taken`, `failed`, `refused` (the root is not the	keep	refused	refused

@@ -1,6 +1,7 @@
 """The run queue's fork bases: the table's checks, repository identity, the base job and
-the candidates that buy it, forks of an eligible base under every gate, fresh fallbacks,
-eligibility readings, the build budget and the failure latch, and the paired gate."""
+the asks that make it, forks of an eligible base under every gate, fresh starts that never
+wait, displacement, eligibility readings, the build budget and the failure latch, and the
+paired gate."""
 
 from __future__ import annotations
 
@@ -21,8 +22,9 @@ from moxi_launcher import brief as brief_result
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 FLAG = "--exclude-dynamic-system-prompt-sections"
-#: The real cache reading, before the `world` fixture stands one in.
+#: The real cache reading and reuse check, before the `world` fixture stands them in.
 CACHE_KIND = forkbase.cache_kind
+REUSE_UNAVAILABLE = forkbase.reuse_unavailable
 
 
 # -- the world ----------------------------------------------------------------------------
@@ -72,14 +74,17 @@ class World:
     def table(self, **over) -> str:
         values = {"work": "check", "repo": str(self.repo), "ref": "refs/heads/main",
                   "brief_file": str(self.brief_file), "inputs": [str(self.rule)],
-                  "max_age_s": 3300, "min_jobs": 6, **over}
+                  **over}
         return "\n[[rotation.c1.fork_base]]\n" + "".join(
             f"{k} = {_toml(v)}\n" for k, v in values.items())
 
     def write(self, *, table: str | None = None, max_running: int = 20,
-              extra: str = "") -> None:
+              accepts: tuple[str, ...] = ("check", "build"), extra: str = "",
+              wall_clock_s: int | None = None, account: str | None = None) -> None:
         text = (f"[rotation.c1]\nharness = \"claude\"\nmax_running = {max_running}\n"
-                f"accepts = [\"check\", \"build\"]\n"
+                f"accepts = {_toml(list(accepts))}\n"
+                + (f"wall_clock_s = {wall_clock_s}\n" if wall_clock_s is not None else "")
+                + (f"usage_account = \"{account}\"\n" if account else "")
                 + (self.table() if table is None else table) + extra)
         file = presets.path()
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +114,7 @@ def world(tmp_path, monkeypatch) -> World:
     monkeypatch.setattr(tick, "_settings", lambda: {"queue.enabled": True})
     monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda env=None: True)
     monkeypatch.setattr(forkbase, "reuse_unavailable", lambda: None)
-    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: None)
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "warm")
     return World(tmp_path, monkeypatch)
 
 
@@ -121,8 +126,35 @@ class Room:
         return []
 
 
-def run(at: datetime = T0, launch=None) -> tick.Ticked:
-    return tick.tick(room_api=Room(), teller=None, launch=launch, at=at)
+class AccountRoom(Room):
+    """usage's room, account and job interfaces: each account has its own Claude home."""
+
+    ACCOUNT_ENV = "MOXI_USAGE_ACCOUNT"
+    JobStart = SimpleNamespace
+
+    def __init__(self, homes: Path) -> None:
+        self.homes = homes
+
+    def account_home(self, harness, account, *, env=None):
+        home = self.homes / account
+        return SimpleNamespace(usage_account_id=account, harness=harness,
+                               variable="CLAUDE_CONFIG_DIR", value=str(home),
+                               source_root=str(home / "projects"))
+
+    def state_home(self, *, env=None):
+        return str(self.homes / "usage-state")
+
+    def begin_job(self, run_id, entry, harness, account, work, model, started_at, *,
+                  env=None):
+        values = {"run_id": run_id, "usage_account_id": account}
+        return SimpleNamespace(as_dict=lambda: values)
+
+    def finish_job(self, start, ended_at, outcome, session_id, *, env=None):
+        return SimpleNamespace(as_dict=lambda: {"run_id": start.run_id})
+
+
+def run(at: datetime = T0, launch=None, room=None) -> tick.Ticked:
+    return tick.tick(room_api=room or Room(), teller=None, launch=launch, at=at)
 
 
 def find(job_id: str) -> queue_store.Job:
@@ -180,17 +212,28 @@ def launch_row(request_id: str) -> store.LaunchRow:
         conn.close()
 
 
-def built(world: World, *, ids=("a", "b", "c", "d", "e", "f")) -> queue_store.Base:
-    """Six candidates queued and a base built for them, ready."""
-    world.write()
-    for job_id in ids:
-        world.add(job_id)
-    run()
+def built(world: World, *, ids=("a", "b", "c", "d", "e", "f"), account=None,
+          room=None) -> queue_store.Base:
+    """A base made on the first job's ask and built, ready; then `ids` queued and walked,
+    each forking it."""
+    world.write(account=account)
+    world.add("first")
+    run(room=room)
     base = base_job()
     assert base is not None and base.state == "running"
     finish(base)
-    run(T0 + timedelta(seconds=60))
+    for job_id in ids:
+        world.add(job_id)
+    run(T0 + timedelta(seconds=60), room=room)
     return builds()[-1]
+
+
+def asked() -> list[queue_store.Demand]:
+    conn = store.connect()
+    try:
+        return queue_store.demands(conn)
+    finally:
+        conn.close()
 
 
 # -- the table's checks --------------------------------------------------------------------
@@ -204,12 +247,33 @@ def test_no_entry_has_a_base_without_a_table(world):
 
 
 def test_a_table_reads_with_its_defaults(world):
-    world.write(table=world.table(min_jobs=6).replace("min_jobs = 6\n", ""))
+    world.write()
     found = presets.read()
     item = rotation.entries(found)[0]
     base = item.fork_base_for("check")
-    assert (base.min_jobs, base.builds_per_day, base.max_age_s) == (6, 8, 3300)
+    assert base.builds_per_day == 8
+    assert set(base.as_json()) == set(rotation.FORK_BASE_KEYS)
     assert rotation.check_entry(item, found) == []
+
+
+@pytest.mark.parametrize("over", [
+    {"min_jobs": 6}, {"max_age_s": 3300}, {"min_jobs": 1}, {"min_jobs": 21},
+    {"max_age_s": 0}, {"max_age_s": -5}, {"min_jobs": "many"},
+    {"min_jobs": 6, "max_age_s": 3300},
+])
+def test_old_min_jobs_and_max_age_s_are_warned_and_ignored(world, over):
+    world.write(table=world.table(**over))
+    found = presets.read()
+    item = rotation.entries(found)[0]
+    problems = rotation.check_entry(item, found)
+    assert sorted((p.key, p.code, p.level) for p in problems) == sorted(
+        (f"fork_base[0].{key}", rotation.IGNORED, presets.WARNING) for key in over)
+    assert all("ignored" in p.problem for p in problems)
+    # Nothing of either is kept: the table reads as one without them.
+    world.write()
+    plain = rotation.entries(presets.read())[0].fork_base_for("check")
+    assert item.fork_base_for("check") == plain
+    assert not hasattr(plain, "min_jobs") and not hasattr(plain, "max_age_s")
 
 
 @pytest.mark.parametrize(("over", "key", "code"), [
@@ -218,9 +282,6 @@ def test_a_table_reads_with_its_defaults(world):
     ({"repo": "relative/repo"}, "fork_base[0].repo", "bad-value"),
     ({"brief_file": "brief.md"}, "fork_base[0].brief_file", "bad-value"),
     ({"inputs": ["input.md"]}, "fork_base[0].inputs", "bad-value"),
-    ({"max_age_s": 0}, "fork_base[0].max_age_s", "bad-value"),
-    ({"min_jobs": 1}, "fork_base[0].min_jobs", "bad-value"),
-    ({"min_jobs": 21}, "fork_base[0].min_jobs", "bad-value"),
     ({"builds_per_day": 97}, "fork_base[0].builds_per_day", "bad-value"),
     ({"surprise": 1}, "fork_base[0].surprise", "unknown-key"),
 ])
@@ -296,7 +357,7 @@ def test_a_table_in_each_repository_serves_its_own_jobs(world):
     (other / "x.md").write_text("x\n")
     git(other, "add", ".")
     git(other, "commit", "-q", "-m", "one")
-    world.write(table=world.table(min_jobs=2) + world.table(min_jobs=2, repo=str(other)))
+    world.write(table=world.table() + world.table(repo=str(other)))
     found = presets.read()
     assert rotation.check_entry(rotation.entries(found)[0], found) == []
     for job_id in "pq":
@@ -310,15 +371,21 @@ def test_a_table_in_each_repository_serves_its_own_jobs(world):
     assert base is not None and base.cwd == str(other)
     [build] = builds()
     assert build.common_dir == forkbase.common_dir(str(other))
-    assert find("p").reason == f"base-building {base.job_id}"
+    assert find("p").last_run["fresh_because"] == ["no base yet"]
     finish(base)
+    wt = world.root / "o-r"
+    git(other, "worktree", "add", "-q", "-b", "r", str(wt))
+    queue.add(queue.Asked(brief_file=str(world.job_brief), job_id="r", harness="claude",
+                          cwd=str(wt), caller_cwd=str(world.root), work="check"))
     run(T0 + timedelta(seconds=60))
     assert builds()[0].state == "ready"
-    assert find("p").last_run["fork_of"] == builds()[0].session_id
+    assert find("r").last_run["fork_of"] == builds()[0].session_id
     # A job of the first repository is decided by the first table, not the second.
     world.add("a")
     run(T0 + timedelta(seconds=120))
-    assert find("a").last_run["fresh_because"] == ["1 of min_jobs 2 jobs wait"]
+    first = base_job()
+    assert first.cwd == str(world.repo) and builds()[-1].common_dir == \
+        forkbase.common_dir(str(world.repo))
 
 
 def test_fork_base_is_not_set_one_key_at_a_time():
@@ -355,11 +422,15 @@ def test_paths_keep_case_on_linux(monkeypatch):
 # -- the base job and its candidates ---------------------------------------------------------
 
 
-def test_six_candidates_make_one_base_job_that_resolves_from_the_entry(world):
+def test_jobs_with_no_base_start_fresh_at_once_and_their_ask_makes_one_base_job(world):
     world.write()
     for job_id in "abcdef":
-        world.add(job_id)
+        world.add(job_id, notify=f"lead-{job_id}")
     done = run()
+    for job_id in "abcdef":
+        job = find(job_id)
+        assert job.state == "running" and job.reason is None
+        assert job.last_run["fresh_because"] == ["no base yet"]
     base = base_job()
     assert base is not None and base.state == "running" and base.entry == "c1"
     assert base.actor == "queue" and base.cwd == str(world.repo)
@@ -369,70 +440,24 @@ def test_six_candidates_make_one_base_job_that_resolves_from_the_entry(world):
         ("preset", "model", "effort", "add_dir", "max_budget_usd", "declaration",
          "wall_clock_s"))
     assert base.last_run["bound_from"] == "entry"
+    # Its notices go to the first job that asked.
+    assert base.notify == "lead-a" and set(base.settings["base"]) == {"id", "entry"}
     assert "Read the repository's rules." in base.brief and "state: done" in base.brief
     assert str(world.rule) in base.brief and "Check one thing." not in base.brief
     row = launch_row(base.last_run["request_id"])
     assert row.values[api.STABLE_PREFIX] is True and row.values.get("warn_at") == "2x"
     assert FLAG in world.spawned[-1]["argv"]
-    held = [j for j in jobs() if not j.settings.get("base")]
-    assert {j.state for j in held} == {"waiting"}
-    assert {j.reason for j in held} == {f"base-building {base.job_id}"}
     [build] = builds()
     assert (build.cause, build.state, build.job_id) == ("first", "building", base.job_id)
-    assert any("made base job" in line for line in done.lines)
+    assert asked() == []
+    assert any(line.startswith(f"made base job {base.job_id}") for line in done.lines)
 
 
-def test_fewer_than_min_jobs_candidates_start_fresh_and_say_why(world):
+def test_a_no_reuse_job_makes_no_base_and_is_never_held_or_forked(world):
     world.write()
-    for job_id in "abcde":
-        world.add(job_id)
-    run()
-    assert base_job() is None and builds() == []
-    # Each job is counted at its own decision, so the count falls as jobs start.
-    for n, job in enumerate(jobs()):
-        assert job.state == "running"
-        assert job.last_run["fresh_because"] == [f"{5 - n} of min_jobs 6 jobs wait"]
-        assert "fork_of" not in job.last_run
-
-
-def test_a_job_whose_first_entry_is_another_is_no_candidate(world):
-    other = ("\n[rotation.c0]\nharness = \"claude\"\nmax_running = 1\n"
-             "accepts = [\"check\"]\n")
-    file_text = other + "".join(
-        ["[rotation.c1]\nharness = \"claude\"\nmax_running = 20\n",
-         "accepts = [\"check\"]\n", world.table(min_jobs=2)])
-    file = presets.path()
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(file_text)
-    for job_id in "abc":
-        world.add(job_id)
-    run()
-    # a went to c0, its entry by order; b and c were walked to c1 only because c0 was
-    # full, so neither counts, and they start fresh.
-    assert base_job() is None
-    assert [find(j).entry for j in "abc"] == ["c0", "c1", "c1"]
-    assert find("b").last_run["fresh_because"] == ["0 of min_jobs 2 jobs wait"]
-
-
-def test_a_candidate_counts_even_when_its_entry_is_full(world):
-    world.write(table=world.table(min_jobs=2), max_running=1)
-    world.add("a")
-    world.add("b")
-    run()
-    base = base_job()
-    # b counted though c1 then had no place: the base took the entry's one place.
-    assert base is not None and base.state == "running"
-    assert find("a").reason == f"base-building {base.job_id}"
-    assert find("b").state == "waiting" and find("b").reason.startswith("full c1")
-
-
-def test_a_no_reuse_job_is_never_counted_held_or_forked(world):
-    world.write()
-    for job_id in "abcde":
-        world.add(job_id)
     world.add("ctl", reuse=False)
     run()
-    assert base_job() is None
+    assert base_job() is None and builds() == [] and asked() == []
     assert find("ctl").last_run["fresh_because"] == ["reuse off"]
 
 
@@ -444,47 +469,30 @@ def test_a_base_job_waits_on_a_busy_place_like_any_job(world):
     run()
     base = base_job()
     assert find("inside").state == "running"
+    assert {find(j).state for j in "abcdef"} == {"running"}
     assert base.state == "waiting" and base.reason == "folder-busy inside"
 
 
-def test_a_base_job_walks_at_the_place_of_the_job_that_made_it(world):
+def test_a_base_job_walks_after_ordinary_jobs_in_added_order(world):
     world.write()
     world.add("inside", worktree=".", work="build")  # the repository itself, running
-    world.add("early", worktree=".", work="build")  # queued before, waits on the folder
-    for job_id in "abcdef":
-        world.add(job_id)
+    world.add("a")
     run()
     base = base_job()
     assert base.state == "waiting" and base.reason == "folder-busy inside"
-    order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
-    assert order == ["early", base.job_id, *"abcdef"]
-    assert queue_store.positions(jobs())[base.seq] < queue_store.positions(jobs())[
-        find("a").seq]
-
-
-def test_a_base_job_walks_at_its_makers_current_rank(world):
-    world.write()
-    world.add("inside", worktree=".", work="build")  # the repository itself, running
-    world.add("early", worktree=".", work="build")  # queued before, waits on the folder
-    for job_id in "abcdef":
-        world.add(job_id)
+    world.add("late", worktree=".", work="build")  # queued after the base, same folder
     conn = store.connect()
     try:
-        queue_store.write_first_ranks(conn, ["inside", "a"])
-        run()
-        base = base_job()
-        assert base.state == "waiting" and base.reason == "folder-busy inside"
-        queue_store.write_first_ranks(conn, ["inside", "a"], clear=True)
-        queue_store.write_first_ranks(conn, ["f"])
-        order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
-        # a lost its rank, so the base walks just before a in added order, behind f.
-        assert order == ["f", "early", base.job_id, *"abcde"]
-        queue_store.update(conn, find("a").seq, state="held", reason="by hand")
-        order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
-        # a is no longer walked, so the base walks at its own place.
-        assert order == ["f", "early", *"bcde", base.job_id]
+        queue_store.write_first_ranks(conn, ["late"])
     finally:
         conn.close()
+    order = [j.job_id for j in queue_store.walk_order(jobs()) if j.state == "waiting"]
+    assert order == ["late", base.job_id]
+    # The folder frees: the ordinary job takes it first, the base waits behind it.
+    finish(find("inside"))
+    run(T0 + timedelta(seconds=60))
+    assert find("late").state == "running"
+    assert find(base.job_id).reason == "folder-busy late"
 
 
 def test_an_again_copy_of_a_base_job_is_an_ordinary_job(world):
@@ -510,7 +518,8 @@ def test_a_base_job_never_continues(world):
     run()
     base = base_job()
     finish(base, "left")
-    run(T0 + timedelta(seconds=60))
+    world.add("g")
+    run(T0 + timedelta(seconds=30))
     ended = find(base.job_id)
     assert (ended.state, ended.reason) == ("failed", "base-not-done")
     conn = store.connect()
@@ -518,15 +527,16 @@ def test_a_base_job_never_continues(world):
         [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
     finally:
         conn.close()
-    # A base job tells the chains of the jobs holding for it.
-    assert told.detail["to"] == [f"lead-{j}" for j in "abcdef"]
+    # A base job tells the first job that asked for it.
+    assert told.detail["to"] == ["lead-a"]
     assert "base-not-done" in told.detail["text"]
     build = builds()[-1]
     assert build.state == "failed" and "failed" in (build.why or "")
-    # Its held jobs were released and start fresh, naming the failed build.
-    a = find("a")
-    assert a.state == "running"
-    assert a.last_run["fresh_because"] == [f"its base build {base.job_id} failed"]
+    # A later job starts fresh at once, inside the failed build's wait, and asks nothing.
+    g = find("g")
+    assert g.state == "running" and g.last_run["fresh_because"] == [
+        "a failed build waits 60 s"]
+    assert asked() == [] and len(builds()) == 1
 
 
 def test_a_wrap_mark_does_not_put_a_base_build_in_the_failure_wait_or_latch(
@@ -561,17 +571,17 @@ def test_a_wrap_mark_does_not_put_a_base_build_in_the_failure_wait_or_latch(
     tick.tick(room_api=WrapRoom(), teller=None, launch=None, at=T0)
     base = base_job()
     assert base is not None
-    if turns.steers:
+    if (find(base.job_id).last_run or {}).get(wrapup.EVENT):
         # Model the failure from the drift probe: a steered base writes `state: left`.
         finish(base, "left")
     tick.tick(room_api=WrapRoom(), teller=None, launch=None,
               at=T0 + timedelta(seconds=60))
     found = builds()
-    assert turns.steers == []
+    # The ordinary jobs run beside the base and may be asked; the base never is.
+    assert not (find(base.job_id).last_run or {}).get(wrapup.EVENT)
     assert len(found) == 1 and found[0].state == "building"
     assert queue_store.failures_in_a_row(found, found[0].generation) == []
-    assert {find(job_id).reason for job_id in "abcdef"} == {
-        f"base-building {base.job_id}"}
+    assert {find(job_id).state for job_id in "abcdef"} == {"running"}
     conn = store.connect()
     try:
         assert not any((event.once_key or "").startswith("base-latched:")
@@ -661,12 +671,13 @@ def test_a_continuation_forks_the_base_again(world):
 # -- eligibility ---------------------------------------------------------------------------
 
 
-def eligible(world: World, build: queue_store.Base, at: datetime) -> str | None:
+def eligible(world: World, build: queue_store.Base, at: datetime, room=None
+             ) -> str | None:
     conn = store.connect()
     try:
-        ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
-                             at=at)
-        ticking._read_rotation()
+        ticking = tick._Tick(conn, env=None, room_api=room or Room(), teller=None,
+                             launch=None, at=at)
+        ticking._load_rotation()
         item = ticking.entries[0]
         bases = forkbase.Bases(ticking)
         now = bases.table_now(item, item.fork_base_for("check"))
@@ -676,15 +687,61 @@ def eligible(world: World, build: queue_store.Base, at: datetime) -> str | None:
 
 
 @pytest.mark.parametrize(("kind", "ok"), [("warm", True), ("cold", False),
-                                          ("unknown", False), ("load-failed", False),
-                                          (None, True)])
-def test_cache_readings_decide_warmth(world, monkeypatch, kind, ok):
+                                          ("unknown", False), ("fresh", False),
+                                          ("no-cache", False), ("load-failed", False),
+                                          (None, False)])
+def test_only_a_warm_reading_is_eligible(world, monkeypatch, kind, ok):
     build = built(world)
     monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: kind)
     why = eligible(world, build, T0 + timedelta(seconds=120))
     assert (why is None) == ok
     if not ok:
-        assert kind in why
+        assert (kind or "can't read") in why
+
+
+def test_warm_is_eligible_at_any_age(world):
+    build = built(world)
+    assert eligible(world, build, T0 + timedelta(days=30)) is None
+
+
+@pytest.mark.parametrize("broken", ["raises", "no-clock"])
+def test_a_reading_that_raises_or_has_no_clock_is_cold(world, monkeypatch, broken):
+    from moxi import modules
+
+    build = built(world)
+
+    class Cache:
+        @staticmethod
+        def projects_root(env):
+            return str(world.root / "projects")
+
+        def read(self, harness, session_id, **kw):
+            if broken == "raises":
+                raise RuntimeError("no transcript")
+            return object()
+
+    available, load = modules.available, modules.load
+    monkeypatch.setattr(modules, "available",
+                        lambda name: name == "cache" or available(name))
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
+        "Found", (), {"ok": True, "api": Cache()})() if name == "cache"
+        else load(name, interface=interface))
+    monkeypatch.setattr(forkbase, "cache_kind", CACHE_KIND)
+    assert eligible(world, build, T0 + timedelta(seconds=120)) == "cache reads it unknown"
+
+
+def test_a_base_cache_cant_read_warm_when_it_ends_is_a_failed_build(world, monkeypatch):
+    world.write()
+    world.add("a")
+    run()
+    base = base_job()
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "unknown")
+    finish(base)
+    run(T0 + timedelta(seconds=60))
+    [build] = builds()
+    assert build.state == "failed" and build.why == "cache reads it unknown"
+    # It counts toward the latch and waits like any failed build.
+    assert queue_store.failures_in_a_row(builds()[::-1], build.generation) == [build]
 
 
 class RootedCache:
@@ -725,12 +782,6 @@ def test_cache_reads_the_base_session_under_its_launch_roots(world, monkeypatch)
     assert Path(kw["projects_root"]) == seat / "projects"
 
 
-def test_without_cache_the_configured_age_decides(world):
-    build = built(world)
-    assert eligible(world, build, T0 + timedelta(seconds=60 + 3299)) is None
-    assert "max_age_s" in eligible(world, build, T0 + timedelta(seconds=60 + 3300))
-
-
 def test_a_moved_ref_changed_inputs_or_rows_make_a_new_generation(world):
     build = built(world)
     world.rule.write_text("Check differently.\n")
@@ -747,12 +798,35 @@ def test_a_moved_ref_changed_inputs_or_rows_make_a_new_generation(world):
         "its resolved rows changed"
 
 
-def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(world):
+def test_a_changed_usage_account_makes_a_new_generation_its_jobs_dont_fork(world):
+    room = AccountRoom(world.root / "accounts")
+    build = built(world, account="one", room=room)
+    a = find("a")
+    assert a.last_run["fork_of"] == build.session_id and a.last_run["usage_account"] == "one"
+    assert eligible(world, build, T0 + timedelta(seconds=90), room) is None
+    world.write(account="two")
+    assert eligible(world, build, T0 + timedelta(seconds=90), room) == \
+        "its resolved rows changed"
+    world.add("g")
+    run(T0 + timedelta(seconds=120), room=room)
+    g = find("g")
+    assert g.state == "running" and g.last_run["usage_account"] == "two"
+    assert g.last_run.get("fork_of") is None
+    assert g.last_run["fresh_because"] == [
+        "its base is out of date: its resolved rows changed"]
+    row = launch_row(g.last_run["request_id"])
+    assert row.fork_of is None
+
+
+def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(
+        world, monkeypatch):
     built(world)
     for job_id in "ghijkl":
         world.add(job_id)
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "cold")
     run(T0 + timedelta(seconds=60 + 3300))
     assert builds()[-1].cause == "expiry"
+    monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "warm")
     finish(base_job())
     run(T0 + timedelta(seconds=60 + 3360))
     (world.repo / "more.md").write_text("more\n")
@@ -764,6 +838,517 @@ def test_an_expired_base_is_rebuilt_for_expiry_and_a_new_commit_for_generation(w
     assert [b.cause for b in builds()] == ["first", "expiry", "generation"]
 
 
+# -- no wait, and displacement ---------------------------------------------------------------
+
+
+def running_base(world: World, *, max_running: int = 1) -> queue_store.Job:
+    """A base job running in its entry, asked for by a job that has since ended."""
+    world.write(max_running=max_running)
+    world.add("asker")
+    run()
+    finish(find("asker"))
+    run(T0 + timedelta(seconds=30))
+    base = base_job()
+    assert base is not None and base.state == "running"
+    assert find("asker").state == "done"
+    return base
+
+
+def kinds(job_id: str) -> list[str]:
+    conn = store.connect()
+    try:
+        return [e.kind for e in queue_store.events(conn, find(job_id).seq)]
+    finally:
+        conn.close()
+
+
+def test_with_one_lane_the_ask_waits_for_an_idle_lane_and_never_holds_the_job(world):
+    world.write(max_running=1)
+    world.add("asker")
+    run()
+    # The only lane is taken: the ask is kept, and no base job is made to wait for it.
+    assert find("asker").state == "running" and base_job() is None
+    assert [d.cause for d in asked()] == ["first"]
+    finish(find("asker"))
+    run(T0 + timedelta(seconds=30))
+    assert base_job().state == "running" and asked() == []
+
+
+def test_one_free_lane_makes_only_one_of_two_demanded_bases(world):
+    world.write(max_running=2,
+                table=world.table(work="check") + world.table(work="build"))
+    occupant = world.add("occupant", reuse=False)
+    run()
+    assert find("occupant").state == "running"
+    common_dir = forkbase.common_dir(str(world.repo))
+    conn = store.connect()
+    try:
+        for work in ("check", "build"):
+            queue_store.demand(conn, ("c1", work, common_dir), "first",
+                               job=occupant, at=store.stamp(T0))
+    finally:
+        conn.close()
+
+    run(T0 + timedelta(seconds=30))
+
+    [build] = builds()
+    assert build.state == "building"
+    assert base_job().state == "running"
+    [waiting] = asked()
+    assert {build.work, waiting.work} == {"check", "build"}
+
+
+class NoRoom(Room):
+    def room(self, harness, rule):
+        return {"has_room": False, "wrap": False, "reason": "at-mark", "why": "at mark"}
+
+
+def ask(world: World, work: str, job: queue_store.Job, at: datetime) -> None:
+    conn = store.connect()
+    try:
+        queue_store.demand(conn, ("c1", work, forkbase.common_dir(str(world.repo))),
+                           "first", job=job, at=store.stamp(at))
+    finally:
+        conn.close()
+
+
+def test_a_base_left_waiting_keeps_a_later_ask_from_a_second_build(world):
+    world.write(max_running=2,
+                table=world.table(work="check") + world.table(work="build"),
+                extra='\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n')
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    # No room: the check base is made on the free lane and waits.
+    tick.tick(room_api=NoRoom(), teller=None, launch=None, at=T0 + timedelta(seconds=30))
+    [first] = builds()
+    assert first.work == "check" and find(first.job_id).state == "waiting"
+    ask(world, "build", occupant, T0 + timedelta(seconds=40))
+
+    run(T0 + timedelta(seconds=60))
+
+    assert [b.id for b in builds()] == [first.id]
+    assert find(first.job_id).state == "running"
+    assert [d.work for d in asked()] == ["build"]
+    finish(find(first.job_id))
+    run(T0 + timedelta(seconds=90))
+    assert [b.work for b in builds()] == ["check", "build"]
+    assert find(builds()[-1].job_id).state == "running" and asked() == []
+
+
+@pytest.mark.parametrize("lost", ["table", "work-and-table"])
+def test_a_waiting_base_its_entry_cannot_start_ends_and_another_is_made(world, lost):
+    world.write(max_running=2,
+                table=world.table(work="check") + world.table(work="build"),
+                extra='\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n')
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    tick.tick(room_api=NoRoom(), teller=None, launch=None, at=T0 + timedelta(seconds=30))
+    [stranded] = builds()
+    assert find(stranded.job_id).state == "waiting"
+    ask(world, "build", occupant, T0 + timedelta(seconds=40))
+    accepts = ("build",) if lost == "work-and-table" else ("check", "build")
+    world.write(max_running=2, accepts=accepts, table=world.table(work="build"))
+
+    run(T0 + timedelta(seconds=60))
+
+    ended = find(stranded.job_id)
+    assert (ended.state, ended.reason) == ("removed", "no-entry-accepts check")
+    assert [(b.work, b.state) for b in builds()] == [("check", "displaced"),
+                                                     ("build", "building")]
+    assert find(builds()[-1].job_id).state == "running" and asked() == []
+
+
+LIMIT = '\n[rotation.c1.limit]\nmarks = [{ window = "5h", percent = 90 }]\n'
+
+
+def no_room(at: datetime) -> tick.Ticked:
+    return tick.tick(room_api=NoRoom(), teller=None, launch=None, at=at)
+
+
+def test_one_base_counts_per_entry_and_only_it_starts(world):
+    # Each base in a folder of its own, so only the count keeps the second back.
+    two = world.table(work="check") + world.table(work="build",
+                                                  repo=str(world.worktree("b-build")))
+    world.write(max_running=3, table=two, extra=LIMIT)
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    first = base_job()
+    # Held by hand, it counts for nothing, so the build table's base is made.
+    conn = store.connect()
+    try:
+        queue_store.update(conn, first.seq, state="held")
+    finally:
+        conn.close()
+    ask(world, "build", occupant, T0 + timedelta(seconds=40))
+    no_room(T0 + timedelta(seconds=50))
+    second = base_job()
+    assert second.work == "build" and second.state == "waiting"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, first.seq, state="waiting")
+    finally:
+        conn.close()
+
+    run(T0 + timedelta(seconds=60))
+
+    # Two lanes are free; only the base that counts, the first in walk order, starts.
+    assert find(first.job_id).state == "running"
+    assert (find(second.job_id).state, find(second.job_id).reason) == (
+        "waiting", "entry-has-base c1")
+
+
+def test_a_base_no_entry_accepts_ends_with_no_failure_wait_or_latch(world):
+    world.write(max_running=2, extra=LIMIT)
+    add_build(world, "failed", -60)
+    add_build(world, "failed", -59)
+    occupant = world.add("occupant", reuse=False, notify="lead-o")
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    stranded = builds()[-1]
+    assert find(stranded.job_id).state == "waiting"
+    world.write(max_running=2, table="", extra=LIMIT)
+
+    run(T0 + timedelta(seconds=60))
+
+    ended = find(stranded.job_id)
+    assert (ended.state, ended.reason) == ("removed", "no-entry-accepts check")
+    assert (builds()[-1].state, builds()[-1].why) == ("displaced", "no-entry-accepts check")
+    assert asked() == []
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
+    finally:
+        conn.close()
+    assert told.detail["to"] == ["lead-o"] and "no-entry-accepts check" in told.detail["text"]
+    # The table back, a new ask builds at once: the ended base added no failure.
+    world.write(max_running=2, extra=LIMIT)
+    ask(world, "check", occupant, T0 + timedelta(seconds=65))
+    run(T0 + timedelta(seconds=70))
+    found = builds()[::-1]
+    assert len(queue_store.failures_in_a_row(found[1:], found[0].generation)) == 2
+    assert found[0].state == "building" and find(found[0].job_id).state == "running"
+
+
+#: A run limit that a 600 s entry bound would cut short: the pair a base job, which sets
+#: neither side of its own, is passed over on.
+PAIR = "\n[defaults]\nrun_limit_s = 600\n"
+UNDER = "its base can't run on c1: wall_clock_s 600 is at or under run_limit_s 600"
+
+
+def test_no_base_is_made_or_asked_for_while_the_entrys_bound_would_pass_it_over(world):
+    world.write(wall_clock_s=600, extra=PAIR)
+    # Its own bound lets the job run on the entry; a base job would have none.
+    world.add("a", wall_clock_s=900)
+
+    run()
+
+    job = find("a")
+    assert job.state == "running" and job.last_run["fresh_because"] == [UNDER]
+    assert builds() == [] and asked() == [] and base_job() is None
+    # Once the pair holds, the next job asks and its base is made and runs.
+    world.write(wall_clock_s=900, extra=PAIR)
+    world.add("b")
+    run(T0 + timedelta(seconds=60))
+    assert find("b").last_run["fresh_because"] == ["no base yet"]
+    [build] = builds()
+    assert build.state == "building" and find(build.job_id).state == "running"
+
+
+def test_a_waiting_base_its_entrys_bound_passes_over_ends_with_no_failure(world):
+    world.write(max_running=2, extra=LIMIT)
+    occupant = world.add("occupant", reuse=False, notify="lead-o")
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    stranded = builds()[-1]
+    assert find(stranded.job_id).state == "waiting"
+    world.write(max_running=2, wall_clock_s=600, extra=LIMIT + PAIR)
+
+    run(T0 + timedelta(seconds=60))
+
+    why = "row-refused c1: run_limit_s"
+    ended = find(stranded.job_id)
+    assert (ended.state, ended.reason) == ("removed", why)
+    assert (builds()[-1].state, builds()[-1].why) == ("displaced", why)
+    assert asked() == []
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
+    finally:
+        conn.close()
+    assert told.detail["to"] == ["lead-o"] and why in told.detail["text"]
+    assert "run limit" in told.detail["text"]
+    # A later job starts fresh naming the pair, and asks for no base.
+    world.add("late", wall_clock_s=900)
+    run(T0 + timedelta(seconds=90))
+    assert find("late").last_run["fresh_because"] == [UNDER]
+    assert [b.state for b in builds()] == ["displaced"] and asked() == []
+
+
+BROKEN = {"not-toml": "[rotation.c1\n", "invalid": "[bogus]\nx = 1\n", "missing": None}
+
+
+def break_presets(kind: str) -> None:
+    file = presets.path()
+    if BROKEN[kind] is None:
+        file.unlink()
+    else:
+        file.write_text(BROKEN[kind])
+
+
+@pytest.mark.parametrize("kind", sorted(BROKEN))
+def test_a_tick_that_cant_read_its_entries_changes_no_base(world, kind):
+    base = running_base(world, max_running=2)
+    world.write(max_running=2, table=world.table(work="check") + world.table(work="build"))
+    ask(world, "build", find("asker"), T0 + timedelta(seconds=40))
+    finish(find(base.job_id))
+    break_presets(kind)
+
+    run(T0 + timedelta(seconds=60))
+
+    # Its job settled, but its build is read only once the entries read again.
+    assert find(base.job_id).state == "done"
+    assert [(b.work, b.state) for b in builds()] == [("check", "building")]
+    assert [d.work for d in asked()] == ["build"]
+    world.write(max_running=2, table=world.table(work="check") + world.table(work="build"))
+    run(T0 + timedelta(seconds=90))
+    assert [(b.work, b.state) for b in builds()] == [("check", "ready"),
+                                                     ("build", "building")]
+    assert find(builds()[-1].job_id).state == "running"
+
+
+@pytest.mark.parametrize("kind", sorted(BROKEN))
+def test_a_waiting_base_waits_out_unreadable_presets_and_launches_once_restored(
+        world, kind):
+    world.write(max_running=2, extra=LIMIT)
+    occupant = world.add("occupant", reuse=False)
+    run()
+    ask(world, "check", occupant, T0)
+    no_room(T0 + timedelta(seconds=30))
+    [build] = builds()
+    break_presets(kind)
+
+    run(T0 + timedelta(seconds=60))
+
+    assert find(build.job_id).state == "waiting"
+    world.write(max_running=2, extra=LIMIT)
+    run(T0 + timedelta(seconds=90))
+    assert find(build.job_id).state == "running"
+    assert [b.state for b in builds()] == ["building"]
+    assert [j.job_id for j in jobs() if j.state == "failed"] == []
+
+
+def test_a_launching_base_waits_out_unreadable_presets(world):
+    base = running_base(world)
+    runs = [dict(r) for r in base.runs]
+    runs[-1]["request_id"] = "never-launched"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, base.seq, state="launching", request_id="never-launched",
+                           runs=runs)
+    finally:
+        conn.close()
+    break_presets("not-toml")
+    done = run(T0 + timedelta(seconds=60))
+    assert f"{base.job_id}: launching again once presets.toml can be read" in done.lines
+    assert find(base.job_id).state == "launching"
+    world.write(max_running=1)
+    run(T0 + timedelta(seconds=90))
+    assert find(base.job_id).state == "running" and launch_row("never-launched") is not None
+    assert [b.state for b in builds()] == ["building"]
+
+
+def test_a_running_base_keeps_a_second_tables_ask_beside_free_lanes(world):
+    base = running_base(world, max_running=3)
+    world.write(max_running=3,
+                table=world.table(work="check") + world.table(work="build"))
+    ask(world, "build", find("asker"), T0 + timedelta(seconds=40))
+
+    run(T0 + timedelta(seconds=60))
+
+    assert [b.work for b in builds()] == ["check"]
+    assert find(base.job_id).state == "running"
+    assert [d.work for d in asked()] == ["build"]
+
+
+def test_with_one_lane_a_running_base_is_displaced_and_the_job_starts_that_tick(world):
+    base = running_base(world)
+    world.add("j", notify="lead-j")
+    done = run(T0 + timedelta(seconds=60))
+    j = find("j")
+    assert j.state == "running" and j.entry == "c1" and j.reason is None
+    assert j.last_run["fresh_because"] == ["its base build was displaced"]
+    assert "waits" not in kinds("j") and "hold" not in kinds("j")
+    ended = find(base.job_id)
+    assert (ended.state, ended.reason) == ("removed", "displaced")
+    [build] = builds()
+    assert (build.state, build.why) == ("displaced", "displaced by j")
+    # Asked for again, for its cause, and not built again in the tick that displaced it.
+    assert [d.cause for d in asked()] == ["first"]
+    assert any(line.startswith(f"{base.job_id}: displaced by j; its run: ")
+               for line in done.lines)
+    conn = store.connect()
+    try:
+        [told] = [e for e in queue_store.events(conn, ended.seq) if e.kind == "notice"]
+    finally:
+        conn.close()
+    assert told.detail["to"] == ["lead-j"]
+    assert base.job_id in told.detail["text"] and "j could take its lane" in told.detail["text"]
+    # The next idle lane builds it again; the displaced build was spent.
+    finish(j)
+    run(T0 + timedelta(seconds=120))
+    assert [(b.state, b.cause) for b in builds()] == [("displaced", "first"),
+                                                     ("building", "first")]
+    assert base_job().state == "running"
+
+
+def test_with_one_lane_a_launching_base_is_cancelled_before_its_harness_starts(world):
+    base = running_base(world)
+    runs = [dict(r) for r in base.runs]
+    runs[-1]["request_id"] = "never-launched"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, base.seq, state="launching", request_id="never-launched",
+                           runs=runs)
+    finally:
+        conn.close()
+    world.add("j")
+    spawned = len(world.spawned)
+    done = run(T0 + timedelta(seconds=60))
+    assert find("j").state == "running"
+    assert (find(base.job_id).state, find(base.job_id).reason) == ("removed", "displaced")
+    assert len(world.spawned) == spawned + 1  # j's alone
+    assert launch_row("never-launched") is None
+    assert f"{base.job_id}: displaced by j; its run: cancelled before its harness " \
+        "started" in done.lines
+
+
+def test_a_launching_base_no_job_needs_is_launched_again(world):
+    base = running_base(world)
+    runs = [dict(r) for r in base.runs]
+    runs[-1]["request_id"] = "never-launched"
+    conn = store.connect()
+    try:
+        queue_store.update(conn, base.seq, state="launching", request_id="never-launched",
+                           runs=runs)
+    finally:
+        conn.close()
+    done = run(T0 + timedelta(seconds=60))
+    assert f"{base.job_id}: launching again with its request id" in done.lines
+    assert find(base.job_id).state == "running" and launch_row("never-launched") is not None
+
+
+def test_a_failed_end_is_said_and_never_gives_the_base_its_lane_back(world, monkeypatch):
+    base = running_base(world)
+    monkeypatch.setattr(queue, "end_launch", lambda row, env=None: "failed: it still runs")
+    world.add("j")
+    world.add("k")
+    done = run(T0 + timedelta(seconds=60))
+    assert find("j").state == "running"
+    assert find(base.job_id).state == "removed" and builds()[-1].state == "displaced"
+    assert any(line.startswith(f"{base.job_id}: base cleanup problem") for line in done.lines)
+    # j holds the one lane; k waits on j, not on the base.
+    assert find("k").reason == "full c1"
+    run(T0 + timedelta(seconds=90))
+    assert find("k").reason == "full c1" and find(base.job_id).state == "removed"
+
+
+def test_with_spare_lanes_a_base_runs_beside_ordinary_jobs(world):
+    base = running_base(world, max_running=2)
+    world.add("j")
+    run(T0 + timedelta(seconds=60))
+    assert find("j").state == "running" and find(base.job_id).state == "running"
+    assert builds()[-1].state == "building"
+
+
+def test_a_job_that_needs_the_bases_place_displaces_it_beside_spare_lanes(world):
+    base = running_base(world, max_running=3)
+    world.add("inside", worktree=".", work="build")  # the base's own folder
+    run(T0 + timedelta(seconds=60))
+    assert find("inside").state == "running"
+    assert (find(base.job_id).state, builds()[-1].state) == ("removed", "displaced")
+
+
+def test_a_no_reuse_control_is_never_held_back_for_a_base(world):
+    world.write(max_running=1)
+    world.add("a")
+    world.add("ctl", reuse=False)
+    run()
+    finish(find("a"))
+    run(T0 + timedelta(seconds=30))
+    ctl = find("ctl")
+    assert ctl.state == "running" and ctl.last_run["fresh_because"] == ["reuse off"]
+    assert base_job() is None and [d.job_id for d in asked()] == ["a"]
+
+
+def test_a_stored_base_building_hold_is_released(world):
+    world.write()
+    job = world.add("old")
+    conn = store.connect()
+    try:
+        queue_store.update(conn, job.seq, reason="base-building fork-base-check-gone")
+    finally:
+        conn.close()
+    run()
+    old = find("old")
+    assert old.state == "running" and old.reason is None
+    assert old.last_run["fresh_because"] == ["no base yet"]
+    assert "base-building" not in tick.HOLDS and "base-building" not in tick.NOT_STALLS
+    assert not hasattr(forkbase, "HOLD") and not hasattr(queue_store, "walked_by_seq")
+
+
+@pytest.mark.parametrize("state", ["building", "cold", "out-of-date"])
+def test_a_job_starts_fresh_at_once_beside_a_base_that_cant_serve_it(
+        world, monkeypatch, state):
+    if state == "building":
+        running_base(world, max_running=5)
+    else:
+        built(world, ids=())
+    if state == "cold":
+        monkeypatch.setattr(forkbase, "cache_kind", lambda row, session_id, env: "cold")
+    elif state == "out-of-date":
+        (world.repo / "more.md").write_text("more\n")
+        git(world.repo, "add", ".")
+        git(world.repo, "commit", "-q", "-m", "two")
+    world.add("j")
+    done = run(T0 + timedelta(seconds=120))
+    j = find("j")
+    assert j.state == "running" and j.reason is None and "waits" not in kinds("j")
+    [why] = j.last_run["fresh_because"]
+    if state == "building":
+        assert why == "its base is building" and len(builds()) == 1
+        return
+    old, new = builds()
+    assert old.state == "expired" and why.startswith(
+        "its base expired: cache reads it cold" if state == "cold"
+        else "its base is out of date: refs/heads/main moved from")
+    assert any(line.startswith(f"fork base c1/check build {old.id} expired: ")
+               for line in done.lines)
+    # Its replacement was asked for and built in an idle lane.
+    assert (new.state, new.cause) == ("building", "expiry" if state == "cold"
+                                      else "generation")
+
+
+def test_a_base_out_of_date_as_it_ends_is_expired_not_failed(world):
+    world.write()
+    world.add("a")
+    run()
+    base = base_job()
+    (world.repo / "more.md").write_text("more\n")
+    git(world.repo, "add", ".")
+    git(world.repo, "commit", "-q", "-m", "two")
+    finish(base)
+    run(T0 + timedelta(seconds=60))
+    [build] = builds()
+    assert build.state == "expired" and "moved from" in build.why
+    assert queue_store.failures_in_a_row(builds()[::-1], build.generation) == []
+
+
 # -- budget and failures ---------------------------------------------------------------------
 
 
@@ -773,7 +1358,7 @@ def add_build(world: World, state: str, minutes: int, generation_of=None) -> Non
     try:
         ticking = tick._Tick(conn, env=None, room_api=Room(), teller=None, launch=None,
                              at=T0)
-        ticking._read_rotation()
+        ticking._load_rotation()
         item = ticking.entries[0]
         now = forkbase.Bases(ticking).table_now(item, item.fork_base_for("check"))
         at = store.stamp(T0 + timedelta(minutes=minutes))
@@ -783,7 +1368,11 @@ def add_build(world: World, state: str, minutes: int, generation_of=None) -> Non
             job_id=f"b-{minutes}", harness="claude", cwd=str(world.repo), brief="b",
             settings=forkbase.base_settings(item, item.fork_base_for("check")), at=at)
         queue_store.update(conn, job.seq, state="failed", at=at)
-        queue_store.end_base(conn, base.id, state, why="test", at=at)
+        if state == "displaced":
+            conn.execute("UPDATE queue_bases SET state = 'displaced', why = 'test', "
+                         "ended_at = ? WHERE id = ?", (at, base.id))
+        else:
+            queue_store.end_base(conn, base.id, state, why="test", at=at)
     finally:
         conn.close()
 
@@ -842,6 +1431,33 @@ def test_failures_wait_60_then_300_seconds_and_latch_at_the_third(
         assert find("a").last_run["fresh_because"] == ["generation latched"]
 
 
+def test_displaced_builds_spend_the_budget(world):
+    world.write(table=world.table(builds_per_day=2))
+    add_build(world, "displaced", 0)
+    add_build(world, "displaced", 1)
+    world.add("a")
+    run(T0 + timedelta(minutes=5))
+    assert find("a").last_run["fresh_because"] == ["builds_per_day spent"]
+    assert len(builds()) == 2
+
+
+@pytest.mark.parametrize(("between", "latched"), [("displaced", True), ("expired", False)])
+def test_a_displaced_build_leaves_a_run_of_failures_and_an_expired_one_ends_it(
+        world, between, latched):
+    world.write()
+    add_build(world, "failed", 0)
+    add_build(world, between, 1)
+    add_build(world, "failed", 2)
+    add_build(world, "failed", 3)
+    found = builds()[::-1]
+    assert len(queue_store.failures_in_a_row(found, found[0].generation)) == (
+        3 if latched else 2)
+    world.add("a")
+    run(T0 + timedelta(minutes=60))
+    assert (find("a").last_run["fresh_because"] == ["generation latched"]) == latched
+    assert (builds()[-1].state == "building") != latched
+
+
 def test_a_success_resets_the_failure_count(world):
     world.write()
     add_build(world, "failed", 0)
@@ -859,11 +1475,12 @@ def test_the_third_failure_in_a_row_latches_with_one_notice(world):
     world.write()
     add_build(world, "failed", 0)
     add_build(world, "failed", 1)
-    for job_id in "abcdef":
-        world.add(job_id)
+    world.add("a", notify="lead-a")
     run(T0 + timedelta(minutes=10))
     base = base_job()
+    assert find("a").last_run["fresh_because"] == ["its last base build failed: test"]
     finish(base, "blocked: no")
+    world.add("g")
     run(T0 + timedelta(minutes=11))
     conn = store.connect()
     try:
@@ -872,7 +1489,9 @@ def test_the_third_failure_in_a_row_latches_with_one_notice(world):
     finally:
         conn.close()
     assert len(notes) == 1 and "reuse is off for that generation" in notes[0].detail["text"]
-    assert find("a").last_run["fresh_because"] == [f"its base build {base.job_id} failed"]
+    # The latch is told to the job that asked for the build.
+    assert notes[0].detail["to"] == ["lead-a"]
+    assert find("g").last_run["fresh_because"] == ["generation latched"]
 
 
 def test_the_sweep_keeps_a_latched_generation(world):
@@ -902,7 +1521,7 @@ def test_reuse_unavailable_sends_every_job_fresh(world, monkeypatch):
     assert find("a").last_run["fresh_because"] == ["usage interface 8 can't be loaded"]
 
 
-def test_reuse_needs_the_layout_flag_usage_8_and_turns(monkeypatch):
+def test_reuse_needs_the_layout_flag_usage_8_turns_and_cache(monkeypatch):
     from moxi import modules
 
     monkeypatch.setattr(tick, "claude_stable_prefix_supported", lambda env=None: False)
@@ -919,7 +1538,29 @@ def test_reuse_needs_the_layout_flag_usage_8_and_turns(monkeypatch):
     assert loads == {"usage": 8, "turns": 2}
     monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
         "Found", (), {"ok": True, "api": object()})())
+    available = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "cache" and available(name))
+    assert forkbase.reuse_unavailable() == "cache is not installed"
+    monkeypatch.setattr(modules, "available", lambda name: True)
     assert forkbase.reuse_unavailable() is None
+    monkeypatch.setattr(modules, "load", lambda name, *, interface=None: type(
+        "Found", (), {"ok": name != "cache", "api": object()})())
+    assert forkbase.reuse_unavailable() == "cache interface 1 can't be loaded"
+
+
+def test_without_cache_no_base_is_built_and_every_job_starts_fresh(world, monkeypatch):
+    from moxi import modules
+
+    available = modules.available
+    monkeypatch.setattr(forkbase, "reuse_unavailable", REUSE_UNAVAILABLE)
+    monkeypatch.setattr(modules, "available", lambda name: name != "cache" and available(name))
+    assert REUSE_UNAVAILABLE() == "cache is not installed"
+    world.write()
+    for job_id in "abc":
+        world.add(job_id)
+    run()
+    assert base_job() is None and builds() == []
+    assert {find(j).last_run["fresh_because"][0] for j in "abc"} == {"cache is not installed"}
 
 
 def test_queue_add_no_reuse_is_a_setting_shown_and_refused_on_a_command(world, capsys):
@@ -939,48 +1580,123 @@ def test_queue_add_no_reuse_is_a_setting_shown_and_refused_on_a_command(world, c
 # -- the paired gate ---------------------------------------------------------------------------
 
 
-def gate_runs(*, fresh_write=180_000, fork_write=125_000, base_write=100_000,
-              fallback: str | None = None) -> list[forkbase.GateRun]:
-    def at(minute: int) -> str:
-        return store.stamp(T0 + timedelta(minutes=minute))
+def _at(minute: int) -> str:
+    return store.stamp(T0 + timedelta(minutes=minute))
 
-    out = [forkbase.GateRun(c, "fresh", f"f{c}", 9, 7_750_000, fresh_write, at(n), at(n + 1))
-           for n, c in enumerate("ABC")]
-    out.append(forkbase.GateRun(None, "base", "base", 5, 1_750_000, base_write, at(10),
-                                at(11), base_cause="first"))
-    out += [forkbase.GateRun(c, "fork", f"k{c}", 7, 6_075_000, fork_write, at(12), at(20),
-                             fresh_because=(fallback,) if fallback and c == "F" else ())
-            for c in "ABCDEF"]
-    out += [forkbase.GateRun(c, "fresh", f"f{c}", 9, 7_750_000, fresh_write, at(30 + n),
-                             at(31 + n)) for n, c in enumerate("DEF")]
+
+def gate_runs(pairs: int = 6, *, before: int | None = None, fresh=(1_000_000, 100_000, 10_000),
+              fork=(1_200_000, 20_000, 5_000), base=(200_000, 60_000, 2_000),
+              fallback: str | None = None) -> list[forkbase.GateRun]:
+    """`pairs` checks: `before` controls (half by default) ahead of the base build and the
+    fork side, the rest after; each side's (cache read, cache write, output)."""
+    checks = [f"c{n}" for n in range(pairs)]
+    before = pairs // 2 if before is None else before
+
+    def control(c: str, minute: int) -> forkbase.GateRun:
+        return forkbase.GateRun(c, "fresh", f"f{c}", 9, fresh[0], fresh[1], _at(minute),
+                                _at(minute + 1), output=fresh[2], no_reuse=True)
+
+    out = [control(c, n) for n, c in enumerate(checks[:before])]
+    out.append(forkbase.GateRun(None, "base", "base", 5, base[0], base[1], _at(100),
+                                _at(101), base_cause="first", output=base[2]))
+    out += [forkbase.GateRun(c, "fork", f"k{c}", 7, fork[0], fork[1], _at(102), _at(110),
+                             fresh_because=(fallback,) if fallback and c == checks[-1] else (),
+                             output=fork[2])
+            for c in checks]
+    out += [control(c, 200 + n) for n, c in enumerate(checks[before:])]
     return out
 
 
-def test_the_modeled_cohort_passes_the_gate():
-    record = forkbase.gate(gate_runs())
-    assert record["verdict"] == "pass" and record["base_builds"] == 1
-    assert record["fork_write_per_check"] == pytest.approx((100_000 + 6 * 125_000) / 6)
-    assert record["forks"] == 6 and record["fresh_fallbacks"] == []
+def cost(read: int, write: int, output: int) -> float:
+    return 0.10 * read + 1.25 * write + 5.00 * output
+
+
+@pytest.mark.parametrize("pairs", [1, 2, 6, 7, 13])
+def test_the_gate_takes_any_number_of_pairs(pairs):
+    record = forkbase.gate(gate_runs(pairs))
+    assert record["checks"] == pairs and record["base_builds"] == 1
+    base, fork, fresh = cost(200_000, 60_000, 2_000), cost(1_200_000, 20_000, 5_000), \
+        cost(1_000_000, 100_000, 10_000)
+    assert record["fork_write_per_check"] == pytest.approx((60_000 + pairs * 20_000) / pairs)
+    assert record["fork_weighted_cost_per_check"] == pytest.approx((base + pairs * fork) / pairs)
+    assert record["fresh_weighted_cost_per_check"] == pytest.approx(fresh)
+    assert record["forks"] == pairs and record["fresh_fallbacks"] == []
+    write = (60_000 + pairs * 20_000) / pairs / 100_000
+    priced = (base + pairs * fork) / pairs / fresh
+    assert record["verdict"] == ("pass" if write <= 0.80 and priced <= 0.80 else "fail")
+    # One pair carries the whole base and fails; from two pairs on the saving shows.
+    assert record["verdict"] == ("fail" if pairs <= 2 else "pass")
+
+
+def test_the_controls_may_all_come_before_or_all_after_the_fork_side():
+    assert forkbase.gate(gate_runs(4, before=0))["verdict"] == "pass"
+    assert forkbase.gate(gate_runs(4, before=4))["verdict"] == "pass"
+
+
+def test_reads_are_no_mark():
+    # Forks read more than fresh checks, yet cost and writes pass.
+    record = forkbase.gate(gate_runs(6, fork=(1_500_000, 20_000, 5_000)))
+    assert record["read_share"] > 1.0 and record["verdict"] == "pass"
+
+
+def _two_marks(write_share: float, cost_share: float) -> list[forkbase.GateRun]:
+    """One pair and no base whose fork side is exactly these shares of the fresh side:
+    fresh writes 100,000 (cost 125,000) and the rest of the cost in output."""
+    fresh_cost = 1_000_000.0
+    write = 100_000 * write_share
+    output = (fresh_cost * cost_share - 1.25 * write) / 5.00
+    runs = [forkbase.GateRun("x", "fresh", "fx", 1, 0, 100_000, _at(0), _at(1),
+                             output=int((fresh_cost - 125_000) / 5.00), no_reuse=True),
+            forkbase.GateRun("x", "fork", "kx", 1, 0, int(write), _at(2), _at(3),
+                             output=int(output))]
+    return runs
+
+
+@pytest.mark.parametrize(("write_share", "cost_share", "verdict"), [
+    (0.80, 0.80, "pass"),
+    (0.80001, 0.50, "fail"),
+    (0.50, 0.80001, "fail"),
+    (0.79, 0.79, "pass"),
+])
+def test_both_marks_apply_at_eighty_percent(write_share, cost_share, verdict):
+    record = forkbase.gate(_two_marks(write_share, cost_share))
+    assert record["verdict"] == verdict, record
 
 
 def test_a_rebuild_and_a_fresh_fallback_are_charged_to_the_fork_side():
-    runs = gate_runs(fork_write=125_000, fallback="model")
-    runs.append(forkbase.GateRun(None, "base", "base2", 5, 1_750_000, 100_000,
-                                 runs[3].started_at, runs[3].ended_at,
-                                 base_cause="expiry"))
+    runs = gate_runs(6, fallback="model")
+    runs.append(forkbase.GateRun(None, "base", "base2", 5, 200_000, 60_000,
+                                 _at(103), _at(104), base_cause="expiry", output=2_000))
     record = forkbase.gate(runs)
-    assert record["verdict"] == "fail" and record["rebuilds"] == 1
-    assert record["builds_by_cause"] == {"first": 1, "expiry": 1}
-    assert record["fresh_fallbacks"] == [{"check": "F", "session_id": "kF",
+    assert record["rebuilds"] == 1 and record["builds_by_cause"] == {"first": 1, "expiry": 1}
+    assert record["fork_write_per_check"] == pytest.approx((2 * 60_000 + 6 * 20_000) / 6)
+    assert record["fork_weighted_cost_per_check"] == pytest.approx(
+        (2 * cost(200_000, 60_000, 2_000) + 6 * cost(1_200_000, 20_000, 5_000)) / 6)
+    assert record["forks"] == 5
+    assert record["fresh_fallbacks"] == [{"check": "c5", "session_id": "kc5",
                                           "fresh_because": ["model"]}]
 
 
-def test_changed_inputs_or_overlapping_phases_are_inconclusive():
-    assert forkbase.gate(gate_runs(), generations=["g1", "g2"])["verdict"] == \
-        "inconclusive"
-    runs = gate_runs()
-    late = runs[-1]
-    runs[-1] = forkbase.GateRun(late.check, late.side, late.session_id, 1, 1, 1,
-                                runs[4].started_at, late.ended_at)
-    record = forkbase.gate(runs)
-    assert record["verdict"] == "inconclusive" and record["why"] == ["the phases overlap"]
+@pytest.mark.parametrize("broken", ["generation", "none", "missing", "duplicate",
+                                    "overlap", "reuse-on"])
+def test_a_broken_window_is_inconclusive(broken):
+    runs, generations = gate_runs(4), ["g1"]
+    if broken == "generation":
+        generations = ["g1", "g2"]
+    elif broken == "none":
+        runs = [r for r in runs if r.side == "base"]
+    elif broken == "missing":
+        runs = [r for r in runs if not (r.side == "fresh" and r.check == "c3")]
+    elif broken == "duplicate":
+        runs.append(runs[0])
+    elif broken == "overlap":
+        late = runs[-1]
+        runs[-1] = forkbase.GateRun(late.check, "fresh", late.session_id, 1, 1, 1,
+                                    _at(105), _at(106), no_reuse=True)
+    else:
+        first = runs[0]
+        runs[0] = forkbase.GateRun(first.check, "fresh", first.session_id, 9, 1, 1,
+                                   first.started_at, first.ended_at)
+    record = forkbase.gate(runs, generations=generations)
+    assert record["verdict"] == "inconclusive", record
+    assert len(record["why"]) == 1

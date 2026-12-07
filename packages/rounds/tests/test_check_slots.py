@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -285,6 +286,34 @@ def test_a_wait_with_no_line_progress_reaches_the_stall_limit(fenced, holder):
     other.stdin.close()
 
 
+def test_a_wait_with_a_total_limit_ends_there_though_the_line_keeps_moving(
+        fenced, holder, monkeypatch):
+    other = hold(holder, 1, record=False)
+    now = 0.0
+    behind: list = []
+
+    def sleep(_seconds):
+        nonlocal now
+        now += 0.4
+        assert now < 10.0, "the wait ran past its total limit"
+        if behind:
+            check_line.remove(behind.pop())
+        else:
+            behind.append(check_line.take(lock(), fields("proj-a/behind")))
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+
+    with pytest.raises(check_line.NotFree) as caught:
+        with check_line.slot(lock(), fields(), first=True, stall_s=1.0, limit_s=2.0):
+            pass
+
+    assert caught.value.timed_out and 2.0 <= now < 2.8
+    assert caught.value.words.startswith("check line still busy after 2 s while ")
+    assert [one.path for one in check_line.tickets(lock())] == behind
+    other.stdin.close()
+
+
 def test_a_third_waiter_reads_holder_and_run_progress_past_the_stall_limit(
         fenced, holder, monkeypatch):
     first = check_line.take(lock(), fields("proj-a/first"))
@@ -321,8 +350,8 @@ def test_a_third_waiter_reads_holder_and_run_progress_past_the_stall_limit(
         elif polls == 5:
             check_line.remove(second)
 
-    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
-    monkeypatch.setattr(check_line.time, "sleep", sleep)
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
 
     with check_line.slot(lock(), fields(), memory_mib=100, at_once=2, available=plenty,
                          stall_s=1.0) as taken:
@@ -527,6 +556,39 @@ def test_a_lowered_need_admits_a_waiting_run_without_a_restart(fenced, holder, m
         other.stdin.close()
 
 
+def test_turning_by_package_on_admits_a_waiting_run_by_its_estimate(fenced, holder,
+                                                                    monkeypatch):
+    monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
+    for _ in range(5):
+        check_line.remember_peak(lock(), "proj-a", "check", 2048)
+    other = hold(holder, 1, memory_mib=7168)
+    reader = Reader(at_once=2, need_mib=14592)
+    waiter = Waiter(reader)
+    try:
+        waiter.polls(5)
+        assert waiter.said == [MEMORY_LINE.format(need="14.2G", poll=0.01)]
+
+        reader.set(by_package=True, reserve_mib=4096, growth_mib=6144)
+        waiter.polls(3)
+        assert waiter.taken is None and waiter.failed is None
+        reader.set(growth_mib=4096)
+        wait_for(lambda: waiter.taken or waiter.failed, PROC_WAIT_S, what="the place")
+        assert waiter.failed is None
+        assert waiter.taken.decision.need_mib == 10240
+        assert waiter.taken.decision.own_need == check_line.Need(2048, 4096, 4096,
+                                                                 by_pick=False)
+        assert waiter.said[1] == (
+            "check lock 2 of 2 is free; waiting for memory: 11.7G available, a check "
+            "needs 12.0G (its repo's estimate 2.0G, 4.0G reserve and 6.0G for the rest "
+            "of the machine); read every 0.01 s")
+        assert waiter.said[2].endswith(
+            " s, beside proj-a/other B1 (11.7G available, 10.0G needed)")
+        assert check_line.holder(waiter.taken.path)["expect_mib"] == 2048
+    finally:
+        waiter.end()
+        other.stdin.close()
+
+
 def test_a_raised_at_once_opens_a_place_to_a_waiting_run(fenced, holder, monkeypatch):
     monkeypatch.setattr(check_line, "LINE_POLL_S", 0.01)
     other = hold(holder, 1, memory_mib=7168)
@@ -587,8 +649,8 @@ def test_a_samplers_writes_do_not_reset_the_stall_clock(fenced, holder, monkeypa
         check_line.holder_file(lock()).write_text(json.dumps({
             **record, "use_mib": polls * 10, "peak_mib": polls * 10}), encoding="utf-8")
 
-    monkeypatch.setattr(check_line.time, "monotonic", lambda: now)
-    monkeypatch.setattr(check_line.time, "sleep", sleep)
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
 
     with pytest.raises(check_line.NotFree) as caught:
         with check_line.slot(lock(), fields(), memory_mib=7168, at_once=2,
@@ -599,6 +661,67 @@ def test_a_samplers_writes_do_not_reset_the_stall_clock(fenced, holder, monkeypa
     assert caught.value.words.startswith("check line stalled for 2 s: check lock 2 of 2")
     assert polls == 5
     other.stdin.close()
+
+
+class Sleeper:
+    """A thread that sleeps and reads the clock through the `time` module in a loop, as a
+    thread another test left behind may, counting its rounds."""
+
+    def __init__(self):
+        self.rounds = 0
+        self._changed = threading.Condition()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            time.sleep(0.001)
+            time.monotonic()
+            with self._changed:
+                self.rounds += 1
+                self._changed.notify_all()
+
+    def ran(self, more: int) -> None:
+        """Wait until the thread has run `more` rounds past this call."""
+        with self._changed:
+            until = self.rounds + more
+            self._changed.wait_for(lambda: self.rounds >= until, PROC_WAIT_S)
+
+    def end(self):
+        self._stop.set()
+        self._thread.join(PROC_WAIT_S)
+
+
+def test_a_fake_wait_clock_counts_only_the_waits_own_polls_while_another_thread_sleeps(
+        fenced, holder, monkeypatch):
+    other = hold(holder, 1, memory_mib=7168)
+    sleeper = Sleeper()
+    own = threading.get_ident()
+    now = 0.0
+    polls = 0
+
+    def sleep(_seconds):
+        nonlocal now, polls
+        polls += 1
+        now += 0.4
+        if threading.get_ident() == own:
+            sleeper.ran(2)
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: now)
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+    try:
+        with pytest.raises(check_line.NotFree) as caught:
+            with check_line.slot(lock(), fields(), memory_mib=7168, at_once=2,
+                                 need_mib=14592, available=lambda: 12000, stall_s=2.0):
+                pass
+        sleeper.ran(2)
+    finally:
+        sleeper.end()
+        other.stdin.close()
+
+    assert caught.value.timed_out
+    assert (polls, now) == (5, 2.0)
 
 
 # -- whether a run lives -----------------------------------------------------------------

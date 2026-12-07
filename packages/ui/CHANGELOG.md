@@ -1,7 +1,14 @@
 # Changelog
 
-## 0.2.9 (unreleased)
+## Unreleased
 
+- The contract check (`ui_component_check`) no longer counts against a component a fetch
+  another module's script in the page started while it was placed, such as comms' Home
+  row reading `/m/comms/api/mail` every 30 s, which failed cache's check now and then.
+  A fetch the component's own scripts or the shell's kit start still counts, and so does
+  one from another module's element the component placed without `allow`.
+- The modules view test reads its first boxes only once every block is placed and has its
+  answer.
 - For module authors, a page may declare an upload route, `Route(path, "upload", handler,
   upload_cap_bytes=..., upload_dir=...)`, whose body is a file. The base streams the body
   to a new owner-only file in a folder of that one name under the module's state

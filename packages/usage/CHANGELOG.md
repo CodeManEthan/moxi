@@ -1,7 +1,10 @@
 # Changelog
 
-## 0.2.2 (unreleased)
+## Unreleased
 
+- Usage accounts now provide launcher-safe home selection, and interface 12 brackets
+  queued runs with durable, account-scoped passive observations. The doctor prints the
+  canonical usage store and checks the launcher's last observation.
 - The stop runs on Codex too: past its stop mark a Codex session keeps git's wrap-up
   forms, its notes through `apply_patch`, comms' tools and the stop's commands, and is
   refused the rest.

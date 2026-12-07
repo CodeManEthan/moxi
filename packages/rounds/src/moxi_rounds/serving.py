@@ -690,6 +690,10 @@ class _Session:
 
     def run(self) -> int:
         request = self.request()
+        try:
+            cap = checking.check_cap(request.memory_mib, env=self.env)
+        except OSError as exc:
+            raise self.refuse(str(exc), fix_line(host_name())) from None
         trees = trees_dir(self.env)
         trees.mkdir(parents=True, exist_ok=True)
         tree = trees / secrets.token_hex(8)
@@ -725,14 +729,15 @@ class _Session:
             try:
                 code, duration_s = checking.run_held(
                     taken, argv, cwd=tree, output=tree_log(tree),
-                    timeout_s=request.timeout_s, fix=fix_line(host_name()))
+                    timeout_s=request.timeout_s, fix=fix_line(host_name()), cap=cap)
             except RoundsError as exc:
                 streamer.stop()
                 raise self.refuse(exc.reason, exc.fix) from None
             streamer.stop()
             raise self.final(frames.RESULT, {
                 "exit_code": code, "duration_s": duration_s, "host": host_name(),
-                **checking.lock_fields(taken)})
+                **checking.lock_fields(taken),
+                **checking.cap_fields(cap, code, tree_log(tree))})
 
     def place(self, stack: ExitStack, request: Request, lock_path: Path,
               tree: Path) -> check_line.Taken:

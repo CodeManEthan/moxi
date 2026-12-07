@@ -53,7 +53,7 @@ launched.
                       [--work W] [--after ID ...] [--one-per repo|folder] [--chain C]
                       [--notify NAME] [--preset P] [--max-budget-usd N] [--keep-open]
                       [--wall-clock-s N] [--again JOB] [--declaration ID] [--no-reuse]
-                      [--json]
+                      [--urgent] [--json]
     moxi launcher queue tick [--json]
     moxi launcher queue list [--json]
     moxi launcher queue first JOB [JOB...] [--clear] [--json]
@@ -116,8 +116,9 @@ and keep-warm state, and whether it needs a look.
 
 `queue add` queues an agent launch, or with `--command -- ARGV` a command run as given
 without a shell, to wait its turn. The brief or argv and settings are kept beside it.
-`queue first` puts the jobs named ahead of the others that wait, in that order, and
-`--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
+`--urgent` marks the job urgent: it is taken ahead of every job in its group that is not.
+`queue first` puts the jobs named ahead of the others that wait, in that order, among the
+urgent jobs or among the rest, and `--clear` puts them back in added order. `queue show` shows one job, `queue hold` and
 `release` hold a waiting job by hand and let it go, and `queue remove` takes a job out
 (`--end` ends a running job's run first).
 
@@ -623,19 +624,24 @@ def _child_remove(args: argparse.Namespace, presets) -> int:
 
 def _rotation_problems(found) -> list:
     """Every rotation entry's problems, the limit rules checked by usage where it loads."""
-    from . import room, rotation
+    from . import room, rotation, usage_client
 
-    return rotation.check(found, check_rule=room.rule_checker())
+    usage_api = usage_client.api()
+    return rotation.check(found, check_rule=room.rule_checker(usage_api),
+                          check_account=usage_client.account_checker(usage_api))
 
 
 def _rotation_set(args: argparse.Namespace) -> int:
-    from . import room, rotation
+    from . import room, rotation, usage_client
 
     values = {key: rotation.parse_value(key, value)
               for key, value in (row.split("=", 1) for row in args.rows)}
     unset = list(dict.fromkeys(args.unset or ()))
     _set_rows_ok({k: "x" for k in values}, unset)
-    saved = rotation.save(args.name, values, unset, check_rule=room.rule_checker())
+    usage_api = usage_client.api()
+    saved = rotation.save(args.name, values, unset,
+                          check_rule=room.rule_checker(usage_api),
+                          check_account=usage_client.account_checker(usage_api))
     outcome = ("made" if saved.is_new else "changed") if saved.changed else "unchanged"
     if args.json:
         print(_dump({"outcome": outcome, "kind": "rotation", "name": args.name,
@@ -1193,7 +1199,8 @@ def _queue(args: argparse.Namespace, prog: str) -> int:
             keep_open=True if args.keep_open else None,
             wall_clock_s=args.wall_clock_s, again=args.again,
             declaration=args.declaration, command=args.command, argv=command_argv,
-            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd())
+            reuse=False if args.no_reuse else None, caller_cwd=os.getcwd(),
+            urgent=args.urgent)
         return _said(queue.add(asked), args)
     if args.action == "tick":
         from . import tick
@@ -1858,6 +1865,9 @@ def _queue_parsers(verbs) -> None:
     add.add_argument("--no-reuse", action="store_true",
                      help="launch every run fresh: never fork a fork base, hold for one or "
                           "count toward building one")
+    add.add_argument("--urgent", action="store_true",
+                     help="mark the job urgent: it is taken ahead of every waiting job "
+                          "that is not urgent; an --again copy of it is urgent too")
     add.add_argument("--json", action="store_true", help="print one JSON object")
     add.add_argument("argv", nargs=argparse.REMAINDER, metavar="ARGV",
                      help="the command and its arguments after --")

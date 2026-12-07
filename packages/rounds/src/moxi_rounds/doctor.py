@@ -4,7 +4,10 @@ The core's own checks cover the index as a declared store: that it is where it s
 be, with the right mode and size. These look at what rounds needs and keeps:
 
 - git: `fail` when there is no git on PATH, when it won't say its version, or when it
-  is older than `GIT_FLOOR`.
+  is older than `GIT_FLOOR`; `warn` when it is older than `trial.GIT_NEEDED` while a
+  project sets `drift_merge = "on_conflict"`, naming each such project: the trial merge
+  that setting reads is never read there, so each re-check owed for drift merges the
+  target as before.
 - rounds folders: `warn` for each project whose rounds folder can't be worked out, with
   the setting or the command that gives it one. A project nobody opens a round in is
   no fault, so this is not a failure; every verb that names such a project refuses.
@@ -38,19 +41,24 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   size and last write, and each waiter in order, a lander's first; a holder or waiter
   that came from another machine (a lane's run, served here) names it. When the first in
   line waits beside held places for memory, the reading, the room kept for the running
-  checks to grow when `check_lock.reserve_growth` is on, and the need. `warn`, per
+  checks to grow when `check_lock.reserve_growth` is on, and the need, with its
+  estimate and both headroom figures when `check_lock.by_package` gives the first in
+  line its own (`check_line.own_need`). `warn`, per
   place, when the holder's output has not been written for `check_line.QUIET_S` (an
   empty output counts from when the place was taken), for a place held by a live
   process that wrote no holder record, and for an orphan's run, one whose rounds
   process is gone while it still runs (`check_line.orphan`), naming its pid; and for a
   ticket not touched for `check_line.TICKET_STALE_S`.
-- lanes: one row per lane, `lane <name>`, by a real round trip (`sending.probe`): ssh
-  with the lane's own words and options to `<moxi> rounds serve --probe` there, a
-  payload of every byte value, then stdin's end. `ok` when the payload came back as
-  sent with its end seen, git is there and each preflight line of each project that
-  names the lane passes in a scratch folder there, naming the far machine, its version,
-  CPUs, available memory, git, and its check lock's holders (with the machine each came
-  from) and line. Else `warn`, naming the first that failed: no ssh client here, the
+- lanes: one row per lane a project names, `lane <name>`. A lane whose machine can't be
+  used (`settings.lane_absent`: not in the machines record, its `reach` none, the record
+  unreadable) is a `warn` with the reason and the `moxi machines` fix; with machines not
+  installed one `lanes` row warns that no lane is used. Else a real round trip
+  (`sending.probe`): ssh with machines' words for the session to `<moxi> rounds serve
+  --probe` there, a payload of every byte value, then stdin's end. `ok` when the payload
+  came back as sent with its end seen, git is there and each preflight line of each
+  project that names the lane passes in a scratch folder there, naming the far machine,
+  its version, CPUs, available memory, git, and its check lock's holders (with the
+  machine each came from) and line. Else `warn`, naming the first that failed: no ssh client here, the
   host not reached, `serve` missing there, of another version or failing to start (with
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line. It never fails: a lane that is down costs only its
@@ -83,7 +91,7 @@ from pathlib import Path
 from moxi import config, proc, store
 from moxi.doctor import Row
 
-from . import folders, index, paths, write
+from . import folders, index, paths, trial, write
 from .errors import RoundsError
 
 MODULE = "rounds"
@@ -278,7 +286,7 @@ def _check_lock() -> Row:
             fixes.append(f"pid {one.fields.get('pid')} waits but does not run (stopped "
                          "or suspended): resume it to take its place back, or end it")
     detail = "; ".join([*parts, waiting, *([placed] if placed else [])])
-    short = _memory_words(line, held, limits)
+    short = _memory_words(path, line, held, limits)
     if short:
         detail = f"{detail}; {short}"
     if warned:
@@ -337,10 +345,11 @@ def _place(path: Path, k: int, now_s: float) -> _Place:
     return _Place("free", [], [])
 
 
-def _memory_words(line, held, limits) -> str:
-    """When the first in line waits for memory beside the held places: the reading, the
-    room kept for the running checks to grow when `limits` reserve it, and the need, as
-    it reads them; else nothing."""
+def _memory_words(path, line, held, limits) -> str:
+    """When the first in line waits for memory beside the held places of the check lock
+    `path`: the reading, the room kept for the running checks to grow when `limits`
+    reserve it, and the need, its own by its pick when `limits` give it one, as it reads
+    them; else nothing."""
     from . import check_line
 
     at_once = limits.at_once
@@ -354,7 +363,8 @@ def _memory_words(line, held, limits) -> str:
     decision = check_line.decide(own_mib, held, free, at_once=at_once,
                                  need_mib=limits.need_mib,
                                  available=check_line.available_mib,
-                                 reserve_growth=limits.reserve_growth)
+                                 reserve_growth=limits.reserve_growth,
+                                 own_need=check_line.own_need(path, line[0].fields, limits))
     if decision.reason != "memory":
         return ""
     return f"the first in line waits for memory: {check_line.memory_words(decision)}"
@@ -429,10 +439,32 @@ def _lanes() -> Iterator[Row]:
     except config.ConfigError:
         # The settings' own row says what is wrong with them.
         return
-    for name in settings["lanes"]:
+    named = _named_lanes(settings)
+    if not named:
+        return
+    if own.machines_api() is None:
+        yield Row(MODULE, "lanes", "warn", "machines isn't installed, so no lane is used "
+                  f"(the projects name {', '.join(named)})", "moxi install machines")
+        return
+    for name in named:
         lane = own.lane(settings, name)
-        if lane is not None:
-            yield _lane(name, lane, _preflights(settings, name))
+        if lane is None:
+            reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+            yield Row(MODULE, f"lane {name}", "warn", reason, fix)
+            continue
+        yield _lane(name, lane, _preflights(settings, name))
+
+
+def _named_lanes(settings) -> list[str]:
+    """Every lane a project names, once each, in the order the projects name them."""
+    from . import settings as own
+
+    named: list[str] = []
+    for repo in settings["projects"]:
+        for name in own.project_lanes(settings, repo):
+            if name not in named:
+                named.append(name)
+    return named
 
 
 def _preflights(settings, name: str) -> dict[str, list[str]]:
@@ -453,11 +485,16 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
     """The lane `name`'s row, by the doctor's probe."""
     from . import sending
 
-    row, client = f"lane {name}", lane["ssh"][0]
-    if shutil.which(client) is None:
-        return Row(MODULE, row, "warn", f"no ssh client on PATH: {client!r}, the first of "
-                   f"[lanes.{name}]'s ssh words, is not there, so {lane['host']} can't be "
-                   "reached", f"install OpenSSH's client, or set ssh in [lanes.{name}]")
+    from . import settings as own
+
+    row, machine = f"lane {name}", lane["machine"]
+    api = own.machines_api()
+    if not api.client_found(machine):
+        client = machine.ssh[0]
+        fix = api.unreached(machine, error=FileNotFoundError(client)).fix
+        return Row(MODULE, row, "warn", f"no ssh client here: {client!r}, the first of "
+                   f"the machine {machine.name}'s ssh words, is neither on PATH nor a file, "
+                   f"so {lane['host']} can't be reached", fix)
     try:
         found = sending.probe(name, lane, preflight)
     except sending.LaneError as exc:
@@ -469,7 +506,8 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
         return Row(MODULE, row, "warn", "the ssh session here does not carry binary "
                    f"stdin or its end: {differed}; {said}",
                    f"use an ssh client and server for {lane['host']} that pass stdin as "
-                   f"it is and pass on its end, or set ssh in [lanes.{name}]")
+                   f"it is and pass on its end, or moxi machines set {machine.name} "
+                   "--ssh <words>")
     if not found.get("git"):
         return Row(MODULE, row, "warn", f"no git on {far}, which a lane's run needs there; "
                    f"{said}", f"install git on {far}, on the PATH its ssh sessions get")
@@ -634,7 +672,29 @@ def _git() -> Row:
                    f"{said}, which is older than {_floor()}: rounds removes a build's "
                    "worktree with `git worktree remove`, which that git does not have",
                    install)
+    trial_projects = _trial_projects()
+    if trial_projects and version[:2] < trial.GIT_NEEDED:
+        return Row(MODULE, "git", "warn",
+                   f"{said}, which is older than {trial.needed()}: drift_merge = "
+                   f"\"on_conflict\" in {', '.join(trial_projects)} needs that git for "
+                   "its trial merge, and with none read each drift re-check merges the "
+                   "target as before",
+                   f"install git {trial.needed()} or later, and put it first on PATH")
     return Row(MODULE, "git", "ok", f"{said}, which is {_floor()} or later")
+
+
+def _trial_projects() -> list[str]:
+    """The projects whose `drift_merge` is `"on_conflict"`, sorted; none where the
+    settings can't be read (their own row says why)."""
+    from . import settings as own
+
+    try:
+        settings = own.load()
+    except config.ConfigError:
+        return []
+    return sorted(repo for repo, table in settings["projects"].items()
+                  if isinstance(table, dict)
+                  and table.get("drift_merge") == own.DRIFT_MERGE_ON_CONFLICT)
 
 
 # -- the rounds folders ----------------------------------------------------------------------

@@ -741,7 +741,7 @@ def rev(value: Mapping) -> str:
 
 
 def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
-                step: Mapping | None, counts: Mapping,
+                step: Mapping | None, counts: Mapping, stalls: Sequence[Mapping] = (),
                 known: workers.Workers | None = None) -> dict:
     """The round as the board shows it: what its show says of it, its lead, `step` and
     `counts` as the rounds listing gives them, its group, phrase, lines and folds, and
@@ -756,6 +756,7 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "standing": str(versions.standing(state)),
              "version": None if version is None else version.n,
              "step": None if step is None else dict(step), "counts": dict(counts),
+             "stalls": [dict(one) for one in stalls],
              "lead": part_.lead, "group": group(part_, found, items),
              "phrase": phrase(part_, found, items), "mine": items.count,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
@@ -832,7 +833,8 @@ ACT_WORDS: dict[str, str] = {
     "build.dropped": "dropped", "round.dropped": "round dropped",
     "thread.decided": "thread decided", "repair": "record repaired",
     "round.closed": "round closed", "lead.changed": "lead changed",
-    "queue.join": "joined the queue", "queue.left": "left the queue",
+    "queue.join": "joined the queue", "queue.urgent": "marked urgent",
+    "queue.left": "left the queue",
     "queue.batch": "batched", "queue.landed": "landed by the queue",
     "queue.ejected": "ejected from the queue", "queue.requeued": "back in the queue",
     "queue.held": "held aside by the queue", "queue.released": "released by the queue",
@@ -951,7 +953,8 @@ EVENT_STEPS: dict[str, str | None] = {
     "lock.cleared": steps.FINISH, "repair": None, "round.closed": CLOSE,
     "round.dropped": CLOSE, "verdict.recorded": None, "ruling.recorded": None,
     "check.ran": None, "brief.sized": None, "lead.changed": None,
-    "queue.join": steps.FINISH, "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
+    "queue.join": steps.FINISH, "queue.urgent": steps.FINISH,
+    "queue.left": steps.FINISH, "queue.batch": steps.FINISH,
     "queue.landed": steps.FINISH, "queue.ejected": steps.FINISH,
     "queue.requeued": steps.FINISH,
     "queue.held": steps.FINISH, "queue.released": steps.FINISH,
