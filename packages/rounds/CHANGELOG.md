@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The read API offers interface 3, which adds `check_runs()`: each run that holds a place
+  of this machine's check lock and still lives (a live holder, or an orphan whose run
+  still runs), as `{"check_lock", "run_tag", "expect_mib", "orphan"}`. `expect_mib` is
+  the peak the check line expects of the run: its holder record's `expect_mib`, else
+  `check_lock.need_mib` when above 0, else None. It reads files only and takes no lock.
+  The launcher's queue hands it to the core memory gate, which counts a running check's
+  scopes up to that peak.
 - A flow with `build` has a new step, `render`, after `check`: the judge looks at the
   pages a build draws. Its row reads `done` unless the build's commission recorded render
   settings with a `render.command`; then it is owed by an open render finding, or by a

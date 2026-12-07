@@ -56,7 +56,10 @@ The launcher's timer `queue` runs `moxi-launcher-queue` every minute behind the 
    with its request id included, without waiting for its lock: a held launch waits
    `memory-gate <reason>: <words>` and is tried again at the next tick (`jobcap.need_mib`
    says what each launch needs; with `memory_gate.reserve_mib` 0, as shipped, the gate
-   admits every launch). A job whose last run was lost waits `scope-lives <unit>` while
+   admits every launch). The gate is told the job scopes of the short moxi commands
+   running then, each with its verb (`jobcap.command_scope`), and is handed the pass's
+   one reader of the running checks' expected peaks (`jobcap.CheckPeaks`), which loads
+   rounds only when the gate first calls it. A job whose last run was lost waits `scope-lives <unit>` while
    that run's job scope still holds a process once the reaper has run, so it never runs
    twice. While a run lives each tick keeps its job scope's highest use on its row
    (`peak_mib`); a lost run whose scope was bound to its waiter ends with
@@ -439,6 +442,8 @@ class _Tick:
         self.relaunch: list[tuple[queue_store.Job, rotation.Entry, str]] = []
         #: The fork-base keys whose base this tick displaced: built again at a later tick.
         self.displaced: set[tuple[str, str, str]] = set()
+        #: The running checks' expected peaks, read from rounds at most once a pass.
+        self.check_peaks = jobcap.CheckPeaks()
 
     # -- steps ---------------------------------------------------------------------------
 
@@ -971,8 +976,10 @@ class _Tick:
         except ConfigError:
             gate_need = 0
         need = jobcap.need_mib(job, settings=self.settings, gate_need=gate_need)
+        commands = self._command_scopes() if need is not None else None
         try:
-            found = jobcap.admit(need, env=self.env)
+            found = jobcap.admit(need, env=self.env, commands=commands,
+                                 expect_tags=self.check_peaks)
         except (ConfigError, OSError) as exc:
             found = SimpleNamespace(admitted=False, reason="unread",
                                     words=f"the gate can't read its settings: {_words(exc)}")
@@ -982,6 +989,20 @@ class _Tick:
         reasons = [f"{MEMORY_GATE} {found.reason}: {found.words}"]
         self.gate_held = (self._waits(job, reasons), reasons)
         return None
+
+    def _command_scopes(self) -> dict[str, str]:
+        """The job scopes of the short moxi commands running now, each with its verb
+        (`jobcap.command_scope`), read as the gate is asked, so a command this pass
+        started counts too."""
+        found = {}
+        for one in queue_store.jobs(self.conn, ("launching", "running")):
+            request_id = (one.last_run or {}).get("request_id") or one.request_id
+            if not one.is_command or not request_id:
+                continue
+            scope = jobcap.command_scope(one, store.get(self.conn, str(request_id)))
+            if scope is not None:
+                found[scope[0]] = scope[1]
+        return found
 
     def _admitted(self, admission: Any, started: queue_store.Job | None
                   ) -> queue_store.Job | None:

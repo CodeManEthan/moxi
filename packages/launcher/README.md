@@ -2746,7 +2746,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | sessions | the latest thing said in each running session, on Home's Sessions row; `Open` and `All sessions` go to the sessions page | the row shows when each session was launched; `Open` goes to the launch's row in Home's Launches list, and `All sessions` to turns' Live sessions, or without turns to Home's Launches list |
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
-| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch") | the watch tells no lead; it still tells a queue stop |
+| rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3) | the watch tells no lead; it still tells a queue stop; the gate counts each check's scopes up to their own bounds |
 | fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's

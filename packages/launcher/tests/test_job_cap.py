@@ -112,6 +112,128 @@ def test_a_check_command_takes_none_of_the_gates_room():
     assert jobcap.need_mib(agent, settings=OFF, gate_need=100) == 100
 
 
+@pytest.mark.parametrize(("argv", "verb"), [
+    (("/x/bin/moxi", "rounds", "check", "moxi/x", "B1"), "check"),
+    (("moxi", "rounds", "finish", "moxi/x", "B1"), "finish"),
+    (("MOXI.EXE", "rounds", "merge-target", "moxi/x", "B1"), "merge-target"),
+])
+def test_a_short_moxi_command_takes_none_of_the_gates_room(argv, verb):
+    job = SimpleNamespace(is_command=True, command=argv)
+    assert jobcap.short_verb(argv) == verb
+    assert jobcap.need_mib(job, settings=ON, gate_need=100) is None
+
+
+@pytest.mark.parametrize("argv", [
+    ("env", "A=1", "moxi", "rounds", "finish", "moxi/x", "B1"),
+    ("bash", "-c", "moxi rounds finish moxi/x B1"),
+    ("moxi", "rounds", "list"),
+    ("moxi", "rounds"),
+    ("moxi-dev", "rounds", "finish"),
+])
+def test_any_other_command_job_needs_the_job_figure(argv):
+    job = SimpleNamespace(is_command=True, command=argv)
+    assert jobcap.short_verb(argv) is None
+    assert jobcap.need_mib(job, settings=ON, gate_need=100) == 4608
+    assert jobcap.need_mib(job, settings=OFF, gate_need=100) == 100
+
+
+def test_a_short_commands_scope_is_its_rows_unit_with_its_verb():
+    finish = SimpleNamespace(is_command=True, command=("moxi", "rounds", "finish", "r"))
+    other = SimpleNamespace(is_command=True, command=("pytest",))
+    capped = SimpleNamespace(values={jobcap.CAP: {"backend": "scope",
+                                                  "unit": "moxi-job-a.scope"}})
+    windows = SimpleNamespace(values={jobcap.CAP: {"backend": "job", "unit": None}})
+    assert jobcap.command_scope(finish, capped) == ("moxi-job-a.scope", "finish")
+    assert jobcap.command_scope(other, capped) is None
+    assert jobcap.command_scope(finish, windows) is None
+    assert jobcap.command_scope(finish, SimpleNamespace(values={})) is None
+    assert jobcap.command_scope(finish, None) is None
+
+
+# -- the running checks' expected peaks ------------------------------------------------------
+
+@pytest.fixture
+def rounds_api(monkeypatch):
+    """rounds as `moxi.modules` finds it: installed, at interface 3, its `check_runs`
+    giving `runs`; each load counted."""
+    from moxi import modules
+
+    given = SimpleNamespace(installed=True, ok=True, runs=[], loads=[])
+
+    def load(name, interface=None):
+        given.loads.append((name, interface))
+        if callable(given.runs):
+            check_runs = given.runs
+        else:
+            def check_runs():
+                return given.runs
+        return SimpleNamespace(ok=given.ok, api=SimpleNamespace(check_runs=check_runs))
+
+    monkeypatch.setattr(modules, "available", lambda name: given.installed)
+    monkeypatch.setattr(modules, "load", load)
+    return given
+
+
+def test_the_reader_gives_each_running_checks_tag_its_expected_peak(rounds_api):
+    rounds_api.runs = [
+        {"check_lock": 1, "run_tag": "a", "expect_mib": 11311, "orphan": False},
+        {"check_lock": 2, "run_tag": "b", "expect_mib": None, "orphan": False},
+        {"check_lock": 3, "run_tag": "c", "expect_mib": 2000, "orphan": True},
+        {"check_lock": 4, "run_tag": "c", "expect_mib": 3000, "orphan": False},
+        {"check_lock": 5, "run_tag": None, "expect_mib": 1000, "orphan": False},
+        {"check_lock": 6, "run_tag": "d", "expect_mib": True, "orphan": False}]
+    reader = jobcap.CheckPeaks()
+    assert rounds_api.loads == []
+    assert reader() == {"a": 11311, "c": 3000}
+    assert reader() == {"a": 11311, "c": 3000}
+    assert rounds_api.loads == [("rounds", 3)]
+
+
+def test_without_rounds_or_its_interface_3_the_reader_gives_none(rounds_api):
+    rounds_api.installed = False
+    assert jobcap.CheckPeaks()() is None
+    assert rounds_api.loads == []
+    rounds_api.installed, rounds_api.ok = True, False
+    assert jobcap.CheckPeaks()() is None
+
+
+def test_a_read_that_fails_gives_none_and_is_not_tried_again_that_pass(rounds_api):
+    calls = []
+
+    def check_runs():
+        calls.append(1)
+        raise OSError("unreadable")
+
+    rounds_api.runs = check_runs
+    reader = jobcap.CheckPeaks()
+    assert reader() is None
+    assert reader() is None
+    assert calls == [1]
+
+
+def test_the_launchers_admit_hands_the_gate_its_commands_and_reader(monkeypatch):
+    asked = []
+    monkeypatch.setattr(memgate, "admit", lambda need_mib, **kw: asked.append(
+        (need_mib, kw)) or memgate.Admission(admitted=True, reason="room", words="ok"))
+    reader = jobcap.CheckPeaks()
+    jobcap.admit(4608, commands={"moxi-job-a.scope": "finish"}, expect_tags=reader)
+    [(need, kw)] = asked
+    assert need == 4608 and kw["wait_s"] == 0
+    assert kw["commands"] == {"moxi-job-a.scope": "finish"}
+    assert kw["expect_tags"] is reader
+
+
+@pytest.mark.parametrize("need", [4608, None])
+def test_an_off_gate_or_a_launch_that_takes_no_room_never_reads_rounds(rounds_api, need):
+    rounds_api.runs = [{"check_lock": 1, "run_tag": "a", "expect_mib": 1, "orphan": False}]
+    if need is None:
+        config.set_value("moxi", "memory_gate.reserve_mib", 100, by="test")
+    found = jobcap.admit(need, commands={"moxi-job-a.scope": "check"},
+                         expect_tags=jobcap.CheckPeaks())
+    assert found.admitted, found
+    assert rounds_api.loads == []
+
+
 def test_a_bad_cap_figure_no_job_scope_reads_leaves_a_launch_as_before():
     config.set_value("moxi", "memory_cap.static_max_mib", -1, by="test")
     assert jobcap.plan(jobcap.SESSION, "r1", settings=OFF) is None
@@ -507,6 +629,73 @@ def test_a_launch_made_again_passes_the_gate_too(tmp_path, queue_on, monkeypatch
         assert store.get(conn, "again-1") is None
     finally:
         conn.close()
+
+
+def running_command(job_id: str, argv: list[str], request_id: str, unit: str) -> None:
+    """Make command job `job_id` a running one of `argv`, launched as `request_id` in the
+    job scope `unit`."""
+    conn = store.connect()
+    try:
+        found = queue_store.find(conn, job_id)
+        store.insert(conn, request_id=request_id, by="ann", harness="command",
+                     target="headless", cwd=found.cwd, values={}, argv=argv, env={},
+                     posture="")
+        store.add_values(conn, request_id, cap={"backend": "scope", "unit": unit})
+        queue_store.update(conn, found.seq, state="running", request_id=request_id,
+                           settings={**found.settings, "argv": argv},
+                           runs=[{"n": 1, "request_id": request_id, "entry": "command"}])
+    finally:
+        conn.close()
+
+
+def test_the_tick_names_its_running_short_commands_scopes_and_one_reader_a_pass(
+        tmp_path, queue_on, monkeypatch):
+    for job_id in ("f1", "m1", "p1", "c1", "c2"):
+        add_command(tmp_path, job_id)
+    running_command("f1", ["moxi", "rounds", "finish", "moxi/x", "B1"], "fin-1",
+                    "moxi-job-f.scope")
+    running_command("m1", ["moxi", "rounds", "merge-target", "moxi/x", "B2"], "mrg-1",
+                    "moxi-job-m.scope")
+    running_command("p1", ["env", "moxi", "rounds", "finish", "moxi/x", "B3"], "env-1",
+                    "moxi-job-p.scope")
+    monkeypatch.setattr(tick, "end_of", lambda conn, row: None)
+    monkeypatch.setattr(tick.waiter, "start", lambda *a, **k: (_ for _ in ()).throw(
+        OSError("not started here")))
+    asked = []
+
+    def admit(need_mib, **kw):
+        asked.append((need_mib, kw.get("commands"), kw.get("expect_tags")))
+        return memgate.Admission(admitted=False, reason="memory", words="held")
+
+    monkeypatch.setattr(memgate, "admit", admit)
+    tick.tick(room_api=None, teller=None)
+    assert [need for need, _, _ in asked] == [0, 0]
+    assert all(commands == {"moxi-job-f.scope": "finish",
+                            "moxi-job-m.scope": "merge-target"}
+               for _, commands, _ in asked)
+    [first, second] = [reader for _, _, reader in asked]
+    assert isinstance(first, jobcap.CheckPeaks) and second is first
+    asked.clear()
+    tick.tick(room_api=None, teller=None)
+    assert asked[0][2] is not first
+
+
+def test_a_short_commands_launch_hands_the_gate_no_scopes(tmp_path, queue_on,
+                                                          monkeypatch):
+    add_command(tmp_path, "f1")
+    conn = store.connect()
+    try:
+        found = queue_store.find(conn, "f1")
+        queue_store.update(conn, found.seq, settings={
+            **found.settings, "argv": ["moxi", "rounds", "finish", "moxi/x", "B1"]})
+    finally:
+        conn.close()
+    asked = []
+    monkeypatch.setattr(memgate, "admit", lambda need_mib, **kw: asked.append(
+        (need_mib, kw.get("commands"))) or memgate.Admission(
+        admitted=False, reason="pressure", words="held"))
+    tick.tick(room_api=None, teller=None)
+    assert asked == [(None, None)]
 
 
 def test_a_failed_launch_frees_the_gates_lock(tmp_path, queue_on, monkeypatch):
